@@ -190,11 +190,37 @@ pub fn body(req: &Req) -> Option<String> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReceiptVersion {
+    #[default]
+    V2,
+    V1,
+}
+
+impl ReceiptVersion {
+    fn header(self) -> &'static str {
+        match self {
+            Self::V2 => "2",
+            Self::V1 => "1",
+        }
+    }
+}
+
 pub fn send_headers(
     headers: &[(String, String)],
     context: &Context,
     actor: &str,
     key: &str,
+) -> Option<Vec<(String, String)>> {
+    send_headers_with_version(headers, context, actor, key, ReceiptVersion::V2)
+}
+
+pub fn send_headers_with_version(
+    headers: &[(String, String)],
+    context: &Context,
+    actor: &str,
+    key: &str,
+    version: ReceiptVersion,
 ) -> Option<Vec<(String, String)>> {
     if !actor_ok(actor) || !valid_command_key(key) {
         return None;
@@ -209,6 +235,7 @@ pub fn send_headers(
                 && !name.eq_ignore_ascii_case("x-erpx-context-user")
                 && !name.eq_ignore_ascii_case("idempotency-key")
                 && !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("x-erpx-receipt-version")
         })
         .cloned()
         .collect();
@@ -220,6 +247,10 @@ pub fn send_headers(
     }
     out.extend(context.headers());
     out.push(("x-erpx-context-user".to_owned(), actor.to_owned()));
+    out.push((
+        "x-erpx-receipt-version".to_owned(),
+        version.header().to_owned(),
+    ));
     out.push(("idempotency-key".to_owned(), key.to_owned()));
     out.push(("content-type".to_owned(), "application/json".to_owned()));
     Some(out)
@@ -235,23 +266,20 @@ pub struct Receipt {
     pub extension_values: BTreeMap<String, Value>,
 }
 
-pub fn receipt(body: &str, req: &Req, context: &Context, actor: &str) -> Option<Receipt> {
+fn parse_receipt(
+    body: &str,
+    req: &Req,
+    context: &Context,
+    actor: &str,
+    keys: &[&str],
+    actor_bound: bool,
+) -> Option<Receipt> {
     let root = json_value(body).ok()?;
     if !exact_keys(&root, &["data"]) {
         return None;
     }
     let data = root.get("data")?;
-    if !exact_keys(
-        data,
-        &[
-            "collection",
-            "companyId",
-            "formId",
-            "menuId",
-            "version",
-            "workspaceId",
-        ],
-    ) {
+    if !exact_keys(data, keys) {
         return None;
     }
     let menu_id = data.get("menuId")?.as_str()?;
@@ -260,6 +288,14 @@ pub fn receipt(body: &str, req: &Req, context: &Context, actor: &str) -> Option<
     let workspace_id = data.get("workspaceId")?.as_str()?;
     let form_id = data.get("formId")?.as_str()?;
     let version = safe_int(data.get("version")?)?;
+    let actor_id = if actor_bound {
+        Some(data.get("actorId")?.as_str()?)
+    } else {
+        None
+    };
+    if actor_bound && actor_id != Some(actor) {
+        return None;
+    }
     if !actor_ok(actor)
         || !key_ok(menu_id)
         || company_id != context.company()
@@ -281,6 +317,48 @@ pub fn receipt(body: &str, req: &Req, context: &Context, actor: &str) -> Option<
     })
 }
 
+pub fn receipt(body: &str, req: &Req, context: &Context, actor: &str) -> Option<Receipt> {
+    parse_receipt(
+        body,
+        req,
+        context,
+        actor,
+        &[
+            "actorId",
+            "collection",
+            "companyId",
+            "formId",
+            "menuId",
+            "version",
+            "workspaceId",
+        ],
+        true,
+    )
+}
+
+pub fn receipt_legacy_v1(
+    body: &str,
+    req: &Req,
+    context: &Context,
+    actor: &str,
+) -> Option<Receipt> {
+    parse_receipt(
+        body,
+        req,
+        context,
+        actor,
+        &[
+            "collection",
+            "companyId",
+            "formId",
+            "menuId",
+            "version",
+            "workspaceId",
+        ],
+        false,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fail {
     pub error: HttpError,
@@ -289,7 +367,13 @@ pub struct Fail {
 
 impl Fail {
     pub fn unknown(&self) -> bool {
-        matches!(self.error, HttpError::Transport(_))
+        match &self.error {
+            HttpError::Transport(_) | HttpError::Malformed(_) => true,
+            HttpError::Status { status, .. } | HttpError::SessionExpired { status, .. } => {
+                (500..600).contains(status)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -316,6 +400,90 @@ pub fn submit<T: Transport>(
     actor: &str,
     req: &Req,
 ) -> Result<Receipt, Fail> {
+    submit_with_version(
+        transport,
+        base,
+        headers,
+        context,
+        actor,
+        req,
+        ReceiptVersion::V2,
+    )
+}
+
+pub fn submit_if_current<T: Transport>(
+    transport: &T,
+    base: &str,
+    headers: &[(String, String)],
+    context: &Context,
+    actor: &str,
+    req: &Req,
+    current: &dyn Fn() -> bool,
+) -> Result<Receipt, Fail> {
+    run(
+        transport,
+        base,
+        headers,
+        context,
+        actor,
+        req,
+        ReceiptVersion::V2,
+        current,
+    )
+}
+
+pub fn submit_with_version<T: Transport>(
+    transport: &T,
+    base: &str,
+    headers: &[(String, String)],
+    context: &Context,
+    actor: &str,
+    req: &Req,
+    version: ReceiptVersion,
+) -> Result<Receipt, Fail> {
+    run(transport, base, headers, context, actor, req, version, &|| true)
+}
+
+pub fn submit_with_version_if_current<T: Transport>(
+    transport: &T,
+    base: &str,
+    headers: &[(String, String)],
+    context: &Context,
+    actor: &str,
+    req: &Req,
+    version: ReceiptVersion,
+    current: &dyn Fn() -> bool,
+) -> Result<Receipt, Fail> {
+    run(
+        transport,
+        base,
+        headers,
+        context,
+        actor,
+        req,
+        version,
+        current,
+    )
+}
+
+fn stale(req: &Req) -> Fail {
+    fail(
+        req,
+        HttpError::Malformed("stale or malformed submission receipt".into()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run<T: Transport>(
+    transport: &T,
+    base: &str,
+    headers: &[(String, String)],
+    context: &Context,
+    actor: &str,
+    req: &Req,
+    version: ReceiptVersion,
+    current: &dyn Fn() -> bool,
+) -> Result<Receipt, Fail> {
     if !req.valid() {
         return Err(fail(
             req,
@@ -328,7 +496,8 @@ pub fn submit<T: Transport>(
             HttpError::Invalid("invalid workspace form submission path".into()),
         ));
     };
-    let Some(headers) = send_headers(headers, context, actor, req.key()) else {
+    let Some(headers) = send_headers_with_version(headers, context, actor, req.key(), version)
+    else {
         return Err(fail(
             req,
             HttpError::Invalid("invalid workspace form submission headers".into()),
@@ -340,6 +509,9 @@ pub fn submit<T: Transport>(
             HttpError::Invalid("invalid workspace form submission body".into()),
         ));
     };
+    if !current() {
+        return Err(stale(req));
+    }
     let reply = transport
         .post(&url, &headers, &body)
         .map_err(|message| fail(req, HttpError::Transport(message)))?;
@@ -362,21 +534,28 @@ pub fn submit<T: Transport>(
         };
         return Err(fail(req, error));
     }
-    receipt(&reply.body, req, context, actor).ok_or_else(|| {
-        fail(
-            req,
-            HttpError::Malformed("stale or malformed submission receipt".into()),
-        )
-    })
+    if !current() {
+        return Err(stale(req));
+    }
+    let parsed = match version {
+        ReceiptVersion::V2 => receipt(&reply.body, req, context, actor),
+        ReceiptVersion::V1 => receipt_legacy_v1(&reply.body, req, context, actor),
+    };
+    parsed.ok_or_else(|| stale(req))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Req, body, key_for, receipt, send_headers, submit, url};
+    use super::{
+        ReceiptVersion, Req, body, key_for, receipt, receipt_legacy_v1, send_headers,
+        send_headers_with_version, submit, submit_if_current, submit_with_version,
+        submit_with_version_if_current, url,
+    };
     use crate::Context;
     use crate::http::{HttpError, Transport, TransportResponse};
     use serde_json::json;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     fn ctx() -> Context {
         Context::new("company-1", "assign-1", 3, 2, Some("main".to_owned()), None).unwrap()
@@ -398,6 +577,20 @@ mod tests {
     fn good_receipt() -> serde_json::Value {
         json!({
             "data": {
+                "actorId": "editor-1",
+                "menuId": "menu-shift-1",
+                "companyId": "company-1",
+                "version": 4,
+                "collection": "ext_shift_records",
+                "workspaceId": "workspace-shift",
+                "formId": "form-shift"
+            }
+        })
+    }
+
+    fn legacy_receipt() -> serde_json::Value {
+        json!({
+            "data": {
                 "menuId": "menu-shift-1",
                 "companyId": "company-1",
                 "version": 4,
@@ -413,6 +606,7 @@ mod tests {
         status: RefCell<u16>,
         reply: RefCell<String>,
         err: RefCell<Option<String>>,
+        nav: RefCell<Option<Rc<Cell<bool>>>>,
         seen: RefCell<Vec<(String, Vec<(String, String)>, String)>>,
     }
 
@@ -446,6 +640,9 @@ mod tests {
                 .push((url.to_owned(), headers.to_vec(), body.to_owned()));
             if let Some(message) = self.err.borrow().clone() {
                 return Err(message);
+            }
+            if let Some(nav) = self.nav.borrow().as_ref() {
+                nav.set(false);
             }
             Ok(TransportResponse {
                 status: *self.status.borrow(),
@@ -579,6 +776,7 @@ mod tests {
             ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale".to_owned()),
             ("x-erpx-context-user".to_owned(), "old-user".to_owned()),
             ("Idempotency-Key".to_owned(), "old-key-12345".to_owned()),
+            ("X-ERPX-RECEIPT-VERSION".to_owned(), "1".to_owned()),
             ("content-type".to_owned(), "text/plain".to_owned()),
             ("x-custom".to_owned(), "kept".to_owned()),
         ];
@@ -596,6 +794,7 @@ mod tests {
             header_values(&out, "content-type"),
             vec!["application/json"]
         );
+        assert_eq!(header_values(&out, "x-erpx-receipt-version"), vec!["2"]);
         assert_eq!(
             header_values(&out, "x-erpx-context-record"),
             Vec::<&str>::new()
@@ -626,6 +825,11 @@ mod tests {
             header_values(&seen[0].1, "idempotency-key"),
             vec!["submission-key-001"]
         );
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-receipt-version"),
+            vec!["2"]
+        );
+        assert_eq!(seen.len(), 1);
     }
 
     #[test]
@@ -662,8 +866,18 @@ mod tests {
         forged_workspace["data"]["workspaceId"] = json!("workspace-other");
         let mut forged_form = good_receipt();
         forged_form["data"]["formId"] = json!("form-other");
-        let mut extra = good_receipt();
-        extra["data"]["actorId"] = json!("editor-1");
+        let mut wrong_actor = good_receipt();
+        wrong_actor["data"]["actorId"] = json!("editor-2");
+        let mut empty_actor = good_receipt();
+        empty_actor["data"]["actorId"] = json!("");
+        let mut typed_actor = good_receipt();
+        typed_actor["data"]["actorId"] = json!(42);
+        let mut missing_actor = good_receipt();
+        missing_actor["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("actorId")
+            .unwrap();
         let mut legacy_values = good_receipt();
         legacy_values["data"]["values"] = json!({"note": "hi"});
         let mut legacy_extension = good_receipt();
@@ -677,7 +891,10 @@ mod tests {
             stale_menu.to_string(),
             forged_workspace.to_string(),
             forged_form.to_string(),
-            extra.to_string(),
+            wrong_actor.to_string(),
+            empty_actor.to_string(),
+            typed_actor.to_string(),
+            missing_actor.to_string(),
             legacy_values.to_string(),
             legacy_extension.to_string(),
             float_version.to_string(),
@@ -694,6 +911,7 @@ mod tests {
             let fail =
                 submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
             assert_eq!(fail.key, "submission-key-001", "{bad}");
+            assert_eq!(fake.seen.borrow().len(), 1, "{bad}");
             assert!(matches!(fail.error, HttpError::Malformed(_)), "{bad}");
         }
     }
@@ -702,11 +920,158 @@ mod tests {
     fn receipt_requires_bound_expected_actor() {
         let good = good_receipt().to_string();
         assert!(receipt(&good, &req(), &ctx(), "editor-1").is_some());
+        assert!(receipt(&good, &req(), &ctx(), "editor-2").is_none());
         for actor in ["", "bad actor", "bad\tactor", " editor-1", "editor-1 "] {
             assert!(receipt(&good, &req(), &ctx(), actor).is_none(), "{actor:?}");
         }
         let fake = Fake::ok(201, good_receipt());
         let fail = submit(&fake, "https://x.test", &[], &ctx(), "bad actor", &req()).unwrap_err();
+        assert!(matches!(fail.error, HttpError::Invalid(_)));
+        assert!(fake.seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn receipt_legacy_v1_stays_separate_from_bound_v2() {
+        let legacy = legacy_receipt().to_string();
+        assert!(receipt_legacy_v1(&legacy, &req(), &ctx(), "editor-1").is_some());
+        assert!(receipt(&legacy, &req(), &ctx(), "editor-1").is_none());
+        let good = good_receipt().to_string();
+        assert!(receipt_legacy_v1(&good, &req(), &ctx(), "editor-1").is_none());
+        assert!(receipt_legacy_v1(&legacy, &req(), &ctx(), "bad actor").is_none());
+        let fake = Fake::ok(201, legacy_receipt());
+        let fail =
+            submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        let seen = fake.seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-receipt-version"),
+            vec!["2"]
+        );
+    }
+
+    #[test]
+    fn default_submit_rejects_agent_port_legacy_shape_and_sends_only_v2() {
+        let spoofed = vec![
+            ("x-erpx-receipt-version".to_owned(), "1".to_owned()),
+            ("X-Erpx-Receipt-Version".to_owned(), "9".to_owned()),
+        ];
+        let fake = Fake::ok(201, legacy_receipt());
+        let fail =
+            submit(&fake, "https://x.test", &spoofed, &ctx(), "actor-1", &req()).unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        {
+            let seen = fake.seen.borrow();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                header_values(&seen[0].1, "x-erpx-receipt-version"),
+                vec!["2"]
+            );
+            assert_eq!(
+                header_values(&seen[0].1, "x-erpx-context-user"),
+                vec!["actor-1"]
+            );
+        }
+        let mut bound = good_receipt();
+        bound["data"]["actorId"] = json!("actor-1");
+        let fake = Fake::ok(201, bound);
+        let got =
+            submit(&fake, "https://x.test", &spoofed, &ctx(), "actor-1", &req()).unwrap();
+        assert_eq!(got.menu_id, "menu-shift-1");
+        let seen = fake.seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            header_values(&seen[0].1, "x-erpx-receipt-version"),
+            vec!["2"]
+        );
+    }
+
+    #[test]
+    fn negotiated_v1_accepts_valid_legacy_and_rejects_forged_v2_without_retry() {
+        assert_eq!(ReceiptVersion::default(), ReceiptVersion::V2);
+        let out = send_headers_with_version(
+            &[],
+            &ctx(),
+            "editor-1",
+            "submission-key-001",
+            ReceiptVersion::V1,
+        )
+        .unwrap();
+        assert_eq!(header_values(&out, "x-erpx-receipt-version"), vec!["1"]);
+        let fake = Fake::ok(201, legacy_receipt());
+        let got = submit_with_version(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "editor-1",
+            &req(),
+            ReceiptVersion::V1,
+        )
+        .unwrap();
+        assert_eq!(got.menu_id, "menu-shift-1");
+        assert_eq!(got.company_id, "company-1");
+        assert_eq!(got.version, 4);
+        assert_eq!(got.collection, "ext_shift_records");
+        assert!(got.values.is_empty());
+        assert!(got.extension_values.is_empty());
+        {
+            let seen = fake.seen.borrow();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                header_values(&seen[0].1, "x-erpx-receipt-version"),
+                vec!["1"]
+            );
+            assert_eq!(
+                header_values(&seen[0].1, "idempotency-key"),
+                vec!["submission-key-001"]
+            );
+        }
+        let mut forged_actor = good_receipt();
+        forged_actor["data"]["actorId"] = json!("editor-2");
+        let mut stale_legacy = legacy_receipt();
+        stale_legacy["data"]["version"] = json!(5);
+        for bad in [good_receipt(), forged_actor, stale_legacy] {
+            let fake = Fake::ok(201, bad);
+            let fail = submit_with_version(
+                &fake,
+                "https://x.test",
+                &[],
+                &ctx(),
+                "editor-1",
+                &req(),
+                ReceiptVersion::V1,
+            )
+            .unwrap_err();
+            assert_eq!(fail.key, "submission-key-001");
+            assert!(matches!(fail.error, HttpError::Malformed(_)));
+            let seen = fake.seen.borrow();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(
+                header_values(&seen[0].1, "x-erpx-receipt-version"),
+                vec!["1"]
+            );
+        }
+        let mut mismatched_v2 = good_receipt();
+        mismatched_v2["data"]["actorId"] = json!("editor-2");
+        let fake = Fake::ok(201, mismatched_v2);
+        let fail =
+            submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        assert_eq!(fake.seen.borrow().len(), 1);
+        let fake = Fake::ok(201, legacy_receipt());
+        let fail = submit_with_version(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "bad actor",
+            &req(),
+            ReceiptVersion::V1,
+        )
+        .unwrap_err();
         assert!(matches!(fail.error, HttpError::Invalid(_)));
         assert!(fake.seen.borrow().is_empty());
     }
@@ -726,5 +1091,119 @@ mod tests {
             a,
             key_for("acme", "workspace-other", "form-shift", "nonce-1")
         );
+    }
+
+    #[test]
+    fn guarded_submit_rejects_response_after_navigation() {
+        let cur = Rc::new(Cell::new(true));
+        let fake = Fake {
+            nav: RefCell::new(Some(cur.clone())),
+            ..Fake::ok(201, good_receipt())
+        };
+        let fail = submit_if_current(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "editor-1",
+            &req(),
+            &|| cur.get(),
+        )
+        .unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        assert!(!cur.get());
+        assert_eq!(fake.seen.borrow().len(), 1);
+        let cur = Rc::new(Cell::new(false));
+        let fake = Fake::ok(201, good_receipt());
+        let fail = submit_if_current(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "editor-1",
+            &req(),
+            &|| cur.get(),
+        )
+        .unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        assert!(fake.seen.borrow().is_empty());
+        let cur = Rc::new(Cell::new(true));
+        let fake = Fake::ok(201, good_receipt());
+        let got = submit_if_current(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "editor-1",
+            &req(),
+            &|| cur.get(),
+        )
+        .unwrap();
+        assert_eq!(got.version, 4);
+        assert_eq!(fake.seen.borrow().len(), 1);
+        let cur = Rc::new(Cell::new(true));
+        let fake = Fake {
+            nav: RefCell::new(Some(cur.clone())),
+            ..Fake::ok(201, legacy_receipt())
+        };
+        let fail = submit_with_version_if_current(
+            &fake,
+            "https://x.test",
+            &[],
+            &ctx(),
+            "editor-1",
+            &req(),
+            ReceiptVersion::V1,
+            &|| cur.get(),
+        )
+        .unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        assert!(fail.unknown());
+        assert_eq!(fake.seen.borrow().len(), 1);
+    }
+
+    #[test]
+    fn ambiguous_replies_stay_unknown_and_stale_document_is_definitive() {
+        let fake = Fake::ok(
+            409,
+            json!({"error": {"code": "WORKSPACE_FORM_DOCUMENT_VERSION_MISMATCH", "message": "stale schema"}}),
+        );
+        let fail = submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(!fail.unknown());
+        assert!(matches!(
+            &fail.error,
+            HttpError::Status { status: 409, code, .. }
+                if code.as_str() == "WORKSPACE_FORM_DOCUMENT_VERSION_MISMATCH"
+        ));
+        {
+            let seen = fake.seen.borrow();
+            assert_eq!(seen.len(), 1);
+            let sent: serde_json::Value = serde_json::from_str(&seen[0].2).unwrap();
+            assert_eq!(sent["expectedDocumentVersion"], 7);
+            assert_eq!(sent["expectedMenuVersion"], 4);
+            assert_eq!(
+                header_values(&seen[0].1, "idempotency-key"),
+                vec!["submission-key-001"]
+            );
+        }
+        let fake = Fake::ok(201, json!({"data": {}}));
+        let fail = submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(fail.unknown());
+        assert!(matches!(fail.error, HttpError::Malformed(_)));
+        assert_eq!(fake.seen.borrow().len(), 1);
+        let fake = Fake::ok(
+            503,
+            json!({"error": {"code": "WORKSPACE_SUBMISSION_UNAVAILABLE", "message": "down"}}),
+        );
+        let fail = submit(&fake, "https://x.test", &[], &ctx(), "editor-1", &req()).unwrap_err();
+        assert_eq!(fail.key, "submission-key-001");
+        assert!(fail.unknown());
+        assert!(matches!(fail.error, HttpError::Status { status: 503, .. }));
+        assert_eq!(fake.seen.borrow().len(), 1);
     }
 }

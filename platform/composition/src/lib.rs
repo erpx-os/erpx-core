@@ -711,6 +711,46 @@ mod supplier_bill_attachment_content;
 #[cfg(feature = "field-service")]
 mod finance_service_invoice_history;
 
+#[cfg(feature = "existing-business")]
+pub mod graph_event;
+#[cfg(feature = "existing-business")]
+pub mod graph_monitor;
+#[cfg(feature = "existing-business")]
+pub mod graph_webhook;
+#[cfg(feature = "existing-business")]
+pub mod graph_outbox;
+#[cfg(feature = "existing-business")]
+pub mod graph_reconcile;
+#[cfg(feature = "existing-business")]
+pub mod graph_recovery;
+#[cfg(feature = "existing-business")]
+pub mod graph_publication;
+#[cfg(feature = "existing-business")]
+pub mod graph_publication_http;
+#[cfg(feature = "existing-business")]
+pub mod graph_wake;
+#[cfg(feature = "existing-business")]
+pub mod graph_approval;
+#[cfg(feature = "existing-business")]
+pub mod graph_resume;
+#[cfg(feature = "existing-business")]
+pub mod graph_subflow;
+#[cfg(feature = "existing-business")]
+pub mod graph_loop;
+#[cfg(feature = "existing-business")]
+pub mod workspace_query;
+#[cfg(feature = "existing-business")]
+pub mod workspace_query_http;
+#[cfg(feature = "existing-business")]
+pub mod workspace_publication;
+#[cfg(feature = "existing-business")]
+pub mod workspace_submission;
+#[cfg(feature = "existing-business")]
+pub mod workspace_submission_http;
+#[cfg(feature = "existing-business")]
+pub mod workspace_event_bridge;
+#[cfg(feature = "existing-business")]
+pub mod workspace_trigger;
 pub mod module_assembly;
 #[cfg(feature = "module-example")]
 mod module_example;

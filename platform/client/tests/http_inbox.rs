@@ -1975,3 +1975,99 @@ fn patch_transport_failure_surfaces_unchanged() {
     assert_eq!(calls[0].headers, headers);
     assert_eq!(calls[0].body, body);
 }
+
+const ROLLED_CONTEXT_B: &str = r#"{"data":{"holdingId":"ho-2","companyId":"co-b","companySlug":"b","userId":"us-2","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":100,"options":[{"id":"as-b","version":2,"role":"reviewer","companyId":"co-b","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Reviewer","validUntil":100,"branchSlug":"north","departmentSlug":"ops"}],"selection":{"assignmentId":"as-b","assignmentVersion":2,"revision":11,"expiresAt":100},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["bravo.read"],"grantablePermissions":[],"principalId":"pr-2","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":100}}}"#;
+
+#[test]
+fn rollover_to_expired_context_blocks_stale_writes_and_isolates_parallel_inbox() {
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![ok(OPEN_PAGE), ok(ROLLED_CONTEXT_B)],
+        vec![Err("connection refused".into())],
+    ));
+    let mut parallel = inbox_with_context(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![receipt("n-1")],
+    ));
+    inbox.refresh().unwrap();
+    parallel.refresh().unwrap();
+    let trusted = inbox.last_checked();
+    let parallel_checked = parallel.last_checked();
+    assert!(trusted.is_some());
+    assert!(parallel_checked.is_some());
+    assert_eq!(
+        inbox.complete(1),
+        Err("transport: connection refused".to_string())
+    );
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
+    {
+        let calls = inbox.transport().calls.borrow();
+        assert_eq!(context_headers(&calls[1]), stamped());
+    }
+
+    let fetched = inbox.fetch_work_context().unwrap();
+
+    assert!(fetched.valid());
+    assert_eq!(fetched.company_id(), Some("co-b"));
+    assert_eq!(fetched.expires_at(), Some(100));
+    assert_eq!(fetched.last_checked(), trusted);
+    assert!(fetched.lease_expired(Some(0)));
+    assert!(fetched.lease_expired(None));
+    assert_eq!(inbox.work_context(), Some(&fetched));
+    assert_eq!(inbox.last_checked(), trusted);
+    assert!(inbox.session_expired());
+    assert!(!inbox.writes_allowed());
+    let rolled = Context::new(
+        "co-b",
+        "as-b",
+        11,
+        2,
+        Some("north".to_owned()),
+        Some("ops".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(inbox.context(), Some(&rolled));
+    assert!(inbox.items().is_empty());
+    assert_eq!(inbox.wire_id(1), None);
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
+
+    let calls_before = inbox.transport().calls.borrow().len();
+    let probes_before = inbox.transport().probes.borrow().len();
+    assert_eq!(
+        inbox.complete(1),
+        Err("inbox item 1 was not found".to_string())
+    );
+    assert_eq!(
+        inbox.retry_pending(1),
+        Err(HttpError::Invalid("inbox item 1 was not found".into()))
+    );
+    assert_eq!(
+        inbox.flush_pending(),
+        Err(HttpError::Blocked(
+            "pending write belongs to a changed work context".into()
+        ))
+    );
+    assert_eq!(
+        inbox.save_preference(Some("finance"), 0),
+        Err(HttpError::Blocked(
+            "work context expired: reload before writing".into()
+        ))
+    );
+    assert_eq!(inbox.transport().calls.borrow().len(), calls_before);
+    assert_eq!(inbox.transport().probes.borrow().len(), probes_before);
+    assert_eq!(posts(inbox.transport()), 1);
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
+
+    assert_eq!(parallel.complete(1), Ok(()));
+    assert!(parallel.items()[0].done);
+    assert_eq!(parallel.wire_id(1), Some("n-1"));
+    assert_eq!(parallel.context(), Some(&context()));
+    assert_eq!(parallel.work_context(), None);
+    assert_eq!(parallel.last_checked(), parallel_checked);
+    assert_eq!(posts(parallel.transport()), 1);
+    {
+        let calls = parallel.transport().calls.borrow();
+        assert_eq!(context_headers(&calls[1]), stamped());
+    }
+    assert!(inbox.items().is_empty());
+    assert_eq!(posts(inbox.transport()), 1);
+}

@@ -135,16 +135,38 @@ impl DatabaseManifest {
                 return Err(PersistenceError::new("DATABASE_BINDING_REQUIRED"));
             }
         }
+        let mut resolved: BTreeMap<String, String> = BTreeMap::new();
         for (name, url) in &manifest.databases {
             if !binding_name(name) {
                 return Err(PersistenceError::new("INVALID_DATABASE_MANIFEST"));
             }
-            DatabaseConfig::from_url(url)?;
+            let config = DatabaseConfig::from_url(url)?;
+            resolved.insert(
+                name.clone(),
+                config.database_name().unwrap_or_default().to_owned(),
+            );
         }
         if !manifest.databases.contains_key("CONTROL_DB")
             || !manifest.databases.contains_key("CONTROL_READ_DB")
         {
             return Err(PersistenceError::new("CONTROL_DATABASE_REQUIRED"));
+        }
+        let mut owners: BTreeMap<String, String> = BTreeMap::new();
+        for slot in &manifest.slots {
+            owners.insert(slot.write.clone(), slot.id.clone());
+            owners.insert(slot.read.clone(), slot.id.clone());
+        }
+        owners.insert("CONTROL_READ_DB".to_owned(), "CONTROL_DB".to_owned());
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        for (name, database) in &resolved {
+            let owner = owners.get(name).unwrap_or(name);
+            if let Some(existing) = seen.get(database) {
+                if existing != owner {
+                    return Err(PersistenceError::new("DUPLICATE_DATABASE_BINDING"));
+                }
+            } else {
+                seen.insert(database.clone(), owner.clone());
+            }
         }
         Ok(manifest)
     }

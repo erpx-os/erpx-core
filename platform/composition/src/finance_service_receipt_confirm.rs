@@ -173,6 +173,11 @@ fn confirm_purpose(disposition: CommandDisposition) -> CapabilityPurpose {
 fn confirmability_due(disposition: CommandDisposition, purchase_cached: bool) -> bool {
     disposition == CommandDisposition::Execute && !purchase_cached
 }
+fn confirm_scoped(operation: &str, record_id: &str, payment: &str) -> bool {
+    operation == "finance.payment.confirm"
+        && record_id == payment
+        && record_id.starts_with("pay-")
+}
 fn confirmation_facts<'a>(
     row: &'a serde_json::Value,
     same_creator: bool,
@@ -216,8 +221,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
             || scope.company_id != self.config.company
             || scope.branch_id.is_some()
             || scope.department_id.is_some()
-            || request.operation != "finance.payment.confirm"
-            || !request.record_id.starts_with("pay-")
+            || !confirm_scoped(&request.operation, &request.record_id, &self.payment)
         {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
@@ -891,16 +895,33 @@ mod tests {
         let no_status = serde_json::json!({"version":3,"bank_account":"bank-1"});
         assert_eq!(
             confirmation_facts(&no_status, false, false, true)
-                .unwrap_err()
+                .err()
+                .expect("missing status")
                 .code,
             "SERVICE_PAYMENT_SOURCE_CHANGED"
         );
         let no_version = serde_json::json!({"status":"released","bank_account":"bank-1"});
         assert_eq!(
             confirmation_facts(&no_version, false, false, true)
-                .unwrap_err()
+                .err()
+                .expect("missing version")
                 .code,
             "SERVICE_PAYMENT_SOURCE_CHANGED"
         );
+    }
+    #[test]
+    fn confirm_request_must_match_scoped_payment() {
+        assert!(confirm_scoped("finance.payment.confirm", "pay-1", "pay-1"));
+        assert!(!confirm_scoped(
+            "finance.payment.confirm",
+            "pay-2",
+            "pay-1"
+        ));
+        assert!(!confirm_scoped("finance.payment.release", "pay-1", "pay-1"));
+        assert!(!confirm_scoped(
+            "finance.payment.confirm",
+            "other-1",
+            "other-1"
+        ));
     }
 }

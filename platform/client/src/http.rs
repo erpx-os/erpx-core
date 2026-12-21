@@ -395,6 +395,7 @@ impl<T: Transport> HttpInbox<T> {
             Ok(parsed) => parsed,
             Err(error) => return Err(self.fail(error)),
         };
+        let work = work.with_trusted_last_checked(self.last_checked);
         let stamp = context
             .as_ref()
             .map(|held| (held.company().to_owned(), held.assignment().to_owned()));
@@ -4597,6 +4598,57 @@ mod tests {
         inbox.last_checked = Some(expires + 60_000);
         assert!(inbox.session_expired());
         assert_eq!(calls.borrow().len(), 0);
+    }
+
+    #[test]
+    fn held_work_context_carries_trusted_last_checked_after_rollback() {
+        let leased_a = r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":100}}}"#;
+        let leased_b = r#"{"data":{"valid":true,"companyId":"co-b","companySlug":"b","companyName":"B Co","options":[{"id":"as-b","role":"reviewer","branchSlug":"north","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-b","revision":11,"assignmentVersion":2},"context":{"iam":{"permissions":["bravo.read"]},"modules":[],"sections":[],"expiresAt":100}}}"#;
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(leased_a),
+            ok(leased_b),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 1);
+        inbox.last_checked = Some(150);
+
+        let fetched = inbox.fetch_work_context().unwrap();
+        assert_eq!(fetched.company_id(), Some("co-a"));
+        assert_eq!(fetched.last_checked(), Some(150));
+        assert!(fetched.lease_expired(Some(50)));
+        assert!(fetched.lease_expired(None));
+        assert_eq!(inbox.items().len(), 1);
+
+        let held = inbox.work_context().unwrap().clone();
+        assert_eq!(held.company_id(), Some("co-a"));
+        assert_eq!(held.last_checked(), Some(150));
+        assert!(held.lease_expired(Some(50)));
+        assert!(held.lease_expired(None));
+
+        let raw = work(leased_a);
+        assert_eq!(raw.last_checked(), None);
+        assert!(!raw.lease_expired(Some(50)));
+
+        let fetched_b = inbox.fetch_work_context().unwrap();
+        assert_eq!(fetched_b.company_id(), Some("co-b"));
+        assert_eq!(fetched_b.last_checked(), Some(150));
+        assert!(fetched_b.lease_expired(Some(50)));
+        assert!(fetched_b.lease_expired(None));
+        let held_b = inbox.work_context().unwrap().clone();
+        assert_eq!(held_b.company_id(), Some("co-b"));
+        assert_eq!(held_b.last_checked(), Some(150));
+        assert_eq!(
+            inbox.context().map(|context| context.company()),
+            Some("co-b")
+        );
+        assert!(inbox.items().is_empty());
+        assert_eq!(calls.borrow().len(), 6);
     }
 
     #[test]

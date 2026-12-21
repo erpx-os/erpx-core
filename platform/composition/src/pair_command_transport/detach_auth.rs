@@ -1,5 +1,7 @@
 use axum::http::HeaderMap;
-use erpx_identity_access_server::public::field_sharing::{DetachApproval, InstallationPair};
+use erpx_identity_access_server::public::field_sharing::{
+    DetachApproval, InstallationPair, PairState,
+};
 use erpx_platform_shared_server::public::{BusinessError, RecordId};
 use std::collections::BTreeSet;
 
@@ -195,6 +197,44 @@ pub(crate) fn direction_for(
     }
 }
 
+fn agreement_current(pair: &InstallationPair) -> Result<(), BusinessError> {
+    let value = &pair.agreement_ref;
+    if value.is_empty()
+        || value.chars().count() > 200
+        || value.chars().any(char::is_control)
+        || value.chars().any(char::is_whitespace)
+    {
+        return Err(sender_unauthenticated());
+    }
+    Ok(())
+}
+
+fn write_authority(
+    pair: &InstallationPair,
+    approval: &DetachApproval,
+) -> Result<(), BusinessError> {
+    if !approval.replacement_sign_in_approved || approval.grant_revision != pair.grant_revision {
+        return Err(sender_unauthenticated());
+    }
+    approval.validate().map_err(|_| sender_unauthenticated())?;
+    if pair.peer_approver_person_id.as_deref() != Some(approval.centre_approver_person_id.as_str())
+        || pair.peer_approver_user_id.as_ref() != Some(&approval.centre_approver_user_id)
+    {
+        return Err(sender_unauthenticated());
+    }
+    Ok(())
+}
+
+fn detachable_pair(pair: &InstallationPair) -> Result<(), BusinessError> {
+    if !matches!(pair.state, PairState::Active | PairState::Suspended)
+        || pair.initiator_company_id != pair.company_id
+        || pair.peer_company_id != pair.company_id
+    {
+        return Err(sender_unauthenticated());
+    }
+    Ok(())
+}
+
 fn require_fresh(proof: &DetachProof, now: i64) -> Result<(), BusinessError> {
     if now <= 0 || proof.signed_at_ms <= 0 {
         return Err(sender_unauthenticated());
@@ -304,7 +344,16 @@ pub(crate) fn verify_detach_write(
     proof: &DetachProof,
     now: i64,
 ) -> Result<(), BusinessError> {
+    if direction_for(pair, local_installation_id, sender_installation_id)? != direction {
+        return Err(sender_unauthenticated());
+    }
     require_fresh(proof, now)?;
+    agreement_current(pair)?;
+    detachable_pair(pair)?;
+    if expected_version != pair.version {
+        return Err(sender_unauthenticated());
+    }
+    write_authority(pair, approval)?;
     let keys = pins.scoped_keys(
         pair,
         local_installation_id,
@@ -335,7 +384,11 @@ pub(crate) fn verify_detach_preflight(
     proof: &DetachProof,
     now: i64,
 ) -> Result<(), BusinessError> {
+    if direction_for(pair, local_installation_id, sender_installation_id)? != direction {
+        return Err(sender_unauthenticated());
+    }
     require_fresh(proof, now)?;
+    agreement_current(pair)?;
     let keys = pins.scoped_keys(
         pair,
         local_installation_id,
@@ -424,6 +477,7 @@ impl DetachSigner {
         if signed_at_ms <= 0 {
             return Err(sender_unauthenticated());
         }
+        approval.validate().map_err(|_| sender_unauthenticated())?;
         let payload = write_payload(
             &self.pair_id,
             &self.local_installation_id,
@@ -541,8 +595,8 @@ mod tests {
             version: 2,
             initiator_person_id: "person-initiator".to_owned(),
             initiator_user_id: UserId::new("user-initiator").unwrap(),
-            peer_approver_person_id: Some("person-peer".to_owned()),
-            peer_approver_user_id: Some(UserId::new("user-peer").unwrap()),
+            peer_approver_person_id: Some("person-centre".to_owned()),
+            peer_approver_user_id: Some(UserId::new("user-centre").unwrap()),
             proposed_at: 100,
             effective_at: Some(200),
             expires_at: None,
@@ -924,6 +978,91 @@ mod tests {
 
     #[cfg(feature = "existing-business")]
     #[test]
+    fn misscoped_direction_and_non_member_sender_fail() {
+        let bound = pair(sha256_hex(&test_public_key(&SEED_A)));
+        let flipped_pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::PeerToInitiator,
+        );
+        let flipped = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::PeerToInitiator,
+            &approval(),
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &flipped_pins,
+                &bound,
+                "install-b",
+                "install-a",
+                DetachDirection::PeerToInitiator,
+                &approval(),
+                2,
+                &flipped,
+                NOW,
+            )
+            .is_err()
+        );
+        let outsider_pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-x",
+            DetachDirection::InitiatorToPeer,
+        );
+        let outsider = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-x",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &outsider_pins,
+                &bound,
+                "install-b",
+                "install-x",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &outsider,
+                NOW,
+            )
+            .is_err()
+        );
+        let payload = preflight_payload(
+            "pair-1",
+            "install-b",
+            "install-x",
+            DetachDirection::InitiatorToPeer,
+            NOW,
+        );
+        let outsider_preflight =
+            DetachProof::new(&hex::encode(test_sign(&SEED_A, &payload)), NOW).unwrap();
+        assert!(
+            verify_detach_preflight(
+                &outsider_pins,
+                &bound,
+                "install-b",
+                "install-x",
+                DetachDirection::InitiatorToPeer,
+                &outsider_preflight,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
     fn peer_direction_requires_stored_fingerprint_binding() {
         let blinded = pair(sha256_hex(&test_public_key(&SEED_B)));
         let pins = pins_for(
@@ -1267,6 +1406,486 @@ mod tests {
                 &approval(),
                 2,
                 &foreign,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn unapproved_replacement_signed_proof_fails() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let mut unapproved = approval();
+        unapproved.replacement_sign_in_approved = false;
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &unapproved,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &unapproved,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        assert!(signer().write_proof(&unapproved, 2, NOW).is_err());
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn stale_grant_signed_proof_fails() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let mut stale = approval();
+        stale.grant_revision = "b".repeat(64);
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &stale,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &stale,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn conflicting_authority_signed_proofs_fail() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let mut same_person = approval();
+        same_person.centre_approver_person_id = same_person.branch_approver_person_id.clone();
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &same_person,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &same_person,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        let mut same_ref = approval();
+        same_ref.rollback_plan_ref = same_ref.manifest_ref.clone();
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &same_ref,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &same_ref,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        assert!(signer().write_proof(&same_person, 2, NOW).is_err());
+        assert!(signer().write_proof(&same_ref, 2, NOW).is_err());
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn invalid_current_agreement_fails_closed() {
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        let payload = preflight_payload(
+            "pair-1",
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            NOW,
+        );
+        let preflight = DetachProof::new(&hex::encode(test_sign(&SEED_A, &payload)), NOW).unwrap();
+        for agreement_ref in ["", "agreement 1", "agreement\t1"] {
+            let mut current = pair("b".repeat(64));
+            current.agreement_ref = agreement_ref.to_owned();
+            assert!(
+                verify_detach_write(
+                    &pins,
+                    &current,
+                    "install-b",
+                    "install-a",
+                    DetachDirection::InitiatorToPeer,
+                    &approval(),
+                    2,
+                    &proof,
+                    NOW,
+                )
+                .is_err()
+            );
+            assert!(
+                verify_detach_preflight(
+                    &pins,
+                    &current,
+                    "install-b",
+                    "install-a",
+                    DetachDirection::InitiatorToPeer,
+                    &preflight,
+                    NOW,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn initiator_branch_approved_signed_proof_passes_crypto() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let mut by_person = approval();
+        by_person.branch_approver_person_id = pair.initiator_person_id.clone();
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &by_person,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &by_person,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_ok()
+        );
+        let mut by_user = approval();
+        by_user.centre_approver_user_id = pair.initiator_user_id.clone();
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &by_user,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &by_user,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn non_detachable_pair_signed_proof_fails() {
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        for state in [PairState::Proposed, PairState::Revoked, PairState::Detached] {
+            let mut current = pair("b".repeat(64));
+            current.state = state;
+            assert!(
+                verify_detach_write(
+                    &pins,
+                    &current,
+                    "install-b",
+                    "install-a",
+                    DetachDirection::InitiatorToPeer,
+                    &approval(),
+                    2,
+                    &proof,
+                    NOW,
+                )
+                .is_err()
+            );
+        }
+        let mut suspended = pair("b".repeat(64));
+        suspended.state = PairState::Suspended;
+        assert!(
+            verify_detach_write(
+                &pins,
+                &suspended,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_ok()
+        );
+        let mut cross_company = pair("b".repeat(64));
+        cross_company.peer_company_id = CompanyId::new("company-2").unwrap();
+        assert!(
+            verify_detach_write(
+                &pins,
+                &cross_company,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn stale_pair_revision_signed_proof_fails_on_replay() {
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        let mut moved = pair("b".repeat(64));
+        moved.version = 3;
+        assert!(
+            verify_detach_write(
+                &pins,
+                &moved,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn non_preagreed_centre_and_swapped_approvers_fail() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let mut other_centre = approval();
+        other_centre.centre_approver_person_id = "person-other".to_owned();
+        other_centre.centre_approver_user_id = UserId::new("user-other").unwrap();
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &other_centre,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &other_centre,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        let mut swapped = approval();
+        swapped.branch_approver_person_id = "person-centre".to_owned();
+        swapped.branch_approver_user_id = UserId::new("user-centre").unwrap();
+        swapped.centre_approver_person_id = "person-branch".to_owned();
+        swapped.centre_approver_user_id = UserId::new("user-branch").unwrap();
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &swapped,
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &swapped,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn reversed_direction_replay_fails() {
+        let bound = pair(sha256_hex(&test_public_key(&SEED_A)));
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        let reverse_pins = pins_for(
+            &SEED_A,
+            "install-a",
+            "install-b",
+            DetachDirection::PeerToInitiator,
+        );
+        assert!(
+            verify_detach_write(
+                &reverse_pins,
+                &bound,
+                "install-a",
+                "install-b",
+                DetachDirection::PeerToInitiator,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_detach_write(
+                &reverse_pins,
+                &bound,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
                 NOW,
             )
             .is_err()

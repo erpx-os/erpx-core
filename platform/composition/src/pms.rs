@@ -3,6 +3,7 @@
 //! workspace, staff and package entitlement facts.
 use crate::business_http::BusinessScopeSlugs;
 use crate::pms_night_audit_guard::precompute_night_guard;
+use crate::pms_workspace_facts::{PmsWorkspacePosReads, resolve_workspace_pos_reads};
 
 mod night_authority;
 mod night_worker;
@@ -176,7 +177,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, Row};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -1180,6 +1181,113 @@ impl<C: Clock> Clock for BookingCaptureClock<C> {
     }
 }
 
+pub trait PmsPosReadPort: Send + Sync {
+    fn read_pos_connection<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPosConnection>, Error>;
+
+    fn read_pos_settings<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Error>;
+}
+
+const POS_CONNECTION_SQL: &str = "SELECT account_id,livemode,card_enabled,promptpay_enabled FROM pos_connections WHERE company_id=$1 AND state='ready' AND charges_enabled=true AND payouts_enabled=true";
+const POS_SETTINGS_SQL: &str = "SELECT accounts_json FROM pos_settings WHERE company_id=$1";
+
+fn pos_settings_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PMS_BOOKING_RECORD_INVALID",
+        "The booking mail facts could not be read safely.",
+    )
+}
+
+pub struct PgPmsPosReadPort {
+    pool: DatabasePool,
+}
+
+impl PgPmsPosReadPort {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl PmsPosReadPort for PgPmsPosReadPort {
+    fn read_pos_connection<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPosConnection>, Error>
+    {
+        Box::pin(async move {
+            let mut connection = self.pool.raw().acquire().await?;
+            let row = sqlx::query(POS_CONNECTION_SQL)
+                .bind(company_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+            row.map(|row| {
+                Ok(PmsPosConnection {
+                    account_id: row.try_get("account_id")?,
+                    livemode: row.try_get("livemode")?,
+                    card_enabled: row.try_get("card_enabled")?,
+                    promptpay_enabled: row.try_get("promptpay_enabled")?,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    fn read_pos_settings<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Error> {
+        Box::pin(async move {
+            let mut connection = self.pool.raw().acquire().await?;
+            let row = sqlx::query(POS_SETTINGS_SQL)
+                .bind(company_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+            row.map(|row| {
+                let raw: String = row.try_get("accounts_json")?;
+                serde_json::from_str(&raw).map_err(|_| Error::from(pos_settings_invalid()))
+            })
+            .transpose()
+        })
+    }
+}
+
+#[derive(Clone)]
+enum PmsPosReadsBinding {
+    Port(Arc<dyn PmsPosReadPort>),
+    LegacyHolding,
+    Unconfigured,
+}
+
+impl PmsPosReadsBinding {
+    fn port(&self) -> Option<Arc<dyn PmsPosReadPort>> {
+        match self {
+            PmsPosReadsBinding::Port(port) => Some(Arc::clone(port)),
+            PmsPosReadsBinding::LegacyHolding | PmsPosReadsBinding::Unconfigured => None,
+        }
+    }
+
+    fn unconfigured(&self) -> bool {
+        matches!(self, PmsPosReadsBinding::Unconfigured)
+    }
+}
+
+fn resolve_pos_reads(
+    port: Option<Arc<dyn PmsPosReadPort>>,
+    legacy_holding: bool,
+) -> PmsPosReadsBinding {
+    match (port, legacy_holding) {
+        (Some(port), _) => PmsPosReadsBinding::Port(port),
+        (None, true) => PmsPosReadsBinding::LegacyHolding,
+        (None, false) => PmsPosReadsBinding::Unconfigured,
+    }
+}
+
 /// Booking repository wrapper binding the one effect the PMS adapter
 /// cannot own: the Finance money-snapshot capture
 /// (`PgFinancePmsMoneyCapture` behind `lock_money_snapshot_sources`, the
@@ -1191,11 +1299,20 @@ impl<C: Clock> Clock for BookingCaptureClock<C> {
 struct CapturingBookingRepository<'a, C> {
     inner: PgPmsBookingMailRepository<'a>,
     clock: Arc<C>,
+    pos_reads: PmsPosReadsBinding,
 }
 
 impl<'a, C: Clock + Send + Sync + 'static> CapturingBookingRepository<'a, C> {
-    fn new(inner: PgPmsBookingMailRepository<'a>, clock: Arc<C>) -> Self {
-        Self { inner, clock }
+    fn new(
+        inner: PgPmsBookingMailRepository<'a>,
+        clock: Arc<C>,
+        pos_reads: PmsPosReadsBinding,
+    ) -> Self {
+        Self {
+            inner,
+            clock,
+            pos_reads,
+        }
     }
 }
 
@@ -1348,6 +1465,12 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository
         Option<PmsPosConnection>,
         Self::Error,
     > {
+        if let Some(port) = self.pos_reads.port() {
+            return Box::pin(async move { port.read_pos_connection(company_id).await });
+        }
+        if self.pos_reads.unconfigured() {
+            return Box::pin(async move { Err(unavailable().into()) });
+        }
         self.inner.read_pos_connection(company_id)
     }
 
@@ -1355,6 +1478,12 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository
         &'a mut self,
         company_id: &'a str,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Self::Error> {
+        if let Some(port) = self.pos_reads.port() {
+            return Box::pin(async move { port.read_pos_settings(company_id).await });
+        }
+        if self.pos_reads.unconfigured() {
+            return Box::pin(async move { Err(unavailable().into()) });
+        }
         self.inner.read_pos_settings(company_id)
     }
 
@@ -2961,6 +3090,9 @@ pub struct PmsService<C> {
     /// command site (guest e-mail lookup); bound at construction via
     /// `with_pool`, absent pool fails those reads closed.
     pool: Option<DatabasePool>,
+    pos_port: Option<Arc<dyn PmsPosReadPort>>,
+    pos_pool: Option<DatabasePool>,
+    legacy_holding_pos: bool,
 }
 
 impl<C: Clock + Send + Sync + 'static> PmsService<C> {
@@ -2975,6 +3107,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             clock,
             booking_mail: None,
             pool: None,
+            pos_port: None,
+            pos_pool: None,
+            legacy_holding_pos: false,
         }
     }
 
@@ -2985,7 +3120,55 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
 
     pub fn with_pool(mut self, pool: DatabasePool) -> Self {
         self.pool = Some(pool);
+        if self.pos_port.is_none() {
+            self.legacy_holding_pos = true;
+        }
         self
+    }
+
+    pub fn with_pos_port(mut self, port: Arc<dyn PmsPosReadPort>) -> Self {
+        self.pos_port = Some(port);
+        self.pos_pool = None;
+        self.legacy_holding_pos = false;
+        self
+    }
+
+    pub fn with_pos_pool(mut self, pool: DatabasePool) -> Self {
+        self.pos_port = Some(Arc::new(PgPmsPosReadPort::new(pool.clone())));
+        self.pos_pool = Some(pool);
+        self.legacy_holding_pos = false;
+        self
+    }
+
+    pub fn with_legacy_holding_pos(mut self) -> Self {
+        self.pos_port = None;
+        self.pos_pool = None;
+        self.legacy_holding_pos = true;
+        self
+    }
+
+    fn pos_reads(&self) -> PmsPosReadsBinding {
+        resolve_pos_reads(self.pos_port.clone(), self.legacy_holding_pos)
+    }
+
+    fn workspace_pos_reads(&self) -> PmsWorkspacePosReads {
+        resolve_workspace_pos_reads(
+            self.pos_pool.clone(),
+            self.legacy_holding_pos && self.pos_port.is_none(),
+        )
+    }
+
+    fn booking_repository<'a>(
+        &self,
+        connection: &'a mut PgConnection,
+    ) -> CapturingBookingRepository<'a, C> {
+        let binding = self.pos_reads();
+        let inner = if matches!(&binding, PmsPosReadsBinding::LegacyHolding) {
+            PgPmsBookingMailRepository::new_migration(connection)
+        } else {
+            PgPmsBookingMailRepository::new(connection)
+        };
+        CapturingBookingRepository::new(inner, Arc::clone(&self.clock), binding)
     }
 
     /// Runtime booking-mail config from the retained env pair
@@ -3292,6 +3475,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
         let booking_mail = self.booking_mail.clone();
+        let pos_reads = self.pos_reads();
         let permission = if override_flag {
             "pms.approve"
         } else {
@@ -3314,6 +3498,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                     let company = company.clone();
                     let clock = clock.clone();
                     let booking_mail = booking_mail.clone();
+                    let pos_reads = pos_reads.clone();
                     let slug = slug.clone();
                     let action = action.clone();
                     let reservation_id = reservation_id.clone();
@@ -3389,9 +3574,16 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
                                 return Err(unavailable().into());
                             };
+                            let inner = if matches!(&pos_reads, PmsPosReadsBinding::LegacyHolding)
+                            {
+                                PgPmsBookingMailRepository::new_migration(connection)
+                            } else {
+                                PgPmsBookingMailRepository::new(connection)
+                            };
                             let mut repository = CapturingBookingRepository::new(
-                                PgPmsBookingMailRepository::new(connection),
+                                inner,
                                 Arc::clone(&clock),
+                                pos_reads,
                             );
                             let stripe = PmsBookingStripeImpl::from_env();
                             let reader = PmsBookingStripeReaderImpl::from_env();
@@ -3544,10 +3736,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             return Err(unavailable());
         };
         let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let now = self.clock.now().get();
         let managed = manage_booking(&mut repository, &guard, &config, &token, now)
@@ -3626,10 +3815,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeReaderImpl::from_env();
         let now = self.clock.now().get();
@@ -3674,10 +3860,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut repository = self.booking_repository(&mut unit);
         let stripe = PmsBookingStripeReaderImpl::from_env();
         let now = self.clock.now().get();
         let outcome =
@@ -3716,10 +3899,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut repository = self.booking_repository(&mut unit);
         let stripe = PmsBookingStripeReaderImpl::from_env();
         let refunds = UnavailablePmsBookingRefundProcessor;
         let now = self.clock.now().get();
@@ -3791,10 +3971,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeImpl::from_env();
         let reader = PmsBookingStripeReaderImpl::from_env();
@@ -3877,10 +4054,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeImpl::from_env();
         let reader = PmsBookingStripeReaderImpl::from_env();
@@ -3928,10 +4102,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeImpl::from_env();
         let reader = PmsBookingStripeReaderImpl::from_env();
@@ -4085,6 +4256,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let pos_reads = self.workspace_pos_reads();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -4096,6 +4268,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let pos_reads = pos_reads.clone();
                     let selection = selection.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -4152,6 +4325,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     connection,
                                     &actor,
                                     selected.as_ref(),
+                                    &pos_reads,
                                 )
                                 .await
                                 .map_err(PgTransactionError::Business)?;
@@ -5196,6 +5370,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
+        let pos_pool = self.pos_pool.clone();
         self.authorizer
             .execute_with_sources(
                 host,
@@ -5212,6 +5387,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let pos_pool = pos_pool.clone();
                     let selected_context = selected_context.clone();
                     let key = key.clone();
                     let command = command.clone();
@@ -5246,8 +5422,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         // repository borrows it and stay inside the same
                         // serializable snapshot; a failed precompute leaves
                         // an empty guard that fails closed at the port.
-                        let mut guard =
-                            precompute_night_guard(connection, &board, &command).await;
+                        let mut guard = precompute_night_guard(
+                            connection,
+                            &board,
+                            &command,
+                            pos_pool.as_ref(),
+                        )
+                        .await;
                         let actor = PmsNightAuditActor {
                             board,
                             assignment_id: assignment.id.as_str().to_owned(),
@@ -5943,6 +6124,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let pos_pool = self.pos_pool.clone();
         self.authorizer
             .execute_with_sources(
                 host,
@@ -5959,6 +6141,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let pos_pool = pos_pool.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
@@ -5979,7 +6162,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let assignment = selected.assignment();
                         let board = pms_actor(current)?;
                         let now = clock.now().get();
-                        let mut guard = precompute_night_guard(connection, &board, &command).await;
+                        let mut guard = precompute_night_guard(
+                            connection,
+                            &board,
+                            &command,
+                            pos_pool.as_ref(),
+                        )
+                        .await;
                         let actor = PmsNightAuditActor {
                             board,
                             assignment_id: assignment.id.as_str().to_owned(),
@@ -7582,5 +7771,102 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend for PmsBacken
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Error, POS_CONNECTION_SQL, POS_SETTINGS_SQL, PmsPosConnection, PmsPosReadPort,
+        PmsPosReadsBinding, resolve_pos_reads,
+    };
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    struct FakePmsPosPort {
+        connection: Option<PmsPosConnection>,
+        settings: Option<Value>,
+    }
+
+    impl PmsPosReadPort for FakePmsPosPort {
+        fn read_pos_connection<'a>(
+            &'a self,
+            _company_id: &'a str,
+        ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+            'a,
+            Option<PmsPosConnection>,
+            Error,
+        > {
+            let connection = self.connection.clone();
+            Box::pin(async move { Ok(connection) })
+        }
+
+        fn read_pos_settings<'a>(
+            &'a self,
+            _company_id: &'a str,
+        ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Error> {
+            let settings = self.settings.clone();
+            Box::pin(async move { Ok(settings) })
+        }
+    }
+
+    fn fake_connection() -> PmsPosConnection {
+        PmsPosConnection {
+            account_id: "acct_test".to_owned(),
+            livemode: false,
+            card_enabled: true,
+            promptpay_enabled: true,
+        }
+    }
+
+    #[test]
+    fn pos_reads_resolution_is_explicit() {
+        assert!(matches!(resolve_pos_reads(None, false), PmsPosReadsBinding::Unconfigured));
+        assert!(matches!(resolve_pos_reads(None, true), PmsPosReadsBinding::LegacyHolding));
+        let port: Arc<dyn PmsPosReadPort> = Arc::new(FakePmsPosPort {
+            connection: Some(fake_connection()),
+            settings: None,
+        });
+        assert!(matches!(resolve_pos_reads(Some(port), true), PmsPosReadsBinding::Port(_)));
+    }
+
+    #[tokio::test]
+    async fn injected_pos_port_serves_split_reads() {
+        let binding = PmsPosReadsBinding::Port(Arc::new(FakePmsPosPort {
+            connection: Some(fake_connection()),
+            settings: Some(serde_json::json!({"stripe": "acct_test"})),
+        }));
+        let port = binding.port().expect("port binding");
+        assert_eq!(
+            port.read_pos_connection("company").await.expect("connection"),
+            Some(fake_connection())
+        );
+        assert_eq!(
+            port.read_pos_settings("company").await.expect("settings"),
+            Some(serde_json::json!({"stripe": "acct_test"}))
+        );
+        assert!(PmsPosReadsBinding::Unconfigured.port().is_none());
+        assert!(PmsPosReadsBinding::LegacyHolding.port().is_none());
+    }
+
+    #[test]
+    fn unconfigured_pos_reads_report_fail_closed() {
+        assert!(PmsPosReadsBinding::Unconfigured.unconfigured());
+        assert!(!PmsPosReadsBinding::LegacyHolding.unconfigured());
+        let port: Arc<dyn PmsPosReadPort> = Arc::new(FakePmsPosPort {
+            connection: None,
+            settings: None,
+        });
+        assert!(!resolve_pos_reads(Some(port), true).unconfigured());
+        assert!(resolve_pos_reads(None, false).unconfigured());
+        assert!(!resolve_pos_reads(None, true).unconfigured());
+    }
+
+    #[test]
+    fn split_pos_sql_keeps_ready_predicates() {
+        assert!(POS_CONNECTION_SQL.contains("state='ready'"));
+        assert!(POS_CONNECTION_SQL.contains("charges_enabled=true"));
+        assert!(POS_CONNECTION_SQL.contains("payouts_enabled=true"));
+        assert!(POS_SETTINGS_SQL.contains("accounts_json"));
     }
 }

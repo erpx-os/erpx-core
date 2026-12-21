@@ -17,6 +17,9 @@
 //! connection inside the one serializable unit, so a failed bind gate
 //! rolls the whole command back exactly like the retained TypeScript flow.
 use crate::business_http::BusinessScopeSlugs;
+use erpx_collaboration_server::public::notification_statement::{
+    NotificationStatementInput, finance_pms_party_statement, finance_pms_payment_statement,
+};
 use erpx_finance_server::public::money_snapshot::{
     MoneySnapshotInput, lock_money_snapshot_sources,
 };
@@ -55,7 +58,8 @@ use erpx_pms_server::public::import_simulate::{
 };
 use erpx_pms_server::public::money_capture::plan_simulated_money_capture;
 use erpx_pms_server::public::pms_import::{
-    PgPmsImportCommand, PmsImportActor, PmsImportCommandKind, PmsImportCommandRepository,
+    PartyWrite, PaymentWrite, PgPmsImportCommand, PmsImportActor, PmsImportCommandFuture,
+    PmsImportCommandKind, PmsImportCommandRepository, PmsImportFinanceOpeningPort,
     PmsImportHttpBackend, PmsImportHttpFuture, PmsImportHttpResponse, PmsImportHttpTarget, applied,
     approve, balance, derive_batch_id, document, native_command_id, preview, property,
 };
@@ -211,6 +215,152 @@ impl PmsImportOpeningFactsRepository for FinanceOpeningFacts<'_> {
                 .account_balance(journal_id, account_id)
                 .await
                 .map_err(business)
+        })
+    }
+}
+
+struct FinanceOpeningPort;
+
+fn party_values(command: &PartyWrite<'_>) -> Vec<Value> {
+    vec![
+        Value::String(command.party_id.to_owned()),
+        Value::String(command.company_id.to_owned()),
+        Value::String(command.code.to_owned()),
+        Value::String(command.name.to_owned()),
+        Value::Number(command.now.into()),
+        Value::Number(command.now2.into()),
+    ]
+}
+
+fn payment_values(command: &PaymentWrite<'_>) -> Vec<Value> {
+    vec![
+        Value::String(command.payment_id.to_owned()),
+        Value::String(command.company_id.to_owned()),
+        Value::String(command.party_id.to_owned()),
+        Value::String(command.payment_number.to_owned()),
+        Value::String(command.cutover_date.to_owned()),
+        Value::Number(command.total.into()),
+        match command.journal_id {
+            Some(journal_id) => Value::String(journal_id.to_owned()),
+            None => Value::Null,
+        },
+        Value::String(command.created_by.to_owned()),
+        Value::String(command.approved_by.to_owned()),
+        Value::Number(command.now.into()),
+        Value::Number(command.now2.into()),
+    ]
+}
+
+fn opening_input(
+    company_id: &str,
+    now: i64,
+    values: Vec<Value>,
+) -> Result<NotificationStatementInput, Error> {
+    Ok(NotificationStatementInput {
+        company_id: company_id.to_owned(),
+        user_id: String::new(),
+        record_type: String::new(),
+        record_id: String::new(),
+        record_version: 0,
+        message: String::new(),
+        now,
+        idempotency_key: String::new(),
+        values_json: Some(
+            serde_json::to_string(&values).map_err(|_| Error::Business(invalid_import()))?,
+        ),
+        ..Default::default()
+    })
+}
+
+fn renumber_opening(sql: &str) -> String {
+    let mut rewritten = String::with_capacity(sql.len());
+    let mut index = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            rewritten.push('$');
+            rewritten.push_str(&index.to_string());
+        } else {
+            rewritten.push(ch);
+        }
+    }
+    rewritten
+}
+
+fn opening_write_error(error: sqlx::Error) -> Error {
+    if error
+        .as_database_error()
+        .and_then(|value| value.code())
+        .as_deref()
+        == Some("23505")
+    {
+        Error::Business(import_conflict(
+            "CONFLICT",
+            "The import record changed, a reference is unavailable, or this value already exists. Refresh and review again.",
+        ))
+    } else {
+        error.into()
+    }
+}
+
+async fn execute_opening(
+    connection: &mut PgConnection,
+    sql: &str,
+    values: &[Value],
+) -> Result<(), Error> {
+    let sql = renumber_opening(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+    for value in values {
+        query = match value {
+            Value::String(text) => query.bind(text.as_str()),
+            Value::Number(number) => match number.as_i64() {
+                Some(int) => query.bind(int),
+                None => return Err(Error::Business(unavailable())),
+            },
+            Value::Null => query.bind(Option::<String>::None),
+            _ => return Err(Error::Business(unavailable())),
+        };
+    }
+    query
+        .execute(&mut *connection)
+        .await
+        .map_err(opening_write_error)?;
+    Ok(())
+}
+
+impl PmsImportFinanceOpeningPort for FinanceOpeningPort {
+    fn ensure_opening_party<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PartyWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), Error> {
+        Box::pin(async move {
+            let company = CompanyId::new(command.company_id)
+                .map_err(|_| Error::Business(invalid_import()))?;
+            let input =
+                opening_input(command.company_id, command.now, party_values(command))?;
+            let statement =
+                finance_pms_party_statement(connection, &company, &input).await?;
+            execute_opening(connection, &statement.sql, &statement.values).await
+        })
+    }
+
+    fn create_opening_payment<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PaymentWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), Error> {
+        Box::pin(async move {
+            let company = CompanyId::new(command.company_id)
+                .map_err(|_| Error::Business(invalid_import()))?;
+            let input = opening_input(
+                command.company_id,
+                command.now,
+                payment_values(command),
+            )?;
+            let statement =
+                finance_pms_payment_statement(connection, &company, &input).await?;
+            execute_opening(connection, &statement.sql, &statement.values).await
         })
     }
 }
@@ -970,7 +1120,11 @@ impl<C: Clock + Send + Sync + 'static> PmsImportService<C> {
                             })
                             .to_string(),
                         );
-                        let mut repository = PgPmsImportCommand::new(connection, &actor);
+                        let mut repository = PgPmsImportCommand::new_with_finance_opening_port(
+                            connection,
+                            &actor,
+                            FinanceOpeningPort,
+                        );
                         let data = match kind {
                             PmsImportCommandKind::Preview if semantic => {
                                 preview_semantic(
@@ -1218,5 +1372,74 @@ mod tests {
             semantic_applied_facts(&json!({"id": "b", "expectedVersion": 2}), 7).unwrap();
         assert_eq!((id.as_str(), expected), ("b", 2));
         assert_eq!(direct, json!({"now": 7, "expectedVersion": 2, "id": "b"}));
+    }
+
+    #[test]
+    fn opening_party_values_keep_finance_bind_order() {
+        let values = party_values(&PartyWrite {
+            party_id: "party-1",
+            company_id: "company-1",
+            code: "PMS-guest-1",
+            name: "Guest One",
+            now: 11,
+            now2: 12,
+        });
+        assert_eq!(
+            values,
+            vec![
+                json!("party-1"),
+                json!("company-1"),
+                json!("PMS-guest-1"),
+                json!("Guest One"),
+                json!(11i64),
+                json!(12i64)
+            ]
+        );
+        let input = opening_input("company-1", 11, values.clone()).unwrap();
+        let round_tripped: Vec<Value> =
+            serde_json::from_str(input.values_json.as_deref().unwrap()).unwrap();
+        assert_eq!(round_tripped, values);
+    }
+
+    #[test]
+    fn opening_payment_values_keep_order_and_null_journal() {
+        let command = PaymentWrite {
+            payment_id: "payment-1",
+            company_id: "company-1",
+            party_id: "party-1",
+            payment_number: "OPENING-entry-1",
+            cutover_date: "2026-01-01",
+            total: 2500,
+            journal_id: Some("journal-1"),
+            created_by: "preparer-1",
+            approved_by: "approver-1",
+            now: 11,
+            now2: 12,
+        };
+        assert_eq!(
+            payment_values(&command),
+            vec![
+                json!("payment-1"),
+                json!("company-1"),
+                json!("party-1"),
+                json!("OPENING-entry-1"),
+                json!("2026-01-01"),
+                json!(2500i64),
+                json!("journal-1"),
+                json!("preparer-1"),
+                json!("approver-1"),
+                json!(11i64),
+                json!(12i64)
+            ]
+        );
+        let mut without_journal = command;
+        without_journal.journal_id = None;
+        assert_eq!(payment_values(&without_journal)[6], Value::Null);
+    }
+
+    #[test]
+    fn opening_renumber_is_sequential() {
+        assert_eq!(renumber_opening("VALUES(?,?,?)"), "VALUES($1,$2,$3)");
+        assert_eq!(renumber_opening("VALUES('receipt',?)"), "VALUES('receipt',$1)");
     }
 }

@@ -134,6 +134,18 @@ pub fn verified_catalogue(
     Catalogue::new([default])
 }
 
+async fn install_with_store<C>(
+    connection: &mut C,
+    store: &mut impl SelectionStore<C>,
+    company: &CompanyId,
+    product: &str,
+    catalogue: &Catalogue,
+) -> Result<Outcome, PgTransactionError<BusinessError>> {
+    let outcome = initialize(connection, store, company, product, catalogue).await?;
+    require_active_selection(connection, store, company, product, catalogue).await?;
+    Ok(outcome)
+}
+
 pub async fn install_verified_default_workflow(
     connection: &mut PgConnection,
     trust: &dyn TrustPort,
@@ -143,23 +155,14 @@ pub async fn install_verified_default_workflow(
     let catalogue =
         verified_catalogue(trust, manifest, company).map_err(PgTransactionError::Business)?;
     let mut store = PgDefaultWorkflowSelectionStore::new();
-    let outcome = initialize(
+    install_with_store(
         connection,
         &mut store,
         company,
         manifest.product_id.as_str(),
         &catalogue,
     )
-    .await?;
-    require_active_selection(
-        connection,
-        &mut store,
-        company,
-        manifest.product_id.as_str(),
-        &catalogue,
-    )
-    .await?;
-    Ok(outcome)
+    .await
 }
 
 pub async fn install_signed_product_default_workflow(
@@ -238,7 +241,12 @@ impl MandatoryWorkflowAdmission {
         if tenant != &self.company {
             return Err(PgTransactionError::Business(company_denied()));
         }
-        require_active_selection(connection, store, tenant, &self.product, &self.catalogue).await
+        match install_with_store(connection, store, tenant, &self.product, &self.catalogue).await?
+        {
+            Outcome::Installed(selection)
+            | Outcome::Preserved(selection)
+            | Outcome::AlreadyDefault(selection) => Ok(selection),
+        }
     }
 
     pub async fn admit(
@@ -611,38 +619,108 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admission_rejects_missing_selection_without_write() {
+    async fn admission_installs_missing_default_once_on_activation() {
         let mut connection = ();
         let mut store = admit_store();
-        let error = business(
-            admission()
-                .admit_with_store(&mut connection, &mut store, &company())
-                .await
-                .unwrap_err(),
+        let first = admission()
+            .admit_with_store(&mut connection, &mut store, &company())
+            .await
+            .unwrap();
+        assert_eq!(first, stored("approve", 3, Origin::Default));
+        assert_eq!(store.installs, 1);
+        let retry = admission()
+            .admit_with_store(&mut connection, &mut store, &company())
+            .await
+            .unwrap();
+        assert_eq!(retry, first);
+        assert_eq!(store.installs, 1);
+        assert_eq!(
+            store
+                .values
+                .get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&stored("approve", 3, Origin::Default))
         );
-        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
-        assert_eq!(error.kind, FailureKind::Unavailable);
-        assert_eq!(store.installs, 0);
-        assert!(store.values.is_empty());
     }
 
     #[tokio::test]
-    async fn admission_rejects_other_tenant_selection_without_write() {
+    async fn install_with_store_is_idempotent_and_preserves_published() {
+        let mut connection = ();
+        let catalogue = Catalogue::new([default()]).unwrap();
+        let mut store = admit_store();
+        let first = install_with_store(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            first,
+            Outcome::Installed(ref taken)
+                if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default
+        ));
+        let retry = install_with_store(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(retry, Outcome::AlreadyDefault(_)));
+        assert_eq!(store.installs, 1);
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("custom", 2, Origin::Published),
+        );
+        let outcome = install_with_store(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            Outcome::Preserved(ref taken)
+                if taken.workflow == "custom" && taken.version == 2 && taken.origin == Origin::Published
+        ));
+        assert_eq!(store.installs, 0);
+        assert_eq!(
+            store
+                .values
+                .get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&stored("custom", 2, Origin::Published))
+        );
+    }
+
+    #[tokio::test]
+    async fn admission_installs_for_tenant_and_leaves_other_tenant_untouched() {
         let mut connection = ();
         let mut store = admit_store();
         store.values.insert(
             ("company-2".to_owned(), "finance".to_owned()),
             stored("approve", 3, Origin::Default),
         );
-        let error = business(
-            admission()
-                .admit_with_store(&mut connection, &mut store, &company())
-                .await
-                .unwrap_err(),
+        let selection = admission()
+            .admit_with_store(&mut connection, &mut store, &company())
+            .await
+            .unwrap();
+        assert_eq!(selection, stored("approve", 3, Origin::Default));
+        assert_eq!(store.installs, 1);
+        assert_eq!(store.values.len(), 2);
+        assert_eq!(
+            store
+                .values
+                .get(&("company-2".to_owned(), "finance".to_owned())),
+            Some(&stored("approve", 3, Origin::Default))
         );
-        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
-        assert_eq!(store.installs, 0);
-        assert_eq!(store.values.len(), 1);
     }
 
     #[tokio::test]

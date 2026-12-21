@@ -95,6 +95,7 @@ pub enum GridError {
     TooManyRows,
     OutOfBounds(String),
     Overlap(String, String),
+    Overflow(String),
     Unknown(String),
 }
 
@@ -111,6 +112,7 @@ impl fmt::Display for GridError {
             GridError::TooManyRows => write!(f, "row count exceeds the maximum"),
             GridError::OutOfBounds(id) => write!(f, "widget {id} is outside the grid"),
             GridError::Overlap(a, b) => write!(f, "widgets {a} and {b} overlap"),
+            GridError::Overflow(id) => write!(f, "widget {id} overflows the grid"),
             GridError::Unknown(id) => write!(f, "unknown widget id: {id}"),
         }
     }
@@ -233,6 +235,15 @@ pub fn compact_layout(widgets: &[Widget], cols: u32, max_rows: u32) -> Result<La
     Ok(layout)
 }
 
+pub fn remap_layout(widgets: &[Widget], cols: u32, max_rows: u32) -> Result<Layout, GridError> {
+    let layout = compact_layout(widgets, cols, max_rows)?;
+    if let Some(id) = layout.overflow.first() {
+        return Err(GridError::Overflow(id.clone()));
+    }
+    validate(&layout.placed, cols)?;
+    Ok(layout)
+}
+
 pub fn validate(placed: &[Placed], cols: u32) -> Result<(), GridError> {
     if cols == 0 {
         return Err(GridError::EmptyGrid);
@@ -284,6 +295,12 @@ pub fn move_widget(widgets: &mut [Widget], id: &str, dir: MoveDir) -> Result<(),
         if widget.id.trim().is_empty() {
             return Err(GridError::EmptyId);
         }
+        if widget.col_span == 0 || widget.row_span == 0 {
+            return Err(GridError::ZeroSpan(widget.id.clone()));
+        }
+        if widget.col_span > MAX_SPAN || widget.row_span > MAX_SPAN {
+            return Err(GridError::SpanTooLarge(widget.id.clone()));
+        }
         if !seen.insert(widget.id.as_str()) {
             return Err(GridError::Duplicate(widget.id.clone()));
         }
@@ -310,9 +327,7 @@ pub fn move_widget(widgets: &mut [Widget], id: &str, dir: MoveDir) -> Result<(),
 }
 
 pub fn keyboard_order(layout: &Layout) -> Vec<String> {
-    let mut visible: Vec<&Placed> = layout.placed.iter().collect();
-    visible.sort_by(|a, b| (a.row, a.col, &a.id).cmp(&(b.row, b.col, &b.id)));
-    let mut order: Vec<String> = visible.iter().map(|p| p.id.clone()).collect();
+    let mut order: Vec<String> = layout.placed.iter().map(|p| p.id.clone()).collect();
     order.extend(layout.overflow.iter().cloned());
     order
 }
@@ -343,7 +358,7 @@ pub fn WorkspaceGrid(
                 div {
                     class: "workspace-grid",
                     style: format!(
-                        "display:grid;grid-template-columns:repeat({cols},minmax(0,1fr));gap:0.75rem;"
+                        "display:grid;grid-template-columns:repeat({cols},minmax(0,1fr));gap:0.75rem;min-width:0;max-width:100%;"
                     ),
                     for placed in &layout.placed {
                         {
@@ -356,7 +371,7 @@ pub fn WorkspaceGrid(
                             let later = on_move.clone();
                             let position = logical.iter().position(|id| id == &wid).unwrap_or(0);
                             let style = format!(
-                                "grid-column:{} / span {};grid-row:{} / span {};",
+                                "grid-column:{} / span {};grid-row:{} / span {};min-width:0;overflow:hidden;",
                                 placed.col.saturating_add(1),
                                 placed.col_span,
                                 placed.row.saturating_add(1),
@@ -402,8 +417,12 @@ pub fn WorkspaceGrid(
                         for wid in &layout.overflow {
                             {
                                 let wid = wid.clone();
+                                let early_id = wid.clone();
+                                let late_id = wid.clone();
                                 let label = format!("Move {wid} earlier");
+                                let later_label = format!("Move {wid} later");
                                 let earlier = on_move.clone();
+                                let later = on_move.clone();
                                 let position = logical.iter().position(|id| id == &wid).unwrap_or(0);
                                 rsx! {
                                     div { key: "overflow-{wid}", class: "workspace-grid-tile",
@@ -416,10 +435,22 @@ pub fn WorkspaceGrid(
                                                 disabled: position == 0,
                                                 onclick: move |_| {
                                                     if let Some(handler) = earlier.as_ref() {
-                                                        handler.call(format!("{wid}:earlier"));
+                                                        handler.call(format!("{early_id}:earlier"));
                                                     }
                                                 },
                                                 "Earlier"
+                                            }
+                                            button {
+                                                class: "fx-btn fx-btn-ghost",
+                                                r#type: "button",
+                                                aria_label: "{later_label}",
+                                                disabled: position == last,
+                                                onclick: move |_| {
+                                                    if let Some(handler) = later.as_ref() {
+                                                        handler.call(format!("{late_id}:later"));
+                                                    }
+                                                },
+                                                "Later"
                                             }
                                         }
                                     }
@@ -701,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_order_is_visual_then_overflow_and_all_reachable() {
+    fn keyboard_order_appends_overflow_and_all_reachable() {
         let mut widgets: Vec<Widget> = (0..5).map(|i| widget(&format!("w{i}"), 2, 1, i)).collect();
         widgets[4].interactive = true;
         let layout = compact_layout(&widgets, 4, 1).unwrap();
@@ -722,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_order_follows_visual_position_not_logical_order() {
+    fn keyboard_order_preserves_logical_order() {
         let widgets = vec![
             widget("late", 3, 1, 0),
             widget("early", 1, 1, 1),
@@ -733,6 +764,44 @@ mod tests {
             keyboard_order(&layout),
             vec!["late".to_string(), "early".to_string(), "next".to_string()]
         );
+    }
+
+    #[test]
+    fn narrow_breakpoint_collapse_keeps_stable_tab_order() {
+        let cols = columns_for_width(360);
+        assert_eq!(cols, COMPACT_COLS);
+        let widgets = vec![
+            widget("a", 2, 1, 0),
+            widget("b", 3, 1, 1),
+            widget("c", 1, 1, 2),
+        ];
+        let narrow = compact_layout(&widgets, cols, 0).unwrap();
+        assert_eq!(
+            (placed_at(&narrow, "a").col, placed_at(&narrow, "a").row),
+            (0, 0)
+        );
+        assert_eq!(
+            (placed_at(&narrow, "b").col, placed_at(&narrow, "b").row),
+            (0, 1)
+        );
+        assert_eq!(
+            (placed_at(&narrow, "c").col, placed_at(&narrow, "c").row),
+            (2, 0)
+        );
+        assert_eq!(validate(&narrow.placed, cols), Ok(()));
+        assert!(narrow.overflow.is_empty());
+        for p in &narrow.placed {
+            assert!((p.col as u64) + (p.col_span as u64) <= cols as u64);
+        }
+        assert_eq!(
+            keyboard_order(&narrow),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        let wide = compact_layout(&widgets, WIDE_COLS, 0).unwrap();
+        assert_eq!(keyboard_order(&wide), keyboard_order(&narrow));
+        for w in &widgets {
+            assert!(keyboard_reachable(&narrow, &w.id));
+        }
     }
 
     #[test]
@@ -906,6 +975,336 @@ mod tests {
         assert_eq!(
             move_widget(&mut empty, "", MoveDir::Later),
             Err(GridError::EmptyId)
+        );
+    }
+
+    #[test]
+    fn move_widget_rejects_invalid_spans_without_mutating() {
+        let mut zero_col = vec![widget("a", 1, 1, 10), widget("b", 0, 1, 20)];
+        assert_eq!(
+            move_widget(&mut zero_col, "b", MoveDir::Earlier),
+            Err(GridError::ZeroSpan("b".to_string()))
+        );
+        assert_eq!(
+            zero_col.iter().map(|w| w.order).collect::<Vec<_>>(),
+            vec![10, 20]
+        );
+        let mut zero_row = vec![widget("a", 1, 0, 0), widget("b", 1, 1, 1)];
+        assert_eq!(
+            move_widget(&mut zero_row, "b", MoveDir::Earlier),
+            Err(GridError::ZeroSpan("a".to_string()))
+        );
+        let mut huge_col = vec![widget("a", MAX_SPAN + 1, 1, 0), widget("b", 1, 1, 1)];
+        assert_eq!(
+            move_widget(&mut huge_col, "b", MoveDir::Earlier),
+            Err(GridError::SpanTooLarge("a".to_string()))
+        );
+        assert_eq!(
+            huge_col.iter().map(|w| w.order).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        let mut huge_row = vec![widget("a", 1, u32::MAX, 0), widget("b", 1, 1, 1)];
+        assert_eq!(
+            move_widget(&mut huge_row, "b", MoveDir::Earlier),
+            Err(GridError::SpanTooLarge("a".to_string()))
+        );
+        let mut hidden = vec![widget("hero", MAX_SPAN, MAX_SPAN, 0), widget("a", 1, 1, 1)];
+        move_widget(&mut hidden, "hero", MoveDir::Later).unwrap();
+        assert_eq!(sorted_ids(&hidden), vec!["a".to_string(), "hero".to_string()]);
+    }
+
+    #[test]
+    fn narrowing_to_compact_clamps_extreme_spans_without_collision() {
+        let widgets = vec![
+            widget("hero", WIDE_COLS, 2, 0),
+            widget("banner", MAX_SPAN, MAX_SPAN, 1),
+            widget("side", 6, 1, 2),
+            widget("tiny", 1, 1, 3),
+        ];
+        let layout = compact_layout(&widgets, COMPACT_COLS, 0).unwrap();
+        assert!(layout.overflow.is_empty());
+        assert_eq!(validate(&layout.placed, COMPACT_COLS), Ok(()));
+        assert_eq!(
+            (
+                placed_at(&layout, "hero").col,
+                placed_at(&layout, "hero").row,
+                placed_at(&layout, "hero").col_span
+            ),
+            (0, 0, COMPACT_COLS)
+        );
+        assert_eq!(
+            (
+                placed_at(&layout, "banner").col,
+                placed_at(&layout, "banner").row,
+                placed_at(&layout, "banner").col_span,
+                placed_at(&layout, "banner").row_span
+            ),
+            (0, 2, COMPACT_COLS, MAX_SPAN)
+        );
+        assert_eq!(
+            (
+                placed_at(&layout, "side").col,
+                placed_at(&layout, "side").row,
+                placed_at(&layout, "side").col_span
+            ),
+            (0, 66, COMPACT_COLS)
+        );
+        assert_eq!(
+            (placed_at(&layout, "tiny").col, placed_at(&layout, "tiny").row),
+            (0, 67)
+        );
+        assert_eq!(layout.rows, 68);
+        for p in &layout.placed {
+            assert!((p.col as u64) + (p.col_span as u64) <= COMPACT_COLS as u64);
+        }
+        assert_eq!(compact_layout(&widgets, COMPACT_COLS, 0).unwrap(), layout);
+        let mut reversed = widgets.clone();
+        reversed.reverse();
+        assert_eq!(
+            compact_layout(&reversed, COMPACT_COLS, 0).unwrap(),
+            layout
+        );
+    }
+
+    #[test]
+    fn overflow_widgets_do_not_capture_visible_slots_at_compact_width() {
+        let widgets = vec![
+            widget("tall", MAX_SPAN, MAX_SPAN, 0),
+            widget("a", 1, 1, 1),
+            widget("b", 2, 1, 2),
+            widget("c", 1, 1, 3),
+            widget("d", 1, 1, 4),
+        ];
+        let layout = compact_layout(&widgets, COMPACT_COLS, 1).unwrap();
+        assert_eq!(
+            layout.overflow,
+            vec!["tall".to_string(), "d".to_string()]
+        );
+        assert_eq!(validate(&layout.placed, COMPACT_COLS), Ok(()));
+        assert_eq!(
+            (placed_at(&layout, "a").col, placed_at(&layout, "a").row),
+            (0, 0)
+        );
+        assert_eq!(
+            (placed_at(&layout, "b").col, placed_at(&layout, "b").row),
+            (1, 0)
+        );
+        assert_eq!(
+            (placed_at(&layout, "c").col, placed_at(&layout, "c").row),
+            (3, 0)
+        );
+        assert!(!layout.placed.iter().any(|p| p.id == "tall" || p.id == "d"));
+        assert_eq!(
+            keyboard_order(&layout),
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "tall".to_string(),
+                "d".to_string()
+            ]
+        );
+        assert!(keyboard_reachable(&layout, "tall"));
+        assert_eq!(layout.rows, 1);
+    }
+
+    #[test]
+    fn single_column_narrowing_stacks_extreme_spans_without_overlap() {
+        let widgets = vec![
+            widget("x", MAX_SPAN, 1, 0),
+            widget("y", 1, MAX_SPAN, 1),
+            widget("z", 1, 1, 2),
+        ];
+        let layout = compact_layout(&widgets, 1, 0).unwrap();
+        assert!(layout.overflow.is_empty());
+        assert_eq!(validate(&layout.placed, 1), Ok(()));
+        assert_eq!(
+            (
+                placed_at(&layout, "x").col,
+                placed_at(&layout, "x").row,
+                placed_at(&layout, "x").col_span
+            ),
+            (0, 0, 1)
+        );
+        assert_eq!(
+            (
+                placed_at(&layout, "y").col,
+                placed_at(&layout, "y").row,
+                placed_at(&layout, "y").row_span
+            ),
+            (0, 1, MAX_SPAN)
+        );
+        assert_eq!(
+            (placed_at(&layout, "z").col, placed_at(&layout, "z").row),
+            (0, 65)
+        );
+        assert_eq!(layout.rows, 66);
+        assert_eq!(compact_layout(&widgets, 1, 0).unwrap(), layout);
+    }
+
+    #[test]
+    fn remap_rejects_overflow_without_mutating_widgets() {
+        let widgets = vec![widget("a", 6, 1, 0), widget("b", 6, 1, 1)];
+        let before = widgets.clone();
+        let wide = remap_layout(&widgets, WIDE_COLS, 1).unwrap();
+        assert!(wide.overflow.is_empty());
+        assert_eq!(validate(&wide.placed, WIDE_COLS), Ok(()));
+        assert_eq!(
+            validate(&wide.placed, COMPACT_COLS),
+            Err(GridError::OutOfBounds("a".to_string()))
+        );
+        assert_eq!(
+            remap_layout(&widgets, COMPACT_COLS, 1),
+            Err(GridError::Overflow("b".to_string()))
+        );
+        assert_eq!(widgets, before);
+        assert_eq!(remap_layout(&widgets, WIDE_COLS, 1).unwrap(), wide);
+    }
+
+    #[test]
+    fn remap_accepts_valid_narrowing_and_preserves_stored_spans() {
+        let widgets = vec![widget("a", 6, 1, 0), widget("b", 2, 1, 1)];
+        let layout = remap_layout(&widgets, COMPACT_COLS, 0).unwrap();
+        assert!(layout.overflow.is_empty());
+        assert_eq!(validate(&layout.placed, COMPACT_COLS), Ok(()));
+        assert_eq!(placed_at(&layout, "a").col_span, COMPACT_COLS);
+        assert_eq!(
+            (placed_at(&layout, "b").col, placed_at(&layout, "b").row),
+            (0, 1)
+        );
+        assert_eq!(widgets[0].col_span, 6);
+        let dup = vec![widget("a", 1, 1, 0), widget("a", 1, 1, 1)];
+        assert_eq!(
+            remap_layout(&dup, COMPACT_COLS, 0),
+            Err(GridError::Duplicate("a".to_string()))
+        );
+    }
+
+    #[test]
+    fn breakpoint_sweep_keeps_min_and_max_spans_within_bounds() {
+        let widgets = vec![
+            widget("min", 1, 1, 0),
+            widget("maxcol", MAX_SPAN, 1, 1),
+            widget("maxrow", 1, MAX_SPAN, 2),
+            widget("maxboth", MAX_SPAN, MAX_SPAN, 3),
+        ];
+        let expected: Vec<String> = ["min", "maxcol", "maxrow", "maxboth"]
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        for cols in [WIDE_COLS, MEDIUM_COLS, COMPACT_COLS, 1] {
+            let layout = compact_layout(&widgets, cols, 0).unwrap();
+            assert!(layout.overflow.is_empty());
+            assert_eq!(validate(&layout.placed, cols), Ok(()));
+            assert_eq!(keyboard_order(&layout), expected);
+            for p in &layout.placed {
+                assert!((p.col as u64) + (p.col_span as u64) <= cols as u64);
+                assert!((p.row as u64) + (p.row_span as u64) <= MAX_ROWS as u64);
+                assert!(p.col_span >= 1 && p.col_span <= cols);
+                assert!(p.row_span >= 1 && p.row_span <= MAX_SPAN);
+            }
+            assert_eq!(compact_layout(&widgets, cols, 0).unwrap(), layout);
+        }
+    }
+
+    #[test]
+    fn remap_exact_fit_at_max_span_and_min_span_bounds() {
+        let maxboth = vec![widget("maxboth", MAX_SPAN, MAX_SPAN, 0)];
+        let layout = remap_layout(&maxboth, COMPACT_COLS, MAX_SPAN).unwrap();
+        assert_eq!(
+            (
+                placed_at(&layout, "maxboth").col,
+                placed_at(&layout, "maxboth").row,
+                placed_at(&layout, "maxboth").col_span,
+                placed_at(&layout, "maxboth").row_span
+            ),
+            (0, 0, COMPACT_COLS, MAX_SPAN)
+        );
+        assert_eq!(layout.rows, MAX_SPAN);
+        assert_eq!(
+            remap_layout(&maxboth, COMPACT_COLS, MAX_SPAN - 1),
+            Err(GridError::Overflow("maxboth".to_string()))
+        );
+        let mins = vec![widget("a", 1, 1, 0), widget("b", 1, 1, 1)];
+        let single = remap_layout(&mins[..1], 1, 1).unwrap();
+        assert_eq!(
+            (
+                placed_at(&single, "a").col,
+                placed_at(&single, "a").row,
+                placed_at(&single, "a").col_span,
+                placed_at(&single, "a").row_span
+            ),
+            (0, 0, 1, 1)
+        );
+        assert_eq!(
+            remap_layout(&mins, 1, 1),
+            Err(GridError::Overflow("b".to_string()))
+        );
+        assert_eq!(mins[0].col_span, 1);
+        assert_eq!(maxboth[0].col_span, MAX_SPAN);
+    }
+
+    #[test]
+    fn overflow_first_widget_at_narrow_width_stays_reachable_and_movable() {
+        let mut widgets = vec![
+            widget("hero", MAX_SPAN, MAX_SPAN, 0),
+            widget("a", 1, 1, 1),
+            widget("b", 2, 1, 2),
+            widget("c", 1, 1, 3),
+        ];
+        let layout = compact_layout(&widgets, COMPACT_COLS, 1).unwrap();
+        assert_eq!(layout.overflow, vec!["hero".to_string()]);
+        assert_eq!(validate(&layout.placed, COMPACT_COLS), Ok(()));
+        assert_eq!(
+            (placed_at(&layout, "a").col, placed_at(&layout, "a").row),
+            (0, 0)
+        );
+        assert_eq!(
+            (placed_at(&layout, "b").col, placed_at(&layout, "b").row),
+            (1, 0)
+        );
+        assert_eq!(
+            (placed_at(&layout, "c").col, placed_at(&layout, "c").row),
+            (3, 0)
+        );
+        assert!(keyboard_reachable(&layout, "hero"));
+        assert_eq!(
+            keyboard_order(&layout),
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "hero".to_string()
+            ]
+        );
+        move_widget(&mut widgets, "hero", MoveDir::Earlier).unwrap();
+        assert_eq!(
+            sorted_ids(&widgets),
+            vec!["hero".to_string(), "a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        move_widget(&mut widgets, "hero", MoveDir::Later).unwrap();
+        assert_eq!(
+            sorted_ids(&widgets),
+            vec!["a".to_string(), "hero".to_string(), "b".to_string(), "c".to_string()]
+        );
+        let after = compact_layout(&widgets, COMPACT_COLS, 1).unwrap();
+        assert_eq!(after.overflow, vec!["hero".to_string()]);
+        assert_eq!(validate(&after.placed, COMPACT_COLS), Ok(()));
+        assert_eq!(
+            keyboard_order(&after),
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "hero".to_string()
+            ]
+        );
+        assert_eq!(
+            sorted_ids(&widgets)
+                .iter()
+                .filter(|id| keyboard_reachable(&after, id))
+                .count(),
+            widgets.len()
         );
     }
 }

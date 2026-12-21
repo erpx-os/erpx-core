@@ -81,6 +81,7 @@ pub enum FormStatus {
     Editing,
     Submitting,
     Failed,
+    Uncertain,
     Submitted,
 }
 
@@ -103,8 +104,22 @@ pub struct FormSubmission {
     pub values: Vec<(String, FieldValueView)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubmitOutcome {
+    Delivered,
+    Rejected(String),
+    Uncertain(String),
+}
+
 pub trait FormPort: Send + Sync {
     fn submit(&self, submission: &FormSubmission) -> Result<(), String>;
+
+    fn submit_outcome(&self, submission: &FormSubmission) -> SubmitOutcome {
+        match self.submit(submission) {
+            Ok(()) => SubmitOutcome::Delivered,
+            Err(message) => SubmitOutcome::Rejected(message),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -113,6 +128,18 @@ pub struct FormPortHandle(pub Arc<dyn FormPort>);
 impl PartialEq for FormPortHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn clean_message(message: &str, fallback: &str) -> String {
+    let cleaned = message.trim();
+    if cleaned.is_empty()
+        || cleaned.chars().count() > MAX_TEXT_CHARS
+        || cleaned.chars().any(char::is_control)
+    {
+        fallback.to_owned()
+    } else {
+        cleaned.to_owned()
     }
 }
 
@@ -298,6 +325,7 @@ struct Source {
     base: Vec<Option<FieldValueView>>,
     extra: Vec<(String, Option<FieldValueView>)>,
     schema: Option<FormError>,
+    epoch: u64,
 }
 
 fn source_of(
@@ -331,6 +359,7 @@ fn source_of(
         base,
         extra,
         schema: schema_error(fields, initial, seed),
+        epoch: 0,
     }
 }
 
@@ -346,7 +375,9 @@ pub struct FormState {
     seed: String,
     attempt: u64,
     sent: Option<Vec<(String, FieldValueView)>>,
+    delivered: Option<Vec<(String, FieldValueView)>>,
     pending: Option<Vec<Option<FieldValueView>>>,
+    pending_key: Option<String>,
     source: Source,
 }
 
@@ -386,9 +417,22 @@ impl FormState {
             seed,
             attempt: 0,
             sent: None,
+            delivered: None,
             pending: None,
+            pending_key: None,
             source,
         }
+    }
+
+    fn needs_sync(
+        &self,
+        fields: &[FormField],
+        initial: &[(String, Option<FieldValueView>)],
+        seed: &str,
+    ) -> bool {
+        let mut candidate = source_of(fields, initial, seed);
+        candidate.epoch = self.source.epoch;
+        candidate != self.source
     }
 
     pub fn sync(
@@ -398,10 +442,16 @@ impl FormState {
         seed: impl Into<String>,
     ) -> bool {
         let seed = seed.into();
-        if source_of(&fields, &initial, &seed) == self.source {
+        if !self.needs_sync(&fields, &initial, &seed) {
             return false;
         }
+        let epoch = self.source.epoch.saturating_add(1);
+        let attempt = self.attempt.saturating_add(u64::from(
+            self.sent.is_some() || self.pending_key.is_some(),
+        ));
         *self = Self::new(fields, initial, seed);
+        self.source.epoch = epoch;
+        self.attempt = attempt;
         true
     }
 
@@ -415,6 +465,10 @@ impl FormState {
 
     pub fn is_submitting(&self) -> bool {
         self.status == FormStatus::Submitting
+    }
+
+    pub fn is_uncertain(&self) -> bool {
+        self.status == FormStatus::Uncertain
     }
 
     pub fn schema_error(&self) -> Option<&FormError> {
@@ -433,21 +487,22 @@ impl FormState {
         format!("{}:{}", self.seed, self.attempt)
     }
 
-    fn stamp(&self) -> (String, Vec<String>) {
-        (
-            self.seed.clone(),
-            self.fields.iter().map(|field| field.id.clone()).collect(),
-        )
+    fn stamp(&self) -> Source {
+        self.source.clone()
     }
 
-    fn matches_stamp(&self, stamp: &(String, Vec<String>)) -> bool {
-        self.seed == stamp.0
-            && self.fields.len() == stamp.1.len()
-            && self
-                .fields
-                .iter()
-                .zip(stamp.1.iter())
-                .all(|(field, id)| &field.id == id)
+    fn matches_stamp(&self, stamp: &Source) -> bool {
+        &self.source == stamp
+    }
+
+    fn key_matches(&self, key: &str) -> bool {
+        self.pending_key.as_deref() == Some(key)
+    }
+
+    fn is_current_submission(&self, stamp: &Source, key: &str) -> bool {
+        self.matches_stamp(stamp)
+            && self.status == FormStatus::Submitting
+            && self.key_matches(key)
     }
 
     pub fn field_error(&self, id: &str) -> Option<&FormError> {
@@ -519,6 +574,28 @@ impl FormState {
         Ok(changed)
     }
 
+    fn set_text_if_current(&mut self, stamp: &Source, id: &str, raw: String) -> bool {
+        if !self.matches_stamp(stamp) {
+            return false;
+        }
+        matches!(self.set_text(id, raw), Ok(_))
+    }
+
+    fn toggle_bool_if_current(&mut self, stamp: &Source, id: &str) -> bool {
+        if !self.matches_stamp(stamp) {
+            return false;
+        }
+        let current = self.boolean(id).unwrap_or(false);
+        matches!(self.set_bool(id, !current), Ok(_))
+    }
+
+    fn reset_if_current(&mut self, stamp: &Source) -> bool {
+        if !self.matches_stamp(stamp) {
+            return false;
+        }
+        self.reset()
+    }
+
     pub fn validate(&mut self) -> bool {
         if self.schema.is_some() {
             return false;
@@ -536,11 +613,21 @@ impl FormState {
         valid
     }
 
+    fn validate_if_current(&mut self, stamp: &Source) -> bool {
+        if !self.matches_stamp(stamp) {
+            return false;
+        }
+        self.validate()
+    }
+
     pub fn submit(&mut self) -> Option<FormSubmission> {
         if self.schema.is_some() {
             return None;
         }
-        if matches!(self.status, FormStatus::Submitting | FormStatus::Submitted) {
+        if matches!(
+            self.status,
+            FormStatus::Submitting | FormStatus::Submitted | FormStatus::Uncertain
+        ) {
             return None;
         }
         if !self.validate() {
@@ -549,6 +636,11 @@ impl FormState {
             return None;
         }
         let values = self.values().ok()?;
+        if self.delivered.as_ref() == Some(&values) {
+            self.status = FormStatus::Submitted;
+            self.form_error = None;
+            return None;
+        }
         let pending: Vec<Option<FieldValueView>> = self
             .fields
             .iter()
@@ -557,6 +649,7 @@ impl FormState {
             .collect();
         self.sent = Some(values.clone());
         self.pending = Some(pending);
+        self.pending_key = Some(self.key());
         self.status = FormStatus::Submitting;
         self.form_error = None;
         Some(FormSubmission {
@@ -565,40 +658,137 @@ impl FormState {
         })
     }
 
-    pub fn fail(&mut self, message: impl Into<String>) -> bool {
-        if self.status != FormStatus::Submitting {
+    fn submit_if_current(&mut self, stamp: &Source) -> Option<FormSubmission> {
+        if !self.matches_stamp(stamp) {
+            return None;
+        }
+        self.submit()
+    }
+
+    fn succeed_if_current(&mut self, stamp: &Source) -> bool {
+        if !self.matches_stamp(stamp) {
             return false;
         }
-        let message = message.into();
-        let cleaned = message.trim();
-        self.form_error = Some(
-            if cleaned.is_empty()
-                || cleaned.chars().count() > MAX_TEXT_CHARS
-                || cleaned.chars().any(char::is_control)
-            {
-                "The save could not be completed. Try again.".to_owned()
-            } else {
-                cleaned.to_owned()
-            },
-        );
+        self.succeed()
+    }
+
+    fn fail_if_current(&mut self, stamp: &Source, message: impl Into<String>) -> bool {
+        if !self.matches_stamp(stamp) {
+            return false;
+        }
+        self.fail(message)
+    }
+
+    fn fail_uncertain_if_current(&mut self, stamp: &Source, message: impl Into<String>) -> bool {
+        if !self.matches_stamp(stamp) {
+            return false;
+        }
+        self.fail_uncertain(message)
+    }
+
+    pub fn fail(&mut self, message: impl Into<String>) -> bool {
+        let Some(key) = self.pending_key.clone() else {
+            return false;
+        };
+        self.fail_for(&key, message)
+    }
+
+    pub fn fail_for(&mut self, key: &str, message: impl Into<String>) -> bool {
+        if self.status != FormStatus::Submitting || !self.key_matches(key) {
+            return false;
+        }
+        self.form_error = Some(clean_message(
+            &message.into(),
+            "The save could not be completed. Try again.",
+        ));
         self.pending = None;
+        self.pending_key = None;
         self.status = FormStatus::Failed;
         true
     }
 
+    pub fn fail_uncertain(&mut self, message: impl Into<String>) -> bool {
+        let Some(key) = self.pending_key.clone() else {
+            return false;
+        };
+        self.fail_uncertain_for(&key, message)
+    }
+
+    pub fn fail_uncertain_for(&mut self, key: &str, message: impl Into<String>) -> bool {
+        if self.status != FormStatus::Submitting || !self.key_matches(key) {
+            return false;
+        }
+        self.form_error = Some(clean_message(
+            &message.into(),
+            "We could not confirm this save completed. Retry the same save to check safely, or discard it.",
+        ));
+        self.status = FormStatus::Uncertain;
+        true
+    }
+
     pub fn succeed(&mut self) -> bool {
-        if self.status != FormStatus::Submitting {
+        let Some(key) = self.pending_key.clone() else {
+            return false;
+        };
+        self.succeed_for(&key)
+    }
+
+    pub fn succeed_for(&mut self, key: &str) -> bool {
+        if self.status != FormStatus::Submitting || !self.key_matches(key) {
             return false;
         }
         if let Some(pending) = self.pending.take() {
             self.base = pending;
         }
+        self.delivered = self.sent.clone();
+        for slot in self.errors.iter_mut() {
+            *slot = None;
+        }
+        self.pending_key = None;
+        self.form_error = None;
+        self.status = FormStatus::Submitted;
+        true
+    }
+
+    pub fn retry_uncertain(&mut self) -> Option<FormSubmission> {
+        if self.status != FormStatus::Uncertain {
+            return None;
+        }
+        let key = self.pending_key.clone()?;
+        let values = self.sent.clone()?;
+        self.form_error = None;
+        self.status = FormStatus::Submitting;
+        Some(FormSubmission { key, values })
+    }
+
+    fn retry_uncertain_if_current(&mut self, stamp: &Source) -> Option<FormSubmission> {
+        if !self.matches_stamp(stamp) {
+            return None;
+        }
+        self.retry_uncertain()
+    }
+
+    pub fn discard_uncertain(&mut self) -> bool {
+        if self.status != FormStatus::Uncertain {
+            return false;
+        }
+        self.attempt = self.attempt.saturating_add(1);
+        self.sent = None;
+        self.pending = None;
+        self.pending_key = None;
         for slot in self.errors.iter_mut() {
             *slot = None;
         }
         self.form_error = None;
-        self.status = FormStatus::Submitted;
+        self.status = FormStatus::Editing;
         true
+    }
+
+    fn discard_uncertain_if_current(&mut self, stamp: &Source) -> bool {
+        if !self.matches_stamp(stamp) {
+            return false;
+        }
+        self.discard_uncertain()
     }
 
     pub fn reset(&mut self) -> bool {
@@ -616,12 +806,16 @@ impl FormState {
             *slot = None;
         }
         self.form_error = None;
-        if matches!(self.status, FormStatus::Failed | FormStatus::Submitted) && self.sent.is_some()
+        if matches!(
+            self.status,
+            FormStatus::Failed | FormStatus::Uncertain | FormStatus::Submitted
+        ) && self.sent.is_some()
         {
             self.attempt = self.attempt.saturating_add(1);
         }
         self.sent = None;
         self.pending = None;
+        self.pending_key = None;
         self.status = FormStatus::Editing;
         changed
     }
@@ -634,7 +828,7 @@ impl FormState {
         if let Some(error) = self.schema.as_ref() {
             return Err(error.clone());
         }
-        if self.status == FormStatus::Submitting {
+        if matches!(self.status, FormStatus::Submitting | FormStatus::Uncertain) {
             return Err(FormError::Busy);
         }
         let index = self
@@ -709,19 +903,23 @@ fn submit_form(
     mut state: Signal<FormState>,
     port: Option<FormPortHandle>,
     on_submit: Option<EventHandler<FormSubmission>>,
-    stamp: (String, Vec<String>),
+    stamp: Source,
 ) {
-    let current = state.peek().matches_stamp(&stamp);
-    if !current {
+    if !state.peek().matches_stamp(&stamp) {
         return;
     }
     let Some(port) = port else {
-        state.write().validate();
+        let mut form = state.write();
+        form.validate_if_current(&stamp);
         return;
     };
     let payload = {
         let mut form = state.write();
-        form.submit()
+        if form.status() == FormStatus::Uncertain {
+            form.retry_uncertain_if_current(&stamp)
+        } else {
+            form.submit_if_current(&stamp)
+        }
     };
     let Some(payload) = payload else {
         return;
@@ -729,22 +927,41 @@ fn submit_form(
     if let Some(handler) = on_submit.as_ref() {
         handler.call(payload.clone());
     }
-    match port.0.submit(&payload) {
-        Ok(()) => {
+    if !state.peek().is_current_submission(&stamp, &payload.key) {
+        return;
+    }
+    match port.0.submit_outcome(&payload) {
+        SubmitOutcome::Delivered => {
             let mut form = state.write();
-            form.succeed();
+            if form.key_matches(&payload.key) {
+                form.succeed_if_current(&stamp);
+            }
         }
-        Err(message) => {
+        SubmitOutcome::Rejected(message) => {
             let mut form = state.write();
-            form.fail(message);
+            if form.key_matches(&payload.key) {
+                form.fail_if_current(&stamp, message);
+            }
+        }
+        SubmitOutcome::Uncertain(message) => {
+            let mut form = state.write();
+            if form.key_matches(&payload.key) {
+                form.fail_uncertain_if_current(&stamp, message);
+            }
         }
     }
 }
 
-fn close_form(state: Signal<FormState>, on_close: &Option<EventHandler<()>>) {
-    if state.read().is_submitting() {
+fn close_form(
+    state: Signal<FormState>,
+    on_close: &Option<EventHandler<()>>,
+    stamp: &Source,
+) {
+    let form = state.read();
+    if form.is_submitting() || !form.matches_stamp(stamp) {
         return;
     }
+    drop(form);
     if let Some(handler) = on_close {
         handler.call(());
     }
@@ -755,7 +972,7 @@ fn submit_keys(
     state: Signal<FormState>,
     port: &Option<FormPortHandle>,
     on_submit: &Option<EventHandler<FormSubmission>>,
-    stamp: (String, Vec<String>),
+    stamp: Source,
 ) -> bool {
     let modifiers = evt.modifiers();
     let shortcut = evt.key() == Key::Named(NamedKey::Enter)
@@ -810,9 +1027,9 @@ fn field_row(
     let text_id = fid.clone();
     let check_id = fid.clone();
     let number_id = fid.clone();
-    let text_seed = stamp.0.clone();
-    let number_seed = stamp.0.clone();
-    let check_seed = stamp.0.clone();
+    let text_stamp = stamp.clone();
+    let number_stamp = stamp.clone();
+    let check_stamp = stamp.clone();
     let enter_stamp = stamp;
     let control = match field.kind {
         FormFieldKind::Text => rsx! {
@@ -827,11 +1044,8 @@ fn field_row(
                 aria_required: "{req}",
                 aria_describedby: "{described}",
                 oninput: move |evt| {
-                    if input_state.peek().seed() != text_seed {
-                        return;
-                    }
                     let mut form = input_state.write();
-                    let _ = form.set_text(&text_id, evt.value());
+                    form.set_text_if_current(&text_stamp, &text_id, evt.value());
                 },
                 onfocus: move |_| {
                     if let Some(mut fx) = input_focus {
@@ -864,11 +1078,8 @@ fn field_row(
                 aria_required: "{req}",
                 aria_describedby: "{described}",
                 oninput: move |evt| {
-                    if input_state.peek().seed() != number_seed {
-                        return;
-                    }
                     let mut form = input_state.write();
-                    let _ = form.set_text(&number_id, evt.value());
+                    form.set_text_if_current(&number_stamp, &number_id, evt.value());
                 },
                 onfocus: move |_| {
                     if let Some(mut fx) = input_focus {
@@ -904,15 +1115,8 @@ fn field_row(
                     }
                 },
                 onclick: move |_| {
-                    let (stale, current) = {
-                        let form = input_state.peek();
-                        (form.seed() != check_seed, form.boolean(&check_id))
-                    };
-                    if stale {
-                        return;
-                    }
                     let mut form = input_state.write();
-                    let _ = form.set_bool(&check_id, !current.unwrap_or(false));
+                    form.toggle_bool_if_current(&check_stamp, &check_id);
                 },
             }
         },
@@ -948,13 +1152,13 @@ pub fn WorkspaceForm(
     on_submit: Option<EventHandler<FormSubmission>>,
     on_close: Option<EventHandler<()>>,
 ) -> Element {
-    let state = use_signal(|| FormState::new(fields.clone(), values.clone(), seed.clone()));
+    let mut state = use_signal(|| FormState::new(fields.clone(), values.clone(), seed.clone()));
     let mut focus_idx = use_signal(|| 0usize);
-    let mut sync_state = state;
-    if sync_state
-        .write()
-        .sync(fields.clone(), values.clone(), seed.clone())
-    {
+    let changed = state.peek().needs_sync(&fields, &values, &seed)
+        && state
+            .write()
+            .sync(fields.clone(), values.clone(), seed.clone());
+    if changed && *focus_idx.peek() != 0 {
         focus_idx.set(0);
     }
     let dom_ok = dom_id_ok(&dom_id);
@@ -963,6 +1167,7 @@ pub fn WorkspaceForm(
     let status = snapshot.status();
     let busy = snapshot.is_submitting();
     let failed = status == FormStatus::Failed;
+    let uncertain = status == FormStatus::Uncertain;
     let form_message = snapshot.form_error().map(str::to_owned);
     let error_count = snapshot.error_count();
     let dirty = snapshot.is_dirty();
@@ -978,7 +1183,7 @@ pub fn WorkspaceForm(
     let save_disabled = busy || blocked.is_some() || !has_port || status == FormStatus::Submitted;
     let save_label = if busy {
         "Saving…"
-    } else if failed {
+    } else if failed || uncertain {
         "Retry save"
     } else {
         "Save"
@@ -987,6 +1192,7 @@ pub fn WorkspaceForm(
         && blocked.is_none()
         && (dirty
             || status == FormStatus::Failed
+            || status == FormStatus::Uncertain
             || status == FormStatus::Submitted
             || error_count > 0
             || form_message.is_some());
@@ -1026,6 +1232,13 @@ pub fn WorkspaceForm(
     let drawer_targets = targets.clone();
     let drawer_key_stamp = stamp.clone();
     let drawer_save_stamp = stamp.clone();
+    let backdrop_stamp = stamp.clone();
+    let escape_stamp = stamp.clone();
+    let close_stamp = stamp.clone();
+    let cancel_stamp = stamp.clone();
+    let reset_stamp = stamp.clone();
+    let discard_stamp = stamp.clone();
+    let mut discard_state = state;
     let inline_key_stamp = stamp.clone();
     let inline_save_stamp = stamp;
     let rows: Vec<Element> = if blocked.is_none() {
@@ -1066,6 +1279,17 @@ pub fn WorkspaceForm(
         if let Some(message) = form_message.as_ref() {
             p { class: "fx-error", role: "alert", "{message}" }
         }
+        if uncertain {
+            button {
+                class: "fx-btn fx-btn-ghost",
+                r#type: "button",
+                onclick: move |_| {
+                    let mut form = discard_state.write();
+                    form.discard_uncertain_if_current(&discard_stamp);
+                },
+                "Discard uncertain save"
+            }
+        }
         if status == FormStatus::Submitted {
             p { class: "fx-muted", role: "status", aria_live: "polite", "Saved." }
         }
@@ -1081,7 +1305,7 @@ pub fn WorkspaceForm(
             div {
                 class: "fx-backdrop",
                 aria_hidden: "true",
-                onclick: move |_| close_form(backdrop_state, &backdrop_handler),
+                onclick: move |_| close_form(backdrop_state, &backdrop_handler, &backdrop_stamp),
             }
             aside {
                 class: "fx-drawer",
@@ -1091,7 +1315,7 @@ pub fn WorkspaceForm(
                 aria_busy: "{busy_text}",
                 onkeydown: move |evt| {
                     if evt.key() == Key::Named(NamedKey::Escape) {
-                        close_form(key_state, &drawer_keys);
+                        close_form(key_state, &drawer_keys, &escape_stamp);
                         return;
                     }
                     if submit_keys(&evt, key_state, &key_port, &key_submit, drawer_key_stamp.clone()) {
@@ -1120,7 +1344,7 @@ pub fn WorkspaceForm(
                         disabled: busy,
                         autofocus: true,
                         onfocus: move |_| focus_idx.set(0),
-                        onclick: move |_| close_form(close_state, &close_handler),
+                        onclick: move |_| close_form(close_state, &close_handler, &close_stamp),
                         "×"
                     }
                 }
@@ -1132,7 +1356,7 @@ pub fn WorkspaceForm(
                         r#type: "button",
                         disabled: busy,
                         onfocus: move |_| focus_idx.set(target_len.saturating_sub(2)),
-                        onclick: move |_| close_form(close_state, &cancel_handler),
+                        onclick: move |_| close_form(close_state, &cancel_handler, &cancel_stamp),
                         "Cancel"
                     }
                     button {
@@ -1174,7 +1398,7 @@ pub fn WorkspaceForm(
                         disabled: !can_reset,
                         onclick: move |_| {
                             let mut form = reset_state.write();
-                            form.reset();
+                            form.reset_if_current(&reset_stamp);
                         },
                         "Reset"
                     }
@@ -1398,6 +1622,28 @@ mod tests {
     }
 
     #[test]
+    fn delivered_payload_cannot_resubmit_after_edit_revert() {
+        let mut state = seeded();
+        assert!(state.submit().is_some());
+        assert!(state.succeed());
+        assert_eq!(state.set_text("note", "other".to_owned()), Ok(true));
+        assert_eq!(state.set_text("note", "start".to_owned()), Ok(true));
+        assert_eq!(state.submit(), None);
+        assert_eq!(state.status(), FormStatus::Submitted);
+        assert!(state.reset());
+        assert_eq!(state.submit(), None);
+        assert_eq!(state.set_text("note", "next".to_owned()), Ok(true));
+        let next = state.submit().expect("changed payload submits");
+        assert_eq!(
+            next.values[0],
+            ("note".to_owned(), FieldValueView::Text("next".to_owned()))
+        );
+        assert!(state.succeed());
+        assert_eq!(state.set_bool("reviewed", true), Ok(true));
+        assert!(state.submit().is_some());
+    }
+
+    #[test]
     fn unknown_and_mismatched_writes_are_rejected() {
         let mut state = seeded();
         assert_eq!(
@@ -1478,7 +1724,7 @@ mod tests {
         );
         assert_eq!(state.fields().len(), 1);
         assert_eq!(state.raw("note"), Some("fresh"));
-        assert_eq!(state.key(), "other-seed:0");
+        assert_eq!(state.key(), "other-seed:1");
         assert_eq!(state.status(), FormStatus::Editing);
         assert!(!state.is_dirty());
     }
@@ -1609,7 +1855,36 @@ mod tests {
         assert!(!state.succeed());
         assert!(!state.fail("late"));
         assert_eq!(state.status(), FormStatus::Editing);
-        assert_eq!(state.key(), "menu-1:record-10:0");
+        assert_eq!(state.key(), "menu-1:record-10:1");
+    }
+
+    #[test]
+    fn stale_receipt_rejected_after_same_seed_revision_change() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "draft".to_owned()), Ok(true));
+        let stale = state.submit().expect("first submit");
+        assert_eq!(stale.key, "menu-1:record-9:0");
+        let mut values = seeded_values();
+        values[0] = (
+            "note".to_owned(),
+            Some(FieldValueView::Text("next".to_owned())),
+        );
+        assert!(state.sync(trio(), values, "menu-1:record-9"));
+        assert_eq!(state.raw("note"), Some("next"));
+        assert!(!state.is_dirty());
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert!(state.pending_key.is_none());
+        let current = state.submit().expect("submit after revision change");
+        assert_ne!(current.key, stale.key);
+        assert_eq!(current.key, "menu-1:record-9:1");
+        assert!(!state.succeed_for(&stale.key));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert!(!state.fail_for(&stale.key, "late"));
+        assert!(!state.fail_uncertain_for(&stale.key, "late"));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert_eq!(state.form_error(), None);
+        assert!(state.succeed_for(&current.key));
+        assert_eq!(state.status(), FormStatus::Submitted);
     }
 
     #[test]
@@ -1684,5 +1959,381 @@ mod tests {
             format!("Use at most {MAX_TEXT_CHARS} characters.")
         );
         assert_eq!(FormError::Required.to_string(), "This field is required.");
+    }
+
+    #[test]
+    fn stale_stamp_rejects_resubmit_after_schema_change() {
+        let mut state = seeded();
+        let stamp = state.stamp();
+        assert_eq!(state.set_text("note", "draft".to_owned()), Ok(true));
+        let changed = FormField::new("qty", "Quantity", FormFieldKind::Boolean);
+        assert!(state.sync(
+            vec![text_field("note"), changed, bool_field("reviewed")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Boolean(false))),
+                ("reviewed".to_owned(), Some(FieldValueView::Boolean(false))),
+            ],
+            "menu-1:record-9",
+        ));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.submit_if_current(&stamp), None);
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert!(state.submit().is_some());
+    }
+
+    #[test]
+    fn stale_stamp_rejects_resubmit_after_record_change() {
+        let mut state = seeded();
+        let stamp = state.stamp();
+        assert_eq!(state.set_text("note", "draft".to_owned()), Ok(true));
+        let mut values = seeded_values();
+        values[0] = (
+            "note".to_owned(),
+            Some(FieldValueView::Text("next".to_owned())),
+        );
+        assert!(state.sync(trio(), values, "menu-1:record-9"));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.submit_if_current(&stamp), None);
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert!(state.submit().is_some());
+    }
+
+    #[test]
+    fn grants_change_hides_field_from_open_drawer() {
+        let mut state = FormState::new(
+            vec![text_field("note"), number_field("qty")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(2))),
+            ],
+            "menu-1:record-9",
+        );
+        let stamp = state.stamp();
+        assert_eq!(state.set_text("qty", "99".to_owned()), Ok(true));
+        assert!(state.sync(
+            vec![text_field("note")],
+            vec![(
+                "note".to_owned(),
+                Some(FieldValueView::Text("start".to_owned())),
+            )],
+            "menu-1:record-9",
+        ));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.submit_if_current(&stamp), None);
+        assert_eq!(
+            state.set_text("qty", "1".to_owned()),
+            Err(FormError::Unknown("qty".to_owned()))
+        );
+        let submission = state.submit().expect("visible fields submit");
+        assert_eq!(
+            submission.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("start".to_owned())
+            )]
+        );
+    }
+
+    #[test]
+    fn stale_reply_cannot_complete_switched_submission() {
+        let mut state = seeded();
+        let stamp = state.stamp();
+        assert!(state.submit().is_some());
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-10"));
+        assert!(state.submit().is_some());
+        assert!(!state.succeed_if_current(&stamp));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert!(!state.fail_if_current(&stamp, "late"));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert_eq!(state.form_error(), None);
+        let current = state.stamp();
+        assert!(state.succeed_if_current(&current));
+        assert_eq!(state.status(), FormStatus::Submitted);
+    }
+
+    #[test]
+    fn sync_round_trip_clears_pending_and_invalidates_stamp() {
+        let mut state = seeded();
+        let stamp = state.stamp();
+        assert_eq!(state.set_text("note", "draft".to_owned()), Ok(true));
+        assert!(state.submit().is_some());
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-10"));
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-9"));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.raw("note"), Some("start"));
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert!(state.sent.is_none());
+        assert!(state.pending.is_none());
+        assert!(!state.succeed_if_current(&stamp));
+        assert!(!state.fail_if_current(&stamp, "late"));
+        assert_eq!(state.status(), FormStatus::Editing);
+    }
+
+    #[test]
+    fn rerender_same_props_preserves_draft_and_pending() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "draft".to_owned()), Ok(true));
+        assert!(state.submit().is_some());
+        let stamp = state.stamp();
+        for _ in 0..3 {
+            assert!(!state.needs_sync(&trio(), &seeded_values(), "menu-1:record-9"));
+            assert!(!state.sync(trio(), seeded_values(), "menu-1:record-9"));
+        }
+        assert_eq!(state.raw("note"), Some("draft"));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert_eq!(state.key(), "menu-1:record-9:0");
+        assert!(state.matches_stamp(&stamp));
+        assert!(state.succeed_if_current(&stamp));
+        assert_eq!(state.status(), FormStatus::Submitted);
+    }
+
+    #[test]
+    fn rerender_changed_props_syncs_once_then_preserves_draft() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "draft".to_owned()), Ok(true));
+        let stamp = state.stamp();
+        assert!(state.needs_sync(&trio(), &seeded_values(), "menu-1:record-10"));
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-10"));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.raw("note"), Some("start"));
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert_eq!(state.set_text("note", "after".to_owned()), Ok(true));
+        for _ in 0..3 {
+            assert!(!state.needs_sync(&trio(), &seeded_values(), "menu-1:record-10"));
+            assert!(!state.sync(trio(), seeded_values(), "menu-1:record-10"));
+        }
+        assert_eq!(state.raw("note"), Some("after"));
+        assert_eq!(state.key(), "menu-1:record-10:0");
+    }
+
+    #[test]
+    fn uncertain_delivery_blocks_new_submission_and_retry_reuses_key() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "changed".to_owned()), Ok(true));
+        let first = state.submit().expect("first submit");
+        assert!(state.fail_uncertain("Connection dropped."));
+        assert_eq!(state.status(), FormStatus::Uncertain);
+        assert!(state.is_uncertain());
+        assert_eq!(state.form_error(), Some("Connection dropped."));
+        assert_eq!(state.submit(), None);
+        assert_eq!(
+            state.set_text("note", "other".to_owned()),
+            Err(FormError::Busy)
+        );
+        assert_eq!(state.set_bool("reviewed", true), Err(FormError::Busy));
+        let retry = state.retry_uncertain().expect("uncertain retry");
+        assert_eq!(retry.key, first.key);
+        assert_eq!(retry.values, first.values);
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert!(state.succeed_for(&retry.key));
+        assert_eq!(state.status(), FormStatus::Submitted);
+        assert!(!state.is_dirty());
+        assert_eq!(state.retry_uncertain(), None);
+    }
+
+    #[test]
+    fn uncertain_fallback_copy_when_message_is_unusable() {
+        let mut state = seeded();
+        assert!(state.submit().is_some());
+        assert!(state.fail_uncertain("  "));
+        assert_eq!(
+            state.form_error(),
+            Some(
+                "We could not confirm this save completed. Retry the same save to check safely, or discard it."
+            )
+        );
+    }
+
+    #[test]
+    fn stale_stamp_cannot_retry_or_discard_after_sync() {
+        let mut state = seeded();
+        let stamp = state.stamp();
+        assert!(state.submit().is_some());
+        assert!(state.fail_uncertain("timeout"));
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-10"));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.retry_uncertain_if_current(&stamp), None);
+        assert_eq!(state.retry_uncertain(), None);
+        assert!(!state.discard_uncertain_if_current(&stamp));
+        assert!(!state.discard_uncertain());
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert_eq!(state.key(), "menu-1:record-10:1");
+        assert!(state.submit().is_some());
+    }
+
+    #[test]
+    fn uncertain_discard_rotates_key_and_keeps_draft() {
+        let mut state = seeded();
+        assert_eq!(state.set_text("note", "changed".to_owned()), Ok(true));
+        let first = state.submit().expect("submit");
+        assert!(state.fail_uncertain("timeout"));
+        assert!(state.discard_uncertain());
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert_eq!(state.raw("note"), Some("changed"));
+        assert_eq!(state.form_error(), None);
+        assert_ne!(state.key(), first.key);
+        assert_eq!(state.key(), "menu-1:record-9:1");
+        let next = state.submit().expect("submit after discard");
+        assert_eq!(next.key, "menu-1:record-9:1");
+        assert!(!state.discard_uncertain());
+    }
+
+    #[test]
+    fn reset_while_uncertain_abandons_attempt() {
+        let mut state = seeded();
+        let first = state.submit().expect("submit");
+        assert!(state.fail_uncertain("timeout"));
+        assert!(state.reset());
+        assert_eq!(state.status(), FormStatus::Editing);
+        assert_eq!(state.retry_uncertain(), None);
+        assert_ne!(state.key(), first.key);
+        assert!(state.pending_key.is_none());
+    }
+
+    #[test]
+    fn receipt_for_other_key_cannot_complete_current_submission() {
+        let mut state = seeded();
+        let first = state.submit().expect("first submit");
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-10"));
+        let second = state.submit().expect("second submit");
+        assert_ne!(first.key, second.key);
+        assert!(!state.succeed_for(&first.key));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert!(!state.fail_for(&first.key, "late"));
+        assert!(!state.fail_uncertain_for(&first.key, "late"));
+        assert_eq!(state.status(), FormStatus::Submitting);
+        assert_eq!(state.form_error(), None);
+        assert!(state.succeed_for(&second.key));
+        assert_eq!(state.status(), FormStatus::Submitted);
+        assert!(!state.succeed_for(&second.key));
+    }
+
+    #[test]
+    fn stale_stamp_edit_toggle_and_reset_do_not_cross_version_or_role_scope() {
+        let mut state = seeded();
+        let stamp = state.stamp();
+        assert!(state.sync(
+            vec![text_field("note")],
+            vec![(
+                "note".to_owned(),
+                Some(FieldValueView::Text("fresh".to_owned())),
+            )],
+            "menu-1:record-10",
+        ));
+        assert!(!state.set_text_if_current(&stamp, "note", "stale".to_owned()));
+        assert_eq!(state.raw("note"), Some("fresh"));
+        assert!(!state.set_text_if_current(&stamp, "qty", "9".to_owned()));
+        assert_eq!(state.raw("qty"), None);
+        assert!(!state.toggle_bool_if_current(&stamp, "reviewed"));
+        assert_eq!(state.boolean("reviewed"), None);
+        let current = state.stamp();
+        assert!(state.set_text_if_current(&current, "note", "next".to_owned()));
+        assert_eq!(state.raw("note"), Some("next"));
+        assert!(!state.reset_if_current(&stamp));
+        assert_eq!(state.raw("note"), Some("next"));
+        assert!(state.reset_if_current(&current));
+        assert_eq!(state.raw("note"), Some("fresh"));
+    }
+
+    #[test]
+    fn port_outcome_defaults_to_rejected_and_can_stay_uncertain() {
+        struct RejectPort;
+        impl FormPort for RejectPort {
+            fn submit(&self, _submission: &FormSubmission) -> Result<(), String> {
+                Err("definitely rejected".to_owned())
+            }
+        }
+        struct UncertainPort;
+        impl FormPort for UncertainPort {
+            fn submit(&self, _submission: &FormSubmission) -> Result<(), String> {
+                Err("definitely rejected".to_owned())
+            }
+            fn submit_outcome(&self, _submission: &FormSubmission) -> SubmitOutcome {
+                SubmitOutcome::Uncertain("no reply".to_owned())
+            }
+        }
+        let submission = FormSubmission {
+            key: "menu-1:record-9:0".to_owned(),
+            values: vec![(
+                "note".to_owned(),
+                FieldValueView::Text("start".to_owned()),
+            )],
+        };
+        assert_eq!(
+            RejectPort.submit_outcome(&submission),
+            SubmitOutcome::Rejected("definitely rejected".to_owned())
+        );
+        assert_eq!(
+            UncertainPort.submit_outcome(&submission),
+            SubmitOutcome::Uncertain("no reply".to_owned())
+        );
+    }
+
+    #[test]
+    fn stale_stamp_validate_cannot_touch_switched_record() {
+        let mut state = seeded();
+        let stamp = state.stamp();
+        assert_eq!(state.set_text("qty", "bad".to_owned()), Ok(true));
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-10"));
+        assert!(!state.validate_if_current(&stamp));
+        assert_eq!(state.error_count(), 0);
+        assert_eq!(state.raw("qty"), Some("2"));
+        assert_eq!(state.raw("note"), Some("start"));
+        assert!(state.sync(trio(), seeded_values(), "menu-1:record-9"));
+        assert!(!state.matches_stamp(&stamp));
+        assert_eq!(state.set_text("qty", "bad".to_owned()), Ok(true));
+        assert_eq!(state.error_count(), 0);
+        assert!(!state.validate_if_current(&stamp));
+        assert_eq!(state.error_count(), 0);
+        assert_eq!(state.raw("qty"), Some("bad"));
+        let current = state.stamp();
+        assert!(!state.validate_if_current(&current));
+        assert_eq!(state.field_error("qty"), Some(&FormError::NotNumber));
+    }
+
+    #[test]
+    fn stale_stamp_validate_cannot_resurrect_hidden_field() {
+        let mut state = FormState::new(
+            vec![text_field("note"), number_field("qty")],
+            vec![
+                (
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                ),
+                ("qty".to_owned(), Some(FieldValueView::Number(2))),
+            ],
+            "menu-1:record-9",
+        );
+        let stamp = state.stamp();
+        assert_eq!(state.set_text("qty", "bad".to_owned()), Ok(true));
+        assert!(!state.validate());
+        assert_eq!(state.error_count(), 1);
+        assert!(state.sync(
+            vec![text_field("note")],
+            vec![(
+                "note".to_owned(),
+                Some(FieldValueView::Text("start".to_owned())),
+            )],
+            "menu-1:record-9",
+        ));
+        assert!(!state.validate_if_current(&stamp));
+        assert_eq!(state.error_count(), 0);
+        assert_eq!(state.raw("qty"), None);
+        assert_eq!(state.field_error("qty"), None);
+        let submission = state.submit().expect("visible fields submit");
+        assert_eq!(
+            submission.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("start".to_owned())
+            )]
+        );
     }
 }

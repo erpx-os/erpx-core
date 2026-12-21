@@ -141,6 +141,66 @@ pub fn rfq_actor_of(request: &RfqHttpRequest<'_>) -> Result<RfqActor, BusinessEr
     })
 }
 
+fn stamped_actor(request: &RfqHttpRequest<'_>) -> Option<RfqActor> {
+    rfq_actor_of(request).ok()
+}
+
+const STAMPS: [HeaderName; 9] = [
+    CONTEXT_USER,
+    CONTEXT_COMPANY,
+    CONTEXT_ASSIGNMENT,
+    CONTEXT_ASSIGNMENT_VERSION,
+    CONTEXT_REVISION,
+    CONTEXT_PERMISSIONS,
+    CONTEXT_EXPIRES_AT,
+    CONTEXT_BRANCH,
+    CONTEXT_DEPARTMENT,
+];
+
+enum Stamp {
+    Absent,
+    LoneUser,
+    Complete(RfqActor),
+    Denied,
+}
+
+fn stamp_state(request: &RfqHttpRequest<'_>) -> Stamp {
+    let headers = request.headers;
+    let mut present = 0usize;
+    for name in STAMPS {
+        let count = headers.get_all(name).iter().count();
+        if count > 1 {
+            return Stamp::Denied;
+        }
+        present += count;
+    }
+    match present {
+        0 => Stamp::Absent,
+        1 if headers.get_all(CONTEXT_USER).iter().count() == 1 => Stamp::LoneUser,
+        9 => match stamped_actor(request) {
+            Some(actor) => Stamp::Complete(actor),
+            None => Stamp::Denied,
+        },
+        _ => Stamp::Denied,
+    }
+}
+
+fn same_actor(left: &RfqActor, right: &RfqActor) -> bool {
+    let mut left_permissions = left.permissions.clone();
+    let mut right_permissions = right.permissions.clone();
+    left_permissions.sort();
+    right_permissions.sort();
+    left.user_id == right.user_id
+        && left.assignment_id == right.assignment_id
+        && left.company_id == right.company_id
+        && left.branch_id == right.branch_id
+        && left.department_id == right.department_id
+        && left.revision == right.revision
+        && left.assignment_version == right.assignment_version
+        && left_permissions == right_permissions
+        && left.expires_at == right.expires_at
+}
+
 pub fn rfq_actor_from(current: &AuthorizedWorkContext) -> RfqActor {
     let selected = current.selection();
     let workspace = selected.workspace();
@@ -196,9 +256,11 @@ impl RfqSessionActorResolver {
     }
 
     pub async fn resolve(&self, request: &RfqHttpRequest<'_>) -> Result<RfqActor, BusinessError> {
-        if request.headers.get_all(CONTEXT_USER).iter().count() > 0 {
-            return rfq_actor_of(request);
-        }
+        let complete = match stamp_state(request) {
+            Stamp::Denied => return Err(unauthenticated()),
+            Stamp::Complete(actor) => Some(actor),
+            Stamp::Absent | Stamp::LoneUser => None,
+        };
         let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(BusinessError::new(
@@ -211,7 +273,8 @@ impl RfqSessionActorResolver {
         let captured =
             CapturedHoldingMutation::capture(request.headers, branch, department);
         let holding_id = self.holding_id.clone();
-        self.authorizer
+        let derived = self
+            .authorizer
             .execute_with_sources_deferred(
                 request.host,
                 inbound.into_proof(),
@@ -234,7 +297,11 @@ impl RfqSessionActorResolver {
                 },
             )
             .await
-            .map_err(business)
+            .map_err(business)?;
+        match complete {
+            Some(stamped) if !same_actor(&stamped, &derived) => Err(unauthenticated()),
+            _ => Ok(derived),
+        }
     }
 }
 
@@ -508,5 +575,121 @@ mod tests {
         );
         let error = rfq_actor_of(&request(&duplicated)).unwrap_err();
         assert_eq!(error.code, "PROCUREMENT_RFQ_UNAUTHENTICATED");
+    }
+
+    #[test]
+    fn stamped_actor_requires_complete_owner_set() {
+        let full = stamped();
+        match stamp_state(&request(&full)) {
+            Stamp::Complete(actor) => assert_eq!(actor.user_id, "user-1"),
+            _ => panic!("complete stamps must classify complete"),
+        }
+        let lone_user = headers(&[("x-erpx-context-user", "user-1")]);
+        assert!(matches!(stamp_state(&request(&lone_user)), Stamp::LoneUser));
+        assert!(matches!(
+            stamp_state(&request(&HeaderMap::new())),
+            Stamp::Absent
+        ));
+    }
+
+    #[test]
+    fn stamp_state_denies_partial_stamps() {
+        let user_company = headers(&[
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-company", "company-1"),
+        ]);
+        assert!(matches!(
+            stamp_state(&request(&user_company)),
+            Stamp::Denied
+        ));
+        let mut missing_branch = stamped();
+        missing_branch.remove("x-erpx-context-branch-id");
+        assert!(matches!(
+            stamp_state(&request(&missing_branch)),
+            Stamp::Denied
+        ));
+        let lone_company = headers(&[("x-erpx-context-company", "company-1")]);
+        assert!(matches!(
+            stamp_state(&request(&lone_company)),
+            Stamp::Denied
+        ));
+        let mut partial_user = stamped();
+        partial_user.remove("x-erpx-context-permissions");
+        partial_user.remove("x-erpx-context-expires-at");
+        partial_user.remove("x-erpx-context-branch-id");
+        partial_user.remove("x-erpx-context-department-id");
+        assert!(matches!(
+            stamp_state(&request(&partial_user)),
+            Stamp::Denied
+        ));
+    }
+
+    #[test]
+    fn stamp_state_denies_duplicate_stamps() {
+        let mut duplicated_user = stamped();
+        duplicated_user.append(
+            HeaderName::from_static("x-erpx-context-user"),
+            HeaderValue::from_static("user-2"),
+        );
+        assert!(matches!(
+            stamp_state(&request(&duplicated_user)),
+            Stamp::Denied
+        ));
+        let mut duplicated_permissions = stamped();
+        duplicated_permissions.append(
+            HeaderName::from_static("x-erpx-context-permissions"),
+            HeaderValue::from_static("commerce.approve"),
+        );
+        assert!(matches!(
+            stamp_state(&request(&duplicated_permissions)),
+            Stamp::Denied
+        ));
+        let mut duplicated_lone_user = headers(&[("x-erpx-context-user", "user-1")]);
+        duplicated_lone_user.append(
+            HeaderName::from_static("x-erpx-context-user"),
+            HeaderValue::from_static("user-2"),
+        );
+        assert!(matches!(
+            stamp_state(&request(&duplicated_lone_user)),
+            Stamp::Denied
+        ));
+    }
+
+    #[test]
+    fn stamp_state_denies_invalid_complete_stamps() {
+        let mut bad_revision = stamped();
+        bad_revision.insert(
+            HeaderName::from_static("x-erpx-context-revision"),
+            HeaderValue::from_static("seven"),
+        );
+        assert!(matches!(
+            stamp_state(&request(&bad_revision)),
+            Stamp::Denied
+        ));
+        let joined = "commerce.read,"
+            .repeat(600)
+            .trim_end_matches(',')
+            .to_owned();
+        let mut oversized = stamped();
+        oversized.insert(
+            HeaderName::from_static("x-erpx-context-permissions"),
+            HeaderValue::from_str(&joined).unwrap(),
+        );
+        assert!(matches!(stamp_state(&request(&oversized)), Stamp::Denied));
+    }
+
+    #[test]
+    fn same_actor_matches_only_the_identical_actor() {
+        let map = stamped();
+        let actor = stamped_actor(&request(&map)).unwrap();
+        let mut reordered = actor.clone();
+        reordered.permissions.reverse();
+        assert!(same_actor(&actor, &reordered));
+        let mut spoofed_user = actor.clone();
+        spoofed_user.user_id = "user-2".to_owned();
+        assert!(!same_actor(&actor, &spoofed_user));
+        let mut spoofed_permission = actor.clone();
+        spoofed_permission.permissions.push("commerce.approve".to_owned());
+        assert!(!same_actor(&actor, &spoofed_permission));
     }
 }

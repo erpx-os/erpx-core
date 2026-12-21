@@ -12,9 +12,7 @@
 use erpx_collaboration_server::public::notification_statement::{
     NotificationStatementInput, plan_notification_statement,
 };
-use erpx_identity_access_server::public::control_read_plan::{
-    SQL_STAFF_COMPANY_AUTHORITY_GUARD, SQL_WORKFLOW_ASSIGNMENT_GUARD,
-};
+use erpx_identity_access_server::public::control_read_plan::SQL_STAFF_COMPANY_AUTHORITY_GUARD;
 use erpx_identity_access_server::public::iam_mutation_guards::{
     IamGuardActor, IamGuardFacts, iam_mutation_guards,
 };
@@ -47,7 +45,7 @@ use erpx_workflow_server::public::flow_resolution::FlowResolutionActor;
 use erpx_workflow_server::public::native_command::NativeStatement;
 use erpx_workflow_server::public::routing_attention::FlowKind;
 use erpx_workflow_server::public::workflow_wave3::{
-    WF_NATIVE_COMMAND_ASSERTIONS_3, WF_NATIVE_FLOW_NOTIFICATION,
+    WF_NATIVE_COMMAND_ASSERTIONS_3, WF_NATIVE_FLOW_NOTIFICATION, assertion_statement,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -182,14 +180,14 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
                     actor.branch_id.as_deref().map_or(Value::Null, text),
                     actor.department_id.as_deref().map_or(Value::Null, text),
                 ],
-                SQL_WORKFLOW_ASSIGNMENT_GUARD,
+                "identity.workflow_assignment_guard",
             )])
         })
     }
 
     fn authority_guard<'a>(
         &'a self,
-        _connection: &'a mut PgConnection,
+        connection: &'a mut PgConnection,
         actor: &'a FlowResolutionActor,
         key: &'a str,
         now: i64,
@@ -197,9 +195,10 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
         Box::pin(async move {
             // Retained `authorityGuard(key, actor)` with the default
             // roles argument: the string permission passes through.
-            Ok(vec![assertion(
+            let statement = assertion_statement(
                 key,
                 "company-authority",
+                SQL_STAFF_COMPANY_AUTHORITY_GUARD,
                 vec![
                     text(&actor.assignment_id),
                     text(&actor.company_id),
@@ -207,8 +206,9 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
                     Value::Number(now.into()),
                     Value::Number(now.into()),
                 ],
-                SQL_STAFF_COMPANY_AUTHORITY_GUARD,
-            )])
+            )?;
+            stage_statement(&mut *connection, &statement.sql, &statement.values).await?;
+            Ok(Vec::new())
         })
     }
 
@@ -222,12 +222,9 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
             let snapshot = expense_authority_snapshot(connection, company_id).await?;
             let mut args: Vec<Value> = snapshot.args.iter().map(|arg| text(arg)).collect();
             args.push(text(&snapshot.snapshot));
-            Ok(vec![assertion(
-                key,
-                "flow-authority",
-                args,
-                &snapshot.condition,
-            )])
+            let statement = assertion_statement(key, "flow-authority", &snapshot.condition, args)?;
+            stage_statement(&mut *connection, &statement.sql, &statement.values).await?;
+            Ok(Vec::new())
         })
     }
 

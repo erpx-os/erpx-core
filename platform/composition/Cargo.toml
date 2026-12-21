@@ -103,6 +103,8 @@ tokio-rustls.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+erpx-client = { path = "../client" }
+erpx-forms-product-ui = { path = "../../products/forms/ui" }
 tracing.workspace = true
 bytes.workspace = true
 ldap3_proto.workspace = true
@@ -972,6 +974,11 @@ path = "../../tests/integration/apps/rust-apps-live-posts-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "forms_live_round_trip_postgres"
+path = "../../tests/integration/crm/rust-forms-live-round-trip-postgres.test.rs"
+required-features = ["existing-business", "private-field-api"]
+
+[[test]]
 name = "booking_live_round_trip_postgres"
 path = "../../tests/integration/pms/rust-booking-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
@@ -1044,6 +1051,21 @@ required-features = ["existing-business", "private-field-api"]
 [[test]]
 name = "pair_bridge_recovery"
 path = "../../tests/integration/pos/rust-pair-bridge-recovery.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "graph_dispatch_postgres"
+path = "../../tests/integration/workflow/rust-graph-dispatch-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "graph_wake_postgres"
+path = "../../tests/integration/workflow/rust-graph-wake-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "graph_resume_postgres"
+path = "../../tests/integration/workflow/rust-graph-resume-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]

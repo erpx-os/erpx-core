@@ -3,13 +3,19 @@ use erpx_collaboration_server::public::pair_outcome_inbox::{
     Actor, Case, OpenCase, ensure_schema, open_case, read_case, record_receipt,
 };
 use erpx_identity_access_server::public::field_sharing::{
-    CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome, PairCommandRepository,
-    PgFieldSharing, ProjectedField, transport_command_not_found,
+    CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
+    FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy, InstallationPair, PairAppGrant,
+    PairAppGrantState, PairCommandRepository, PairDirection, PgFieldSharing, ProjectedField,
+    RevocationScope, SharingDisposition, transport_command_not_found,
+    validate_revocation_tombstones,
 };
 use erpx_identity_access_server::public::field_sharing_replay::{
     QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger,
 };
-use erpx_identity_access_server::public::pair_inbox_sync::InboxSyncOutcome;
+use erpx_identity_access_server::public::pair_inbox_sync::{
+    InboxSyncOutcome, OfflineDisposition, OfflineSyncFacts, RevocationFacts,
+    classify_offline_inbox_sync, offline_disposition, revocation_blocks,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -47,6 +53,7 @@ struct RecordPlan {
 struct Plan {
     open: bool,
     record: Option<RecordPlan>,
+    held_confirmed: bool,
 }
 
 fn unavailable() -> BusinessError {
@@ -76,6 +83,13 @@ fn pair_mismatch() -> BusinessError {
     BusinessError::invalid(
         "PAIR_INBOX_PAIR_MISMATCH",
         "The stored command belongs to a different pair.",
+    )
+}
+
+fn facts_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PAIR_INBOX_FACTS_INVALID",
+        "The persisted pair rights cannot establish offline facts for this command.",
     )
 }
 
@@ -149,6 +163,40 @@ fn payload(intent: &CommandIntent) -> Result<String, BusinessError> {
     Ok(text)
 }
 
+fn receipt_matches(case: &Case, record: &RecordPlan) -> bool {
+    case.receipt_outcome.as_deref() == Some(record.outcome)
+        && case.receipt_reason.as_deref() == record.reason.as_deref()
+        && case.receipt_at == Some(record.at)
+}
+
+fn same_case(case: &Case, intent: &CommandIntent, text: &str) -> bool {
+    case.command_id == intent.command_id
+        && case.company_id == intent.company_id.as_str()
+        && case.pair_id == intent.pair_id.as_str()
+        && case.package_id == intent.package_id
+        && case.kind == intent.kind
+        && case.payload == text
+}
+
+fn may_touch(plan: &Plan, case: &Case, actor: &Actor, intent: &CommandIntent) -> bool {
+    case.company_id == actor.company.as_str()
+        && case.company_id == intent.company_id.as_str()
+        && plan.open
+        && plan.record.is_none()
+        && (case.receipt_outcome.is_none()
+            || (plan.held_confirmed && case.receipt_outcome.as_deref() == Some("confirmed")))
+}
+
+fn retry_case(plan: &Plan, case: &Case, actor: &Actor, intent: &CommandIntent) -> Option<Case> {
+    if case.company_id != actor.company.as_str()
+        || case.company_id != intent.company_id.as_str()
+        || !plan.open
+    {
+        return None;
+    }
+    Some(case.clone())
+}
+
 fn matches(intent: &CommandIntent, receipt: &CommandReceipt) -> bool {
     receipt.command_id == intent.command_id
         && receipt.pair_id == intent.pair_id
@@ -180,6 +228,229 @@ fn check_pair(intent: &CommandIntent, expected: Option<&str>) -> Result<(), Busi
     Ok(())
 }
 
+#[derive(Debug)]
+struct LiveOutcome {
+    facts: Option<OfflineSyncFacts>,
+    facts_code: Option<&'static str>,
+    case: Option<Case>,
+}
+
+fn offline_facts(
+    intent: &CommandIntent,
+    pair: &InstallationPair,
+    policies: &[FieldSharingPolicy],
+    grants: &[PairAppGrant],
+    tombstones: &[FieldRevocationTombstone],
+    now: i64,
+) -> Result<OfflineSyncFacts, BusinessError> {
+    intent.validate().map_err(|_| facts_invalid())?;
+    if pair.id != intent.pair_id || pair.company_id != intent.company_id {
+        return Err(facts_invalid());
+    }
+    for policy in policies {
+        if policy.pair_id != pair.id {
+            return Err(facts_invalid());
+        }
+    }
+    for grant in grants {
+        if grant.pair_id != pair.id {
+            return Err(facts_invalid());
+        }
+    }
+    for tombstone in tombstones {
+        if tombstone.pair_id != pair.id {
+            return Err(facts_invalid());
+        }
+    }
+    validate_revocation_tombstones(tombstones).map_err(|_| facts_invalid())?;
+    let mut grant_matches = grants
+        .iter()
+        .filter(|grant| grant.package_id == intent.package_id);
+    let grant = grant_matches.next();
+    if grant_matches.next().is_some() {
+        return Err(facts_invalid());
+    }
+    if let Some(grant) = grant {
+        grant.validate().map_err(|_| facts_invalid())?;
+    }
+    let grant_ok = grant.is_some_and(|grant| {
+        grant.state == PairAppGrantState::Active
+            && grant.grant_revision == intent.grant_revision
+            && (grant.directions.contains(&PairDirection::Transact)
+                || grant.directions.contains(&PairDirection::Send))
+    });
+    let pair_ok = pair.require_active().is_ok()
+        && pair.initiator_company_id == pair.company_id
+        && pair.peer_company_id == pair.company_id
+        && pair.expires_at.is_none_or(|expiry| now < expiry);
+    let pair_deny = if pair_ok {
+        None
+    } else {
+        pair.terminal_at.or(pair.expires_at)
+    };
+    let mut keys: Vec<&FieldSharingKey> = Vec::new();
+    for field in &intent.fields {
+        if !keys.contains(&&field.key) {
+            keys.push(&field.key);
+        }
+    }
+    let mut matched: Vec<&FieldSharingPolicy> = Vec::new();
+    let mut missing = false;
+    let mut until_open = false;
+    let mut from: Option<i64> = None;
+    let mut until: Option<i64> = None;
+    let mut known_version: i64 = 0;
+    let mut all_current = true;
+    let mut deny: Vec<i64> = Vec::new();
+    for key in keys.iter().copied() {
+        let mut found = policies.iter().filter(|policy| policy.key() == *key);
+        let Some(policy) = found.next() else {
+            missing = true;
+            all_current = false;
+            continue;
+        };
+        if found.next().is_some() {
+            return Err(facts_invalid());
+        }
+        policy.validate().map_err(|_| facts_invalid())?;
+        matched.push(policy);
+        known_version = known_version.max(policy.version);
+        match policy.fresh_until {
+            Some(value) => until = Some(until.map_or(value, |current| current.min(value))),
+            None => until_open = true,
+        }
+        let same_revision = policy.grant_revision == intent.grant_revision;
+        if same_revision {
+            from = Some(from.map_or(policy.effective_at, |current| {
+                current.max(policy.effective_at)
+            }));
+        }
+        let current = same_revision
+            && pair_ok
+            && policy.effective_at <= now
+            && policy.fresh_until.is_some_and(|value| now < value)
+            && policy.sharing != SharingDisposition::NotShareable
+            && policy.purpose == intent.purpose;
+        all_current = all_current && current;
+        if !current {
+            let instant = if !same_revision {
+                Some(policy.effective_at)
+            } else if policy.sharing == SharingDisposition::NotShareable
+                || policy.purpose != intent.purpose
+            {
+                Some(policy.effective_at)
+            } else if policy.fresh_until.is_some_and(|value| now >= value) {
+                policy.fresh_until
+            } else if policy.effective_at > now {
+                Some(policy.effective_at)
+            } else {
+                pair_deny
+            };
+            if let Some(instant) = instant {
+                deny.push(instant);
+            }
+        }
+    }
+    let proven = !missing
+        && grant_ok
+        && pair.grant_revision == intent.grant_revision
+        && pair.initiator_company_id == pair.company_id
+        && pair.peer_company_id == pair.company_id
+        && matched.iter().all(|policy| {
+            policy.grant_revision == intent.grant_revision
+                && policy.sharing != SharingDisposition::NotShareable
+                && policy.purpose == intent.purpose
+                && policy.effective_at <= intent.prepared_at
+                && policy
+                    .fresh_until
+                    .is_some_and(|until| intent.prepared_at < until)
+        });
+    let current_allows = proven && all_current && !missing && pair_ok && grant_ok;
+    let mut revocation: Option<RevocationFacts> = None;
+    let mut revocation_rank: (i64, i64) = (i64::MIN, i64::MIN);
+    for tombstone in tombstones {
+        let scoped = match &tombstone.scope {
+            RevocationScope::Pair => true,
+            RevocationScope::App { app_id } => {
+                *app_id == intent.package_id || keys.iter().any(|key| &key.app_id == app_id)
+            }
+            RevocationScope::Field { key } => keys.iter().any(|candidate| *candidate == key),
+        };
+        if !scoped {
+            continue;
+        }
+        let blocking = matched
+            .iter()
+            .copied()
+            .find(|&policy| tombstone.blocks_replay(policy));
+        let candidate = if let Some(policy) = blocking {
+            let version = match tombstone.field_version {
+                Some(version) => version,
+                None => policy.version,
+            };
+            RevocationFacts {
+                revoked_at: tombstone.revoked_at,
+                version,
+                known_version: version.min(policy.version),
+                record_version: policy.version,
+                record_effective_at: policy.effective_at,
+            }
+        } else {
+            let policy = match &tombstone.scope {
+                RevocationScope::Field { key } => {
+                    matched.iter().find(|policy| &policy.key() == key).copied()
+                }
+                _ => matched.iter().copied().max_by_key(|policy| policy.version),
+            };
+            RevocationFacts {
+                revoked_at: tombstone.revoked_at,
+                version: tombstone.field_version.unwrap_or(known_version),
+                known_version,
+                record_version: policy.map_or(0, |policy| policy.version),
+                record_effective_at: policy
+                    .map_or(intent.prepared_at, |policy| policy.effective_at),
+            }
+        };
+        let candidate_blocks = revocation_blocks(&candidate);
+        let current_blocks = revocation.as_ref().is_some_and(revocation_blocks);
+        let rank = (tombstone.revoked_at, candidate.version);
+        if revocation.is_none()
+            || (candidate_blocks && !current_blocks)
+            || (candidate_blocks == current_blocks && rank > revocation_rank)
+        {
+            revocation_rank = rank;
+            revocation = Some(candidate);
+        }
+    }
+    let known_current_from = if !proven {
+        Some(intent.prepared_at)
+    } else if current_allows {
+        matched
+            .iter()
+            .map(|policy| policy.effective_at)
+            .min()
+            .or(pair.effective_at)
+    } else if deny.is_empty() {
+        None
+    } else {
+        deny.into_iter().min()
+    };
+    Ok(OfflineSyncFacts {
+        created_at: intent.prepared_at,
+        authorized_from: from.unwrap_or_else(|| pair.effective_at.unwrap_or(intent.prepared_at)),
+        authorized_until: if missing || until_open {
+            None
+        } else if matched.is_empty() {
+            pair.expires_at
+        } else {
+            until
+        },
+        current_allows,
+        known_current_from,
+        revocation,
+    })
+}
+
 fn plan(
     intent: &CommandIntent,
     status: CommandStatus,
@@ -191,10 +462,12 @@ fn plan(
             CommandStatus::NotYetSent => Plan {
                 open: false,
                 record: None,
+                held_confirmed: false,
             },
             CommandStatus::AwaitingOutcome | CommandStatus::Conflicted => Plan {
                 open: true,
                 record: None,
+                held_confirmed: false,
             },
             CommandStatus::Denied | CommandStatus::Partial | CommandStatus::Confirmed => {
                 return Err(outcome_invalid());
@@ -205,15 +478,20 @@ fn plan(
         return Err(outcome_invalid());
     }
     receipt.validate()?;
-    if matches(intent, receipt) && receipt.outcome.status() == status {
+    if !matches(intent, receipt) {
+        return Err(outcome_invalid());
+    }
+    if receipt.outcome.status() == status {
         if held.is_some() && status == CommandStatus::Confirmed {
             return Ok(Plan {
                 open: true,
                 record: None,
+                held_confirmed: true,
             });
         }
         return Ok(Plan {
             open: status == CommandStatus::Conflicted,
+            held_confirmed: false,
             record: Some(RecordPlan {
                 outcome: receipt.outcome.as_str(),
                 reason: receipt.reason.clone(),
@@ -223,6 +501,7 @@ fn plan(
     }
     Ok(Plan {
         open: true,
+        held_confirmed: false,
         record: Some(RecordPlan {
             outcome: "conflicted",
             reason: receipt
@@ -234,7 +513,7 @@ fn plan(
     })
 }
 
-async fn sync_outcome(
+async fn sync_outcome_offline(
     pool: DatabasePool,
     command_id: String,
     status: CommandStatus,
@@ -245,7 +524,7 @@ async fn sync_outcome(
     actor: Actor,
     scope: CaseScope,
     now: i64,
-) -> Result<Option<Case>, BusinessError> {
+) -> Result<LiveOutcome, BusinessError> {
     PgUnitOfWork::new(pool)
         .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
             let command_id = command_id.clone();
@@ -267,42 +546,91 @@ async fn sync_outcome(
                 check_company(&actor, &intent)?;
                 check_pair(&intent, expected_pair.as_deref())?;
                 check_hash(&intent, &outcome_hash)?;
+                let pair = {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    repo.load_pair(intent.pair_id.as_str()).await?
+                };
+                let policies = {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    repo.load_policies(intent.pair_id.as_str()).await?
+                };
+                let grants = {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    repo.load_app_grants(intent.pair_id.as_str()).await?
+                };
+                let tombstones = {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    repo.load_revocation_tombstones(intent.pair_id.as_str())
+                        .await?
+                };
+                let Some(pair) = pair else {
+                    return Ok(LiveOutcome {
+                        facts: None,
+                        facts_code: Some(facts_invalid().code),
+                        case: None,
+                    });
+                };
+                let facts =
+                    match offline_facts(&intent, &pair, &policies, &grants, &tombstones, now) {
+                        Ok(facts) => facts,
+                        Err(error) => {
+                            return Ok(LiveOutcome {
+                                facts: None,
+                                facts_code: Some(error.code),
+                                case: None,
+                            });
+                        }
+                    };
+                if offline_disposition(&facts) != OfflineDisposition::Preserve {
+                    return Ok(LiveOutcome {
+                        facts: Some(facts),
+                        facts_code: None,
+                        case: None,
+                    });
+                }
                 let plan = plan(&intent, status, receipt.as_ref(), held.as_deref())?;
                 let text = payload(&intent)?;
                 ensure_schema(&mut *connection).await?;
                 let existing = read_case(&mut *connection, &actor, &command_id).await?;
                 if let Some(current) = existing {
-                    if current.company_id != intent.company_id.as_str()
-                        || current.pair_id != intent.pair_id.as_str()
-                        || current.package_id != intent.package_id
-                        || current.kind != intent.kind
-                        || current.payload != text
-                    {
+                    if !same_case(&current, &intent, &text) {
                         return Err(case_conflict().into());
                     }
                     let mut current = current;
-                    let mut recorded = false;
                     if let Some(record) = &plan.record {
-                        if let Some(outcome) = &current.receipt_outcome {
-                            if outcome.as_str() != record.outcome
-                                || current.receipt_reason.as_deref() != record.reason.as_deref()
-                            {
+                        if current.receipt_outcome.is_some() {
+                            if !receipt_matches(&current, record) {
                                 return Err(receipt_conflict().into());
                             }
-                        } else {
-                            current = record_receipt(
-                                &mut *connection,
-                                &actor,
-                                &command_id,
-                                record.outcome,
-                                record.reason.as_deref(),
-                                record.at,
-                            )
-                            .await?;
-                            recorded = true;
+                            return Ok(LiveOutcome {
+                                facts: Some(facts.clone()),
+                                facts_code: None,
+                                case: retry_case(&plan, &current, &actor, &intent),
+                            });
                         }
+                        current = record_receipt(
+                            &mut *connection,
+                            &actor,
+                            &command_id,
+                            record.outcome,
+                            record.reason.as_deref(),
+                            record.at,
+                        )
+                        .await?;
+                        return Ok(LiveOutcome {
+                            facts: Some(facts.clone()),
+                            facts_code: None,
+                            case: Some(current),
+                        });
                     }
-                    if !recorded {
+                    if !may_touch(&plan, &current, &actor, &intent) {
+                        return Ok(LiveOutcome {
+                            facts: Some(facts.clone()),
+                            facts_code: None,
+                            case: None,
+                        });
+                    }
+                    {
                         let assignee = match UserId::new(current.assignee.clone()) {
                             Ok(user) => user,
                             Err(error) => return Err(error.into()),
@@ -320,10 +648,18 @@ async fn sync_outcome(
                         };
                         current = open_case(&mut *connection, &actor, &touch).await?;
                     }
-                    return Ok(Some(current));
+                    return Ok(LiveOutcome {
+                        facts: Some(facts.clone()),
+                        facts_code: None,
+                        case: Some(current),
+                    });
                 }
                 if !plan.open {
-                    return Ok(None);
+                    return Ok(LiveOutcome {
+                        facts: Some(facts.clone()),
+                        facts_code: None,
+                        case: None,
+                    });
                 }
                 let open = OpenCase {
                     command_id: command_id.clone(),
@@ -347,13 +683,73 @@ async fn sync_outcome(
                         record.at,
                     )
                     .await?;
-                    return Ok(Some(case));
+                    return Ok(LiveOutcome {
+                        facts: Some(facts.clone()),
+                        facts_code: None,
+                        case: Some(case),
+                    });
                 }
-                Ok(Some(case))
+                Ok(LiveOutcome {
+                    facts: Some(facts),
+                    facts_code: None,
+                    case: Some(case),
+                })
             })
         })
         .await
         .map_err(inbox_business)
+}
+
+fn disposition_error(facts: &OfflineSyncFacts) -> Option<BusinessError> {
+    match offline_disposition(facts) {
+        OfflineDisposition::Preserve => None,
+        OfflineDisposition::IsolateInvalid => Some(BusinessError::new(
+            FailureKind::Conflict,
+            "PAIR_INBOX_SYNC_SKIPPED_INVALID_AT_CREATION",
+            "The pair command is isolated from Inbox sync by offline policy facts.",
+        )),
+        OfflineDisposition::IsolateConflict => Some(BusinessError::new(
+            FailureKind::Conflict,
+            "PAIR_INBOX_SYNC_SKIPPED_POLICY_CONFLICT",
+            "The pair command is isolated from Inbox sync by offline policy facts.",
+        )),
+    }
+}
+
+async fn sync_outcome(
+    pool: DatabasePool,
+    command_id: String,
+    status: CommandStatus,
+    outcome_hash: String,
+    receipt: Option<CommandReceipt>,
+    held: Option<String>,
+    expected_pair: Option<String>,
+    actor: Actor,
+    scope: CaseScope,
+    now: i64,
+) -> Result<Option<Case>, BusinessError> {
+    let live = sync_outcome_offline(
+        pool,
+        command_id,
+        status,
+        outcome_hash,
+        receipt,
+        held,
+        expected_pair,
+        actor,
+        scope,
+        now,
+    )
+    .await?;
+    if live.facts_code.is_some() {
+        return Err(facts_invalid());
+    }
+    if let Some(facts) = &live.facts {
+        if let Some(error) = disposition_error(facts) {
+            return Err(error);
+        }
+    }
+    Ok(live.case)
 }
 
 pub async fn sync_transport_outcome(
@@ -400,6 +796,15 @@ pub async fn sync_replay_outcome(
     .await
 }
 
+fn held_unknown(outcome: &QueuedReplayOutcome) -> bool {
+    outcome.receipt.is_none()
+        && outcome.held.is_some()
+        && matches!(
+            outcome.status,
+            CommandStatus::AwaitingOutcome | CommandStatus::Conflicted
+        )
+}
+
 pub async fn sync_replay_report(
     pool: DatabasePool,
     report: &QueuedReplayReport,
@@ -409,7 +814,40 @@ pub async fn sync_replay_report(
 ) -> Result<Vec<PairInboxSync>, BusinessError> {
     let mut syncs = Vec::with_capacity(report.outcomes.len());
     for outcome in &report.outcomes {
-        let case = sync_replay_outcome(pool.clone(), outcome, actor, scope, now).await?;
+        let case = match sync_outcome_offline(
+            pool.clone(),
+            outcome.command_id.clone(),
+            outcome.status,
+            outcome.payload_hash.clone(),
+            outcome.receipt.clone(),
+            outcome.held.clone(),
+            None,
+            actor.clone(),
+            scope.clone(),
+            now,
+        )
+        .await
+        {
+            Ok(live) => {
+                if held_unknown(outcome) {
+                    if live.facts_code.is_some() {
+                        return Err(facts_invalid());
+                    }
+                    if let Some(facts) = &live.facts {
+                        if let Some(error) = disposition_error(facts) {
+                            return Err(error);
+                        }
+                    }
+                }
+                live.case
+            }
+            Err(error) => {
+                if held_unknown(outcome) {
+                    return Err(error);
+                }
+                None
+            }
+        };
         syncs.push(PairInboxSync {
             command_id: outcome.command_id.clone(),
             status: outcome.status,
@@ -443,7 +881,7 @@ impl PairInboxBridge {
             .verify_pair_command(pair_id, command_id, now)
             .await?;
         let held = outcome.held.clone();
-        let case = sync_outcome(
+        let live = sync_outcome_offline(
             pool,
             outcome.command_id.clone(),
             outcome.status,
@@ -456,6 +894,15 @@ impl PairInboxBridge {
             now,
         )
         .await?;
+        if live.facts_code.is_some() {
+            return Err(facts_invalid());
+        }
+        if let Some(facts) = &live.facts {
+            if let Some(error) = disposition_error(facts) {
+                return Err(error);
+            }
+        }
+        let case = live.case;
         Ok(PairInboxSync {
             command_id: outcome.command_id,
             status: outcome.status,
@@ -477,7 +924,7 @@ impl PairInboxBridge {
             .backend
             .verify_pair_command(pair_id, command_id, now)
             .await?;
-        let sync = match sync_outcome(
+        let sync = match sync_outcome_offline(
             pool,
             outcome.command_id.clone(),
             outcome.status,
@@ -491,7 +938,26 @@ impl PairInboxBridge {
         )
         .await
         {
-            Ok(case) => InboxSyncOutcome::synced(&outcome.command_id, case.is_some()),
+            Ok(live) => {
+                let case_opened = live.case.is_some();
+                match (live.facts, live.facts_code) {
+                    (_, Some(code)) => {
+                        InboxSyncOutcome::skipped_facts_unavailable(&outcome.command_id, code)
+                    }
+                    (Some(facts), None) => classify_offline_inbox_sync(
+                        &outcome.command_id,
+                        &facts,
+                        true,
+                        true,
+                        None,
+                        None,
+                        case_opened,
+                    ),
+                    (None, None) => {
+                        InboxSyncOutcome::failed(&outcome.command_id, &unavailable().code)
+                    }
+                }
+            }
             Err(error) => InboxSyncOutcome::failed(&outcome.command_id, &error.code),
         };
         Ok((outcome, sync))
@@ -518,8 +984,11 @@ impl PairInboxBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_identity_access_server::public::field_sharing::{FieldSharingKey, ReceiptOutcome};
-    use erpx_platform_shared_server::public::{AssignmentId, RecordId};
+    use erpx_identity_access_server::public::field_sharing::{
+        CentralCopyRetention, FieldSharingKey, InstallationId, PairAppGrant, PairAppGrantState,
+        PairDirection, PairState, ReceiptOutcome, RevocationScope, SharingDisposition,
+    };
+    use erpx_platform_shared_server::public::{AssignmentId, HoldingId, RecordId};
 
     fn key() -> FieldSharingKey {
         FieldSharingKey {
@@ -658,18 +1127,20 @@ mod tests {
         let intent = intent();
         let mut drifted = receipt(ReceiptOutcome::Confirmed);
         drifted.payload_hash = "c".repeat(64);
-        let planned = plan(&intent, CommandStatus::Conflicted, Some(&drifted), None).unwrap();
-        assert!(planned.open);
-        let record = planned.record.as_ref().unwrap();
-        assert_eq!(record.outcome, "conflicted");
-        assert_eq!(record.reason.as_deref(), Some("peer_receipt"));
-        assert_eq!(record.at, 200);
+        let error = plan(&intent, CommandStatus::Conflicted, Some(&drifted), None).unwrap_err();
+        assert_eq!(error.code, "PAIR_INBOX_OUTCOME_INVALID");
         let mut wrong_status = receipt(ReceiptOutcome::Denied);
         let planned = plan(&intent, CommandStatus::Confirmed, Some(&wrong_status), None).unwrap();
         assert!(planned.open);
         assert_eq!(planned.record.as_ref().unwrap().outcome, "conflicted");
         wrong_status.reason = None;
-        let planned = plan(&intent, CommandStatus::Conflicted, Some(&wrong_status), None).unwrap();
+        let planned = plan(
+            &intent,
+            CommandStatus::Conflicted,
+            Some(&wrong_status),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             planned.record.as_ref().unwrap().reason.as_deref(),
             Some("denied")
@@ -727,22 +1198,63 @@ mod tests {
     }
 
     #[test]
-    fn plan_held_mismatched_receipt_stays_conflicted() {
+    fn plan_held_mismatched_receipt_denied() {
         let intent = intent();
         let mut drifted = receipt(ReceiptOutcome::Confirmed);
         drifted.payload_hash = "c".repeat(64);
-        let planned = plan(
+        let error = plan(
             &intent,
             CommandStatus::Conflicted,
             Some(&drifted),
             Some("FIELD_SHARING_REVOKED"),
         )
-        .unwrap();
-        assert!(planned.open);
-        let record = planned.record.as_ref().unwrap();
-        assert_eq!(record.outcome, "conflicted");
-        assert_eq!(record.reason.as_deref(), Some("peer_receipt"));
-        assert_eq!(record.at, 200);
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_INBOX_OUTCOME_INVALID");
+    }
+
+    #[test]
+    fn plan_denies_receipt_with_drifted_identity() {
+        let intent = intent();
+        let mut drifted = receipt(ReceiptOutcome::Confirmed);
+        drifted.command_id = "cmd-2".to_owned();
+        assert_eq!(
+            plan(&intent, CommandStatus::Confirmed, Some(&drifted), None)
+                .unwrap_err()
+                .code,
+            "PAIR_INBOX_OUTCOME_INVALID"
+        );
+        let mut drifted = receipt(ReceiptOutcome::Confirmed);
+        drifted.pair_id = RecordId::new("pair-2").unwrap();
+        assert_eq!(
+            plan(&intent, CommandStatus::Confirmed, Some(&drifted), None)
+                .unwrap_err()
+                .code,
+            "PAIR_INBOX_OUTCOME_INVALID"
+        );
+        let mut drifted = receipt(ReceiptOutcome::Confirmed);
+        drifted.package_id = "pms".to_owned();
+        assert_eq!(
+            plan(&intent, CommandStatus::Confirmed, Some(&drifted), None)
+                .unwrap_err()
+                .code,
+            "PAIR_INBOX_OUTCOME_INVALID"
+        );
+        let mut drifted = receipt(ReceiptOutcome::Confirmed);
+        drifted.kind = "other_kind".to_owned();
+        assert_eq!(
+            plan(&intent, CommandStatus::Confirmed, Some(&drifted), None)
+                .unwrap_err()
+                .code,
+            "PAIR_INBOX_OUTCOME_INVALID"
+        );
+        let mut drifted = receipt(ReceiptOutcome::Confirmed);
+        drifted.payload_hash = "c".repeat(64);
+        assert_eq!(
+            plan(&intent, CommandStatus::Denied, Some(&drifted), None)
+                .unwrap_err()
+                .code,
+            "PAIR_INBOX_OUTCOME_INVALID"
+        );
     }
 
     #[test]
@@ -799,5 +1311,679 @@ mod tests {
         assert_eq!(error.code, "PAIR_OUTCOME_RECEIPT_CONFLICT");
         let error = inbox_business(PgTransactionError::Business(outcome_invalid()));
         assert_eq!(error.code, "PAIR_INBOX_OUTCOME_INVALID");
+    }
+
+    fn pair() -> InstallationPair {
+        InstallationPair {
+            id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            initiator_company_id: CompanyId::new("company-1").unwrap(),
+            peer_company_id: CompanyId::new("company-1").unwrap(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint: "f".repeat(64),
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: "b".repeat(64),
+            state: PairState::Active,
+            version: 3,
+            initiator_person_id: "person-1".to_owned(),
+            initiator_user_id: UserId::new("user-1").unwrap(),
+            peer_approver_person_id: Some("person-2".to_owned()),
+            peer_approver_user_id: Some(UserId::new("user-2").unwrap()),
+            proposed_at: 10,
+            effective_at: Some(10),
+            expires_at: None,
+            decided_at: Some(20),
+            terminal_at: None,
+        }
+    }
+
+    fn policy(
+        effective_at: i64,
+        fresh_until: i64,
+        version: i64,
+        revision: &str,
+    ) -> FieldSharingPolicy {
+        FieldSharingPolicy {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            app_id: "pos".to_owned(),
+            module_id: "hotel".to_owned(),
+            record_type: "room_charge".to_owned(),
+            field_id: "room_charge.amount".to_owned(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "charge".to_owned(),
+            approver_person_id: "person-1".to_owned(),
+            effective_at,
+            grant_revision: revision.to_owned(),
+            version,
+            field_class: None,
+            fresh_until: Some(fresh_until),
+        }
+    }
+
+    fn grant(revision: &str) -> PairAppGrant {
+        PairAppGrant {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: "pos".to_owned(),
+            directions: vec![PairDirection::Transact],
+            permission_ids: vec!["pos.sell".to_owned()],
+            grant_revision: revision.to_owned(),
+            state: PairAppGrantState::Active,
+            version: 1,
+        }
+    }
+
+    fn tombstone(version: i64, revoked_at: i64) -> FieldRevocationTombstone {
+        FieldRevocationTombstone {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            scope: RevocationScope::Field { key: key() },
+            grant_revision: "b".repeat(64),
+            field_version: Some(version),
+            revoked_at,
+            approver_person_id: "person-1".to_owned(),
+            reason: "revoked".to_owned(),
+            retention: CentralCopyRetention::Retain,
+            evidence_under_hold: false,
+        }
+    }
+
+    fn facts(
+        policies: &[FieldSharingPolicy],
+        grants: &[PairAppGrant],
+        tombstones: &[FieldRevocationTombstone],
+        now: i64,
+    ) -> OfflineSyncFacts {
+        offline_facts(&intent(), &pair(), policies, grants, tombstones, now).unwrap()
+    }
+
+    #[test]
+    fn offline_facts_preserve_current_valid_record() {
+        let revision = "b".repeat(64);
+        let mapped = facts(
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            300,
+        );
+        assert_eq!(mapped.created_at, 100);
+        assert_eq!(mapped.authorized_from, 50);
+        assert_eq!(mapped.authorized_until, Some(500));
+        assert!(mapped.current_allows);
+        assert_eq!(mapped.known_current_from, Some(50));
+        assert_eq!(mapped.revocation, None);
+        assert_eq!(offline_disposition(&mapped), OfflineDisposition::Preserve);
+    }
+
+    #[test]
+    fn offline_facts_preserve_record_after_policy_expiry() {
+        let revision = "b".repeat(64);
+        let mapped = facts(
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            600,
+        );
+        assert!(!mapped.current_allows);
+        assert_eq!(mapped.known_current_from, Some(500));
+        assert_eq!(offline_disposition(&mapped), OfflineDisposition::Preserve);
+    }
+
+    #[test]
+    fn offline_facts_isolate_record_under_superseded_terms() {
+        let successor = "c".repeat(64);
+        let mapped = facts(
+            &[policy(200, 900, 3, &successor)],
+            &[grant(&successor)],
+            &[],
+            300,
+        );
+        assert!(!mapped.current_allows);
+        assert_eq!(mapped.authorized_from, 10);
+        assert_eq!(mapped.authorized_until, Some(900));
+        assert_eq!(mapped.known_current_from, Some(100));
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_isolate_record_created_after_known_successor() {
+        let successor = "c".repeat(64);
+        let mapped = facts(
+            &[policy(80, 900, 3, &successor)],
+            &[grant(&successor)],
+            &[],
+            300,
+        );
+        assert!(!mapped.current_allows);
+        assert_eq!(mapped.known_current_from, Some(100));
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+        let outcome = classify_offline_inbox_sync("cmd-1", &mapped, true, true, None, None, false);
+        assert_eq!(outcome, InboxSyncOutcome::skipped_policy_conflict("cmd-1"));
+        assert!(outcome.is_isolated());
+    }
+
+    #[test]
+    fn offline_facts_isolate_records_never_valid_at_creation() {
+        let revision = "b".repeat(64);
+        let expired = facts(
+            &[policy(50, 90, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            300,
+        );
+        assert_eq!(expired.authorized_until, Some(90));
+        assert_eq!(
+            offline_disposition(&expired),
+            OfflineDisposition::IsolateInvalid
+        );
+        let early = facts(
+            &[policy(150, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            300,
+        );
+        assert_eq!(early.authorized_from, 150);
+        assert_eq!(
+            offline_disposition(&early),
+            OfflineDisposition::IsolateInvalid
+        );
+        let outcome = classify_offline_inbox_sync("cmd-1", &early, true, true, None, None, false);
+        assert_eq!(
+            outcome,
+            InboxSyncOutcome::skipped_invalid_at_creation("cmd-1")
+        );
+        assert!(outcome.is_isolated());
+    }
+
+    #[test]
+    fn offline_facts_tombstone_blocks_and_successor_isolates() {
+        let revision = "b".repeat(64);
+        let blocked = facts(
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[tombstone(2, 300)],
+            300,
+        );
+        let revocation = blocked.revocation.as_ref().unwrap();
+        assert_eq!(revocation.version, 2);
+        assert_eq!(revocation.record_version, 2);
+        assert!(revocation_blocks(revocation));
+        assert_eq!(
+            offline_disposition(&blocked),
+            OfflineDisposition::IsolateConflict
+        );
+        let successor = "c".repeat(64);
+        let isolated = facts(
+            &[policy(400, 900, 3, &successor)],
+            &[grant(&revision)],
+            &[tombstone(2, 300)],
+            500,
+        );
+        let revocation = isolated.revocation.as_ref().unwrap();
+        assert_eq!(revocation.record_version, 3);
+        assert_eq!(revocation.record_effective_at, 400);
+        assert!(!revocation_blocks(revocation));
+        assert_eq!(
+            offline_disposition(&isolated),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_pair_tombstone_blocks_every_field() {
+        let revision = "b".repeat(64);
+        let mut pair_tombstone = tombstone(2, 300);
+        pair_tombstone.scope = RevocationScope::Pair;
+        pair_tombstone.field_version = None;
+        let mapped = facts(
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[pair_tombstone],
+            300,
+        );
+        let revocation = mapped.revocation.as_ref().unwrap();
+        assert_eq!(revocation.version, 2);
+        assert_eq!(revocation.known_version, 2);
+        assert!(revocation_blocks(revocation));
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_reject_forged_or_invalid_persisted_rights() {
+        let revision = "b".repeat(64);
+        let mut foreign = policy(50, 500, 2, &revision);
+        foreign.pair_id = RecordId::new("pair-2").unwrap();
+        let error = offline_facts(
+            &intent(),
+            &pair(),
+            &[foreign],
+            &[grant(&revision)],
+            &[],
+            300,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_INBOX_FACTS_INVALID");
+        let mut invalid = policy(50, 500, 2, &revision);
+        invalid.effective_at = 0;
+        let error = offline_facts(
+            &intent(),
+            &pair(),
+            &[invalid],
+            &[grant(&revision)],
+            &[],
+            300,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_INBOX_FACTS_INVALID");
+        let duplicate = policy(50, 500, 2, &revision);
+        let error = offline_facts(
+            &intent(),
+            &pair(),
+            &[duplicate.clone(), duplicate],
+            &[grant(&revision)],
+            &[],
+            300,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_INBOX_FACTS_INVALID");
+        let mut foreign_tombstone = tombstone(2, 300);
+        foreign_tombstone.pair_id = RecordId::new("pair-2").unwrap();
+        let error = offline_facts(
+            &intent(),
+            &pair(),
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[foreign_tombstone],
+            300,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_INBOX_FACTS_INVALID");
+        let mut invalid_grant = grant(&revision);
+        invalid_grant.version = 0;
+        let error = offline_facts(
+            &intent(),
+            &pair(),
+            &[policy(50, 500, 2, &revision)],
+            &[invalid_grant],
+            &[],
+            300,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_INBOX_FACTS_INVALID");
+    }
+
+    #[test]
+    fn offline_facts_missing_grant_isolates_without_current_allowance() {
+        let revision = "b".repeat(64);
+        let mapped = facts(&[policy(50, 500, 2, &revision)], &[], &[], 300);
+        assert!(!mapped.current_allows);
+        assert_eq!(mapped.known_current_from, Some(100));
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_revoked_grant_isolates_same_policy_record() {
+        let revision = "b".repeat(64);
+        let mut revoked = grant(&revision);
+        revoked.state = PairAppGrantState::Revoked;
+        let mapped = facts(&[policy(50, 500, 2, &revision)], &[revoked], &[], 300);
+        assert!(!mapped.current_allows);
+        assert_eq!(mapped.known_current_from, Some(100));
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_pair_revision_and_company_mismatch_isolate() {
+        let revision = "b".repeat(64);
+        let mut mismatched_pair = pair();
+        mismatched_pair.grant_revision = "c".repeat(64);
+        let mapped = offline_facts(
+            &intent(),
+            &mismatched_pair,
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            300,
+        )
+        .unwrap();
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+        let mut mismatched_pair = pair();
+        mismatched_pair.initiator_company_id = CompanyId::new("company-2").unwrap();
+        let mapped = offline_facts(
+            &intent(),
+            &mismatched_pair,
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            300,
+        )
+        .unwrap();
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_revoked_before_creation_successor_isolates() {
+        let successor = "c".repeat(64);
+        let mapped = facts(
+            &[policy(400, 900, 3, &successor)],
+            &[grant(&successor)],
+            &[tombstone(2, 80)],
+            500,
+        );
+        let revocation = mapped.revocation.as_ref().unwrap();
+        assert!(!revocation_blocks(revocation));
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_app_tombstone_blocks_masked_field() {
+        let revision = "b".repeat(64);
+        let mut wide = intent();
+        wide.fields.push(ProjectedField {
+            key: FieldSharingKey {
+                app_id: "pos".to_owned(),
+                module_id: "hotel".to_owned(),
+                record_type: "room_charge".to_owned(),
+                field_id: "room_charge.service".to_owned(),
+            },
+            value: 50,
+            masked: true,
+        });
+        let mut service = policy(50, 500, 2, &revision);
+        service.field_id = "room_charge.service".to_owned();
+        let mut app_tombstone = tombstone(2, 300);
+        app_tombstone.scope = RevocationScope::App {
+            app_id: "pos".to_owned(),
+        };
+        let successor = "c".repeat(64);
+        let mapped = offline_facts(
+            &wide,
+            &pair(),
+            &[policy(400, 900, 3, &successor), service],
+            &[grant(&revision)],
+            &[app_tombstone],
+            300,
+        )
+        .unwrap();
+        let revocation = mapped.revocation.as_ref().unwrap();
+        assert_eq!(revocation.version, 2);
+        assert_eq!(revocation.record_version, 2);
+        assert_eq!(revocation.record_effective_at, 50);
+        assert!(revocation_blocks(revocation));
+        assert_eq!(
+            offline_disposition(&mapped),
+            OfflineDisposition::IsolateConflict
+        );
+    }
+
+    #[test]
+    fn offline_facts_isolate_one_record_without_touching_healthy_sibling() {
+        let revision = "b".repeat(64);
+        let mut wide = intent();
+        wide.fields.push(ProjectedField {
+            key: FieldSharingKey {
+                app_id: "pos".to_owned(),
+                module_id: "hotel".to_owned(),
+                record_type: "room_charge".to_owned(),
+                field_id: "room_charge.service".to_owned(),
+            },
+            value: 50,
+            masked: true,
+        });
+        let policies = [policy(50, 500, 2, &revision)];
+        let grants = [grant(&revision)];
+        let isolated = offline_facts(&wide, &pair(), &policies, &grants, &[], 300).unwrap();
+        assert_eq!(isolated.authorized_until, None);
+        assert_eq!(
+            offline_disposition(&isolated),
+            OfflineDisposition::IsolateInvalid
+        );
+        let healthy = facts(&policies, &grants, &[], 300);
+        assert_eq!(offline_disposition(&healthy), OfflineDisposition::Preserve);
+        let outcome =
+            classify_offline_inbox_sync("cmd-healthy", &healthy, true, true, None, None, true);
+        assert_eq!(outcome, InboxSyncOutcome::synced("cmd-healthy", true));
+    }
+
+    fn stored_case() -> Case {
+        Case {
+            command_id: "cmd-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            pair_id: "pair-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload: "{}".to_owned(),
+            sent_at: 120,
+            latest_query_at: 200,
+            assignee: "user-actor".to_owned(),
+            status: "open".to_owned(),
+            receipt_outcome: Some("confirmed".to_owned()),
+            receipt_reason: Some("peer_receipt".to_owned()),
+            receipt_at: Some(200),
+        }
+    }
+
+    #[test]
+    fn receipt_match_requires_outcome_reason_and_stamp() {
+        let record = RecordPlan {
+            outcome: "confirmed",
+            reason: Some("peer_receipt".to_owned()),
+            at: 200,
+        };
+        assert!(receipt_matches(&stored_case(), &record));
+        let mut restamped = stored_case();
+        restamped.receipt_at = Some(201);
+        assert!(!receipt_matches(&restamped, &record));
+        let mut other_reason = stored_case();
+        other_reason.receipt_reason = Some("other".to_owned());
+        assert!(!receipt_matches(&other_reason, &record));
+        let mut other_outcome = stored_case();
+        other_outcome.receipt_outcome = Some("denied".to_owned());
+        assert!(!receipt_matches(&other_outcome, &record));
+        let mut pending = stored_case();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(!receipt_matches(&pending, &record));
+    }
+
+    #[test]
+    fn repeated_unknown_outcome_deduplicates_by_owner_and_command_only() {
+        let owner = intent();
+        let text = payload(&owner).unwrap();
+        let mut case = stored_case();
+        case.payload = text.clone();
+        case.receipt_outcome = None;
+        case.receipt_reason = None;
+        case.receipt_at = None;
+        for status in [CommandStatus::AwaitingOutcome, CommandStatus::Conflicted] {
+            let repeated = plan(&owner, status, None, None).unwrap();
+            assert!(repeated.open);
+            assert!(repeated.record.is_none());
+            assert!(same_case(&case, &owner, &text));
+        }
+        let mut foreign = intent();
+        foreign.company_id = CompanyId::new("company-2").unwrap();
+        assert!(!same_case(&case, &foreign, &text));
+        assert!(check_company(&actor("company-2"), &owner).is_err());
+        let mut other_command = intent();
+        other_command.command_id = "cmd-2".to_owned();
+        assert!(!same_case(&case, &other_command, &text));
+        let mut drifted = intent();
+        drifted.fields[0].value = 1400;
+        let drifted_text = payload(&drifted).unwrap();
+        assert!(!same_case(&case, &drifted, &drifted_text));
+    }
+
+    #[test]
+    fn already_recorded_terminal_retry_is_not_actionable_and_never_touches() {
+        let owner = intent();
+        let planned = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            None,
+        )
+        .unwrap();
+        assert!(!planned.open);
+        let case = stored_case();
+        assert!(case.receipt_outcome.is_some());
+        assert!(retry_case(&planned, &case, &actor("company-1"), &owner).is_none());
+        assert!(!may_touch(&planned, &case, &actor("company-1"), &owner));
+        let conflicted = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Denied)),
+            None,
+        )
+        .unwrap();
+        assert!(conflicted.open);
+        let mut conflicted_case = stored_case();
+        conflicted_case.receipt_outcome = Some("conflicted".to_owned());
+        assert!(retry_case(&conflicted, &conflicted_case, &actor("company-1"), &owner).is_some());
+        assert!(retry_case(&conflicted, &conflicted_case, &actor("company-2"), &owner).is_none());
+        assert!(!may_touch(
+            &conflicted,
+            &conflicted_case,
+            &actor("company-1"),
+            &owner
+        ));
+    }
+
+    #[test]
+    fn unknown_retry_after_resolution_never_touches_or_returns() {
+        let owner = intent();
+        let unknown = plan(&owner, CommandStatus::AwaitingOutcome, None, None).unwrap();
+        assert!(unknown.open);
+        assert!(unknown.record.is_none());
+        let resolved = stored_case();
+        assert!(!may_touch(&unknown, &resolved, &actor("company-1"), &owner));
+        let mut pending = stored_case();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(may_touch(&unknown, &pending, &actor("company-1"), &owner));
+        assert!(!may_touch(&unknown, &pending, &actor("company-2"), &owner));
+        let unsent = plan(&owner, CommandStatus::NotYetSent, None, None).unwrap();
+        assert!(!may_touch(&unsent, &pending, &actor("company-1"), &owner));
+        assert!(retry_case(&unsent, &pending, &actor("company-1"), &owner).is_none());
+    }
+
+    #[test]
+    fn disposition_error_names_isolated_facts_and_passes_preserved() {
+        let revision = "b".repeat(64);
+        let preserved = facts(
+            &[policy(50, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            300,
+        );
+        assert!(disposition_error(&preserved).is_none());
+        let early = facts(
+            &[policy(150, 500, 2, &revision)],
+            &[grant(&revision)],
+            &[],
+            300,
+        );
+        let error = disposition_error(&early).unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "PAIR_INBOX_SYNC_SKIPPED_INVALID_AT_CREATION");
+        let successor = "c".repeat(64);
+        let superseded = facts(
+            &[policy(80, 900, 3, &successor)],
+            &[grant(&successor)],
+            &[],
+            300,
+        );
+        let error = disposition_error(&superseded).unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "PAIR_INBOX_SYNC_SKIPPED_POLICY_CONFLICT");
+    }
+
+    #[test]
+    fn held_confirmed_touches_only_matching_confirmed_case() {
+        let owner = intent();
+        let held = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            Some("FIELD_SHARING_REVOKED"),
+        )
+        .unwrap();
+        assert!(held.open);
+        assert!(held.record.is_none());
+        assert!(held.held_confirmed);
+        let mut pending = stored_case();
+        pending.receipt_outcome = None;
+        pending.receipt_reason = None;
+        pending.receipt_at = None;
+        assert!(may_touch(&held, &pending, &actor("company-1"), &owner));
+        let resolved = stored_case();
+        assert_eq!(resolved.receipt_outcome.as_deref(), Some("confirmed"));
+        assert!(may_touch(&held, &resolved, &actor("company-1"), &owner));
+        assert!(!may_touch(&held, &resolved, &actor("company-2"), &owner));
+        let mut denied = stored_case();
+        denied.receipt_outcome = Some("denied".to_owned());
+        assert!(!may_touch(&held, &denied, &actor("company-1"), &owner));
+        let unknown = plan(&owner, CommandStatus::AwaitingOutcome, None, None).unwrap();
+        assert!(!unknown.held_confirmed);
+        assert!(!may_touch(&unknown, &resolved, &actor("company-1"), &owner));
+        let unheld = plan(
+            &owner,
+            CommandStatus::Confirmed,
+            Some(&receipt(ReceiptOutcome::Confirmed)),
+            None,
+        )
+        .unwrap();
+        assert!(!unheld.held_confirmed);
+        assert!(!may_touch(&unheld, &resolved, &actor("company-1"), &owner));
+    }
+
+    #[test]
+    fn held_unknown_outcome_requires_inbox_sync() {
+        let mut outcome = QueuedReplayOutcome {
+            command_id: "cmd-1".to_owned(),
+            status: CommandStatus::AwaitingOutcome,
+            payload_hash: "a".repeat(64),
+            receipt: None,
+            held: Some("PAIR_TRANSPORT_UNAVAILABLE".to_owned()),
+            resent: false,
+        };
+        assert!(held_unknown(&outcome));
+        outcome.status = CommandStatus::Conflicted;
+        assert!(held_unknown(&outcome));
+        outcome.held = None;
+        assert!(!held_unknown(&outcome));
+        outcome.held = Some("PAIR_TRANSPORT_UNAVAILABLE".to_owned());
+        outcome.status = CommandStatus::NotYetSent;
+        assert!(!held_unknown(&outcome));
+        outcome.status = CommandStatus::AwaitingOutcome;
+        outcome.receipt = Some(receipt(ReceiptOutcome::Confirmed));
+        assert!(!held_unknown(&outcome));
     }
 }

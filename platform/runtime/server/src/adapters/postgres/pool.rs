@@ -60,6 +60,29 @@ impl DatabasePool {
             .map_err(|_| PersistenceError::new("TRANSACTION_LOCK_TIMEOUT"))
     }
 }
+#[derive(Clone, Default)]
+pub struct BoundPools {
+    pools: HashMap<String, DatabasePool>,
+}
+impl BoundPools {
+    pub fn new(
+        entries: impl IntoIterator<Item = (String, DatabasePool)>,
+    ) -> Result<Self, PersistenceError> {
+        let mut pools = HashMap::new();
+        for (binding, pool) in entries {
+            if binding.is_empty() || pools.insert(binding, pool).is_some() {
+                return Err(PersistenceError::new("DATABASE_BINDING_INVALID"));
+            }
+        }
+        Ok(Self { pools })
+    }
+    pub fn lookup(&self, binding: &str) -> Result<DatabasePool, PersistenceError> {
+        self.pools
+            .get(binding)
+            .cloned()
+            .ok_or_else(|| PersistenceError::new("DATABASE_BINDING_UNKNOWN"))
+    }
+}
 pub async fn connect_pool(
     config: &DatabaseConfig,
     limits: PoolLimits,
@@ -141,5 +164,48 @@ impl Drop for SessionLease {
         if self.dirty {
             self.connection.close_on_drop();
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn lazy(name: &str) -> DatabasePool {
+        let url = format!("postgres://user@localhost/{name}");
+        let config = DatabaseConfig::from_url(&url).unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+    #[test]
+    fn bound_pool_lookup_never_falls_back_on_unknown_binding() {
+        let a = lazy("owner_a");
+        let b = lazy("owner_b");
+        let pools = BoundPools::new([
+            ("owner-a".to_owned(), a.clone()),
+            ("owner-b".to_owned(), b.clone()),
+        ])
+        .unwrap();
+        assert!(Arc::ptr_eq(&pools.lookup("owner-a").unwrap().gates, &a.gates));
+        assert!(Arc::ptr_eq(&pools.lookup("owner-b").unwrap().gates, &b.gates));
+        assert_eq!(
+            pools.lookup("owner-c").err().unwrap().code,
+            "DATABASE_BINDING_UNKNOWN"
+        );
+        assert_eq!(
+            pools.lookup("").err().unwrap().code,
+            "DATABASE_BINDING_UNKNOWN"
+        );
+        assert_eq!(
+            BoundPools::new([
+                ("owner-a".to_owned(), a.clone()),
+                ("owner-a".to_owned(), b.clone()),
+            ])
+            .err()
+            .unwrap()
+            .code,
+            "DATABASE_BINDING_INVALID"
+        );
+        assert_eq!(
+            BoundPools::new([("".to_owned(), a)]).err().unwrap().code,
+            "DATABASE_BINDING_INVALID"
+        );
     }
 }

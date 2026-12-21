@@ -3,7 +3,8 @@ use erpx_catalog::{
     RegistryStore, StoreError, TrustPort,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabaseBinding, DatabaseManifest, PgTransactionError, PoolLimits, connect_pool,
+    DatabaseBinding, DatabaseConfig, DatabaseManifest, PgTransactionError, PoolLimits,
+    connect_pool,
 };
 use erpx_platform_shared_server::public::{CompanyId, HoldingId};
 use erpx_workflow_server::public::default_workflow::{Outcome, Selection};
@@ -756,6 +757,58 @@ fn pending_retained(error: &str) -> bool {
     error == WORKFLOW_PERSISTENCE_FAILED
 }
 
+fn product_db_key(holding: &str, company: &str, product: &str) -> Option<String> {
+    let key = format!("{holding}_{company}_{product}_DB")
+        .to_uppercase()
+        .replace('-', "_");
+    let valid = (3..=61).contains(&key.len())
+        && key.as_bytes()[0].is_ascii_uppercase()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    valid.then_some(key)
+}
+
+fn install_db(
+    manifest: &DatabaseManifest,
+    document: &serde_json::Value,
+    args: &InstallArgs,
+    product: &str,
+) -> Result<DatabaseConfig, String> {
+    const MISMATCH: &str = "PRODUCT_INSTALL_PRODUCT_DATABASE_MISMATCH";
+    let holding = manifest
+        .database(DatabaseBinding::HoldingWrite(args.holding.clone()))
+        .map_err(|_| "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE".to_owned())?;
+    let Some(key) = product_db_key(&args.holding, args.company.as_str(), product) else {
+        return Ok(holding);
+    };
+    let Some(entry) = document
+        .get("databases")
+        .and_then(|databases| databases.get(&key))
+    else {
+        return Ok(holding);
+    };
+    let explicit = entry
+        .as_str()
+        .ok_or_else(|| MISMATCH.to_owned())
+        .and_then(|url| DatabaseConfig::from_url(url).map_err(|_| MISMATCH.to_owned()))?;
+    let name = explicit
+        .database_name()
+        .ok_or_else(|| MISMATCH.to_owned())?;
+    if holding.database_name() == Some(name) {
+        return Err(MISMATCH.to_owned());
+    }
+    for binding in [DatabaseBinding::ControlWrite, DatabaseBinding::ControlRead] {
+        let control = manifest
+            .database(binding)
+            .map_err(|_| MISMATCH.to_owned())?;
+        if control.database_name() == Some(name) {
+            return Err(MISMATCH.to_owned());
+        }
+    }
+    Ok(explicit)
+}
+
 pub async fn run_install(arguments: &[String]) -> Result<(), String> {
     let args = parse_install(arguments)?;
     let (manifest, policy) =
@@ -780,12 +833,19 @@ pub async fn run_install(arguments: &[String]) -> Result<(), String> {
         Some(pending) => check_pending(&pending, &args, &manifest)?,
         None => write_pending(&pending_path, &pending_record(&args, &manifest)?)?,
     }
-    let database_manifest = DatabaseManifest::load(&args.database_manifest)
+    let raw = tokio::fs::read_to_string(&args.database_manifest)
         .await
         .map_err(|_| "PRODUCT_INSTALL_DATABASE_MANIFEST_INVALID".to_owned())?;
-    let configuration = database_manifest
-        .database(DatabaseBinding::HoldingWrite(args.holding.clone()))
-        .map_err(|_| "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE".to_owned())?;
+    let database_manifest = DatabaseManifest::parse(&raw)
+        .map_err(|_| "PRODUCT_INSTALL_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let document: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| "PRODUCT_INSTALL_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let configuration = install_db(
+        &database_manifest,
+        &document,
+        &args,
+        manifest.product_id.as_str(),
+    )?;
     let expected_database = configuration
         .database_name()
         .ok_or_else(|| "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE".to_owned())?
@@ -1521,6 +1581,76 @@ mod tests {
         assert!(!pending_retained("PRODUCT_INSTALL_DATABASE_UNAVAILABLE"));
         assert!(!pending_retained("PRODUCT_INSTALL_SCHEMA_UNAVAILABLE"));
         assert!(!pending_retained("WORKFLOW_INSTALL_COMPANY_NOT_PINNED"));
+    }
+
+    fn db_document(explicit: bool) -> serde_json::Value {
+        let mut databases = serde_json::json!({
+            "CONTROL_DB": "postgres://u:p@localhost/control_db",
+            "CONTROL_READ_DB": "postgres://u:p@localhost/control_read_db",
+            "H001_WRITE": "postgres://u:p@localhost/holding_db",
+            "H001_READ": "postgres://u:p@localhost/holding_read_db",
+        });
+        if explicit {
+            databases["H001_COMPANY_1_FINANCE_DB"] =
+                serde_json::json!("postgres://u:p@localhost/company_finance_db");
+        }
+        serde_json::json!({
+            "version": 1,
+            "databases": databases,
+            "slots": [{ "id": "h001", "write": "H001_WRITE", "read": "H001_READ", "files": "H001_FILES" }],
+        })
+    }
+
+    #[test]
+    fn product_db_key_normalizes_holding_company_and_product() {
+        assert_eq!(
+            product_db_key("h001", "company-1", "finance").as_deref(),
+            Some("H001_COMPANY_1_FINANCE_DB")
+        );
+        assert_eq!(product_db_key("h.001", "company-1", "finance"), None);
+        assert_eq!(product_db_key("", "company-1", "finance"), None);
+        assert_eq!(
+            product_db_key(&"h".repeat(40), "company-1", "finance"),
+            None
+        );
+    }
+
+    #[test]
+    fn install_db_prefers_explicit_product_database_over_holding() {
+        let args = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        let document = db_document(true);
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        let resolved = install_db(&manifest, &document, &args, "finance").unwrap();
+        assert_eq!(resolved.database_name(), Some("company_finance_db"));
+    }
+
+    #[test]
+    fn install_db_keeps_holding_database_without_explicit_binding() {
+        let args = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        let document = db_document(false);
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        let resolved = install_db(&manifest, &document, &args, "finance").unwrap();
+        assert_eq!(resolved.database_name(), Some("holding_db"));
+        let other_company = pending_args(PathBuf::from("/absolute/registry.json"), "company-9");
+        let explicit_document = db_document(true);
+        let manifest = DatabaseManifest::parse(&explicit_document.to_string()).unwrap();
+        let resolved =
+            install_db(&manifest, &explicit_document, &other_company, "finance").unwrap();
+        assert_eq!(resolved.database_name(), Some("holding_db"));
+    }
+
+    #[test]
+    fn install_db_rejects_unknown_holding_even_with_explicit_binding() {
+        let mut args = pending_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        args.holding = "h002".to_owned();
+        let document = db_document(true);
+        let manifest = DatabaseManifest::parse(&document.to_string()).unwrap();
+        assert_eq!(
+            install_db(&manifest, &document, &args, "finance")
+                .err()
+                .expect("unknown holding"),
+            "PRODUCT_INSTALL_HOLDING_DATABASE_UNAVAILABLE"
+        );
     }
 
     #[test]

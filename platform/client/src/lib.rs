@@ -163,7 +163,8 @@ pub(crate) const MODULE_HEADER: &str = "x-erpx-context-module";
 pub(crate) const DESTINATION_HEADER: &str = "x-erpx-context-destination";
 pub(crate) const PROOF_HEADER: &str = "x-erpx-context-proof";
 pub(crate) const REQUESTED_COMPANY_HEADER: &str = "x-erpx-requested-company";
-pub(crate) const HEADER_NAMES: [&str; 9] = [
+pub(crate) const RECEIPT_VERSION_HEADER: &str = "x-erpx-receipt-version";
+pub(crate) const HEADER_NAMES: [&str; 10] = [
     COMPANY_HEADER,
     ASSIGNMENT_HEADER,
     REVISION_HEADER,
@@ -173,6 +174,7 @@ pub(crate) const HEADER_NAMES: [&str; 9] = [
     MODULE_HEADER,
     DESTINATION_HEADER,
     PROOF_HEADER,
+    RECEIPT_VERSION_HEADER,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -567,6 +569,7 @@ pub struct WorkContext {
     branch_slug: Option<String>,
     department_slug: Option<String>,
     expires_at: Option<i64>,
+    last_checked: Option<i64>,
     sections: Vec<Section>,
 }
 
@@ -592,8 +595,14 @@ impl WorkContext {
             branch_slug,
             department_slug,
             expires_at,
+            last_checked: None,
             sections: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_trusted_last_checked(mut self, checked: Option<i64>) -> Self {
+        self.last_checked = trusted_max(self.last_checked, checked);
+        self
     }
 
     pub fn with_sections(mut self, sections: Vec<Section>) -> Self {
@@ -660,6 +669,14 @@ impl WorkContext {
 
     pub fn expires_at(&self) -> Option<i64> {
         self.expires_at
+    }
+
+    pub fn last_checked(&self) -> Option<i64> {
+        self.last_checked
+    }
+
+    pub fn lease_expired(&self, now: Option<i64>) -> bool {
+        lease_expired_at(self.expires_at, now, self.last_checked)
     }
 
     pub fn sections(&self) -> &[Section] {
@@ -932,7 +949,9 @@ impl<P: InboxPort> Inbox<P> {
             }
             None => {}
         }
-        let work = fetched.or_else(|| self.inner.work_context().cloned());
+        let work = fetched
+            .or_else(|| self.inner.work_context().cloned())
+            .map(|work| work.with_trusted_last_checked(self.inner.last_checked()));
         if let Some(work) = work {
             if !work.valid() {
                 let reason = self
@@ -941,6 +960,11 @@ impl<P: InboxPort> Inbox<P> {
                     .unwrap_or("stale work context after server change")
                     .to_owned();
                 return Err(format!("writes blocked: {reason}"));
+            }
+            if work.lease_expired(now_ms()) {
+                return Err(
+                    "writes blocked: work context expired: reload before writing".to_owned(),
+                );
             }
         }
         self.reconnect = false;
@@ -1006,11 +1030,12 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     fn lease_expired(&self) -> bool {
-        lease_expired_at(
-            self.inner.work_context().and_then(WorkContext::expires_at),
-            now_ms(),
-            self.inner.last_checked(),
-        )
+        let now = now_ms();
+        let Some(work) = self.inner.work_context() else {
+            return false;
+        };
+        work.lease_expired(now)
+            || lease_expired_at(work.expires_at(), now, self.inner.last_checked())
     }
 
     fn gate_stale(&self) -> Result<(), String> {
@@ -1114,7 +1139,8 @@ impl<P: InboxPort> Inbox<P> {
                     .to_owned(),
             );
         }
-        self.inner.fetch_work_context()
+        let fetched = self.inner.fetch_work_context()?;
+        Ok(fetched.map(|work| work.with_trusted_last_checked(self.inner.last_checked())))
     }
 
     pub fn preference(&self) -> Option<&Preference> {
@@ -1144,11 +1170,11 @@ impl<P: InboxPort> Inbox<P> {
 mod tests {
     use super::{
         ApiMatch, CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, Context,
-        ContextIdentity, DESTINATION_HEADER, Inbox, InboxPort, Item, MODULE_HEADER, MemoryInbox,
-        PROOF_HEADER,
-        Preference, Section, SessionPort, WorkContext, fingerprint_matches, lease_expired_at,
-        negotiate_api, negotiate_server_api, new_intent_nonce, now_ms, normalize_fingerprint,
-        slug_for_host, slug_from,
+        ContextIdentity, DESTINATION_HEADER, HEADER_NAMES, Inbox, InboxPort, Item, MODULE_HEADER,
+        MemoryInbox, PROOF_HEADER, Preference, RECEIPT_VERSION_HEADER, REQUESTED_COMPANY_HEADER,
+        Section, SessionPort, WorkContext, fingerprint_matches, lease_expired_at, negotiate_api,
+        negotiate_server_api, new_intent_nonce, now_ms, normalize_fingerprint, slug_for_host,
+        slug_from,
     };
 
     #[test]
@@ -2465,6 +2491,10 @@ mod tests {
         fn last_checked(&self) -> Option<i64> {
             self.checked
         }
+
+        fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+            Ok(Some(self.work.clone()))
+        }
     }
 
     fn lease_stub(expires: i64, checked: Option<i64>) -> LeaseStub {
@@ -2540,5 +2570,169 @@ mod tests {
         assert!(lease_expired_at(Some(100), Some(99), Some(100)));
         assert!(lease_expired_at(Some(100), Some(100), Some(99)));
         assert!(!lease_expired_at(Some(100), Some(99), Some(99)));
+    }
+
+    fn leased_work_context(expires: Option<i64>) -> WorkContext {
+        WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, expires)
+    }
+
+    #[test]
+    fn work_context_lease_expired_uses_captured_trusted_last_checked() {
+        let work = leased_work_context(Some(100)).with_trusted_last_checked(Some(150));
+
+        assert_eq!(work.last_checked(), Some(150));
+        assert!(work.lease_expired(Some(50)));
+        assert!(work.lease_expired(None));
+        assert!(work.lease_expired(Some(99)));
+    }
+
+    #[test]
+    fn work_context_lease_expired_without_watermark_uses_now_only() {
+        let work = leased_work_context(Some(100));
+
+        assert_eq!(work.last_checked(), None);
+        assert!(!work.lease_expired(Some(50)));
+        assert!(!work.lease_expired(Some(99)));
+        assert!(work.lease_expired(Some(100)));
+        assert!(work.lease_expired(None));
+        assert!(!leased_work_context(None)
+            .with_trusted_last_checked(Some(150))
+            .lease_expired(Some(200)));
+    }
+
+    #[test]
+    fn work_context_trusted_last_checked_never_moves_backwards() {
+        let work = leased_work_context(Some(100))
+            .with_trusted_last_checked(Some(150))
+            .with_trusted_last_checked(Some(50))
+            .with_trusted_last_checked(None);
+
+        assert_eq!(work.last_checked(), Some(150));
+        assert!(work.lease_expired(Some(50)));
+        assert!(work.lease_expired(None));
+    }
+
+    #[test]
+    fn fetched_work_context_carries_session_trusted_last_checked() {
+        let mut inbox = Inbox::new(lease_stub(100, Some(150)));
+
+        let fetched = inbox.fetch_work_context().unwrap().unwrap();
+
+        assert_eq!(fetched.last_checked(), Some(150));
+        assert!(fetched.lease_expired(Some(50)));
+        assert!(fetched.lease_expired(None));
+    }
+
+    #[test]
+    fn reconnect_stays_pending_when_fetched_lease_expired_by_trusted_watermark() {
+        let Some(now) = now_ms() else { return };
+        let expires = now + 60_000;
+        let mut inbox = Inbox::new(lease_stub(expires, Some(expires + 60_000)));
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert_eq!(
+            inbox.reconnect(),
+            Err("writes blocked: work context expired: reload before writing".to_string())
+        );
+        assert!(inbox.context_conflict());
+        assert_eq!(inbox.work_context(), None);
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: stale work context after server change: reconnect required"
+                .to_string())
+        );
+        assert!(!inbox.items()[0].done);
+    }
+
+    #[test]
+    fn receipt_version_is_reserved_and_stripped_from_inherited_headers() {
+        assert_eq!(HEADER_NAMES.len(), 10);
+        assert_eq!(RECEIPT_VERSION_HEADER, "x-erpx-receipt-version");
+        assert_eq!(
+            HEADER_NAMES
+                .iter()
+                .filter(|name| name.eq_ignore_ascii_case(RECEIPT_VERSION_HEADER))
+                .count(),
+            1
+        );
+        assert!(
+            !HEADER_NAMES
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("x-erpx-context-user"))
+        );
+        assert!(
+            !HEADER_NAMES
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER))
+        );
+        let inherited = vec![
+            ("x-erpx-receipt-version".to_owned(), "1".to_owned()),
+            ("X-ERPX-RECEIPT-VERSION".to_owned(), "2".to_owned()),
+            ("x-erpx-context-user".to_owned(), "editor-1".to_owned()),
+            ("x-custom".to_owned(), "kept".to_owned()),
+        ];
+        let retained: Vec<(String, String)> = inherited
+            .iter()
+            .filter(|(name, _)| {
+                !HEADER_NAMES
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+                    && !name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER)
+                    && !name.eq_ignore_ascii_case("origin")
+            })
+            .cloned()
+            .collect();
+        assert!(
+            retained
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case(RECEIPT_VERSION_HEADER))
+        );
+        assert_eq!(
+            retained
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["editor-1"]
+        );
+        assert_eq!(
+            retained
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-custom"))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["kept"]
+        );
+        let context = Context::new(
+            "company-1",
+            "assign-1",
+            3,
+            2,
+            Some("main".to_owned()),
+            None,
+        )
+        .unwrap();
+        let out = crate::workspace_submission::send_headers(
+            &retained,
+            &context,
+            "editor-1",
+            "submission-key-001",
+        )
+        .unwrap();
+        assert_eq!(
+            out.iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(RECEIPT_VERSION_HEADER))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["2"]
+        );
+        assert_eq!(
+            out.iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["editor-1"]
+        );
     }
 }

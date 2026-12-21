@@ -21,18 +21,32 @@ pub fn mask_fields(
     now: i64,
     fields: &[ProjectedField<i64>],
 ) -> Result<Vec<ProjectedField<i64>>, BusinessError> {
+    mask_fields_at(registry, purpose, now, now, fields)
+}
+
+fn mask_fields_at(
+    registry: &PublicationRegistry,
+    purpose: &str,
+    now: i64,
+    prepared_at: i64,
+    fields: &[ProjectedField<i64>],
+) -> Result<Vec<ProjectedField<i64>>, BusinessError> {
     if fields.is_empty() {
         return Err(field_not_registered());
     }
     require_current_registry(registry, now)?;
-    let mut seen = Vec::with_capacity(fields.len());
-    let mut masked = Vec::with_capacity(fields.len());
+    require_uniform_scope(fields)?;
+    let mut seen: Vec<Vec<PathSeg>> = Vec::with_capacity(fields.len());
     for field in fields {
-        if seen.contains(&field.key) {
+        let path = parse_field_path(&field.key.field_id)?;
+        if seen.iter().any(|prior| paths_overlap(prior, &path)) {
             return Err(field_publication_invalid());
         }
-        seen.push(field.key.clone());
-        let entry = registry_entry(registry, &field.key, purpose, now)?;
+        seen.push(path);
+    }
+    let mut masked = Vec::with_capacity(fields.len());
+    for field in fields {
+        let entry = registry_entry(registry, &field.key, purpose, now, prepared_at)?.1;
         let shareable_masked = entry.sharing == SharingDisposition::ShareableMasked;
         if field.masked != shareable_masked {
             return Err(field_publication_invalid());
@@ -62,7 +76,15 @@ pub fn mask_envelope(
         &envelope.company_id,
         &envelope.grant_revision,
     )?;
-    let fields = mask_fields(registry, &envelope.purpose, now, &envelope.fields)?;
+    require_prepared_current(envelope.prepared_at, now)?;
+    require_package_scope(&envelope.package_id, &envelope.fields)?;
+    let fields = mask_fields_at(
+        registry,
+        &envelope.purpose,
+        now,
+        envelope.prepared_at,
+        &envelope.fields,
+    )?;
     let target_wire = envelope.target.as_ref().map(domain_target_wire);
     let payload_hash = charge_payload_hash(
         &envelope.pair_id,
@@ -91,7 +113,15 @@ pub fn mask_intent(
         &intent.company_id,
         &intent.grant_revision,
     )?;
-    let fields = mask_fields(registry, &intent.purpose, now, &intent.fields)?;
+    require_prepared_current(intent.prepared_at, now)?;
+    require_package_scope(&intent.package_id, &intent.fields)?;
+    let fields = mask_fields_at(
+        registry,
+        &intent.purpose,
+        now,
+        intent.prepared_at,
+        &intent.fields,
+    )?;
     let target_wire = intent.target.as_ref().map(domain_target_wire);
     let payload_hash = charge_payload_hash(
         &intent.pair_id,
@@ -224,8 +254,17 @@ pub fn verify_masked_envelope(
     if has_duplicate_fields(&envelope.fields) {
         return Err(field_publication_invalid());
     }
+    require_prepared_current(envelope.prepared_at, now)?;
+    require_package_scope(&envelope.package_id, &envelope.fields)?;
     for field in &envelope.fields {
-        let entry = registry_entry(registry, &field.key, &envelope.purpose, now)?;
+        let entry = registry_entry(
+            registry,
+            &field.key,
+            &envelope.purpose,
+            now,
+            envelope.prepared_at,
+        )?
+        .1;
         let shareable_masked = entry.sharing == SharingDisposition::ShareableMasked;
         if field.masked != shareable_masked {
             return Err(field_publication_invalid());
@@ -254,6 +293,9 @@ fn require_current_registry(
     now: i64,
 ) -> Result<(), BusinessError> {
     registry.freshness.validate()?;
+    if registry.source_installation_id == registry.target_installation_id {
+        return Err(publication_binding_invalid());
+    }
     if registry.freshness.source_installation_id != registry.source_installation_id {
         return Err(publication_binding_invalid());
     }
@@ -284,6 +326,37 @@ fn require_registry_binding(
     Ok(())
 }
 
+fn require_uniform_scope(fields: &[ProjectedField<i64>]) -> Result<(), BusinessError> {
+    if let Some(first) = fields.first() {
+        if fields.iter().any(|field| {
+            field.key.app_id != first.key.app_id
+                || field.key.module_id != first.key.module_id
+                || field.key.record_type != first.key.record_type
+        }) {
+            return Err(field_publication_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn require_package_scope(
+    package_id: &str,
+    fields: &[ProjectedField<i64>],
+) -> Result<(), BusinessError> {
+    require_uniform_scope(fields)?;
+    if fields.iter().any(|field| field.key.app_id != package_id) {
+        return Err(field_publication_invalid());
+    }
+    Ok(())
+}
+
+fn require_prepared_current(prepared_at: i64, now: i64) -> Result<(), BusinessError> {
+    if prepared_at > now {
+        return Err(field_publication_invalid());
+    }
+    Ok(())
+}
+
 fn policy_stale() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -293,14 +366,119 @@ fn policy_stale() -> BusinessError {
 }
 
 fn has_duplicate_fields(fields: &[ProjectedField<i64>]) -> bool {
-    let mut seen = Vec::with_capacity(fields.len());
+    let mut seen: Vec<Vec<PathSeg>> = Vec::with_capacity(fields.len());
     for field in fields {
-        if seen.contains(&field.key) {
+        let Ok(path) = parse_field_path(&field.key.field_id) else {
+            return true;
+        };
+        if seen.iter().any(|prior| paths_overlap(prior, &path)) {
             return true;
         }
-        seen.push(field.key.clone());
+        seen.push(path);
     }
     false
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PathSeg {
+    Name(String),
+    Index(Option<u64>),
+}
+
+fn parse_field_path(field_id: &str) -> Result<Vec<PathSeg>, BusinessError> {
+    if field_id.is_empty()
+        || field_id.chars().count() > 200
+        || field_id
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(field_publication_invalid());
+    }
+    let chars: Vec<char> = field_id.chars().collect();
+    let mut segments = Vec::new();
+    let mut index = 0;
+    loop {
+        let start = index;
+        while index < chars.len()
+            && chars[index] != '.'
+            && chars[index] != '['
+            && chars[index] != ']'
+        {
+            index += 1;
+        }
+        if index == start || (index < chars.len() && chars[index] == ']') {
+            return Err(field_publication_invalid());
+        }
+        segments.push(PathSeg::Name(chars[start..index].iter().collect()));
+        while index < chars.len() && chars[index] == '[' {
+            index += 1;
+            let start = index;
+            while index < chars.len() && chars[index] != ']' {
+                index += 1;
+            }
+            if index >= chars.len() {
+                return Err(field_publication_invalid());
+            }
+            let content: String = chars[start..index].iter().collect();
+            index += 1;
+            if content.is_empty() {
+                segments.push(PathSeg::Index(None));
+            } else if content.bytes().all(|byte| byte.is_ascii_digit()) {
+                let value: u64 = content.parse().map_err(|_| field_publication_invalid())?;
+                segments.push(PathSeg::Index(Some(value)));
+            } else {
+                return Err(field_publication_invalid());
+            }
+        }
+        if index >= chars.len() {
+            break;
+        }
+        if chars[index] != '.' {
+            return Err(field_publication_invalid());
+        }
+        index += 1;
+        if index >= chars.len() {
+            return Err(field_publication_invalid());
+        }
+    }
+    Ok(segments)
+}
+
+fn path_segs_match(pattern: &PathSeg, value: &PathSeg) -> bool {
+    match (pattern, value) {
+        (PathSeg::Name(pattern), PathSeg::Name(value)) => pattern == value,
+        (PathSeg::Index(None), PathSeg::Index(_)) | (PathSeg::Index(_), PathSeg::Index(None)) => {
+            true
+        }
+        (PathSeg::Index(Some(pattern)), PathSeg::Index(Some(value))) => pattern == value,
+        _ => false,
+    }
+}
+
+fn paths_overlap(left: &[PathSeg], right: &[PathSeg]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right.iter()).all(|(left, right)| {
+            match (left, right) {
+                (PathSeg::Name(left), PathSeg::Name(right)) => left == right,
+                (PathSeg::Index(_), PathSeg::Index(_)) => {
+                    path_segs_match(left, right) || path_segs_match(right, left)
+                }
+                _ => false,
+            }
+        })
+}
+
+fn path_has_wildcard(path: &[PathSeg]) -> bool {
+    path.iter()
+        .any(|seg| matches!(seg, PathSeg::Index(None)))
+}
+
+fn path_covers(ancestor: &[PathSeg], descendant: &[PathSeg]) -> bool {
+    ancestor.len() <= descendant.len()
+        && ancestor
+            .iter()
+            .zip(descendant.iter())
+            .all(|(left, right)| path_segs_match(left, right))
 }
 
 fn registry_entry<'a>(
@@ -308,17 +486,37 @@ fn registry_entry<'a>(
     key: &FieldSharingKey,
     purpose: &str,
     now: i64,
-) -> Result<&'a PublishedField, BusinessError> {
-    let mut matched: Option<&PublishedField> = None;
-    for entry in &registry.fields {
-        if entry.key == *key {
-            if matched.is_some() {
-                return Err(field_not_registered());
-            }
-            matched = Some(entry);
-        }
+    prepared_at: i64,
+) -> Result<(usize, &'a PublishedField), BusinessError> {
+    let field_path = parse_field_path(&key.field_id)?;
+    if path_has_wildcard(&field_path) {
+        return Err(field_not_registered());
     }
-    let entry = matched.ok_or_else(field_not_registered)?;
+    let mut matched: Option<(usize, &PublishedField)> = None;
+    for (index, entry) in registry.fields.iter().enumerate() {
+        if entry.key.app_id != key.app_id
+            || entry.key.module_id != key.module_id
+            || entry.key.record_type != key.record_type
+        {
+            continue;
+        }
+        let Ok(entry_path) = parse_field_path(&entry.key.field_id) else {
+            continue;
+        };
+        if entry_path.len() != field_path.len()
+            || !entry_path
+                .iter()
+                .zip(field_path.iter())
+                .all(|(left, right)| path_segs_match(left, right))
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(field_not_registered());
+        }
+        matched = Some((index, entry));
+    }
+    let (index, entry) = matched.ok_or_else(field_not_registered)?;
     if entry.kind != FieldClass::Normal {
         return Err(field_not_shareable());
     }
@@ -328,11 +526,48 @@ fn registry_entry<'a>(
     if entry.purpose != purpose {
         return Err(field_purpose_denied());
     }
-    if entry.effective_at > now {
+    if entry.effective_at > now || entry.effective_at > prepared_at {
         return Err(field_policy_not_effective());
     }
     entry.validate()?;
-    Ok(entry)
+    require_no_forbidden_relatives(registry, index, purpose, now)?;
+    Ok((index, entry))
+}
+
+fn require_no_forbidden_relatives(
+    registry: &PublicationRegistry,
+    entry_index: usize,
+    purpose: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    let entry = &registry.fields[entry_index];
+    if entry.sharing != SharingDisposition::Shareable {
+        return Ok(());
+    }
+    let entry_path =
+        parse_field_path(&entry.key.field_id).map_err(|_| field_not_shareable())?;
+    for (index, relative) in registry.fields.iter().enumerate() {
+        if index == entry_index
+            || relative.key.app_id != entry.key.app_id
+            || relative.key.module_id != entry.key.module_id
+            || relative.key.record_type != entry.key.record_type
+            || relative.purpose != purpose
+            || relative.effective_at > now
+        {
+            continue;
+        }
+        let relative_path =
+            parse_field_path(&relative.key.field_id).map_err(|_| field_not_shareable())?;
+        let related = path_covers(&entry_path, &relative_path)
+            || path_covers(&relative_path, &entry_path);
+        if related
+            && (relative.kind != FieldClass::Normal
+                || relative.sharing != SharingDisposition::Shareable)
+        {
+            return Err(field_not_shareable());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1090,6 +1325,937 @@ mod tests {
             verify_sealed_envelope(&pair_registry(), &wire, 200, &key.verifying_key())
                 .unwrap_err();
         assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    fn foreign_field() -> ProjectedField<i64> {
+        ProjectedField {
+            key: FieldSharingKey {
+                app_id: "pos".to_owned(),
+                module_id: "pos".to_owned(),
+                record_type: "room_charge".to_owned(),
+                field_id: "room_charge.amount".to_owned(),
+            },
+            value: RAW,
+            masked: false,
+        }
+    }
+
+    fn foreign_entry() -> PublishedField {
+        PublishedField {
+            key: foreign_field().key,
+            sharing: SharingDisposition::Shareable,
+            purpose: "contact".to_owned(),
+            kind: FieldClass::Normal,
+            effective_at: 150,
+        }
+    }
+
+    fn wide_registry() -> PublicationRegistry {
+        let mut wide = pair_registry();
+        wide.fields.push(foreign_entry());
+        wide.fields.push(PublishedField {
+            key: FieldSharingKey {
+                app_id: "crm".to_owned(),
+                module_id: "crm".to_owned(),
+                record_type: "invoice".to_owned(),
+                field_id: "invoice.total".to_owned(),
+            },
+            sharing: SharingDisposition::Shareable,
+            purpose: "contact".to_owned(),
+            kind: FieldClass::Normal,
+            effective_at: 150,
+        });
+        wide
+    }
+
+    #[test]
+    fn widened_package_scope_is_denied_at_mask_seal_and_verify_steps() {
+        let mut wrong_package = envelope(pair_fields());
+        wrong_package.package_id = "pos".to_owned();
+        let error = mask_envelope(&pair_registry(), &wrong_package, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error =
+            seal_envelope(&pair_registry(), &wrong_package, 200, &sender_key()).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let mut wrong_intent = intent(pair_fields());
+        wrong_intent.package_id = "pos".to_owned();
+        let error = mask_intent(&pair_registry(), &wrong_intent, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        let fields = vec![field("lead.contact_name", SHARED, false), foreign_field()];
+        let mut widened = envelope(fields);
+        widened.payload_hash = command_payload_hash(
+            &widened.pair_id,
+            &widened.package_id,
+            &widened.kind,
+            &widened.purpose,
+            &widened.fields,
+        )
+        .unwrap();
+        let error = mask_envelope(&wide_registry(), &widened, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let mut rebound = mask_envelope(&pair_registry(), &envelope(pair_fields()), 200).unwrap();
+        rebound.package_id = "pos".to_owned();
+        let error = verify_masked_envelope(&pair_registry(), &rebound, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    #[test]
+    fn mixed_record_and_module_scope_is_denied_without_fabricated_compatibility() {
+        let invoice = ProjectedField {
+            key: FieldSharingKey {
+                app_id: "crm".to_owned(),
+                module_id: "crm".to_owned(),
+                record_type: "invoice".to_owned(),
+                field_id: "invoice.total".to_owned(),
+            },
+            value: SHARED,
+            masked: false,
+        };
+        let alone = mask_fields(&wide_registry(), "contact", 200, &[invoice.clone()]).unwrap();
+        assert_eq!(alone[0].value, SHARED);
+        let error = mask_fields(
+            &wide_registry(),
+            "contact",
+            200,
+            &[field("lead.contact_name", SHARED, false), invoice],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&SHARED.to_string()));
+        let mut other_module = field("lead.contact_name", SHARED, false);
+        other_module.key.module_id = "sales".to_owned();
+        let mut module_registry = pair_registry();
+        module_registry.fields.push(PublishedField {
+            key: other_module.key.clone(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "contact".to_owned(),
+            kind: FieldClass::Normal,
+            effective_at: 150,
+        });
+        let error = mask_fields(
+            &module_registry,
+            "contact",
+            200,
+            &[field("lead.contact_name", SHARED, false), other_module],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+    }
+
+    #[test]
+    fn future_prepared_and_pre_effective_preparation_are_denied_as_stale() {
+        let mut future = envelope(pair_fields());
+        future.prepared_at = 201;
+        let error = mask_envelope(&pair_registry(), &future, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let mut future_intent = intent(pair_fields());
+        future_intent.prepared_at = 201;
+        assert_eq!(
+            mask_intent(&pair_registry(), &future_intent, 200)
+                .unwrap_err()
+                .code,
+            "FIELD_PUBLICATION_INVALID"
+        );
+        let mut pre_effective = envelope(pair_fields());
+        pre_effective.prepared_at = 100;
+        let error = mask_envelope(&pair_registry(), &pre_effective, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_NOT_EFFECTIVE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let mut backdated = mask_envelope(&pair_registry(), &envelope(pair_fields()), 200).unwrap();
+        backdated.prepared_at = 100;
+        assert_eq!(
+            verify_masked_envelope(&pair_registry(), &backdated, 200)
+                .unwrap_err()
+                .code,
+            "FIELD_SHARING_POLICY_NOT_EFFECTIVE"
+        );
+        backdated.prepared_at = 201;
+        let error = verify_masked_envelope(&pair_registry(), &backdated, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    #[test]
+    fn self_pair_registry_denied_at_mask_verify_and_seal() {
+        let mut selfish = pair_registry();
+        selfish.target_installation_id = selfish.source_installation_id.clone();
+        let error = mask_fields(&selfish, "contact", 200, &pair_fields()).unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        assert_eq!(
+            mask_envelope(&selfish, &envelope(pair_fields()), 200)
+                .unwrap_err()
+                .code,
+            "FIELD_PUBLICATION_BINDING_INVALID"
+        );
+        let masked = mask_envelope(&pair_registry(), &envelope(pair_fields()), 200).unwrap();
+        assert_eq!(
+            verify_masked_envelope(&selfish, &masked, 200)
+                .unwrap_err()
+                .code,
+            "FIELD_PUBLICATION_BINDING_INVALID"
+        );
+        assert_eq!(
+            seal_envelope(&selfish, &envelope(pair_fields()), 200, &sender_key())
+                .unwrap_err()
+                .code,
+            "FIELD_PUBLICATION_BINDING_INVALID"
+        );
+    }
+
+    #[test]
+    fn verify_denies_each_field_flip_without_value_leak() {
+        let masked = mask_envelope(&pair_registry(), &envelope(pair_fields()), 200).unwrap();
+        let mut purpose_flip = pair_registry();
+        purpose_flip.fields[0].purpose = "marketing".to_owned();
+        let error = verify_masked_envelope(&purpose_flip, &masked, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_PURPOSE_DENIED");
+        assert!(!err_text(&error).contains(&SHARED.to_string()));
+        let mut kind_flip = pair_registry();
+        kind_flip.fields[0].kind = FieldClass::Core;
+        let error = verify_masked_envelope(&kind_flip, &masked, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&SHARED.to_string()));
+        let mut disposition_flip = pair_registry();
+        disposition_flip.fields[0].sharing = SharingDisposition::NotShareable;
+        let error = verify_masked_envelope(&disposition_flip, &masked, 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&SHARED.to_string()));
+    }
+
+    #[test]
+    fn masking_leaves_source_envelope_and_intent_unchanged() {
+        let source = envelope(pair_fields());
+        let masked = mask_envelope(&pair_registry(), &source, 200).unwrap();
+        assert_eq!(source.fields[1].value, RAW);
+        assert!(source.fields[1].masked);
+        assert_ne!(source.payload_hash, masked.payload_hash);
+        let source_intent = intent(pair_fields());
+        let masked_intent = mask_intent(&pair_registry(), &source_intent, 200).unwrap();
+        assert_eq!(source_intent.fields[1].value, RAW);
+        assert!(source_intent.fields[1].masked);
+        assert_ne!(source_intent.payload_hash, masked_intent.payload_hash);
+        assert_eq!(masked_intent.fields[1].value, MASKED_VALUE);
+    }
+
+    #[test]
+    fn retention_exception_cannot_reveal_forbidden_nested_after_unlink() {
+        let mut unlinked = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.contact_detail.secret",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.contact_name",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let nested = field("lead.contact_detail.secret", RAW, false);
+        let error = mask_fields(&unlinked, "contact", 200, &[nested.clone()]).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let sibling = mask_fields(
+            &unlinked,
+            "contact",
+            200,
+            &[field("lead.contact_name", SHARED, false)],
+        )
+        .unwrap();
+        assert_eq!(sibling[0].value, SHARED);
+        let masked_nested = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.contact_detail.secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let redacted = mask_fields(
+            &masked_nested,
+            "contact",
+            200,
+            &[field("lead.contact_detail.secret", RAW, true)],
+        )
+        .unwrap();
+        assert_eq!(redacted[0].value, MASKED_VALUE);
+        assert!(redacted[0].masked);
+        let error = mask_envelope(&unlinked, &envelope(vec![nested.clone()]), 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = verify_masked_envelope(&unlinked, &envelope(vec![nested]), 200).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        for (sharing, kind) in [
+            (SharingDisposition::NotShareable, FieldClass::Normal),
+            (SharingDisposition::Shareable, FieldClass::Core),
+            (SharingDisposition::Shareable, FieldClass::Private),
+        ] {
+            let revoked = registry(vec![
+                entry("lead.contact_detail", sharing, kind),
+                entry(
+                    "lead.contact_detail.secret",
+                    SharingDisposition::Shareable,
+                    FieldClass::Normal,
+                ),
+            ]);
+            let error = mask_fields(
+                &revoked,
+                "contact",
+                200,
+                &[field("lead.contact_detail.secret", RAW, false)],
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+            assert!(!err_text(&error).contains(&RAW.to_string()));
+        }
+        for (sharing, kind) in [
+            (SharingDisposition::Shareable, FieldClass::Core),
+            (SharingDisposition::Shareable, FieldClass::Private),
+            (SharingDisposition::NotShareable, FieldClass::Normal),
+        ] {
+            let nested_forbidden = registry(vec![
+                entry(
+                    "lead.contact_detail",
+                    SharingDisposition::Shareable,
+                    FieldClass::Normal,
+                ),
+                entry("lead.contact_detail.secret", sharing, kind),
+            ]);
+            let error = mask_fields(
+                &nested_forbidden,
+                "contact",
+                200,
+                &[field("lead.contact_detail", RAW, false)],
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+            assert!(!err_text(&error).contains(&RAW.to_string()));
+        }
+        unlinked.target_installation_id = unlinked.source_installation_id.clone();
+        let error = mask_fields(
+            &unlinked,
+            "contact",
+            200,
+            &[field("lead.contact_name", SHARED, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
+        assert!(!err_text(&error).contains(&SHARED.to_string()));
+    }
+
+    #[test]
+    fn plain_parent_denied_when_masked_descendant_applies() {
+        let divergent = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.contact_detail.secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error = mask_fields(
+            &divergent,
+            "contact",
+            200,
+            &[field("lead.contact_detail", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = mask_envelope(
+            &divergent,
+            &envelope(vec![field("lead.contact_detail", RAW, false)]),
+            200,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = verify_masked_envelope(
+            &divergent,
+            &envelope(vec![field("lead.contact_detail", RAW, false)]),
+            200,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let deep = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.contact_detail.secret.value",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error = mask_fields(
+            &deep,
+            "contact",
+            200,
+            &[field("lead.contact_detail", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+    }
+
+    #[test]
+    fn masked_child_alone_under_plain_parent_stays_fully_redacted() {
+        let divergent = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.contact_detail.secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let redacted = mask_fields(
+            &divergent,
+            "contact",
+            200,
+            &[field("lead.contact_detail.secret", RAW, true)],
+        )
+        .unwrap();
+        assert_eq!(redacted[0].value, MASKED_VALUE);
+        assert!(redacted[0].masked);
+    }
+
+    #[test]
+    fn divergent_relative_ignored_when_purpose_or_effective_time_excludes_it() {
+        let mut other_purpose_child = entry(
+            "lead.contact_detail.secret",
+            SharingDisposition::ShareableMasked,
+            FieldClass::Normal,
+        );
+        other_purpose_child.purpose = "marketing".to_owned();
+        let allowed = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            other_purpose_child,
+        ]);
+        let parent = mask_fields(
+            &allowed,
+            "contact",
+            200,
+            &[field("lead.contact_detail", RAW, false)],
+        )
+        .unwrap();
+        assert_eq!(parent[0].value, RAW);
+        assert!(!parent[0].masked);
+        let mut future_child = entry(
+            "lead.contact_detail.secret",
+            SharingDisposition::ShareableMasked,
+            FieldClass::Normal,
+        );
+        future_child.effective_at = 300;
+        let allowed = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            future_child,
+        ]);
+        let parent = mask_fields(
+            &allowed,
+            "contact",
+            200,
+            &[field("lead.contact_detail", RAW, false)],
+        )
+        .unwrap();
+        assert_eq!(parent[0].value, RAW);
+        let mut other_purpose_parent = entry(
+            "lead.contact_detail",
+            SharingDisposition::ShareableMasked,
+            FieldClass::Normal,
+        );
+        other_purpose_parent.purpose = "marketing".to_owned();
+        let allowed = registry(vec![
+            other_purpose_parent,
+            entry(
+                "lead.contact_detail.secret",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let child = mask_fields(
+            &allowed,
+            "contact",
+            200,
+            &[field("lead.contact_detail.secret", RAW, false)],
+        )
+        .unwrap();
+        assert_eq!(child[0].value, RAW);
+        assert!(!child[0].masked);
+        let mut future_parent = entry(
+            "lead.contact_detail",
+            SharingDisposition::ShareableMasked,
+            FieldClass::Normal,
+        );
+        future_parent.effective_at = 300;
+        let allowed = registry(vec![
+            future_parent,
+            entry(
+                "lead.contact_detail.secret",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let child = mask_fields(
+            &allowed,
+            "contact",
+            200,
+            &[field("lead.contact_detail.secret", RAW, false)],
+        )
+        .unwrap();
+        assert_eq!(child[0].value, RAW);
+    }
+
+    #[test]
+    fn nested_array_payload_masks_each_element_and_seals_without_raw() {
+        let reg = registry(vec![
+            entry(
+                "lead.items",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[].amount",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[].secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let payload = vec![
+            field("lead.items[0].secret", RAW, true),
+            field("lead.items[1].amount", SHARED, false),
+            field("lead.items[2].secret", RAW, true),
+        ];
+        let masked = mask_fields(&reg, "contact", 200, &payload).unwrap();
+        assert_eq!(masked[0].value, MASKED_VALUE);
+        assert!(masked[0].masked);
+        assert_eq!(masked[1].value, SHARED);
+        assert!(!masked[1].masked);
+        assert_eq!(masked[2].value, MASKED_VALUE);
+        assert!(masked[2].masked);
+        assert_eq!(payload[0].value, RAW);
+        assert!(!format!("{masked:?}").contains(&RAW.to_string()));
+        let masked_intent = mask_intent(&reg, &intent(payload.clone()), 200).unwrap();
+        let row = queue_row(&masked_intent);
+        assert!(!row.contains(&RAW.to_string()), "{row}");
+        assert!(row.contains(&SHARED.to_string()), "{row}");
+        assert_eq!(
+            row.matches("\"value\":0,\"masked\":true").count(),
+            2,
+            "{row}"
+        );
+        let key = sender_key();
+        let wire = seal_envelope(&reg, &envelope(payload), 200, &key).unwrap();
+        let body = serde_json::to_string(&wire).unwrap();
+        assert!(!body.contains(&RAW.to_string()), "{body}");
+        assert_eq!(
+            body.matches("\"value\":0,\"masked\":true").count(),
+            2,
+            "{body}"
+        );
+        let admitted = verify_sealed_envelope(&reg, &wire, 200, &key.verifying_key()).unwrap();
+        assert_eq!(admitted.fields[0].value, MASKED_VALUE);
+        assert!(admitted.fields[0].masked);
+        assert_eq!(admitted.fields[1].value, SHARED);
+        assert_eq!(admitted.fields[2].value, MASKED_VALUE);
+        assert!(admitted.fields[2].masked);
+    }
+
+    #[test]
+    fn nested_array_parent_and_unauthorized_array_fields_fail_closed() {
+        let parent_reg = registry(vec![
+            entry(
+                "lead.items",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[].secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let parent = vec![field("lead.items", RAW, false)];
+        let error = mask_fields(&parent_reg, "contact", 200, &parent).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        assert_eq!(
+            mask_envelope(&parent_reg, &envelope(parent.clone()), 200)
+                .unwrap_err()
+                .code,
+            "FIELD_SHARING_NOT_SHAREABLE"
+        );
+        assert_eq!(
+            mask_intent(&parent_reg, &intent(parent.clone()), 200)
+                .unwrap_err()
+                .code,
+            "FIELD_SHARING_NOT_SHAREABLE"
+        );
+        assert_eq!(
+            verify_masked_envelope(&parent_reg, &envelope(parent), 200)
+                .unwrap_err()
+                .code,
+            "FIELD_SHARING_NOT_SHAREABLE"
+        );
+        let concrete_reg = registry(vec![
+            entry(
+                "lead.items",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[2].secret",
+                SharingDisposition::NotShareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error = mask_fields(
+            &concrete_reg,
+            "contact",
+            200,
+            &[field("lead.items", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let masked_parent = registry(vec![
+            entry(
+                "lead.items",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[].secret",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error = mask_fields(
+            &masked_parent,
+            "contact",
+            200,
+            &[field("lead.items[0].secret", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let sibling_reg = registry(vec![
+            entry(
+                "lead.items",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items2[].secret",
+                SharingDisposition::NotShareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let allowed = mask_fields(
+            &sibling_reg,
+            "contact",
+            200,
+            &[field("lead.items", SHARED, false)],
+        )
+        .unwrap();
+        assert_eq!(allowed[0].value, SHARED);
+        let error = mask_fields(
+            &parent_reg,
+            "contact",
+            200,
+            &[field("lead.items[0].unknown", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = mask_intent(
+            &parent_reg,
+            &intent(vec![field("lead.items[0].unknown", RAW, false)]),
+            200,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        for bad in [
+            "lead.items[abc].secret",
+            "lead.items[0.secret",
+            "lead.items[-1].secret",
+            "lead.items[0]extra",
+            "lead..items",
+            "lead.items[99999999999999999999999].secret",
+        ] {
+            let error =
+                mask_fields(&parent_reg, "contact", 200, &[field(bad, RAW, true)]).unwrap_err();
+            assert_eq!(error.code, "FIELD_PUBLICATION_INVALID", "{bad}");
+            assert!(!err_text(&error).contains(&RAW.to_string()), "{bad}");
+        }
+        let ambiguous = registry(vec![
+            entry(
+                "lead.items[0].secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[].secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error = mask_fields(
+            &ambiguous,
+            "contact",
+            200,
+            &[field("lead.items[0].secret", RAW, true)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = mask_fields(
+            &parent_reg,
+            "contact",
+            200,
+            &[
+                field("lead.items[0].secret", RAW, true),
+                field("lead.items[00].secret", RAW, true),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let mut duplicated = mask_envelope(
+            &parent_reg,
+            &envelope(vec![field("lead.items[0].secret", RAW, true)]),
+            200,
+        )
+        .unwrap();
+        duplicated
+            .fields
+            .push(field("lead.items[00].secret", MASKED_VALUE, true));
+        assert_eq!(
+            verify_masked_envelope(&parent_reg, &duplicated, 200)
+                .unwrap_err()
+                .code,
+            "FIELD_PUBLICATION_INVALID"
+        );
+    }
+
+    #[test]
+    fn nested_array_payload_wildcard_never_matches_concrete_registry() {
+        let concrete = registry(vec![entry(
+            "lead.items[2].secret",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        let error = mask_fields(
+            &concrete,
+            "contact",
+            200,
+            &[field("lead.items[].secret", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let wildcard = registry(vec![entry(
+            "lead.items[].secret",
+            SharingDisposition::Shareable,
+            FieldClass::Normal,
+        )]);
+        let error = mask_fields(
+            &wildcard,
+            "contact",
+            200,
+            &[field("lead.items[].secret", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let masked = registry(vec![entry(
+            "lead.items[].secret",
+            SharingDisposition::ShareableMasked,
+            FieldClass::Normal,
+        )]);
+        let concrete_ok = mask_fields(
+            &masked,
+            "contact",
+            200,
+            &[field("lead.items[0].secret", RAW, true)],
+        )
+        .unwrap();
+        assert_eq!(concrete_ok[0].value, MASKED_VALUE);
+        assert!(concrete_ok[0].masked);
+        let error = mask_fields(
+            &masked,
+            "contact",
+            200,
+            &[
+                field("lead.items[].secret", RAW, true),
+                field("lead.items[0].secret", RAW, true),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_PUBLICATION_INVALID");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let mut duplicated = mask_envelope(
+            &masked,
+            &envelope(vec![field("lead.items[0].secret", RAW, true)]),
+            200,
+        )
+        .unwrap();
+        duplicated
+            .fields
+            .push(field("lead.items[].secret", MASKED_VALUE, true));
+        assert_eq!(
+            verify_masked_envelope(&masked, &duplicated, 200)
+                .unwrap_err()
+                .code,
+            "FIELD_PUBLICATION_INVALID"
+        );
+    }
+
+    #[test]
+    fn concrete_index_parent_denied_by_wildcard_masked_descendant() {
+        let reg = registry(vec![
+            entry(
+                "lead.items[0]",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[].secret",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.other",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error =
+            mask_fields(&reg, "contact", 200, &[field("lead.items[0]", RAW, false)])
+                .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = verify_masked_envelope(
+            &reg,
+            &envelope(vec![field("lead.items[0]", RAW, false)]),
+            200,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let allowed =
+            mask_fields(&reg, "contact", 200, &[field("lead.other", SHARED, false)]).unwrap();
+        assert_eq!(allowed[0].value, SHARED);
+        assert!(!allowed[0].masked);
+        let wildcard_entry = registry(vec![
+            entry(
+                "lead.items[].amount",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            entry(
+                "lead.items[0]",
+                SharingDisposition::ShareableMasked,
+                FieldClass::Normal,
+            ),
+        ]);
+        let error = mask_fields(
+            &wildcard_entry,
+            "contact",
+            200,
+            &[field("lead.items[0].amount", RAW, false)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    #[test]
+    fn revoked_descendant_effective_after_preparation_denied_at_mask_and_verify() {
+        let mut revoked_child = entry(
+            "lead.contact_detail.secret",
+            SharingDisposition::NotShareable,
+            FieldClass::Normal,
+        );
+        revoked_child.effective_at = 250;
+        let reg = registry(vec![
+            entry(
+                "lead.contact_detail",
+                SharingDisposition::Shareable,
+                FieldClass::Normal,
+            ),
+            revoked_child,
+        ]);
+        let prepared = envelope(vec![field("lead.contact_detail", RAW, false)]);
+        verify_masked_envelope(&reg, &prepared, 200).unwrap();
+        let at_preparation = mask_envelope(&reg, &prepared, 200).unwrap();
+        assert_eq!(at_preparation.fields[0].value, RAW);
+        assert!(!at_preparation.fields[0].masked);
+        let error = verify_masked_envelope(&reg, &prepared, 300).unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = mask_envelope(
+            &reg,
+            &envelope(vec![field("lead.contact_detail", RAW, false)]),
+            300,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert!(!err_text(&error).contains(&RAW.to_string()));
+        let error = mask_intent(
+            &reg,
+            &intent(vec![field("lead.contact_detail", RAW, false)]),
+            300,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        let error = seal_envelope(
+            &reg,
+            &envelope(vec![field("lead.contact_detail", RAW, false)]),
+            300,
+            &sender_key(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
         assert!(!err_text(&error).contains(&RAW.to_string()));
     }
 }

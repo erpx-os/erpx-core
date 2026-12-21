@@ -16,11 +16,15 @@ BIN="/usr/local/bin/erpx-server"
 LOAD=0
 DRY=0
 VER=0
+REV=0
 SEEN=""
 EXPIRY=""
 UN="$(id -un)"
 GN="$(id -gn)"
 U_ID="$(id -u)"
+PBK=""
+PMODE=""
+POWNID=""
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
@@ -80,6 +84,13 @@ modep() {
     ''|*[!0-9]*) m="$(stat -f %Lp "$1" 2>/dev/null || true)" ;;
   esac
   printf '%s' "$m"
+}
+ownp() {
+  o="$(stat -c %u:%g "$1" 2>/dev/null || true)"
+  case "$o" in
+    ''|*[!0-9:]*) o="$(stat -f %u:%g "$1" 2>/dev/null || true)" ;;
+  esac
+  printf '%s' "$o"
 }
 lintp() {
   if command -v plutil >/dev/null 2>&1; then
@@ -161,6 +172,7 @@ Usage: install-local-api.sh [options]
   --load               Bootstrap the LaunchAgent after installing
   --dry-run            Print planned actions and rendered plist; change nothing
   --verify             Read-only checks of an existing install; change nothing
+  --revoke-lan         Stamp lanRevokedAt=now (Unix seconds) in an existing owned config; atomic, no launchd/database/restart
   --help               Show this help
 EOF
 }
@@ -211,15 +223,85 @@ print(v)' "$1" "$2" 2>/dev/null
     return 1
   fi
 }
+pownf() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  lintp "$1" >/dev/null 2>&1 || return 1
+  [ "$(pex "$1" Label || true)" = "$LABEL" ] || return 1
+  [ "$(pex "$1" ProgramArguments.0 || true)" = "$BIN" ] || return 1
+  [ "$(pex "$1" ProgramArguments.1 || true)" = "local-api" ] || return 1
+  [ "$(pex "$1" ProgramArguments.2 || true)" = "--local-config" ] || return 1
+  [ "$(pex "$1" ProgramArguments.3 || true)" = "$CFG" ] || return 1
+  [ "$(pex "$1" WorkingDirectory || true)" = "$DH" ] || return 1
+}
 pown() {
-  [ -f "$PST" ] && [ ! -L "$PST" ] || return 1
-  lintp "$PST" >/dev/null 2>&1 || return 1
-  [ "$(pex "$PST" Label || true)" = "$LABEL" ] || return 1
-  [ "$(pex "$PST" ProgramArguments.0 || true)" = "$BIN" ] || return 1
-  [ "$(pex "$PST" ProgramArguments.1 || true)" = "local-api" ] || return 1
-  [ "$(pex "$PST" ProgramArguments.2 || true)" = "--local-config" ] || return 1
-  [ "$(pex "$PST" ProgramArguments.3 || true)" = "$CFG" ] || return 1
-  [ "$(pex "$PST" WorkingDirectory || true)" = "$DH" ] || return 1
+  pownf "$PST"
+}
+restorep() {
+  local rtmp="" rrc=0 rmode="" rown=""
+  [ -n "$PBK" ] || return 1
+  if [ -L "$PST_DIR" ]; then
+    warn "plist dir $PST_DIR is a symlink; refusing to restore $PBK through it to $PST (preserved copy kept at $PBK for manual recovery)"
+    return 1
+  fi
+  if [ -L "$PBK" ] || [ ! -f "$PBK" ]; then
+    warn "preserved plist $PBK is missing or a symlink; refusing to restore it to $PST"
+    return 1
+  fi
+  if ! pownf "$PBK"; then
+    warn "preserved plist $PBK no longer validates as this install's plist; refusing to restore it to $PST (preserved copy kept at $PBK)"
+    return 1
+  fi
+  if [ -L "$PST" ]; then
+    warn "$PST is a symlink; refusing to restore over it (preserved copy kept at $PBK for manual recovery)"
+    return 1
+  fi
+  if [ -e "$PST" ] && [ ! -f "$PST" ]; then
+    warn "$PST exists and is not a regular file; refusing to restore over it (preserved copy kept at $PBK for manual recovery)"
+    return 1
+  fi
+  if ! rtmp="$(mktemp "$PST_DIR/.$LABEL.plist.XXXXXX")"; then
+    warn "could not create a temporary plist in $PST_DIR to restore $PBK (preserved copy kept at $PBK)"
+    return 1
+  fi
+  if ! cp -p "$PBK" "$rtmp"; then
+    rm -f "$rtmp"
+    warn "could not copy preserved plist $PBK for restore to $PST (preserved copy kept at $PBK)"
+    return 1
+  fi
+  lintp "$rtmp" >/dev/null 2>&1 || rrc=$?
+  if [ "$rrc" = 1 ]; then
+    rm -f "$rtmp"
+    warn "preserved plist copy $rtmp does not parse; refusing to install it as $PST (preserved copy kept at $PBK)"
+    return 1
+  fi
+  rmode="$PMODE"
+  [ -n "$rmode" ] || rmode="$(modep "$PBK")"
+  if [ -n "$rmode" ] && ! chmod "$rmode" "$rtmp"; then
+    rm -f "$rtmp"
+    warn "could not set mode $rmode on restored plist copy $rtmp (preserved copy kept at $PBK for manual recovery)"
+    return 1
+  fi
+  rown="$POWNID"
+  [ -n "$rown" ] || rown="$(ownp "$PBK")"
+  if [ -n "$rown" ] && ! chown "$rown" "$rtmp" 2>/dev/null; then
+    warn "could not set ownership $rown on restored plist copy $rtmp; restoring with installer ownership (preserved copy kept at $PBK for manual recovery)"
+  fi
+  if [ -L "$PST" ]; then
+    rm -f "$rtmp"
+    warn "$PST became a symlink during restore; refusing to overwrite it (preserved copy kept at $PBK for manual recovery)"
+    return 1
+  fi
+  if [ -e "$PST" ] && ! pownf "$PST"; then
+    rm -f "$rtmp"
+    warn "$PST changed during restore and no longer validates as this install's plist; refusing to overwrite it (preserved copy kept at $PBK for manual recovery)"
+    return 1
+  fi
+  if ! mv "$rtmp" "$PST"; then
+    rm -f "$rtmp"
+    warn "could not publish restored plist to $PST (preserved copy kept at $PBK for manual recovery)"
+    return 1
+  fi
+  printf 'RESTORED: %s from preserved plist %s\n' "$PST" "$PBK"
 }
 lown() {
   command -v launchctl >/dev/null 2>&1 || return 1
@@ -228,8 +310,15 @@ lown() {
   [ "$lpath" = "$PST" ] || return 1
   lprog="$(printf '%s\n' "$lout" | sed -n 's/^[[:space:]]*program = //p' | head -n 1)" || true
   [ "$lprog" = "$BIN" ] || return 1
-  printf '%s\n' "$lout" | sed 's/^[[:space:]]*//' | grep -Fxq -- "--local-config" || return 1
-  printf '%s\n' "$lout" | sed 's/^[[:space:]]*//' | grep -Fxq -- "$CFG" || return 1
+  printf '%s\n' "$lout" | sed 's/^[[:space:]]*//' | grep -A1 -Fx -- "--local-config" | grep -Fxq -- "$CFG" || return 1
+}
+pok() { agent_loaded && lown && has_table; }
+kpbk() {
+  if [ -n "$PBK" ]; then
+    printf 'KEPT: preserved previous plist %s; to roll back run: launchctl bootout gui/%s/%s; cp "%s" "%s"; launchctl bootstrap gui/%s "%s"\n' "$PBK" "$U_ID" "$LABEL" "$PBK" "$PST" "$U_ID" "$PST"
+  else
+    warn "no preserved previous plist exists (fresh install; nothing to roll back to)"
+  fi
 }
 
 render() {
@@ -275,7 +364,7 @@ seed() {
     printf 'DEFERRED: holding_bindings table absent in %s (server applies Control migrations at first start); re-run after first start to seed\n' "$CTL_DB"
     return 0
   fi
-  psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$CTL_DB" -v ON_ERROR_STOP=1 -c "INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h001','local','Local','HOLDING_H001_DB','HOLDING_H001_READ_DB','HOLDING_H001_FILES','active') ON CONFLICT(holding_id) DO NOTHING"
+  psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$CTL_DB" -v ON_ERROR_STOP=1 -c "INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h001','local','Local','HOLDING_H001_DB','HOLDING_H001_READ_DB','HOLDING_H001_FILES','active') ON CONFLICT(holding_id) DO NOTHING" || return 1
   printf 'SEEDED: holding_bindings h001/local in %s (idempotent)\n' "$CTL_DB"
 }
 
@@ -286,7 +375,7 @@ has_mig() {
 }
 
 grant_jobs() {
-  psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE \"$1\" TO \"$2\"" >/dev/null
+  psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE \"$1\" TO \"$2\"" >/dev/null || return 1
   if ! has_mig "$1"; then
     printf 'DEFERRED: jobs schema grants on %s for %s (erpx_migrations absent; granted after first server start and on re-run)\n' "$1" "$2"
     return 0
@@ -296,21 +385,225 @@ grant_jobs() {
     printf 'GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "%s";\n' "$2"
     printf 'GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "%s";\n' "$2"
     printf 'GRANT SELECT ON erpx_migrations TO "%s";\n' "$2"
-  } | psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 >/dev/null
+  } | psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 >/dev/null || return 1
   printf 'GRANTED: jobs grants for %s on %s (CONNECT, USAGE, DML on tables/sequences, SELECT erpx_migrations)\n' "$2" "$1"
 }
 
 grant_jobs_all() {
   [ "$JOBS" = 1 ] || return 0
-  grant_jobs "$CTL_DB" "$CTL_JOBS_ROLE"
-  grant_jobs "$HLD_DB" "$HLD_JOBS_ROLE"
+  grant_jobs "$CTL_DB" "$CTL_JOBS_ROLE" || return 1
+  grant_jobs "$HLD_DB" "$HLD_JOBS_ROLE" || return 1
   if [ "$RC" = 1 ]; then
-    grant_jobs "$CTL_READ_DB" "$CTL_READ_JOBS_ROLE"
+    grant_jobs "$CTL_READ_DB" "$CTL_READ_JOBS_ROLE" || return 1
   fi
   if [ "$RH" = 1 ]; then
-    grant_jobs "$HLD_READ_DB" "$HLD_READ_JOBS_ROLE"
+    grant_jobs "$HLD_READ_DB" "$HLD_READ_JOBS_ROLE" || return 1
   fi
 }
+if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
+  st_tmp="${TMPDIR:-/tmp}"
+  case "$st_tmp" in
+    /*) ;;
+    *) printf 'SELFTEST: install-local-api FAIL (TMPDIR must be an absolute path: %s)\n' "$st_tmp" >&2; exit 1 ;;
+  esac
+  st_tmp="${st_tmp%/}"
+  [ -n "$st_tmp" ] || st_tmp="/"
+  [ -d "$st_tmp" ] || { printf 'SELFTEST: install-local-api FAIL (TMPDIR is not an existing directory: %s)\n' "$st_tmp" >&2; exit 1; }
+  st_tmp_phys="$(CDPATH= cd -- "$st_tmp" 2>/dev/null && pwd -P || true)"
+  [ -n "$st_tmp_phys" ] || { printf 'SELFTEST: install-local-api FAIL (could not resolve TMPDIR: %s)\n' "$st_tmp" >&2; exit 1; }
+  st_root="$(mktemp -d "$st_tmp_phys/erpx-pbk-selftest.XXXXXX" 2>/dev/null || true)"
+  case "$st_root" in
+    "$st_tmp_phys"/erpx-pbk-selftest.*) ;;
+    *) printf 'SELFTEST: install-local-api FAIL (mktemp -d returned unexpected path: %s)\n' "${st_root:-none}" >&2; exit 1 ;;
+  esac
+  [ -d "$st_root" ] && [ ! -L "$st_root" ] || { printf 'SELFTEST: install-local-api FAIL (selftest directory is not a real directory: %s)\n' "$st_root" >&2; exit 1; }
+  chmod 700 "$st_root" || { printf 'SELFTEST: install-local-api FAIL (could not secure selftest directory: %s)\n' "$st_root" >&2; exit 1; }
+  [ "$(modep "$st_root")" = "700" ] || { printf 'SELFTEST: install-local-api FAIL (selftest directory mode is not 0700: %s)\n' "$st_root" >&2; exit 1; }
+  case "$(ownp "$st_root")" in
+    "$U_ID":*) ;;
+    *) printf 'SELFTEST: install-local-api FAIL (selftest directory is not owned by uid %s: %s)\n' "$U_ID" "$st_root" >&2; exit 1 ;;
+  esac
+  st_cleanup() {
+    case "${st_root:-}" in
+      "$st_tmp_phys"/erpx-pbk-selftest.*)
+        if [ -d "$st_root" ] && [ ! -L "$st_root" ]; then
+          rm -rf -- "$st_root"
+        fi ;;
+    esac
+  }
+  trap st_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  st_home="$st_root/home-home"
+  mkdir -m 700 "$st_home" || { printf 'SELFTEST: install-local-api FAIL (could not create isolated HOME under %s)\n' "$st_root" >&2; exit 1; }
+  st_stub="$st_root/stub-bin"
+  mkdir -m 700 "$st_stub" || { printf 'SELFTEST: install-local-api FAIL (could not create stub bin under %s)\n' "$st_root" >&2; exit 1; }
+  for st_tool in launchctl psql nc curl wget; do
+    printf '#!/bin/sh\nexit 1\n' > "$st_stub/$st_tool"
+    chmod 700 "$st_stub/$st_tool"
+  done
+  PST="$st_root/$LABEL.plist"
+  PST_DIR="$st_root/LaunchAgents"
+  CFG="$st_root/private.json"
+  SOCK="$st_root"
+  DBPORT=5432
+  CTL_DB="erpx_control"
+  HLD_DB="erpx_holding"
+  CTL_JOBS_ROLE="erpx_jobs"
+  HLD_JOBS_ROLE="erpx_holding_jobs"
+  CTL_READ_DB="erpx_control_read"
+  HLD_READ_DB="erpx_holding_read"
+  CTL_READ_JOBS_ROLE="erpx_read_jobs"
+  HLD_READ_JOBS_ROLE="erpx_holding_read_jobs"
+  ST_LOAD=0
+  ST_PROG="$BIN"
+  ST_TABLE=0
+  ST_SEED=0
+  ST_GRANT=1
+  stf=0
+  launchctl() {
+    if [ "$ST_LOAD" != 1 ]; then
+      return 1
+    fi
+    printf 'path = %s\nprogram = %s\n' "$PST" "$ST_PROG"
+    printf '\t--local-config\n%s\n' "$CFG"
+  }
+  psql() {
+    case "$*" in
+      *INSERT*) if [ "$ST_SEED" != 1 ]; then return 1; fi ;;
+      *GRANT\ CONNECT*) if [ "$ST_GRANT" != 1 ]; then return 1; fi ;;
+      *holding_bindings*|*erpx_migrations*) if [ "$ST_TABLE" = 1 ]; then printf '1\n'; fi ;;
+    esac
+    return 0
+  }
+  nc() { return 1; }
+  st_run() {
+    env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub:$PATH" bash "$0" "$@" 2>&1
+  }
+  ST_LOAD=1
+  ST_PROG="/wrong/erpx-server"
+  ST_TABLE=1
+  if pok; then stf=$((stf + 1)); fi
+  ST_PROG="$BIN"
+  ST_TABLE=0
+  if pok; then stf=$((stf + 1)); fi
+  ST_TABLE=1
+  if ! pok; then stf=$((stf + 1)); fi
+  ST_LOAD=0
+  if pok; then stf=$((stf + 1)); fi
+  PBK="$st_root/$LABEL.plist.bak"
+  sout="$(kpbk)"
+  case "$sout" in
+    *KEPT*"$PBK"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  ST_LOAD=1
+  ST_TABLE=1
+  ST_SEED=0
+  src=0
+  seed >/dev/null 2>&1 || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  ST_SEED=1
+  src=0
+  seed >/dev/null 2>&1 || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  ST_GRANT=0
+  JOBS=1
+  RC=0
+  RH=0
+  src=0
+  grant_jobs_all >/dev/null 2>&1 || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  ST_GRANT=1
+  src=0
+  grant_jobs_all >/dev/null 2>&1 || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  rdh="$st_root/home"
+  rcfg="$rdh/private.json"
+  rbak="$st_root/before.json"
+  mkdir -m 700 "$rdh"
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"$rdh/lan.crt","lanTlsKey":"$rdh/lan.key","lanExpiresAt":4102444800}
+EOF
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"REVOKED: stamped lanRevokedAt="*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  if ! grep -Eq '"lanRevokedAt": *[0-9]+' "$rcfg"; then stf=$((stf + 1)); fi
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"ALREADY REVOKED:"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true}
+EOF
+  chmod 600 "$rcfg"
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"$rdh/lan.crt","lanTlsKey":"$rdh/lan.key","lanExpiresAt":-1}
+EOF
+  chmod 600 "$rcfg"
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"$rdh/lan.crt","lanTlsKey":"$rdh/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":1700000000}
+EOF
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"REVOKED (lanRevokedAt=1700000000)"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"OK: config enables LAN sharing"*) stf=$((stf + 1)) ;;
+  esac
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"lan.crt","lanTlsKey":"$rdh/lan.key","lanExpiresAt":4102444800}
+EOF
+  chmod 600 "$rcfg"
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  sreal="$st_root/real-home"
+  mkdir -m 700 "$sreal"
+  scfg="$sreal/private.json"
+  cat > "$scfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$st_root/link-home","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"$sreal/lan.crt","lanTlsKey":"$sreal/lan.key","lanExpiresAt":4102444800}
+EOF
+  chmod 600 "$scfg"
+  ln -s "$sreal" "$st_root/link-home"
+  cp "$scfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$st_root/link-home")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  if ! cmp -s "$rbak" "$scfg"; then stf=$((stf + 1)); fi
+  if [ "$stf" != 0 ]; then
+    printf 'SELFTEST: install-local-api plist-rollback FAIL (%s checks)\n' "$stf" >&2
+    exit 1
+  fi
+  printf 'SELFTEST: install-local-api plist-rollback PASS (cases 1-4)\n'
+  printf 'SELFTEST: install-local-api lan-revoke PASS (cases 5-10)\n'
+  exit 0
+fi
 
 mkrole() {
   local found="" sql=""
@@ -357,6 +650,7 @@ while [ $# -gt 0 ]; do
     --load) dup "$1"; LOAD=1; shift ;;
     --dry-run) dup "$1"; DRY=1; shift ;;
     --verify) dup "$1"; VER=1; shift ;;
+    --revoke-lan) dup "$1"; REV=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
@@ -366,6 +660,25 @@ if [ "$VER" = 1 ] && [ "$LOAD" = 1 ]; then
 fi
 if [ "$VER" = 1 ] && [ "$DRY" = 1 ]; then
   die "--verify cannot be combined with --dry-run (both are read-only; pick --verify to check an install)"
+fi
+if [ "$REV" = 1 ] && [ "$LOAD" = 1 ]; then
+  die "--revoke-lan cannot be combined with --load (revoke never touches launchd)"
+fi
+if [ "$REV" = 1 ] && [ "$VER" = 1 ]; then
+  die "--revoke-lan cannot be combined with --verify (pick --verify to inspect, or --revoke-lan to stamp lanRevokedAt)"
+fi
+if [ "$REV" = 1 ]; then
+  [ -z "$LAN" ] || die "--revoke-lan cannot be combined with --lan-listen (revoke only stamps an existing LAN config)"
+  [ -z "$LAN_DAYS" ] || die "--revoke-lan cannot be combined with --lan-days (revoke only stamps an existing LAN config)"
+  [ -z "$DBPORT_RAW" ] || die "--revoke-lan cannot be combined with --database-port (revoke changes no listener or database setting)"
+  [ -z "$WEB" ] || die "--revoke-lan cannot be combined with --web-bundle-dir (revoke only stamps lanRevokedAt)"
+  [ -z "$EXTRA_ENV" ] || die "--revoke-lan cannot be combined with --scanner-env/--preview-env (revoke changes no plist environment)"
+  [ "$READS" = 0 ] || die "--revoke-lan cannot be combined with --read-databases (revoke only stamps lanRevokedAt)"
+  case " $SEEN " in *" --listen "*) die "--revoke-lan cannot be combined with --listen (revoke changes no listener)" ;; esac
+  case " $SEEN " in *" --binary "*) die "--revoke-lan cannot be combined with --binary (revoke never touches launchd)" ;; esac
+  case " $SEEN " in *" --label "*) die "--revoke-lan cannot be combined with --label (revoke never touches launchd)" ;; esac
+  case " $SEEN " in *" --plist-dir "*) die "--revoke-lan cannot be combined with --plist-dir (revoke never touches launchd)" ;; esac
+  case " $SEEN " in *" --jobs-roles "*) die "--revoke-lan cannot be combined with --jobs-roles (revoke only stamps lanRevokedAt)" ;; esac
 fi
 
 osname="$(uname -s)"
@@ -951,7 +1264,14 @@ if [ "$VER" = 1 ]; then
       fi
     fi
     if grep -q '"lanSharing": *true' "$CFG"; then
-      vok "config enables LAN sharing"
+      if grep -Eq '"lanRevokedAt": *[0-9]+' "$CFG"; then
+        cfg_revoked="$(sed -n 's/.*"lanRevokedAt": *\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
+        vwarn "config LAN sharing is REVOKED (lanRevokedAt=${cfg_revoked:-unknown}); server denies LAN startup and requests regardless of expiry"
+      elif grep -q '"lanRevokedAt":' "$CFG"; then
+        vbad "config lanRevokedAt is malformed (expected unsigned Unix seconds); server rejects this config"
+      else
+        vok "config enables LAN sharing"
+      fi
       if [ -n "$LAN" ]; then
         if [ "$cfg_lan" = "$LAN" ]; then
           vok "config lanListen matches requested: $LAN"
@@ -1165,6 +1485,212 @@ d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exi
   exit 1
 fi
 
+if [ "$REV" = 1 ]; then
+  command -v python3 >/dev/null 2>&1 || die "--revoke-lan needs python3 on PATH to validate $CFG without printing its secrets; refusing"
+  [ -d "$DH" ] || die "--revoke-lan needs an existing data home: $DH"
+  if [ "$dh_link" = 1 ] || [ -L "$DH" ]; then
+    die "data home is a symlink; refusing to revoke LAN through it: $DH"
+  fi
+  rcur=""
+  rrest="${DH#/}"
+  while [ -n "$rrest" ]; do
+    case "$rrest" in
+      */*) rcomp="${rrest%%/*}"; rrest="${rrest#*/}" ;;
+      *) rcomp="$rrest"; rrest="" ;;
+    esac
+    rcur="$rcur/$rcomp"
+    if [ -L "$rcur" ]; then
+      case "$rcur" in
+        /var|/tmp|/etc)
+          rtgt="$(CDPATH= cd -- "$rcur" 2>/dev/null && pwd -P || true)"
+          case "$rcur:$rtgt" in
+            /var:/private/var|/tmp:/private/tmp|/etc:/private/etc) ;;
+            *) die "data home path component $rcur is a symlink to ${rtgt:-an unknown target}; refusing to revoke LAN through it: $DH" ;;
+          esac ;;
+        *) die "data home path component $rcur is a symlink; refusing to revoke LAN through it: $DH" ;;
+      esac
+    fi
+  done
+  [ -f "$CFG" ] && [ ! -L "$CFG" ] || die "no existing owned config to revoke LAN in: $CFG (run the installer first)"
+  cm="$(modep "$CFG")"
+  [ "$cm" = "600" ] || die "config mode is ${cm:-unknown}, expected 0600; refusing to modify $CFG"
+  co="$(ownp "$CFG")"
+  case "$co" in
+    "$U_ID":*) ;;
+    *) die "config $CFG is owned by ${co:-unknown}, expected uid $U_ID; refusing to modify it" ;;
+  esac
+  rpy='import json,sys,re
+def hook(pairs):
+    d={}
+    for k,v in pairs:
+        if k in d: raise ValueError(k)
+        d[k]=v
+    return d
+def load(p):
+    f=open(p,encoding="utf-8",newline="")
+    raw=f.read()
+    f.close()
+    return raw,json.loads(raw,object_pairs_hook=hook)
+def lan_ok(doc):
+    for k in ["lanListen","lanTlsCert","lanTlsKey"]:
+        v=doc.get(k)
+        if type(v) is not str or v.strip()=="": return False
+    def norm(p):
+        return "/"+"/".join(c for c in p.split("/") if c not in ("","."))
+    cert=doc["lanTlsCert"]; key=doc["lanTlsKey"]
+    if not cert.startswith("/") or not key.startswith("/"): return False
+    if norm(cert)==norm(key): return False
+    for v in [cert,key]:
+        if any(ord(c)<32 or ord(c)==127 for c in v): return False
+    if "lanExpiresAt" in doc:
+        v=doc["lanExpiresAt"]
+        if type(v) is not int or v<0: return False
+    return True
+mode=sys.argv[1]
+path=sys.argv[2]
+if mode=="check":
+    exp_home=sys.argv[3]
+    try:
+        raw,doc=load(path)
+    except Exception:
+        sys.exit(1)
+    if type(doc) is not dict: sys.exit(1)
+    if doc.get("dataHome")!=exp_home: sys.exit(1)
+    if doc.get("lanSharing") is not True:
+        for k in ["lanListen","lanTlsCert","lanTlsKey","lanExpiresAt","lanRevokedAt"]:
+            if k in doc: sys.exit(1)
+        print("off")
+        sys.exit(0)
+    if not lan_ok(doc): sys.exit(1)
+    if "lanRevokedAt" not in doc:
+        print("absent")
+        sys.exit(0)
+    v=doc["lanRevokedAt"]
+    if type(v) is int and v>=0:
+        print("revoked "+str(v))
+        sys.exit(0)
+    sys.exit(1)
+now=sys.argv[3]
+out=sys.argv[4]
+exp_home=sys.argv[5]
+try:
+    raw,doc=load(path)
+except Exception:
+    sys.exit(1)
+if type(doc) is not dict: sys.exit(1)
+if doc.get("dataHome")!=exp_home: sys.exit(1)
+if doc.get("lanSharing") is not True: sys.exit(1)
+if "lanRevokedAt" in doc: sys.exit(1)
+if not lan_ok(doc): sys.exit(1)
+anchor=None
+for key in ["lanExpiresAt","lanTlsKey","lanListen","lanSharing"]:
+    m=re.search("\""+key+"\"[ \t]*:[ \t]*",raw)
+    if m is not None:
+        anchor=m
+        break
+if anchor is None: sys.exit(1)
+i=anchor.end()
+if i>=len(raw): sys.exit(1)
+c=raw[i]
+end=None
+if c=="\"":
+    j=i+1
+    while j<len(raw):
+        if raw[j]=="\\": j+=2
+        elif raw[j]=="\"": break
+        else: j+=1
+    if j>=len(raw): sys.exit(1)
+    end=j+1
+elif c.isdigit() or c=="-":
+    j=i
+    while j<len(raw) and (raw[j].isdigit() or raw[j] in ".-+eE"): j+=1
+    end=j
+elif c.isalpha():
+    j=i
+    while j<len(raw) and raw[j].isalpha(): j+=1
+    end=j
+if end is None: sys.exit(1)
+field="\"lanRevokedAt\": "+now
+rest=raw[end:]
+text=None
+lm=re.match("[ \t]*\r?\n",rest)
+if lm is not None:
+    ls=raw.rfind("\n",0,anchor.start())+1
+    indent=raw[ls:anchor.start()]
+    if indent.strip(" \t")=="":
+        text=raw[:end]+",\n"+indent+field+raw[end:]
+if text is None:
+    text=raw[:end]+", "+field+raw[end:]
+try:
+    doc2=json.loads(text,object_pairs_hook=hook)
+except Exception:
+    sys.exit(1)
+if type(doc2) is not dict: sys.exit(1)
+exp=dict(doc)
+exp["lanRevokedAt"]=int(now)
+if doc2!=exp: sys.exit(1)
+if out!="-":
+    f=open(out,"w",encoding="utf-8",newline="")
+    f.write(text)
+    f.close()'
+  rst="$(python3 -c "$rpy" check "$CFG" "$DH")" || die "config $CFG is not a valid owned Local document; refusing to stamp lanRevokedAt (fix $CFG manually)"
+  case "$rst" in
+    absent) ;;
+    off) die "LAN sharing is not enabled in $CFG; nothing to revoke" ;;
+    "revoked "*)
+      printf 'ALREADY REVOKED: lanRevokedAt=%s in %s (unchanged; no launchd, database, listener or restart actions)\n' "${rst#revoked }" "$CFG"
+      exit 0
+      ;;
+    *) die "could not validate $CFG for --revoke-lan; refusing" ;;
+  esac
+  rn="$(date +%s)"
+  case "$rn" in
+    ''|*[!0-9]*) die "could not read Unix time for lanRevokedAt" ;;
+  esac
+  if [ "$DRY" = 1 ]; then
+    python3 -c "$rpy" stamp "$CFG" "$rn" - "$DH" >/dev/null || die "planned lanRevokedAt stamp does not validate against $CFG; refusing"
+    printf 'DRY-RUN: would stamp lanRevokedAt=%s in %s atomically (mode 0600 preserved, all other fields unchanged; no launchd, database, listener or restart actions)\n' "$rn" "$CFG"
+    exit 0
+  fi
+  rorg="$(mktemp "$DH/.private.json.revoke-orig.XXXXXX")" || die "could not create a preserved-copy path in $DH; refusing to modify $CFG"
+  if ! cp -p "$CFG" "$rorg"; then
+    rm -f "$rorg"
+    die "could not preserve $CFG to $rorg; refusing to modify it"
+  fi
+  if ! chmod 600 "$rorg"; then
+    rm -f "$rorg"
+    die "could not secure preserved config copy $rorg to mode 0600; refusing to modify $CFG"
+  fi
+  if ! rtmp="$(mktemp "$DH/.private.json.revoke.XXXXXX")"; then
+    die "could not create a temporary config in $DH; refusing to modify $CFG (preserved copy kept at $rorg)"
+  fi
+  if ! python3 -c "$rpy" stamp "$CFG" "$rn" "$rtmp" "$DH"; then
+    rm -f "$rtmp" "$rorg"
+    die "lanRevokedAt stamp failed validation for $CFG; original preserved unchanged (no launchd, database or listener changes)"
+  fi
+  if ! chmod 600 "$rtmp"; then
+    rm -f "$rtmp" "$rorg"
+    die "could not set mode 0600 on stamped config copy $rtmp; refusing to publish (original $CFG unchanged)"
+  fi
+  if [ -L "$CFG" ] || [ ! -f "$CFG" ] || ! cmp -s "$rorg" "$CFG" || [ "$(modep "$CFG")" != "600" ]; then
+    rm -f "$rtmp"
+    die "$CFG changed during --revoke-lan; refusing to publish stamped copy (preserved pre-revoke copy kept at $rorg for manual recovery)"
+  fi
+  vst="$(python3 -c "$rpy" check "$rtmp" "$DH" 2>/dev/null || true)"
+  if [ "$vst" != "revoked $rn" ]; then
+    rm -f "$rtmp"
+    die "stamped copy $rtmp does not validate as lanRevokedAt=$rn; refusing to publish (preserved pre-revoke copy kept at $rorg)"
+  fi
+  touch -r "$CFG" "$rtmp" 2>/dev/null || true
+  if ! mv "$rtmp" "$CFG"; then
+    rm -f "$rtmp"
+    die "could not publish stamped config to $CFG (preserved pre-revoke copy kept at $rorg; original unchanged when publish fails)"
+  fi
+  rm -f "$rorg"
+  printf 'REVOKED: stamped lanRevokedAt=%s in %s atomically (mode 0600 and ownership preserved, all other fields unchanged; no launchd, database, listener or restart actions taken)\n' "$rn" "$CFG"
+  exit 0
+fi
+
 for t in pg_ctl initdb psql createdb openssl; do
   if ! command -v "$t" >/dev/null 2>&1; then
     if [ "$DRY" = 1 ]; then
@@ -1223,6 +1749,13 @@ if [ "$have_pgd" = 1 ] && [ "$have_mark" = 0 ]; then
     printf 'DRY-RUN: WARN planned data home check would fail, cluster data at %s without ERPX Local marker %s; refusing to adopt an unrelated existing cluster\n' "$PGD" "$MARK"
   else
     die "cluster data exists at $PGD but ERPX Local marker $MARK is absent: PG_VERSION alone is not ownership; refusing to adopt or mutate an unrelated existing cluster (choose a new --data-home, or restore the marker manually only if you have confirmed this is your ERPX Local cluster)"
+  fi
+fi
+if [ "$have_pgd" = 1 ] && [ "$pgport_eff" != "$DBPORT" ]; then
+  if [ "$DRY" = 1 ]; then
+    printf 'DRY-RUN: WARN planned cluster port check would fail, owned cluster at %s is configured for port %s but this install uses database port %s; refusing to reuse it\n' "$PGD" "${pgport_eff:-unknown}" "$DBPORT"
+  else
+    die "owned cluster at $PGD is configured for port ${pgport_eff:-unknown} but this install uses database port $DBPORT; refusing to start or reuse it (stop it with pg_ctl -D \"$PGD\" stop, fix the port in $PGD/postgresql.conf or $CFG so they agree, then re-run)"
   fi
 fi
 if [ -n "$LAN" ] && [ "$have_crt" = 1 ] && ! certok; then
@@ -1468,6 +2001,7 @@ if [ "$DRY" = 1 ]; then
       printf 'DRY-RUN: would REFUSE to bootout gui/%s/%s (loaded agent does not match this install: plist %s, binary %s, data home %s)\n' "$U_ID" "$LABEL" "$PST" "$BIN" "$DH"
     else
       printf 'DRY-RUN: would run: launchctl bootout gui/%s/%s (only if the agent is already loaded and its plist path, binary and --local-config data home match this install exactly, so a relaunch reloads the freshly written plist; skipped on a clean install where it is absent)\n' "$U_ID" "$LABEL"
+      printf 'DRY-RUN: would preserve an existing owned plist %s (mktemp copy in %s, validated before publish) and restore it if bootout/bootstrap fails; a symlink plist or symlinked plist dir is never overwritten\n' "$PST" "$PST_DIR"
       printf 'DRY-RUN: would run: launchctl bootstrap gui/%s "%s"\n' "$U_ID" "$PST"
       printf 'DRY-RUN: would wait up to 30s for holding_bindings, then seed and grant jobs; if the table never appears it warns with the log paths instead of reporting a silent success\n'
     fi
@@ -1924,6 +2458,9 @@ seed
 grant_jobs_all
 
 mkdir -p "$PST_DIR"
+if [ -L "$PST_DIR" ]; then
+  die "plist dir $PST_DIR is a symlink; refusing to preserve or publish a plist through it: $PST (pass a real --plist-dir, or replace the symlink with a directory manually)"
+fi
 ptmp="$(mktemp "$PST_DIR/.$LABEL.plist.XXXXXX")"
 render > "$ptmp"
 lrc=0
@@ -1939,18 +2476,100 @@ if { [ -e "$PST" ] || [ -L "$PST" ]; } && ! pown; then
   rm -f "$ptmp"
   die "existing plist $PST does not belong to this install (label $LABEL, binary $BIN, data home $DH); refusing to replace it"
 fi
+PBK=""
+if [ -e "$PST" ]; then
+  if [ -L "$PST" ] || [ ! -f "$PST" ]; then
+    rm -f "$ptmp"
+    die "existing plist $PST is a symlink or not a regular file; refusing to preserve or replace it (remove or replace $PST manually, then re-run)"
+  fi
+  if ! PBK="$(mktemp "$PST_DIR/.$LABEL.plist.bak.XXXXXX")"; then
+    rm -f "$ptmp"
+    die "could not create a preserved-copy path in $PST_DIR; refusing to replace $PST"
+  fi
+  if ! cp -p "$PST" "$PBK"; then
+    rm -f "$ptmp" "$PBK"
+    die "could not preserve existing plist $PST to $PBK; refusing to replace it"
+  fi
+  PMODE="$(modep "$PST")"
+  POWNID="$(ownp "$PST")"
+  if ! chmod 600 "$PBK"; then
+    rm -f "$ptmp" "$PBK"
+    die "could not secure preserved plist copy $PBK to mode 0600; refusing to replace $PST"
+  fi
+  if ! pownf "$PBK"; then
+    rm -f "$ptmp" "$PBK"
+    die "preserved copy $PBK does not validate as this install's plist; refusing to replace $PST"
+  fi
+  printf 'PRESERVED: existing plist %s -> %s\n' "$PST" "$PBK"
+fi
+if [ -L "$PST_DIR" ]; then
+  rm -f "$ptmp"
+  die "plist dir $PST_DIR is a symlink; refusing to publish through it: $PST (preserved copy: ${PBK:-none})"
+fi
+if [ ! -x "$BIN" ]; then
+  rm -f "$ptmp"
+  die "server binary missing or not executable: $BIN; refusing to replace $PST (preserved copy: ${PBK:-none})"
+fi
+if [ -n "$PBK" ]; then
+  if [ -L "$PST" ] || [ ! -f "$PST" ] || ! cmp -s "$PBK" "$PST"; then
+    rm -f "$ptmp"
+    die "existing plist $PST changed during install; refusing to replace it (preserved copy kept at $PBK for manual recovery)"
+  fi
+elif [ -e "$PST" ] || [ -L "$PST" ]; then
+  rm -f "$ptmp"
+  die "plist $PST appeared during install; refusing to overwrite it"
+fi
+if [ -n "$PMODE" ] && ! chmod "$PMODE" "$ptmp"; then
+  rm -f "$ptmp"
+  die "could not set mode $PMODE on new plist to match preserved plist $PST; refusing to publish (preserved copy: ${PBK:-none})"
+fi
+if [ -n "$POWNID" ] && ! chown "$POWNID" "$ptmp" 2>/dev/null; then
+  warn "could not set ownership $POWNID on new plist $ptmp to match $PST; publishing with installer ownership"
+fi
 mv "$ptmp" "$PST"
 printf 'WROTE: %s\n' "$PST"
 
 if [ "$LOAD" = 1 ]; then
+  was_loaded=0
   if agent_loaded; then
+    was_loaded=1
     if ! lown; then
-      die "loaded agent gui/$U_ID/$LABEL does not match this install (plist $PST, binary $BIN, data home $DH); refusing to bootout it"
+      if [ -n "$PBK" ]; then
+        if restorep; then
+          rm -f "$PBK"
+          PBK=""
+        else
+          warn "could not restore preserved plist (kept at $PBK for manual recovery)"
+        fi
+      fi
+      die "loaded agent gui/$U_ID/$LABEL does not match this install (plist $PST, binary $BIN, data home $DH); refusing to bootout it (previous plist restored when a preserved copy was available)"
     fi
     printf 'RELOADING: %s is already loaded in gui/%s; booting out so the freshly written plist takes effect\n' "$LABEL" "$U_ID"
-    launchctl bootout "gui/$U_ID/$LABEL" || warn "launchctl bootout gui/$U_ID/$LABEL failed; the bootstrap below may fail while the old agent remains loaded"
+    if ! launchctl bootout "gui/$U_ID/$LABEL"; then
+      if agent_loaded; then
+        restored_note="previous plist restored; the agent is still loaded from the previous plist in memory"
+        if [ -n "$PBK" ]; then
+          if restorep; then
+            rm -f "$PBK"
+            PBK=""
+          else
+            restored_note="preserved previous plist kept at $PBK for manual recovery"
+          fi
+        fi
+        die "launchctl bootout gui/$U_ID/$LABEL failed and the agent is still loaded; refusing to bootstrap over gui/$U_ID/$LABEL ($restored_note) (confirm this install owns gui/$U_ID/$LABEL, then run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\")"
+      fi
+      warn "launchctl bootout gui/$U_ID/$LABEL failed but the agent is no longer loaded; continuing to bootstrap"
+    fi
   fi
+  bootok=0
   if launchctl bootstrap "gui/$U_ID" "$PST"; then
+    if lown; then
+      bootok=1
+    else
+      warn "launchctl bootstrap of $PST did not register gui/$U_ID/$LABEL as this install (plist $PST, binary $BIN, data home $DH); treating the load as failed"
+    fi
+  fi
+  if [ "$bootok" = 1 ]; then
     printf 'LOADED: %s via launchctl bootstrap\n' "$LABEL"
     n=0
     while [ "$n" -lt 30 ]; do
@@ -1960,14 +2579,67 @@ if [ "$LOAD" = 1 ]; then
       n=$((n + 1))
       sleep 1
     done
-    if ! has_table; then
-      warn "holding_bindings did not appear within 30s of (re)load; the server may still be migrating or may have exited -- check $LOGD/local-api.error.log and $LOGD/local-api.log, then re-run the installer to seed and grant jobs"
+    if ! pok; then
+      warn "loaded agent gui/$U_ID/$LABEL did not verify after bootstrap (expected agent loaded as this install: plist $PST, binary $BIN, --local-config $CFG, and holding_bindings table in $CTL_DB); treating the load as failed -- check $LOGD/local-api.error.log and $LOGD/local-api.log"
+      kpbk
+      die "launchctl bootstrap gui/$U_ID \"$PST\" registered but the agent did not verify after load; refusing to discard the preserved previous plist or report success (roll back via the KEPT line above, or fix the server logs and re-run the installer)"
     fi
-    seed
-    grant_jobs_all
+    src=0
+    seed || src=$?
+    if [ "$src" != 0 ]; then
+      kpbk
+      die "post-load seed failed (exit $src)${PBK:+; preserved previous plist kept at $PBK} -- fix the database error, then re-run the installer or roll back (see KEPT line above)"
+    fi
+    grc=0
+    grant_jobs_all || grc=$?
+    if [ "$grc" != 0 ]; then
+      kpbk
+      die "post-load jobs grant failed (exit $grc)${PBK:+; preserved previous plist kept at $PBK} -- fix the database error, then re-run the installer or roll back (see KEPT line above)"
+    fi
+    if [ -n "$PBK" ]; then
+      rm -f "$PBK"
+      printf 'DISCARDED: preserved plist %s (new plist loaded and verified)\n' "$PBK"
+      PBK=""
+    fi
   else
-    warn "launchctl bootstrap failed (agent may already be loaded with an older plist)"
-    warn "to (re)load run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\""
+    rollback_note="no previous plist was preserved"
+    if [ -n "$PBK" ]; then
+      if restorep; then
+        rollback_note="previous plist restored to $PST"
+        if [ "$was_loaded" = 0 ]; then
+          rm -f "$PBK"
+          PBK=""
+        fi
+        if [ "$was_loaded" = 1 ] && ! agent_loaded; then
+          if launchctl bootstrap "gui/$U_ID" "$PST"; then
+            if lown; then
+              printf 'RELOADED: previous plist %s via launchctl bootstrap after rollback\n' "$PST"
+              rm -f "$PBK"
+              PBK=""
+              rollback_note="previous plist restored and reloaded"
+            else
+              warn "rollback bootstrap of $PST loaded gui/$U_ID/$LABEL but it does not match this install (plist $PST, binary $BIN, data home $DH); keeping preserved plist $PBK for manual recovery"
+              rollback_note="previous plist restored and bootstrapped but the loaded agent does not match this install; preserved copy kept at $PBK for manual recovery"
+            fi
+          elif agent_loaded; then
+            if lown; then
+              printf 'RELOADED: gui/%s/%s is loaded after rollback bootstrap\n' "$U_ID" "$LABEL"
+              rm -f "$PBK"
+              PBK=""
+              rollback_note="previous plist restored and loaded"
+            else
+              warn "gui/$U_ID/$LABEL is loaded after rollback bootstrap but does not match this install (plist $PST, binary $BIN, data home $DH); keeping preserved plist $PBK for manual recovery"
+              rollback_note="previous plist restored; rollback bootstrap failed and the loaded agent does not match this install; preserved copy kept at $PBK for manual recovery"
+            fi
+          else
+            rollback_note="previous plist restored to $PST but rollback bootstrap failed; preserved copy kept at $PBK for manual recovery"
+          fi
+        fi
+      else
+        rollback_note="could not restore the preserved plist (kept at $PBK for manual recovery)"
+      fi
+    fi
+    die "launchctl bootstrap gui/$U_ID \"$PST\" failed; the agent was not (re)loaded ($rollback_note) (if gui/$U_ID/$LABEL is still loaded from an older plist, confirm it matches this install, then run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\")"
   fi
 else
   if agent_loaded; then
@@ -1983,6 +2655,14 @@ else
   fi
 fi
 
+if [ -n "$PBK" ]; then
+  kpbk
+  if agent_loaded && lown; then
+    printf '  (install only: the loaded agent still runs the previous plist in memory; the new plist at %s takes effect on next bootout+bootstrap -- see KEPT line above to roll back)\n' "$PST"
+  else
+    printf '  (install only: the agent was not loaded by this run as this install; the preserved previous plist is kept for manual rollback -- see KEPT line above)\n'
+  fi
+fi
 printf 'DONE: ERPX Local installed under %s\n' "$DH"
 printf '  config:  %s\n' "$CFG"
 printf '  client config: %s\n' "$CLI"
@@ -2021,5 +2701,11 @@ if [ -n "$LAN" ]; then
   fi
 fi
 printf '  logs:    %s/local-api.log, %s/local-api.error.log, %s/postgres.log\n' "$LOGD" "$LOGD" "$LOGD"
-printf 'Stop agent:    launchctl bootout gui/%s/%s\n' "$U_ID" "$LABEL"
+if agent_loaded && lown; then
+  printf 'Stop agent:    launchctl bootout gui/%s/%s\n' "$U_ID" "$LABEL"
+elif agent_loaded; then
+  printf 'Stop agent:    agent gui/%s/%s is loaded but does not match this install; bootout refused (confirm ownership manually before booting it out)\n' "$U_ID" "$LABEL"
+else
+  printf 'Stop agent:    agent gui/%s/%s is not loaded; nothing to bootout\n' "$U_ID" "$LABEL"
+fi
 printf 'Stop database: pg_ctl -D "%s" stop\n' "$PGD"

@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use erpx_client::Transport;
 
 pub const SIGN_IN_PATH: &str = "/api/auth/sign-in/email";
+pub const SIGN_IN_SOCIAL_PATH: &str = "/api/auth/sign-in/social";
 pub const SEND_VERIFICATION_PATH: &str = "/api/auth/send-verification-email";
 pub const VERIFY_EMAIL_PATH: &str = "/api/auth/verify-email";
 pub const DEFAULT_FRONT_HOME: &str = "/";
@@ -20,6 +21,7 @@ pub enum AccessError {
     ProofUnavailable,
     DeviceChanged,
     InvalidReturn,
+    UnauthorizedRole,
     WrongHost,
     Throttled,
     Unavailable,
@@ -41,6 +43,9 @@ pub fn access_error_copy(error: AccessError) -> &'static str {
             "Your saved accounts changed. Review the current accounts and try again."
         }
         AccessError::InvalidReturn => "Choose a valid page to return to, then try again.",
+        AccessError::UnauthorizedRole => {
+            "Your role does not allow access here. Sign in with an authorized staff account."
+        }
         AccessError::WrongHost => {
             "This page isn't available from this host. Open the Account page, then try again."
         }
@@ -65,6 +70,11 @@ pub trait FrontAccessPort: Send + Sync {
         callback_url: Option<&str>,
     ) -> Result<(), AccessError>;
     fn verify_email(&self, token: &str, callback_url: Option<&str>) -> Result<(), AccessError>;
+    fn sign_in_social(
+        &self,
+        provider: &str,
+        callback_url: Option<&str>,
+    ) -> Result<String, AccessError>;
 }
 
 #[derive(Clone)]
@@ -253,6 +263,225 @@ fn safe_href(value: Option<&str>, fallback: &str) -> String {
     }
 }
 
+fn pct_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = |byte: u8| -> Option<u8> {
+                match byte {
+                    b'0'..=b'9' => Some(byte - b'0'),
+                    b'a'..=b'f' => Some(byte - b'a' + 10),
+                    b'A'..=b'F' => Some(byte - b'A' + 10),
+                    _ => None,
+                }
+            };
+            match (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push(high * 16 + low);
+                    index += 3;
+                }
+                _ => {
+                    out.push(bytes[index]);
+                    index += 1;
+                }
+            }
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((name, value)) => (decode_key(name), pct_decode(value)),
+            None => (decode_key(pair), String::new()),
+        })
+        .collect()
+}
+
+fn pair_value<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    let mut found = pairs.iter().filter(|(name, _)| name == key);
+    match (found.next(), found.next()) {
+        (Some((_, value)), None) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn exact_query(query: &str, keys: &[&str]) -> Option<Vec<(String, String)>> {
+    let pairs = query_pairs(query);
+    if pairs.len() != keys.len()
+        || !pairs.iter().all(|(name, _)| keys.contains(&name.as_str()))
+    {
+        return None;
+    }
+    Some(pairs)
+}
+
+fn is_uuid36(value: &str, allow_upper: bool) -> bool {
+    value.len() == 36
+        && value.bytes().all(|byte| {
+            byte == b'-'
+                || byte.is_ascii_digit()
+                || matches!(byte, b'a'..=b'f')
+                || allow_upper && matches!(byte, b'A'..=b'F')
+        })
+}
+
+fn is_token43(value: &str) -> bool {
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn id_ok(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub fn sso_authorize_return(value: &str) -> Option<String> {
+    if value.len() > 4096 || value.contains('#') {
+        return None;
+    }
+    let (path, query) = value.split_once('?')?;
+    if path != "/sso/authorize" {
+        return None;
+    }
+    let pairs = exact_query(query, &["transaction", "state", "challenge"])?;
+    let transaction = pair_value(&pairs, "transaction")?;
+    let state = pair_value(&pairs, "state")?;
+    let challenge = pair_value(&pairs, "challenge")?;
+    if !is_uuid36(transaction, false) || !is_token43(state) || !is_token43(challenge) {
+        return None;
+    }
+    Some(format!(
+        "/sso/authorize?transaction={}&state={}&challenge={}",
+        transaction, state, challenge
+    ))
+}
+
+pub fn legal_enrollment_return(value: &str) -> Option<String> {
+    if value.len() > 2000
+        || value.contains('#')
+        || !value.starts_with("/legal-portal/continue?")
+    {
+        return None;
+    }
+    let (path, query) = value.split_once('?')?;
+    if path != "/legal-portal/continue" {
+        return None;
+    }
+    let pairs = exact_query(query, &["holding", "share"])?;
+    let holding = pair_value(&pairs, "holding")?;
+    let share = pair_value(&pairs, "share")?;
+    if !id_ok(holding, 100) || !id_ok(share, 200) {
+        return None;
+    }
+    Some(format!(
+        "/legal-portal/continue?holding={}&share={}",
+        holding, share
+    ))
+}
+
+const CREDENTIAL_PARAMS: [&str; 5] = ["code", "state", "token", "session_token", "_rsc"];
+
+const BLOCKED_RETURN_HEADS: [&str; 4] = ["sso", "api/auth", "login", "product-entry"];
+
+fn blocked_return_path(decoded_path: &str) -> bool {
+    BLOCKED_RETURN_HEADS.iter().any(|head| {
+        let prefix = format!("/{head}");
+        decoded_path == prefix || decoded_path.starts_with(&format!("{prefix}/"))
+    })
+}
+
+pub fn product_return(value: &str) -> Option<String> {
+    if !valid_return_path(value) {
+        return None;
+    }
+    let without_fragment = value.split('#').next().unwrap_or(value);
+    let (path, query) = match without_fragment.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (without_fragment, None),
+    };
+    if blocked_return_path(&pct_decode(path)) {
+        return None;
+    }
+    let kept: Vec<&str> = match query {
+        Some(query) => query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .filter(|pair| {
+                let name = decode_key(pair.split('=').next().unwrap_or(pair));
+                !CREDENTIAL_PARAMS.iter().any(|key| *key == name)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    if kept.is_empty() {
+        Some(path.to_owned())
+    } else {
+        Some(format!("{path}?{}", kept.join("&")))
+    }
+}
+
+pub fn login_return(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    let decoded = pct_decode(value);
+    let decoded_path = decoded
+        .split(|ch| ch == '?' || ch == '#')
+        .next()
+        .unwrap_or_default();
+    if decoded_path == "/sso/authorize" {
+        return sso_authorize_return(value);
+    }
+    if decoded_path == "/legal-portal/continue" {
+        return legal_enrollment_return(value);
+    }
+    product_return(value)
+}
+
+pub fn journey_home(value: Option<&str>) -> String {
+    login_return(value).unwrap_or_else(|| DEFAULT_FRONT_HOME.to_owned())
+}
+
+fn valid_directory_provider(value: &str) -> bool {
+    value
+        .strip_prefix("directory-")
+        .is_some_and(|id| is_uuid36(id, true))
+}
+
+fn valid_social_redirect(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > 4096
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '\\')
+    {
+        return false;
+    }
+    if valid_return_path(value) {
+        return true;
+    }
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && authority
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':'))
+}
+
 fn password_error(value: &str) -> Option<AccessError> {
     if value.encode_utf16().count() > 128 {
         return Some(AccessError::PasswordTooLong);
@@ -425,6 +654,78 @@ fn user_ok(body: &str) -> bool {
     email_ok && verified_ok
 }
 
+fn json_string_at(body: &str, range: (usize, usize)) -> Option<String> {
+    let raw = body.get(range.0..range.1)?;
+    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let bytes = inner.as_bytes();
+    let mut out = String::with_capacity(inner.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'\\' {
+            let ch_len = utf8_len(bytes[index]);
+            out.push_str(inner.get(index..index + ch_len)?);
+            index += ch_len;
+            continue;
+        }
+        index += 1;
+        let escape = *bytes.get(index)?;
+        index += 1;
+        match escape {
+            b'"' => out.push('"'),
+            b'\\' => out.push('\\'),
+            b'/' => out.push('/'),
+            b'b' => out.push('\u{0008}'),
+            b'f' => out.push('\u{000c}'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'u' => {
+                let high = hex4(bytes.get(index..index + 4)?)?;
+                index += 4;
+                if (0xd800..0xdc00).contains(&high)
+                    && bytes.get(index) == Some(&b'\\')
+                    && bytes.get(index + 1) == Some(&b'u')
+                {
+                    let low = hex4(bytes.get(index + 2..index + 6)?)?;
+                    if (0xdc00..0xe000).contains(&low) {
+                        let combined = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+                        out.push(char::from_u32(combined).unwrap_or('\u{fffd}'));
+                        index += 6;
+                        continue;
+                    }
+                }
+                out.push(char::from_u32(high).unwrap_or('\u{fffd}'));
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first >= 0xf0 {
+        4
+    } else if first >= 0xe0 {
+        3
+    } else {
+        2
+    }
+}
+
+fn hex4(bytes: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.len() != 4 {
+        return None;
+    }
+    u32::from_str_radix(text, 16).ok()
+}
+
+fn top_string(body: &str, key: &str) -> Option<String> {
+    json_string_at(body, top_range(body, key)?)
+}
+
 fn map_error(status: u16, body: &str) -> AccessError {
     let (code, _) = erpx_client::wire::error_fields(body);
     match code.as_deref() {
@@ -471,7 +772,11 @@ impl<T: Transport> HttpFrontAccess<T> {
         &self.origin
     }
 
-    fn post(&self, path: &str, body: &str, ok: fn(&str) -> bool) -> Result<(), AccessError> {
+    fn send(
+        &self,
+        path: &str,
+        body: &str,
+    ) -> Result<erpx_client::TransportResponse, AccessError> {
         let mut headers: Vec<(String, String)> = vec![
             ("content-type".to_owned(), "application/json".to_owned()),
             ("accept".to_owned(), "application/json".to_owned()),
@@ -481,10 +786,13 @@ impl<T: Transport> HttpFrontAccess<T> {
         #[cfg(not(target_arch = "wasm32"))]
         headers.push(("host".to_owned(), self.authority.clone()));
         let url = format!("{}{path}", self.origin);
-        let reply = self
-            .transport
+        self.transport
             .post(&url, &headers, body)
-            .map_err(|_| AccessError::Offline)?;
+            .map_err(|_| AccessError::Offline)
+    }
+
+    fn post(&self, path: &str, body: &str, ok: fn(&str) -> bool) -> Result<(), AccessError> {
+        let reply = self.send(path, body)?;
         if (200..300).contains(&reply.status) {
             return if ok(&reply.body) {
                 Ok(())
@@ -496,12 +804,12 @@ impl<T: Transport> HttpFrontAccess<T> {
     }
 }
 
-fn checked_callback(callback_url: Option<&str>) -> Result<Option<&str>, AccessError> {
+fn checked_callback(callback_url: Option<&str>) -> Result<Option<String>, AccessError> {
     match callback_url {
-        Some(value) if !valid_return_path(value) || secret_param_present(value) => {
-            Err(AccessError::InvalidReturn)
-        }
-        other => Ok(other),
+        Some(value) => login_return(Some(value))
+            .map(Some)
+            .ok_or(AccessError::InvalidReturn),
+        None => Ok(None),
     }
 }
 
@@ -525,7 +833,7 @@ impl<T: Transport + Send + Sync> FrontAccessPort for HttpFrontAccess<T> {
             quoted(email),
             quoted(password)
         );
-        if let Some(callback_url) = callback_url {
+        if let Some(callback_url) = callback_url.as_deref() {
             body.push_str(&format!(",\"callbackURL\":{}", quoted(callback_url)));
         }
         body.push('}');
@@ -543,7 +851,7 @@ impl<T: Transport + Send + Sync> FrontAccessPort for HttpFrontAccess<T> {
         }
         let callback_url = checked_callback(callback_url)?;
         let mut body = format!("{{\"email\":{}", quoted(email));
-        if let Some(callback_url) = callback_url {
+        if let Some(callback_url) = callback_url.as_deref() {
             body.push_str(&format!(",\"callbackURL\":{}", quoted(callback_url)));
         }
         body.push('}');
@@ -557,11 +865,38 @@ impl<T: Transport + Send + Sync> FrontAccessPort for HttpFrontAccess<T> {
         }
         let callback_url = checked_callback(callback_url)?;
         let mut body = format!("{{\"token\":{}", quoted(token));
-        if let Some(callback_url) = callback_url {
+        if let Some(callback_url) = callback_url.as_deref() {
             body.push_str(&format!(",\"callbackURL\":{}", quoted(callback_url)));
         }
         body.push('}');
         self.post(VERIFY_EMAIL_PATH, &body, user_ok)
+    }
+
+    fn sign_in_social(
+        &self,
+        provider: &str,
+        callback_url: Option<&str>,
+    ) -> Result<String, AccessError> {
+        if !valid_directory_provider(provider) {
+            return Err(AccessError::Unavailable);
+        }
+        let callback_url =
+            checked_callback(callback_url)?.unwrap_or_else(|| DEFAULT_FRONT_HOME.to_owned());
+        let body = format!(
+            "{{\"provider\":{},\"callbackURL\":{}}}",
+            quoted(provider),
+            quoted(&callback_url)
+        );
+        let reply = self.send(SIGN_IN_SOCIAL_PATH, &body)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(map_error(reply.status, &reply.body));
+        }
+        let url = top_string(&reply.body, "url").ok_or(AccessError::Unavailable)?;
+        if valid_social_redirect(&url) {
+            Ok(url)
+        } else {
+            Err(AccessError::Unavailable)
+        }
     }
 }
 
@@ -574,6 +909,159 @@ pub fn front_port<T: Transport + Send + Sync + 'static>(
 
 pub fn live_front_access(origin: &str) -> Option<FrontPort> {
     front_port(origin, crate::foundation::account_transport(origin))
+}
+
+const FRONT_CSS: &str = include_str!("foundation.css");
+const FRONT_EXTRA_CSS: &str = ".fx-front-skip{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.fx-front-skip:focus{position:static;width:auto;height:auto;clip:auto}.fx-front-head{max-width:1120px;margin:20px auto 0}.fx-front-foot{max-width:1120px;margin:0 auto;padding:16px 0 28px}.fx-front-main{outline:none}";
+const MANIFEST_FILE: &str = "manifest.webmanifest";
+const ICON_192_FILE: &str = "icon/192";
+const ICON_512_FILE: &str = "icon/512";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontScope {
+    Pms,
+    Pos,
+}
+
+impl FrontScope {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Pms => "PMS",
+            Self::Pos => "POS",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Pms => "PMS Front",
+            Self::Pos => "POS Front",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Pms => "Property management front desk",
+            Self::Pos => "Point of sale front desk",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Pms => "pms",
+            Self::Pos => "pos",
+        }
+    }
+
+    pub fn nav_label(self) -> &'static str {
+        match self {
+            Self::Pms => "PMS front sections",
+            Self::Pos => "POS front sections",
+        }
+    }
+
+    pub fn home_label(self) -> &'static str {
+        match self {
+            Self::Pms => "PMS home",
+            Self::Pos => "POS home",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontMode {
+    Standalone,
+    Shell,
+}
+
+pub fn front_role_authorized(scope: FrontScope, roles: &[String]) -> bool {
+    let wanted: &[&str] = match scope {
+        FrontScope::Pms => &["pms_frontdesk", "pms.frontdesk"],
+        FrontScope::Pos => &["pos_cashier", "pos_manager"],
+    };
+    roles.iter().any(|role| wanted.contains(&role.as_str()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontGate {
+    Allow,
+    Recover,
+    Denied,
+}
+
+pub fn front_gate(scope: Option<FrontScope>, roles: Option<&[String]>, expired: bool) -> FrontGate {
+    match scope {
+        None => FrontGate::Allow,
+        Some(scope) => match roles {
+            None if expired => FrontGate::Recover,
+            None => FrontGate::Denied,
+            Some(roles) if front_role_authorized(scope, roles) => FrontGate::Allow,
+            Some(_) => FrontGate::Denied,
+        },
+    }
+}
+
+#[allow(dead_code)]
+pub fn front_role_denied(scope: Option<FrontScope>, roles: Option<&[String]>) -> bool {
+    front_gate(scope, roles, false) == FrontGate::Denied
+}
+
+fn brand_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 80
+        && !value.chars().any(|ch| ch.is_control())
+}
+
+pub fn front_title(scope: FrontScope, brand: Option<&str>) -> String {
+    match brand.map(str::trim) {
+        Some(value) if brand_ok(value) => format!("{value} {}", scope.suffix()),
+        _ => scope.title().to_owned(),
+    }
+}
+
+pub fn front_description(scope: FrontScope, company: Option<&str>) -> String {
+    match company.map(str::trim) {
+        Some(value) if brand_ok(value) => match scope {
+            FrontScope::Pms => format!("{value} property management"),
+            FrontScope::Pos => format!("{value} point of sale"),
+        },
+        _ => scope.description().to_owned(),
+    }
+}
+
+fn front_href(mode: FrontMode, base: Option<&str>, file: &str) -> String {
+    let root = format!("/{file}");
+    if mode == FrontMode::Standalone {
+        return root;
+    }
+    let Some(base) = base else {
+        return root;
+    };
+    let base = base.trim();
+    if !base.ends_with('/') {
+        return root;
+    }
+    let joined = format!("{base}{file}");
+    if valid_return_path(&joined) && !secret_param_present(&joined) {
+        joined
+    } else {
+        root
+    }
+}
+
+pub fn front_manifest_href(mode: FrontMode, base: Option<&str>) -> String {
+    front_href(mode, base, MANIFEST_FILE)
+}
+
+pub fn front_icon_href(mode: FrontMode, base: Option<&str>, large: bool) -> String {
+    front_href(
+        mode,
+        base,
+        if large {
+            ICON_512_FILE
+        } else {
+            ICON_192_FILE
+        },
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -590,8 +1078,9 @@ fn submit_login(
     mut password: Signal<String>,
     mut state: Signal<LoginState>,
     callback_url: Option<String>,
+    blocked: bool,
 ) {
-    if matches!(*state.read(), LoginState::Busy | LoginState::Done) {
+    if blocked || matches!(*state.read(), LoginState::Busy | LoginState::Done) {
         return;
     }
     let value = email.read().trim().to_owned();
@@ -614,15 +1103,34 @@ pub fn Login(
     forgot_href: Option<String>,
     verify_href: Option<String>,
     session_expired: Option<bool>,
+    scope: Option<FrontScope>,
+    roles: Option<Vec<String>>,
 ) -> Element {
     let mut email = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut state = use_signal(|| LoginState::Idle);
-    let home = safe_href(next.as_deref(), DEFAULT_FRONT_HOME);
+    let mut seen_scope = use_signal(|| scope);
+    let journey = login_return(next.as_deref());
+    let home = journey
+        .clone()
+        .unwrap_or_else(|| DEFAULT_FRONT_HOME.to_owned());
     let forgot = safe_href(forgot_href.as_deref(), DEFAULT_FORGOT_HREF);
     let verify = safe_href(verify_href.as_deref(), DEFAULT_VERIFY_HREF);
     let expired = session_expired.unwrap_or(false);
-    let callback_url = (home != DEFAULT_FRONT_HOME).then(|| home.clone());
+    let gate = front_gate(scope, roles.as_deref(), expired);
+    let role_denied = gate == FrontGate::Denied;
+    let scope_changed = *seen_scope.read() != scope;
+    if scope_changed {
+        seen_scope.set(scope);
+        email.set(String::new());
+        password.set(String::new());
+        state.set(LoginState::Idle);
+    }
+    let stale_done = expired && matches!(*state.read(), LoginState::Done);
+    if stale_done {
+        state.set(LoginState::Idle);
+    }
+    let callback_url = journey.filter(|value| value != DEFAULT_FRONT_HOME);
     let state_now = *state.read();
     let busy = state_now == LoginState::Busy;
     let done = state_now == LoginState::Done;
@@ -657,6 +1165,9 @@ pub fn Login(
                         "Your session has expired. Sign in again, then try again."
                     }
                 }
+                if role_denied {
+                    p { class: "fx-error", role: "alert", "{access_error_copy(AccessError::UnauthorizedRole)}" }
+                }
                 div { class: "fx-field",
                     label { class: "fx-label", r#for: "fa-email", "Work email" }
                     input {
@@ -677,7 +1188,7 @@ pub fn Login(
                         onkeydown: move |evt| {
                             if evt.key() == Key::Named(NamedKey::Enter) {
                                 evt.prevent_default();
-                                submit_login(email_port.clone(), email, password, state, email_next.clone());
+                                submit_login(email_port.clone(), email, password, state, email_next.clone(), role_denied);
                             }
                         },
                     }
@@ -700,7 +1211,7 @@ pub fn Login(
                         onkeydown: move |evt| {
                             if evt.key() == Key::Named(NamedKey::Enter) {
                                 evt.prevent_default();
-                                submit_login(password_port.clone(), email, password, state, password_next.clone());
+                                submit_login(password_port.clone(), email, password, state, password_next.clone(), role_denied);
                             }
                         },
                     }
@@ -713,9 +1224,9 @@ pub fn Login(
                     button {
                         class: "fx-btn fx-btn-primary",
                         r#type: "button",
-                        disabled: busy,
+                        disabled: busy || role_denied,
                         onclick: move |_| {
-                            submit_login(submit_port.clone(), email, password, state, submit_next.clone());
+                            submit_login(submit_port.clone(), email, password, state, submit_next.clone(), role_denied);
                         },
                         "{button_label}"
                     }
@@ -930,6 +1441,61 @@ pub fn VerifyEmail(
                         "{button_label}"
                     }
                     a { class: "fx-btn fx-btn-ghost", href: "{sign_in}", "Sign in" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn FrontLayout(
+    scope: FrontScope,
+    mode: FrontMode,
+    base: Option<String>,
+    brand: Option<String>,
+    company: Option<String>,
+    home_href: Option<String>,
+    children: Element,
+) -> Element {
+    let standalone = mode == FrontMode::Standalone;
+    let title = front_title(scope, brand.as_deref());
+    let description = front_description(scope, company.as_deref());
+    let manifest = front_manifest_href(mode, base.as_deref());
+    let icon_192 = front_icon_href(mode, base.as_deref(), false);
+    let icon_512 = front_icon_href(mode, base.as_deref(), true);
+    let home = safe_href(home_href.as_deref(), DEFAULT_FRONT_HOME);
+    let root_class = format!("fx-root fx-front-{}", scope.slug());
+    rsx! {
+        div { class: "{root_class}",
+            style { "{FRONT_CSS}" }
+            style { "{FRONT_EXTRA_CSS}" }
+            document::Title { "{title}" }
+            document::Meta { name: "application-name", content: "{title}" }
+            document::Meta { name: "description", content: "{description}" }
+            document::Link { rel: "manifest", href: "{manifest}" }
+            document::Link { rel: "icon", href: "{icon_192}" }
+            document::Link { rel: "icon", href: "{icon_512}" }
+            if standalone {
+                a { class: "fx-front-skip", href: "#fa-front-main", "Skip to main content" }
+                header { class: "fx-front-head",
+                    p { class: "fx-eyebrow", "{scope.suffix()} · Front" }
+                    h1 { class: "fx-title", "{title}" }
+                    nav { class: "fx-front-nav", aria_label: "{scope.nav_label()}",
+                        a {
+                            class: "fx-btn fx-btn-ghost",
+                            href: "{home}",
+                            aria_label: "{scope.home_label()}",
+                            "{scope.home_label()}"
+                        }
+                    }
+                }
+            }
+            main { id: "fa-front-main", class: "fx-front-main", tabindex: "-1",
+                {children}
+            }
+            if standalone {
+                footer { class: "fx-front-foot",
+                    p { class: "fx-muted", "{scope.description()}" }
                 }
             }
         }
@@ -1225,5 +1791,385 @@ mod tests {
         assert!(!secret_param_present("/login?next=%2Fhome"));
         assert_eq!(safe_href(Some("/login?token=x"), "/fallback"), "/fallback");
         assert_eq!(safe_href(Some("/login"), "/fallback"), "/login");
+    }
+
+    #[test]
+    fn front_titles_distinct_and_safe() {
+        assert_eq!(front_title(FrontScope::Pms, None), "PMS Front");
+        assert_eq!(front_title(FrontScope::Pos, None), "POS Front");
+        assert_eq!(front_title(FrontScope::Pms, Some(" Acme ")), "Acme PMS");
+        assert_eq!(front_title(FrontScope::Pos, Some("Acme")), "Acme POS");
+        assert_eq!(front_title(FrontScope::Pms, Some("")), "PMS Front");
+        assert_eq!(front_title(FrontScope::Pos, Some("a\nb")), "POS Front");
+        assert_eq!(
+            front_title(FrontScope::Pms, Some(&"a".repeat(81))),
+            "PMS Front"
+        );
+        assert_eq!(
+            front_description(FrontScope::Pms, Some("Acme")),
+            "Acme property management"
+        );
+        assert_eq!(
+            front_description(FrontScope::Pos, Some("Acme")),
+            "Acme point of sale"
+        );
+        assert_ne!(
+            front_description(FrontScope::Pms, None),
+            front_description(FrontScope::Pos, None)
+        );
+    }
+
+    #[test]
+    fn front_assets_cover_standalone_and_shell() {
+        assert_eq!(
+            front_manifest_href(FrontMode::Standalone, None),
+            "/manifest.webmanifest"
+        );
+        assert_eq!(
+            front_icon_href(FrontMode::Standalone, None, false),
+            "/icon/192"
+        );
+        assert_eq!(
+            front_icon_href(FrontMode::Standalone, None, true),
+            "/icon/512"
+        );
+        assert_eq!(
+            front_manifest_href(FrontMode::Shell, Some("/front/h/c/pms/")),
+            "/front/h/c/pms/manifest.webmanifest"
+        );
+        assert_eq!(
+            front_manifest_href(FrontMode::Shell, Some("/front/h/c/pos/")),
+            "/front/h/c/pos/manifest.webmanifest"
+        );
+        assert_eq!(
+            front_icon_href(FrontMode::Shell, Some("/front/h/c/pos/"), false),
+            "/front/h/c/pos/icon/192"
+        );
+        assert_eq!(
+            front_manifest_href(FrontMode::Shell, Some("/front/h/c/pms")),
+            "/manifest.webmanifest"
+        );
+        assert_eq!(
+            front_manifest_href(FrontMode::Shell, Some("https://evil.example/x/")),
+            "/manifest.webmanifest"
+        );
+        assert_eq!(
+            front_manifest_href(FrontMode::Shell, Some("/front/h/c/pms/?token=x")),
+            "/manifest.webmanifest"
+        );
+        assert!(FRONT_CSS.contains(".fx-root"));
+        assert!(FRONT_CSS.contains(".fx-card"));
+    }
+
+    const TX: &str = "12345678-1234-4234-8234-1234567890ab";
+    const STATE43: &str = concat!("ssssssssss", "ssssssssss", "ssssssssss", "ssssssssss", "sss");
+    const CHALLENGE43: &str =
+        concat!("cccccccccc", "cccccccccc", "cccccccccc", "cccccccccc", "ccc");
+    const PROVIDER: &str = "directory-12345678-1234-4234-8234-1234567890ab";
+
+    fn sso_return() -> String {
+        format!("/sso/authorize?transaction={TX}&state={STATE43}&challenge={CHALLENGE43}")
+    }
+
+    #[test]
+    fn journey_accepts_exact_sso_and_legal_returns() {
+        assert_eq!(STATE43.len(), 43);
+        assert_eq!(CHALLENGE43.len(), 43);
+        assert_eq!(sso_authorize_return(&sso_return()), Some(sso_return()));
+        let reordered =
+            format!("/sso/authorize?state={STATE43}&challenge={CHALLENGE43}&transaction={TX}");
+        assert_eq!(sso_authorize_return(&reordered), Some(sso_return()));
+        assert_eq!(
+            legal_enrollment_return("/legal-portal/continue?share=share_1&holding=acme"),
+            Some("/legal-portal/continue?holding=acme&share=share_1".to_owned())
+        );
+        assert_eq!(login_return(Some(&sso_return())), Some(sso_return()));
+        assert_eq!(
+            journey_home(Some("/legal-portal/continue?holding=acme&share=s1")),
+            "/legal-portal/continue?holding=acme&share=s1"
+        );
+        assert_eq!(journey_home(Some("https://evil.example/x")), "/");
+        assert_eq!(journey_home(Some("//evil.example/x")), "/");
+        assert_eq!(journey_home(None), "/");
+    }
+
+    #[test]
+    fn journey_rejects_tampered_sso_and_legal_returns() {
+        assert_eq!(sso_authorize_return("/sso/authorize?transaction=x"), None);
+        let extra = format!("{}&next=/", sso_return());
+        assert_eq!(sso_authorize_return(&extra), None);
+        let dup = format!("{}&state={STATE43}", sso_return());
+        assert_eq!(sso_authorize_return(&dup), None);
+        let short_state = format!(
+            "/sso/authorize?transaction={TX}&state={}&challenge={CHALLENGE43}",
+            "s".repeat(42)
+        );
+        assert_eq!(sso_authorize_return(&short_state), None);
+        let upper_tx = format!(
+            "/sso/authorize?transaction={}&state={STATE43}&challenge={CHALLENGE43}",
+            TX.to_uppercase()
+        );
+        assert_eq!(sso_authorize_return(&upper_tx), None);
+        assert_eq!(login_return(Some(&upper_tx)), None);
+        assert_eq!(
+            legal_enrollment_return("/legal-portal/continue?holding=acme&share=s1&token=x"),
+            None
+        );
+        assert_eq!(
+            legal_enrollment_return("/legal-portal/continue?holding=acme&share=s1#token=x"),
+            None
+        );
+        assert_eq!(
+            legal_enrollment_return("/legal-portal/continue?holding=acme.example&share=s1"),
+            None
+        );
+        assert_eq!(
+            legal_enrollment_return("https://evil.example/legal-portal/continue?holding=acme&share=s1"),
+            None
+        );
+        assert_eq!(
+            legal_enrollment_return("/legal-portal/continue?holding=acme"),
+            None
+        );
+        assert_eq!(login_return(Some("/legal-portal/continue?holding=acme")), None);
+        assert_eq!(login_return(Some("/legal-portal/continue?share=s1")), None);
+        assert_eq!(login_return(Some("/legal-portal/continue")), None);
+        assert_eq!(
+            login_return(Some("/legal-portal/continue?holding=acme&share=s1&token=x")),
+            None
+        );
+        assert_eq!(
+            login_return(Some("/legal-portal/continue?holding=acme&share=s1&next=/")),
+            None
+        );
+        assert_eq!(
+            login_return(Some("/legal-portal/continue?holding=acme&share=s1&share=s2")),
+            None
+        );
+        assert_eq!(
+            login_return(Some("/legal-portal/continue?holding=acme.example&share=s1")),
+            None
+        );
+        assert_eq!(
+            login_return(Some("/legal-portal/continue?holding=acme&share=s1#token=x")),
+            None
+        );
+        assert_eq!(
+            login_return(Some("/legal%2dportal/continue?holding=acme&share=s1")),
+            None
+        );
+        assert_eq!(
+            login_return(Some("/legal-portal/continue%3Fholding=acme&share=s1")),
+            None
+        );
+        assert_eq!(
+            login_return(Some("/legal-portal/continue?share=s1&holding=acme")),
+            Some("/legal-portal/continue?holding=acme&share=s1".to_owned())
+        );
+        assert_eq!(
+            login_return(Some("/legal-portal/continue?holding=ac%6de&share=s1")),
+            Some("/legal-portal/continue?holding=acme&share=s1".to_owned())
+        );
+    }
+
+    #[test]
+    fn product_return_strips_credentials_and_rejects_auth_heads() {
+        assert_eq!(
+            product_return("/pms/front-desk?code=a&status=open&state=b&token=c&session_token=d&_rsc=1#frag"),
+            Some("/pms/front-desk?status=open".to_owned())
+        );
+        assert_eq!(product_return("/login"), None);
+        assert_eq!(product_return("/login?next=%2F"), None);
+        assert_eq!(product_return("/sso/start?next=%2F"), None);
+        assert_eq!(product_return("/api/auth/sign-in/email"), None);
+        assert_eq!(product_return("/product-entry"), None);
+        assert_eq!(product_return("//evil.example/x"), None);
+        assert_eq!(product_return("https://evil.example/x"), None);
+        assert_eq!(product_return("/%2f%2fevil.example"), None);
+        assert_eq!(
+            product_return("/front-access/login?next=%2Fhome"),
+            Some("/front-access/login?next=%2Fhome".to_owned())
+        );
+        assert_eq!(product_return("/"), Some("/".to_owned()));
+    }
+
+    #[test]
+    fn sign_in_passes_sso_and_legal_callbacks_and_rejects_off_origin() {
+        let (port, seen) = fake_port(200, USER_OK);
+        let sso = sso_return();
+        assert_eq!(port.sign_in("a@b.co", "correct horse", Some(&sso)), Ok(()));
+        assert_eq!(
+            port.sign_in("a@b.co", "correct horse", Some("/legal-portal/continue?holding=acme&share=s1")),
+            Ok(())
+        );
+        let captured = seen.lock().unwrap();
+        assert!(captured[0].2.contains(&format!("\"callbackURL\":\"{sso}\"")));
+        assert!(captured[1]
+            .2
+            .contains("\"callbackURL\":\"/legal-portal/continue?holding=acme&share=s1\""));
+        drop(captured);
+        let (evil, seen_evil) = fake_port(200, USER_OK);
+        assert_eq!(
+            evil.sign_in("a@b.co", "correct horse", Some("https://evil.example/x")),
+            Err(AccessError::InvalidReturn)
+        );
+        assert!(seen_evil.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sign_in_social_posts_directory_provider_and_returns_redirect() {
+        let (port, seen) =
+            fake_port(200, "{\"url\":\"https://idp.example/authorize?state=abc\"}");
+        assert_eq!(
+            port.sign_in_social(PROVIDER, Some("/onboarding")),
+            Ok("https://idp.example/authorize?state=abc".to_owned())
+        );
+        let captured = seen.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(
+            captured[0].0,
+            "https://account.example/api/auth/sign-in/social"
+        );
+        assert!(captured[0]
+            .2
+            .contains(&format!("\"provider\":\"{PROVIDER}\"")));
+        assert!(captured[0].2.contains("\"callbackURL\":\"/onboarding\""));
+        drop(captured);
+        let (escaped, _) =
+            fake_port(200, "{\"url\":\"https://idp.example/a?x=1\\u0026y=2\"}");
+        assert_eq!(
+            escaped.sign_in_social(PROVIDER, None),
+            Ok("https://idp.example/a?x=1&y=2".to_owned())
+        );
+    }
+
+    #[test]
+    fn sign_in_social_rejects_bad_provider_next_and_redirect() {
+        let (bad_provider, seen_bad) = fake_port(200, "{\"url\":\"https://idp.example/x\"}");
+        assert_eq!(
+            bad_provider.sign_in_social("directory-x", None),
+            Err(AccessError::Unavailable)
+        );
+        assert_eq!(
+            bad_provider.sign_in_social("google", None),
+            Err(AccessError::Unavailable)
+        );
+        assert!(seen_bad.lock().unwrap().is_empty());
+        let (evil_next, seen_evil) = fake_port(200, "{\"url\":\"https://idp.example/x\"}");
+        assert_eq!(
+            evil_next.sign_in_social(PROVIDER, Some("https://evil.example/x")),
+            Err(AccessError::InvalidReturn)
+        );
+        assert_eq!(
+            evil_next.sign_in_social(PROVIDER, Some("//evil.example/x")),
+            Err(AccessError::InvalidReturn)
+        );
+        assert!(seen_evil.lock().unwrap().is_empty());
+        for body in [
+            "{\"url\":\"javascript:alert(1)\"}",
+            "{\"url\":\"http://idp.example/x\"}",
+            "{\"url\":\"https://user@idp.example/x\"}",
+            "{\"url\":\"//evil.example/x\"}",
+            "{\"status\":true}",
+            "garbage",
+        ] {
+            let (port, _) = fake_port(200, body);
+            assert_eq!(
+                port.sign_in_social(PROVIDER, None),
+                Err(AccessError::Unavailable),
+                "body: {body}"
+            );
+        }
+        let (denied, _) = fake_port(429, &error_body("RATE_LIMITED"));
+        assert_eq!(
+            denied.sign_in_social(PROVIDER, None),
+            Err(AccessError::Throttled)
+        );
+    }
+
+    #[test]
+    fn front_roles_are_exact_and_scoped() {
+        let owned = |roles: &[&str]| roles.iter().map(|role| role.to_string()).collect::<Vec<_>>();
+        assert!(front_role_authorized(
+            FrontScope::Pms,
+            &owned(&["pms_frontdesk"])
+        ));
+        assert!(front_role_authorized(
+            FrontScope::Pms,
+            &owned(&["pms.frontdesk"])
+        ));
+        assert!(!front_role_authorized(
+            FrontScope::Pms,
+            &owned(&["PMS_FRONTDESK"])
+        ));
+        assert!(!front_role_authorized(
+            FrontScope::Pms,
+            &owned(&["pos_cashier"])
+        ));
+        assert!(!front_role_authorized(FrontScope::Pms, &owned(&[])));
+        assert!(front_role_authorized(
+            FrontScope::Pos,
+            &owned(&["pos_cashier"])
+        ));
+        assert!(!front_role_authorized(
+            FrontScope::Pos,
+            &owned(&["pms_frontdesk"])
+        ));
+        assert!(!access_error_copy(AccessError::UnauthorizedRole).is_empty());
+    }
+
+    #[test]
+    fn front_role_gate_fails_closed_without_roles() {
+        let owned = |roles: &[&str]| roles.iter().map(|role| role.to_string()).collect::<Vec<_>>();
+        assert!(front_role_denied(Some(FrontScope::Pms), None));
+        assert!(front_role_denied(Some(FrontScope::Pos), None));
+        assert!(!front_role_denied(
+            Some(FrontScope::Pms),
+            Some(&owned(&["pms_frontdesk"]))
+        ));
+        assert!(!front_role_denied(
+            Some(FrontScope::Pos),
+            Some(&owned(&["pos_manager"]))
+        ));
+        assert!(front_role_denied(
+            Some(FrontScope::Pms),
+            Some(&owned(&["pos_cashier"]))
+        ));
+        assert!(front_role_denied(Some(FrontScope::Pms), Some(&owned(&[]))));
+        assert!(!front_role_denied(None, None));
+        assert!(!front_role_denied(None, Some(&owned(&["pms_frontdesk"]))));
+        assert!(!front_role_denied(None, Some(&owned(&[]))));
+    }
+
+    #[test]
+    fn expired_front_gate_recovers_unknown_roles_and_preserves_explicit_denial() {
+        let owned = |roles: &[&str]| roles.iter().map(|role| role.to_string()).collect::<Vec<_>>();
+        assert_eq!(front_gate(Some(FrontScope::Pms), None, true), FrontGate::Recover);
+        assert_eq!(front_gate(Some(FrontScope::Pos), None, true), FrontGate::Recover);
+        assert_eq!(front_gate(Some(FrontScope::Pms), None, false), FrontGate::Denied);
+        assert_eq!(
+            front_gate(Some(FrontScope::Pms), Some(&owned(&[])), true),
+            FrontGate::Denied
+        );
+        assert_eq!(
+            front_gate(Some(FrontScope::Pms), Some(&owned(&["pos_cashier"])), true),
+            FrontGate::Denied
+        );
+        assert_eq!(
+            front_gate(Some(FrontScope::Pos), Some(&owned(&["pms_frontdesk"])), true),
+            FrontGate::Denied
+        );
+        assert_eq!(
+            front_gate(Some(FrontScope::Pms), Some(&owned(&["pms_frontdesk"])), true),
+            FrontGate::Allow
+        );
+        assert_eq!(
+            front_gate(Some(FrontScope::Pos), Some(&owned(&["pos_manager"])), false),
+            FrontGate::Allow
+        );
+        assert_eq!(front_gate(None, None, true), FrontGate::Allow);
+        assert_eq!(front_gate(None, Some(&owned(&[])), true), FrontGate::Allow);
+        assert!(front_role_denied(Some(FrontScope::Pms), None));
+        assert!(!front_role_denied(None, None));
     }
 }

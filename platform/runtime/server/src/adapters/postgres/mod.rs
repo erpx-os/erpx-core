@@ -11,6 +11,7 @@ pub use migrations::{
 };
 pub(crate) mod outbox_supervisor;
 pub(crate) mod pool;
+pub use pool::{BoundPools, DatabasePool, PoolLimits, connect_pool, connect_pool_lazy};
 pub(crate) mod request_lease;
 pub(crate) mod unit_of_work;
 pub(crate) mod worker;
@@ -115,6 +116,35 @@ mod tests {
         assert!(!err("POSTGRES_OPERATION_FAILED", Some("23505")).retryable());
         assert!(!err("POSTGRES_OPERATION_FAILED", None).retryable());
         assert!(!PersistenceError::new("POSTGRES_OPERATION_FAILED").retryable());
+    }
+
+    mod public_consumer {
+        use crate::adapters::postgres::{BoundPools, DatabasePool, PoolLimits};
+
+        pub fn empty_pools() -> BoundPools {
+            BoundPools::new([]).unwrap()
+        }
+        pub fn pool_type() -> Option<DatabasePool> {
+            None
+        }
+        pub fn limits() -> PoolLimits {
+            PoolLimits::default()
+        }
+    }
+
+    #[test]
+    fn bound_pools_reexported_for_public_consumers() {
+        let pools = public_consumer::empty_pools();
+        assert_eq!(
+            pools.lookup("owner-a").err().unwrap().code,
+            "DATABASE_BINDING_UNKNOWN"
+        );
+        assert_eq!(
+            pools.lookup("").err().unwrap().code,
+            "DATABASE_BINDING_UNKNOWN"
+        );
+        assert!(public_consumer::pool_type().is_none());
+        assert_eq!(public_consumer::limits().max_connections, 5);
     }
 
     #[test]

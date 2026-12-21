@@ -516,6 +516,57 @@ fn denied_area(
     (!items.iter().any(|item| item.term == requested)).then(|| requested.to_owned())
 }
 
+fn denied_line(denied: Option<&str>) -> String {
+    denied.map_or_else(String::new, |term| {
+        format!(
+            "Area {term} isn't available for your role in this workspace. Your permitted areas are offered above instead."
+        )
+    })
+}
+
+fn denied_rows_closed(denied: Option<&str>, area_now: Option<&str>) -> bool {
+    denied.is_some() && area_now.is_none()
+}
+
+fn denied_selection(
+    filtered: &[Row],
+    area_now: Option<&str>,
+    denied: Option<&str>,
+    selected: Option<u64>,
+) -> (Vec<Row>, Option<Row>) {
+    if denied_rows_closed(denied, area_now) {
+        return (Vec::new(), None);
+    }
+    let shown = area_rows(filtered, area_now);
+    let active = shown
+        .iter()
+        .find(|row| Some(row.id) == selected)
+        .or_else(|| shown.first())
+        .cloned();
+    (shown, active)
+}
+
+fn denied_link(
+    rows: &[Row],
+    want: Option<&str>,
+    expired: bool,
+    failed: bool,
+    more: bool,
+    denied: Option<&str>,
+    area_now: Option<&str>,
+) -> Link {
+    match link(rows, want, expired, failed, more) {
+        Link::Pick(id)
+            if denied.is_some()
+                && (denied_rows_closed(denied, area_now)
+                    || !area_rows(rows, area_now).iter().any(|row| row.id == id)) =>
+        {
+            Link::Gone(want.unwrap_or_default().to_owned())
+        }
+        verdict => verdict,
+    }
+}
+
 fn draft_is_stale(base_revision: u64, saved: Option<&erpx_client::Preference>) -> bool {
     saved.is_some_and(|saved| saved.revision() != base_revision)
 }
@@ -1335,6 +1386,20 @@ fn people_key(held: &Option<erpx_client::Context>) -> String {
 
 fn identity_stamp(held: &Option<erpx_client::Context>, user: Option<&str>) -> String {
     format!("{}|{}", people_key(held), user.unwrap_or_default())
+}
+
+fn work_stamp(work: Option<&erpx_client::WorkContext>) -> String {
+    stamp_of(work).map_or_else(String::new, |stamp| {
+        format!(
+            "{}/{}/{}/{}/{}/{}",
+            stamp.0.as_deref().unwrap_or_default(),
+            stamp.1.as_deref().unwrap_or_default(),
+            stamp.2.as_deref().unwrap_or_default(),
+            stamp.3.as_deref().unwrap_or_default(),
+            stamp.4.as_deref().unwrap_or_default(),
+            stamp.5.as_deref().unwrap_or_default()
+        )
+    })
 }
 
 fn link_exhausted(pages: usize) -> bool {
@@ -2528,7 +2593,71 @@ fn url_search() -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn url_search() -> String {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    search_from_args(&args)
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn search_from_args(args: &[String]) -> String {
+    for (index, arg) in args.iter().enumerate() {
+        if let Some(value) = arg.strip_prefix("--search=") {
+            return sanitize_search(value);
+        }
+        if arg == "--search" {
+            return args
+                .get(index + 1)
+                .map_or_else(String::new, |value| sanitize_search(value));
+        }
+    }
+    for arg in args {
+        if arg.starts_with('?') {
+            return sanitize_search(arg);
+        }
+    }
     String::new()
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn sanitize_search(raw: &str) -> String {
+    const MAX_LEN: usize = 2048;
+    const MAX_VALUE_LEN: usize = 512;
+    let raw = raw.split('#').next().unwrap_or_default();
+    if raw.len() > MAX_LEN || raw.chars().any(|ch| ch.is_control()) || raw.contains("://") {
+        return String::new();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for pair in raw.trim_start_matches('?').split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        if value.len() > MAX_VALUE_LEN {
+            continue;
+        }
+        let decoded = decode_part(key);
+        let key = decoded.trim().to_ascii_lowercase();
+        if key == "token" || key == "error" || key.starts_with("catalog_") {
+            continue;
+        }
+        if !matches!(key.as_str(), "filter" | "q" | "task" | "area" | "tiles") {
+            continue;
+        }
+        if parts.iter().any(|part| part.starts_with(&format!("{key}="))) {
+            continue;
+        }
+        parts.push(format!("{key}={value}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3552,6 +3681,77 @@ fn finance_id_trims_and_rejects_empty() {
     assert_eq!(finance_id("   "), None);
 }
 
+fn finance_screen(tab: erpx_finance_product_ui::FinanceTab) -> Option<FinanceScreen> {
+    match tab {
+        erpx_finance_product_ui::FinanceTab::Invoices => Some(FinanceScreen::Invoices),
+        erpx_finance_product_ui::FinanceTab::Journals => Some(FinanceScreen::Journals),
+        erpx_finance_product_ui::FinanceTab::Payments => Some(FinanceScreen::Payments),
+        erpx_finance_product_ui::FinanceTab::Bank => Some(FinanceScreen::Bank),
+        erpx_finance_product_ui::FinanceTab::Periods => Some(FinanceScreen::Periods),
+        _ => None,
+    }
+}
+
+fn today_dest(
+    item: &erpx_finance_product_ui::TodayAttention,
+) -> Option<erpx_finance_product_ui::screens::TodayOpen> {
+    erpx_finance_product_ui::screens::today_open(item)
+        .filter(|open| finance_screen(open.tab).is_some())
+}
+
+#[cfg(test)]
+#[test]
+fn today_open_tab_maps_only_approved_destinations() {
+    use erpx_finance_product_ui::screens::{TodayFilter, TodayOpen};
+    use erpx_finance_product_ui::{FinanceTab, TodayAttention};
+    let item = |href: &str| TodayAttention {
+        id: "x".to_owned(),
+        label: "x".to_owned(),
+        description: String::new(),
+        count: 1,
+        amount_minor: None,
+        currency: None,
+        amounts: Vec::new(),
+        href: href.to_owned(),
+        tone: "urgent".to_owned(),
+    };
+    let open = |tab: FinanceTab, filter: TodayFilter| Some(TodayOpen { tab, filter, create: false });
+    assert_eq!(
+        today_dest(&item("finance/invoices?status=draft")),
+        open(FinanceTab::Invoices, TodayFilter::InvoiceDraft)
+    );
+    assert_eq!(
+        today_dest(&item("finance/invoices?kind=receivable&queue=open")),
+        open(FinanceTab::Invoices, TodayFilter::InvoiceReceivableOpen)
+    );
+    assert_eq!(
+        today_dest(&item("finance/invoices?queue=open&kind=payable")),
+        open(FinanceTab::Invoices, TodayFilter::InvoicePayableOpen)
+    );
+    assert_eq!(
+        today_dest(&item("finance/accounting?status=draft")),
+        open(FinanceTab::Journals, TodayFilter::JournalDraft)
+    );
+    assert_eq!(
+        today_dest(&item("finance/payments")),
+        open(FinanceTab::Payments, TodayFilter::All)
+    );
+    assert_eq!(today_dest(&item("finance/bank")), open(FinanceTab::Bank, TodayFilter::All));
+    assert_eq!(
+        today_dest(&item("finance/close")),
+        open(FinanceTab::Periods, TodayFilter::All)
+    );
+    assert_eq!(today_dest(&item("expenses")), None);
+    assert_eq!(
+        today_dest(&item("https://example.com/finance/invoices")),
+        None
+    );
+    assert_eq!(today_dest(&item("")), None);
+    assert_eq!(today_dest(&item("finance/unknown")), None);
+    assert_eq!(finance_screen(FinanceTab::Today), None);
+    assert_eq!(finance_screen(FinanceTab::Collections), None);
+}
+
 #[cfg(test)]
 #[test]
 fn tile_arrow_glyph_is_covered_by_the_embedded_font() {
@@ -3582,8 +3782,12 @@ fn FinanceHomeView(port: FinPort, slug: String) -> Element {
 }
 
 #[component]
-fn InvoiceListView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::InvoiceList(port.0, slug)
+fn InvoiceListView(
+    port: FinPort,
+    slug: String,
+    filter: erpx_finance_product_ui::screens::TodayFilter,
+) -> Element {
+    erpx_finance_product_ui::screens::InvoiceListFiltered(port.0, slug, filter)
 }
 
 #[component]
@@ -3592,8 +3796,12 @@ fn InvoiceRecordView(port: FinPort, slug: String, id: String) -> Element {
 }
 
 #[component]
-fn JournalListView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::JournalList(port.0, slug)
+fn JournalListView(
+    port: FinPort,
+    slug: String,
+    filter: erpx_finance_product_ui::screens::TodayFilter,
+) -> Element {
+    erpx_finance_product_ui::screens::JournalListFiltered(port.0, slug, filter)
 }
 
 #[component]
@@ -3712,8 +3920,95 @@ fn AccountsView(port: FinPort, slug: String) -> Element {
 }
 
 #[component]
-fn FinanceTodayView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::TodayScreen(port.0, slug)
+fn FinanceTodayView(
+    port: FinPort,
+    slug: String,
+    open_tab: Callback<erpx_finance_product_ui::screens::TodayOpen>,
+) -> Element {
+    let first = port.0.clone();
+    let today_doc = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_today().await }
+    });
+    let got = today_doc.read();
+    rsx! {
+        div {
+            p { class: "fx-eyebrow", "Finance · {slug}" }
+            section { class: "fx-card", aria_label: "Finance today",
+                h2 { class: "fx-h2", "Finance today" }
+                match (*got).as_ref() {
+                    None => rsx! {
+                        p { class: "fx-muted", "Loading…" }
+                    },
+                    Some(Err(error)) => rsx! {
+                        div { class: "fx-load-error",
+                            p { class: "fx-error", role: "alert", "{erpx_finance_product_ui::screens::error_line(error)}" }
+                            if erpx_finance_product_ui::screens::retryable(error) {
+                                button {
+                                    class: "fx-btn fx-btn-ghost",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        let mut r = today_doc;
+                                        r.restart();
+                                    },
+                                    "Try again"
+                                }
+                            }
+                        }
+                    },
+                    Some(Ok(today)) => rsx! {
+                        p { class: "fx-muted", "{erpx_finance_product_ui::today_role_line(today)}" }
+                        p { class: "fx-muted", "Needs attention {today.total_attention}" }
+                        p { class: "fx-muted", "Current queue ordered by cash impact and period-close impact" }
+                        p { class: "fx-muted", "Company currency {today.currency.as_deref().unwrap_or(\"Currency not configured\")}" }
+                    },
+                }
+            }
+            section { class: "fx-card", aria_label: "Next actions",
+                h2 { class: "fx-h2", "Next actions" }
+                p { class: "fx-muted", "Select a card to open the records that need attention" }
+                match (*got).as_ref() {
+                    Some(Ok(today)) => rsx! {
+                        if today.attention.is_empty() {
+                            div { class: "fx-empty",
+                                p { class: "fx-empty-title", "No pending Finance actions" }
+                                p { class: "fx-muted", "Use Documents, Cash or Accounting to review Company records." }
+                            }
+                        }
+                        div {
+                            for (item, row) in today.attention.iter().zip(erpx_finance_product_ui::today_rows(today)) {
+                                div { key: "{item.id}",
+                                    span { "{row.title}" }
+                                    span { "{row.sub}" }
+                                    if let Some(open) = today_dest(item) {
+                                        button {
+                                            class: "fx-btn fx-btn-ghost",
+                                            r#type: "button",
+                                            onclick: move |_| open_tab.call(open),
+                                            "Open"
+                                        }
+                                    }
+                                    span { "{row.amount}" }
+                                }
+                            }
+                        }
+                    },
+                    _ => rsx! {},
+                }
+            }
+            section { class: "fx-card", aria_label: "Invoice-to-bank workflow",
+                h2 { class: "fx-h2", "Invoice-to-bank workflow" }
+                p { class: "fx-muted", "Capture document — Record the source, party, dates, tax, and amount" }
+                p { class: "fx-muted", "Review and approve — Review the proposal and posting result before confirming" }
+                p { class: "fx-muted", "Schedule payment — Group approved obligations, export the file, and record the bank result" }
+                p { class: "fx-muted", "Reconcile and close — Match bank evidence, resolve differences, and lock the period" }
+            }
+            section { class: "fx-card", aria_label: "Auditable AI",
+                h2 { class: "fx-h2", "Let AI prepare; let people decide" }
+                p { class: "fx-muted", "Receipt proposals pin the source version and evidence that was actually read. A changed document invalidates the old proposal. AI cannot approve, post, pay, reconcile, or close a period, and the normal workflow remains available when AI is unavailable." }
+            }
+        }
+    }
 }
 
 #[component]
@@ -3732,6 +4027,9 @@ const FIN_IDS: [&str; 29] = [
 #[component]
 fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> Element {
     let mut screen = use_signal(|| FinanceScreen::Home);
+    let filter_slug = slug.clone();
+    let mut fin_filter =
+        use_signal(move || (filter_slug, erpx_finance_product_ui::screens::TodayFilter::All));
     let mut fin_focus = use_signal(|| 0usize);
     let mut invoice_text = use_signal(String::new);
     let mut invoice_id = use_signal(|| None::<String>);
@@ -3750,6 +4048,24 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
     let journal = journal_id.read().clone();
     let payment = payment_id.read().clone();
     let refund = refund_id.read().clone();
+    let (filter_stamp, stored_filter) = fin_filter.read().clone();
+    let today_filter = if filter_stamp == slug {
+        stored_filter
+    } else {
+        erpx_finance_product_ui::screens::TodayFilter::All
+    };
+    let go_slug = slug.clone();
+    let go = Callback::new(move |next: FinanceScreen| {
+        fin_filter.set((go_slug.clone(), erpx_finance_product_ui::screens::TodayFilter::All));
+        screen.set(next);
+    });
+    let open_slug = slug.clone();
+    let open_fin_tab = Callback::new(move |open: erpx_finance_product_ui::screens::TodayOpen| {
+        if let Some(next) = finance_screen(open.tab) {
+            fin_filter.set((open_slug.clone(), open.filter));
+            screen.set(next);
+        }
+    });
     rsx! {
         section { class: "fx-card", aria_label: "Finance",
             nav { class: "fx-tiles", aria_label: "Finance screens",
@@ -3768,7 +4084,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[0],
                     aria_label: "Open finance home",
                     onfocus: move |_| fin_focus.set(0),
-                    onclick: move |_| screen.set(FinanceScreen::Home),
+                    onclick: move |_| go.call(FinanceScreen::Home),
                     span { class: "fx-tile-label", "Home" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3778,7 +4094,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[1],
                     aria_label: "Open invoices",
                     onfocus: move |_| fin_focus.set(1),
-                    onclick: move |_| screen.set(FinanceScreen::Invoices),
+                    onclick: move |_| go.call(FinanceScreen::Invoices),
                     span { class: "fx-tile-label", "Invoices" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3788,7 +4104,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[2],
                     aria_label: "Open invoice",
                     onfocus: move |_| fin_focus.set(2),
-                    onclick: move |_| screen.set(FinanceScreen::Invoice),
+                    onclick: move |_| go.call(FinanceScreen::Invoice),
                     span { class: "fx-tile-label", "Invoice" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3798,7 +4114,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[3],
                     aria_label: "Open journals",
                     onfocus: move |_| fin_focus.set(3),
-                    onclick: move |_| screen.set(FinanceScreen::Journals),
+                    onclick: move |_| go.call(FinanceScreen::Journals),
                     span { class: "fx-tile-label", "Journals" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3808,7 +4124,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[4],
                     aria_label: "Open new journal",
                     onfocus: move |_| fin_focus.set(4),
-                    onclick: move |_| screen.set(FinanceScreen::NewJournal),
+                    onclick: move |_| go.call(FinanceScreen::NewJournal),
                     span { class: "fx-tile-label", "New journal" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3818,7 +4134,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[5],
                     aria_label: "Open journal",
                     onfocus: move |_| fin_focus.set(5),
-                    onclick: move |_| screen.set(FinanceScreen::Journal),
+                    onclick: move |_| go.call(FinanceScreen::Journal),
                     span { class: "fx-tile-label", "Journal" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3828,7 +4144,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[6],
                     aria_label: "Open bank reconciliation",
                     onfocus: move |_| fin_focus.set(6),
-                    onclick: move |_| screen.set(FinanceScreen::Bank),
+                    onclick: move |_| go.call(FinanceScreen::Bank),
                     span { class: "fx-tile-label", "Bank reconciliation" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3838,7 +4154,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[7],
                     aria_label: "Open payments",
                     onfocus: move |_| fin_focus.set(7),
-                    onclick: move |_| screen.set(FinanceScreen::Payments),
+                    onclick: move |_| go.call(FinanceScreen::Payments),
                     span { class: "fx-tile-label", "Payments" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3848,7 +4164,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[8],
                     aria_label: "Open payment",
                     onfocus: move |_| fin_focus.set(8),
-                    onclick: move |_| screen.set(FinanceScreen::Payment),
+                    onclick: move |_| go.call(FinanceScreen::Payment),
                     span { class: "fx-tile-label", "Payment" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3858,7 +4174,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[9],
                     aria_label: "Open refunds",
                     onfocus: move |_| fin_focus.set(9),
-                    onclick: move |_| screen.set(FinanceScreen::Refunds),
+                    onclick: move |_| go.call(FinanceScreen::Refunds),
                     span { class: "fx-tile-label", "Refunds" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3868,7 +4184,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[10],
                     aria_label: "Open refund",
                     onfocus: move |_| fin_focus.set(10),
-                    onclick: move |_| screen.set(FinanceScreen::Refund),
+                    onclick: move |_| go.call(FinanceScreen::Refund),
                     span { class: "fx-tile-label", "Refund" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3878,7 +4194,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[11],
                     aria_label: "Open books",
                     onfocus: move |_| fin_focus.set(11),
-                    onclick: move |_| screen.set(FinanceScreen::Books),
+                    onclick: move |_| go.call(FinanceScreen::Books),
                     span { class: "fx-tile-label", "Books" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3888,7 +4204,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[12],
                     aria_label: "Open due drafts",
                     onfocus: move |_| fin_focus.set(12),
-                    onclick: move |_| screen.set(FinanceScreen::DueDrafts),
+                    onclick: move |_| go.call(FinanceScreen::DueDrafts),
                     span { class: "fx-tile-label", "Due drafts" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3898,7 +4214,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[13],
                     aria_label: "Open book adjustments",
                     onfocus: move |_| fin_focus.set(13),
-                    onclick: move |_| screen.set(FinanceScreen::BookAdjustments),
+                    onclick: move |_| go.call(FinanceScreen::BookAdjustments),
                     span { class: "fx-tile-label", "Book adjustments" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3908,7 +4224,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[14],
                     aria_label: "Open accruals",
                     onfocus: move |_| fin_focus.set(14),
-                    onclick: move |_| screen.set(FinanceScreen::Accruals),
+                    onclick: move |_| go.call(FinanceScreen::Accruals),
                     span { class: "fx-tile-label", "Accruals" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3918,7 +4234,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[15],
                     aria_label: "Open fiscal closings",
                     onfocus: move |_| fin_focus.set(15),
-                    onclick: move |_| screen.set(FinanceScreen::YearClosings),
+                    onclick: move |_| go.call(FinanceScreen::YearClosings),
                     span { class: "fx-tile-label", "Fiscal closings" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3928,7 +4244,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[16],
                     aria_label: "Open periods",
                     onfocus: move |_| fin_focus.set(16),
-                    onclick: move |_| screen.set(FinanceScreen::Periods),
+                    onclick: move |_| go.call(FinanceScreen::Periods),
                     span { class: "fx-tile-label", "Periods" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3938,7 +4254,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[17],
                     aria_label: "Open calculations",
                     onfocus: move |_| fin_focus.set(17),
-                    onclick: move |_| screen.set(FinanceScreen::Engines),
+                    onclick: move |_| go.call(FinanceScreen::Engines),
                     span { class: "fx-tile-label", "Calculations" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3948,7 +4264,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[18],
                     aria_label: "Open asset policies",
                     onfocus: move |_| fin_focus.set(18),
-                    onclick: move |_| screen.set(FinanceScreen::AssetPolicies),
+                    onclick: move |_| go.call(FinanceScreen::AssetPolicies),
                     span { class: "fx-tile-label", "Asset policies" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3958,7 +4274,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[19],
                     aria_label: "Open accounting profiles",
                     onfocus: move |_| fin_focus.set(19),
-                    onclick: move |_| screen.set(FinanceScreen::AccountingProfiles),
+                    onclick: move |_| go.call(FinanceScreen::AccountingProfiles),
                     span { class: "fx-tile-label", "Accounting profiles" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3968,7 +4284,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[20],
                     aria_label: "Open finance app",
                     onfocus: move |_| fin_focus.set(20),
-                    onclick: move |_| screen.set(FinanceScreen::App),
+                    onclick: move |_| go.call(FinanceScreen::App),
                     span { class: "fx-tile-label", "Finance app" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3978,7 +4294,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[21],
                     aria_label: "Open VAT register",
                     onfocus: move |_| fin_focus.set(21),
-                    onclick: move |_| screen.set(FinanceScreen::TaxRegister),
+                    onclick: move |_| go.call(FinanceScreen::TaxRegister),
                     span { class: "fx-tile-label", "VAT register" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3988,7 +4304,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[22],
                     aria_label: "Open fixed assets",
                     onfocus: move |_| fin_focus.set(22),
-                    onclick: move |_| screen.set(FinanceScreen::FixedAssets),
+                    onclick: move |_| go.call(FinanceScreen::FixedAssets),
                     span { class: "fx-tile-label", "Fixed assets" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -3998,7 +4314,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[23],
                     aria_label: "Open instruments",
                     onfocus: move |_| fin_focus.set(23),
-                    onclick: move |_| screen.set(FinanceScreen::Instruments),
+                    onclick: move |_| go.call(FinanceScreen::Instruments),
                     span { class: "fx-tile-label", "Instruments" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -4008,7 +4324,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[24],
                     aria_label: "Open sales",
                     onfocus: move |_| fin_focus.set(24),
-                    onclick: move |_| screen.set(FinanceScreen::Sales),
+                    onclick: move |_| go.call(FinanceScreen::Sales),
                     span { class: "fx-tile-label", "Sales" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -4018,7 +4334,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[25],
                     aria_label: "Open reports",
                     onfocus: move |_| fin_focus.set(25),
-                    onclick: move |_| screen.set(FinanceScreen::Reports),
+                    onclick: move |_| go.call(FinanceScreen::Reports),
                     span { class: "fx-tile-label", "Reports" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -4028,7 +4344,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[26],
                     aria_label: "Open setup",
                     onfocus: move |_| fin_focus.set(26),
-                    onclick: move |_| screen.set(FinanceScreen::Setup),
+                    onclick: move |_| go.call(FinanceScreen::Setup),
                     span { class: "fx-tile-label", "Setup" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -4038,7 +4354,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[27],
                     aria_label: "Open accounts",
                     onfocus: move |_| fin_focus.set(27),
-                    onclick: move |_| screen.set(FinanceScreen::Accounts),
+                    onclick: move |_| go.call(FinanceScreen::Accounts),
                     span { class: "fx-tile-label", "Accounts" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -4048,7 +4364,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     id: FIN_IDS[28],
                     aria_label: "Open today",
                     onfocus: move |_| fin_focus.set(28),
-                    onclick: move |_| screen.set(FinanceScreen::Today),
+                    onclick: move |_| go.call(FinanceScreen::Today),
                     span { class: "fx-tile-label", "Today" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -4058,7 +4374,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     FinanceHomeView { port: port.clone(), slug: slug.clone() }
                 },
                 FinanceScreen::Invoices => rsx! {
-                    InvoiceListView { port: port.clone(), slug: slug.clone() }
+                    InvoiceListView { port: port.clone(), slug: slug.clone(), filter: today_filter }
                 },
                 FinanceScreen::Invoice => rsx! {
                     div {
@@ -4087,7 +4403,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     }
                 },
                 FinanceScreen::Journals => rsx! {
-                    JournalListView { port: port.clone(), slug: slug.clone() }
+                    JournalListView { port: port.clone(), slug: slug.clone(), filter: today_filter }
                 },
                 FinanceScreen::NewJournal => rsx! {
                     NewJournalView { port: port.clone(), slug: slug.clone() }
@@ -4228,7 +4544,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     AccountsView { port: port.clone(), slug: slug.clone() }
                 },
                 FinanceScreen::Today => rsx! {
-                    FinanceTodayView { port: port.clone(), slug: slug.clone() }
+                    FinanceTodayView { port: port.clone(), slug: slug.clone(), open_tab: open_fin_tab }
                 },
                 FinanceScreen::App => rsx! {
                     FinanceAppView { port: port.clone(), slug: slug.clone() }
@@ -5002,6 +5318,285 @@ fn assets_id_trims_and_rejects_empty() {
     assert_eq!(assets_id("   "), None);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AssetsLink {
+    Asset(String),
+    WorkOrder(String),
+    Plan(String),
+    FinancialAsset(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AssetsEntry {
+    Nav,
+    Tab(AssetsScreen),
+    Link(AssetsLink),
+    Unavailable,
+}
+
+fn assets_clean_id(text: &str) -> Option<String> {
+    let decoded = pct_decode(text)?;
+    (!decoded.is_empty()
+        && decoded.trim() == decoded
+        && decoded != "."
+        && decoded != ".."
+        && decoded.chars().count() <= 180
+        && decoded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')))
+    .then(|| decoded)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assets_slug_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 180
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn assets_record_entry(kind: &str, raw_id: &str, section: Option<&str>) -> AssetsEntry {
+    let Some(id) = assets_clean_id(raw_id) else {
+        return AssetsEntry::Unavailable;
+    };
+    let (record_kind, link) = match kind {
+        "register" => ("asset", AssetsLink::Asset(id)),
+        "maintenance" => ("maintenance", AssetsLink::WorkOrder(id)),
+        "plans" => ("maintenance_plan", AssetsLink::Plan(id)),
+        "accounting" => ("", AssetsLink::FinancialAsset(id)),
+        _ => return AssetsEntry::Unavailable,
+    };
+    if let Some(section) = section {
+        if erpx_assets_product_ui::record_section(record_kind, Some(section)).is_none() {
+            return AssetsEntry::Unavailable;
+        }
+    }
+    AssetsEntry::Link(link)
+}
+
+fn assets_tail_entry(tail: &[&str]) -> AssetsEntry {
+    match tail {
+        [] => AssetsEntry::Nav,
+        ["register"] => AssetsEntry::Tab(AssetsScreen::Assets),
+        ["maintenance"] => AssetsEntry::Tab(AssetsScreen::WorkOrders),
+        ["plans"] => AssetsEntry::Tab(AssetsScreen::Plans),
+        ["accounting"] => AssetsEntry::Tab(AssetsScreen::FinancialAssets),
+        [kind, id] => assets_record_entry(kind, id, None),
+        [kind, id, section] => assets_record_entry(kind, id, Some(section)),
+        _ => AssetsEntry::Unavailable,
+    }
+}
+
+fn assets_entry(slug: &str, raw: Option<String>) -> AssetsEntry {
+    let Some(raw) = raw else {
+        return AssetsEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let tail: &[&str] =
+        if parts.len() > 4 && parts[1] == "holdings" && parts[3] == "services" && parts[4] == "assets" {
+            if slug.is_empty() || parts[2] != slug {
+                return AssetsEntry::Unavailable;
+            }
+            &parts[5..]
+        } else if parts.len() > 2 && parts[1] == "services" && parts[2] == "assets" {
+            &parts[3..]
+        } else {
+            return AssetsEntry::Nav;
+        };
+    let Some(decoded) = pct_decode(&raw) else {
+        return AssetsEntry::Unavailable;
+    };
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
+        return AssetsEntry::Unavailable;
+    }
+    assets_tail_entry(tail)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assets_synthesized_route(slug: &str) -> Option<String> {
+    if !assets_slug_ok(slug) {
+        return None;
+    }
+    if let Some(id) = setting("ERPX_ASSETS_ASSET_ID").and_then(|value| assets_clean_id(&value)) {
+        return Some(format!("/holdings/{slug}/services/assets/register/{id}"));
+    }
+    if let Some(id) = setting("ERPX_ASSETS_WORK_ID").and_then(|value| assets_clean_id(&value)) {
+        return Some(format!("/holdings/{slug}/services/assets/maintenance/{id}"));
+    }
+    if let Some(id) = setting("ERPX_ASSETS_PLAN_ID").and_then(|value| assets_clean_id(&value)) {
+        return Some(format!("/holdings/{slug}/services/assets/plans/{id}"));
+    }
+    setting("ERPX_ASSETS_FINANCIAL_ID")
+        .and_then(|value| assets_clean_id(&value))
+        .map(|id| format!("/holdings/{slug}/services/assets/accounting/{id}"))
+}
+
+fn assets_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = setting("ERPX_ASSETS_ROUTE") {
+            return Some(route);
+        }
+        assets_synthesized_route(slug)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn assets_clean_id_decodes_encoded_ids_and_rejects_unsafe_text() {
+    assert_eq!(assets_clean_id("a1"), Some("a1".to_owned()));
+    assert_eq!(assets_clean_id("ast%3A1%2E2"), Some("ast:1.2".to_owned()));
+    assert_eq!(assets_clean_id(""), None);
+    assert_eq!(assets_clean_id(".."), None);
+    assert_eq!(assets_clean_id("%2e%2e"), None);
+    assert_eq!(assets_clean_id("a%2f1"), None);
+    assert_eq!(assets_clean_id("a%252e%252e"), None);
+    assert_eq!(assets_clean_id("a 1"), None);
+    assert_eq!(assets_clean_id("a%201"), None);
+    assert_eq!(assets_clean_id(&"x".repeat(181)), None);
+    assert!(assets_clean_id(&"x".repeat(180)).is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn assets_entry_opens_typed_records_and_tabs_in_the_matching_holding() {
+    assert_eq!(assets_entry("acme", None), AssetsEntry::Nav);
+    assert_eq!(assets_entry("acme", Some("/".to_owned())), AssetsEntry::Nav);
+    assert_eq!(assets_entry("acme", Some("/nowhere".to_owned())), AssetsEntry::Nav);
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets".to_owned())),
+        AssetsEntry::Nav
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/finance/journals".to_owned())),
+        AssetsEntry::Nav
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::Assets)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/maintenance".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::WorkOrders)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/plans".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::Plans)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/accounting".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::FinancialAssets)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/a1".to_owned())),
+        AssetsEntry::Link(AssetsLink::Asset("a1".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/a1?tab=pay".to_owned())),
+        AssetsEntry::Link(AssetsLink::Asset("a1".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/a1/overview".to_owned())),
+        AssetsEntry::Link(AssetsLink::Asset("a1".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/ast%3A1%2E2".to_owned())),
+        AssetsEntry::Link(AssetsLink::Asset("ast:1.2".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/ast%3A1%2E2?tab=pay".to_owned())),
+        AssetsEntry::Link(AssetsLink::Asset("ast:1.2".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/maintenance/w1".to_owned())),
+        AssetsEntry::Link(AssetsLink::WorkOrder("w1".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/plans/p1/overview".to_owned())),
+        AssetsEntry::Link(AssetsLink::Plan("p1".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/accounting/f1".to_owned())),
+        AssetsEntry::Link(AssetsLink::FinancialAsset("f1".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/services/assets/register/a1".to_owned())),
+        AssetsEntry::Link(AssetsLink::Asset("a1".to_owned()))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn assets_entry_fails_closed_on_unscoped_or_malformed_record_links() {
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/other/services/assets/register/a1".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/other/services/assets/register".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::Assets)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/bogus/a1".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/has space".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/%2e%2e".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/ast%253A1".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/a%2f1".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/register/a1/history".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/services/assets/accounting/f1/overview".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry(
+            "acme",
+            Some(format!("/holdings/acme/services/assets/maintenance/{}", "x".repeat(181)))
+        ),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings//services/assets/register/a1".to_owned())),
+        AssetsEntry::Unavailable
+    );
+}
+
 #[component]
 fn AssetsHomeView(port: AssetPort, slug: String) -> Element {
     erpx_assets_product_ui::AssetsHome(port.0, slug)
@@ -5054,15 +5649,72 @@ fn AssetsAppView(port: AssetPort, slug: String) -> Element {
 
 #[component]
 fn AssetsPanel(port: AssetPort, slug: String) -> Element {
-    let mut screen = use_signal(|| AssetsScreen::Home);
-    let mut asset_text = use_signal(String::new);
-    let mut asset_pick = use_signal(|| None::<String>);
-    let mut work_text = use_signal(String::new);
-    let mut work_pick = use_signal(|| None::<String>);
-    let mut plan_text = use_signal(String::new);
-    let mut plan_pick = use_signal(|| None::<String>);
-    let mut finance_text = use_signal(String::new);
-    let mut finance_pick = use_signal(|| None::<String>);
+    let entry = assets_entry(&slug, assets_raw_route(&slug));
+    rsx! {
+        AssetsView { port, slug, entry }
+    }
+}
+
+#[component]
+fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
+    let linked_screen = match &entry {
+        AssetsEntry::Link(AssetsLink::Asset(_)) => AssetsScreen::Asset,
+        AssetsEntry::Link(AssetsLink::WorkOrder(_)) => AssetsScreen::WorkOrder,
+        AssetsEntry::Link(AssetsLink::Plan(_)) => AssetsScreen::Plan,
+        AssetsEntry::Link(AssetsLink::FinancialAsset(_)) => AssetsScreen::FinancialAsset,
+        AssetsEntry::Tab(tab) => *tab,
+        AssetsEntry::Nav | AssetsEntry::Unavailable => AssetsScreen::Home,
+    };
+    let linked_asset = match &entry {
+        AssetsEntry::Link(AssetsLink::Asset(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_work = match &entry {
+        AssetsEntry::Link(AssetsLink::WorkOrder(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_plan = match &entry {
+        AssetsEntry::Link(AssetsLink::Plan(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_finance = match &entry {
+        AssetsEntry::Link(AssetsLink::FinancialAsset(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut asset_text = use_signal(|| linked_asset.clone().unwrap_or_default());
+    let mut asset_pick = use_signal(|| linked_asset.clone());
+    let mut work_text = use_signal(|| linked_work.clone().unwrap_or_default());
+    let mut work_pick = use_signal(|| linked_work.clone());
+    let mut plan_text = use_signal(|| linked_plan.clone().unwrap_or_default());
+    let mut plan_pick = use_signal(|| linked_plan.clone());
+    let mut finance_text = use_signal(|| linked_finance.clone().unwrap_or_default());
+    let mut finance_pick = use_signal(|| linked_finance.clone());
+    let mut seen_slug = use_signal(|| slug.clone());
+    let mut seen_entry = use_signal(|| entry.clone());
+    let slug_changed = *seen_slug.read() != slug;
+    let entry_changed = *seen_entry.read() != entry;
+    if slug_changed || entry_changed {
+        seen_slug.set(slug.clone());
+        seen_entry.set(entry.clone());
+        screen.set(linked_screen);
+        asset_text.set(linked_asset.clone().unwrap_or_default());
+        asset_pick.set(linked_asset.clone());
+        work_text.set(linked_work.clone().unwrap_or_default());
+        work_pick.set(linked_work.clone());
+        plan_text.set(linked_plan.clone().unwrap_or_default());
+        plan_pick.set(linked_plan.clone());
+        finance_text.set(linked_finance.clone().unwrap_or_default());
+        finance_pick.set(linked_finance.clone());
+    }
+    if entry == AssetsEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Assets record link unavailable",
+                h2 { class: "fx-h2", "Record link unavailable" }
+                p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+            }
+        };
+    }
     let now = *screen.read();
     let asset_value = asset_text.read().clone();
     let work_value = work_text.read().clone();
@@ -5395,6 +6047,141 @@ enum PosRecord {
     Ticket(String),
     Sale(String),
     Shift(String),
+    Receipt(String),
+    DayReport(String, String),
+    InitialStock(String),
+}
+
+fn pos_hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn pos_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let high = bytes.get(i + 1).copied().and_then(pos_hex)?;
+            let low = bytes.get(i + 2).copied().and_then(pos_hex)?;
+            out.push(high * 16 + low);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn pos_query_section(raw: &str) -> Result<Option<String>, ()> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return Ok(None);
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = pos_decode(key).ok_or(())?;
+        if key != "recordSection" && key != "section" {
+            continue;
+        }
+        if section.is_some() {
+            return Err(());
+        }
+        let value = pos_decode(value).ok_or(())?;
+        if value.is_empty() || !erpx_pos_product_ui::screens::pos_report_section_ok(&value) {
+            return Err(());
+        }
+        section = Some(value);
+    }
+    Ok(section)
+}
+
+fn pos_day_report(row: &Row, raw: &str, id: &str, section: &str) -> Option<PosRecord> {
+    if row.source_id.as_deref().is_some_and(|source| source != id) {
+        return None;
+    }
+    let section = match pos_query_section(raw) {
+        Ok(Some(queried)) if section.is_empty() => queried,
+        Ok(Some(queried)) if section == queried => section.to_owned(),
+        Ok(Some(_)) => return None,
+        Ok(None) => section.to_owned(),
+        Err(()) => return None,
+    };
+    Some(PosRecord::DayReport(id.to_owned(), section))
+}
+
+fn pos_report_route(row: &Row, slug: &str, raw: &str, path: &str) -> Option<PosRecord> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let base = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.len() < base + 4
+        || parts[1] != "holdings"
+        || parts[2] != slug
+        || parts[base] != "pos"
+        || parts[base + 1] != "records"
+        || parts[base + 2] != "pos_report"
+        || parts.len() > base + 5
+    {
+        return None;
+    }
+    let id = parts[base + 3];
+    if !record_id_ok(id) || id.contains("..") {
+        return None;
+    }
+    let section = if parts.len() == base + 5 {
+        parts[base + 4]
+    } else {
+        ""
+    };
+    if parts.len() == base + 5
+        && (section.is_empty() || !erpx_pos_product_ui::screens::pos_report_section_ok(section))
+    {
+        return None;
+    }
+    pos_day_report(row, raw, id, section)
+}
+
+fn pos_front_report_route(row: &Row, slug: &str, raw: &str, path: &str) -> Option<PosRecord> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 14
+        || parts[1] != "front"
+        || parts[2] != slug
+        || parts[5] != "branches"
+        || parts[7] != "departments"
+        || parts[9] != "front-desk"
+        || parts[10] != "records"
+        || parts[11] != "pos_report"
+    {
+        return None;
+    }
+    for segment in [parts[3], parts[4], parts[6], parts[8]] {
+        if segment.trim() != segment || !record_id_ok(segment) {
+            return None;
+        }
+    }
+    if parts[4] != "pos" {
+        return None;
+    }
+    let id = parts[12];
+    if !record_id_ok(id) || id.contains("..") {
+        return None;
+    }
+    let section = parts[13];
+    if section.is_empty()
+        || !erpx_pos_product_ui::screens::front_desk_record_ok("pos_day_report", section)
+    {
+        return None;
+    }
+    pos_day_report(row, raw, id, section)
 }
 
 fn pos_record(row: &Row, slug: &str) -> Option<PosRecord> {
@@ -5403,17 +6190,18 @@ fn pos_record(row: &Row, slug: &str) -> Option<PosRecord> {
     }
     let href = row.href.as_deref()?;
     let path = href.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("/holdings/") {
+        return pos_report_route(row, slug, href, path);
+    }
+    if path.starts_with("/front/") {
+        return pos_front_report_route(row, slug, href, path);
+    }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() != 5 || parts[0] != "" || parts[1] != "pos" || parts[2] != slug {
         return None;
     }
     let id = parts[4];
-    if id.trim() != id
-        || id.is_empty()
-        || id.chars().count() > 100
-        || id.contains('\\')
-        || id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-    {
+    if !record_id_ok(id) {
         return None;
     }
     if row.source_id.as_deref().is_some_and(|source| source != id) {
@@ -5423,6 +6211,11 @@ fn pos_record(row: &Row, slug: &str) -> Option<PosRecord> {
         "ticket" => Some(PosRecord::Ticket(id.to_owned())),
         "sale" => Some(PosRecord::Sale(id.to_owned())),
         "shift" => Some(PosRecord::Shift(id.to_owned())),
+        "receipt" => Some(PosRecord::Receipt(id.to_owned())),
+        "day-report" => pos_day_report(row, href, id, ""),
+        "initial-stock" | "initial-physical-stock" => {
+            Some(PosRecord::InitialStock(id.to_owned()))
+        }
         _ => None,
     }
 }
@@ -5530,6 +6323,17 @@ fn PosStartupView(port: PosPort, slug: String) -> Element {
 #[component]
 fn PosPackageNoticeView(port: PosPort, slug: String) -> Element {
     erpx_pos_product_ui::PosPackageNotice(port.0, slug)
+}
+
+#[component]
+fn PosFrontDeskRecordView(
+    port: PosPort,
+    slug: String,
+    kind: String,
+    id: String,
+    section: String,
+) -> Element {
+    erpx_pos_product_ui::screens::FrontDeskRecord(port.0, slug, kind, id, section)
 }
 
 #[component]
@@ -5915,12 +6719,27 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                 },
                 Some(PosRecord::Sale(id)) if !(now == PosScreen::SaleRecord && sale.as_ref() == Some(id)) => rsx! {
                     div { key: "pos-record-sale-{id}",
-                        PosSaleRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        PosFrontDeskRecordView { port: port.clone(), slug: slug.clone(), kind: "pos_sale".to_owned(), id: id.clone(), section: String::new() }
                     }
                 },
                 Some(PosRecord::Shift(id)) if !(now == PosScreen::ShiftRecord && shift.as_ref() == Some(id)) => rsx! {
                     div { key: "pos-record-shift-{id}",
-                        PosShiftRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        PosFrontDeskRecordView { port: port.clone(), slug: slug.clone(), kind: "pos_shift".to_owned(), id: id.clone(), section: String::new() }
+                    }
+                },
+                Some(PosRecord::Receipt(id)) if !(now == PosScreen::Receipt && sale.as_ref() == Some(id)) => rsx! {
+                    div { key: "pos-record-receipt-{id}",
+                        PosFrontDeskRecordView { port: port.clone(), slug: slug.clone(), kind: "pos_receipt".to_owned(), id: id.clone(), section: String::new() }
+                    }
+                },
+                Some(PosRecord::DayReport(id, section)) if !(now == PosScreen::DayReport && day.as_ref() == Some(id)) => rsx! {
+                    div { key: "pos-record-day-report-{id}",
+                        PosFrontDeskRecordView { port: port.clone(), slug: slug.clone(), kind: "pos_day_report".to_owned(), id: id.clone(), section: section.clone() }
+                    }
+                },
+                Some(PosRecord::InitialStock(id)) if !(now == PosScreen::InitialStockRecord && stock.as_ref() == Some(id)) => rsx! {
+                    div { key: "pos-record-initial-stock-{id}",
+                        PosFrontDeskRecordView { port: port.clone(), slug: slug.clone(), kind: "pos_initial_stock".to_owned(), id: id.clone(), section: String::new() }
                     }
                 },
                 _ => rsx! {},
@@ -5938,7 +6757,10 @@ impl PartialEq for ProjectsPort {
     }
 }
 
-fn live_projects_port(held: Option<erpx_client::Context>) -> ProjectsPort {
+fn live_projects_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> ProjectsPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -5973,6 +6795,9 @@ fn live_projects_port(held: Option<erpx_client::Context>) -> ProjectsPort {
     if let Some(context) = context {
         http = http.with_context(context);
     }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
+    }
     ProjectsPort(Arc::new(http))
 }
 
@@ -5998,6 +6823,10 @@ fn projects_id(text: &str) -> Option<String> {
     (!id.is_empty() && id.chars().count() <= 100).then(|| id.to_owned())
 }
 
+fn project_section(text: &str) -> Option<String> {
+    erpx_projects_product_ui::record_section_of(text.trim()).map(str::to_owned)
+}
+
 #[cfg(test)]
 #[test]
 fn projects_id_trims_and_rejects_empty_and_long() {
@@ -6006,6 +6835,20 @@ fn projects_id_trims_and_rejects_empty_and_long() {
     assert_eq!(projects_id("   "), None);
     assert_eq!(projects_id(&"x".repeat(100)), Some("x".repeat(100)));
     assert_eq!(projects_id(&"x".repeat(101)), None);
+}
+
+#[cfg(test)]
+#[test]
+fn project_section_keeps_supported_sections_and_rejects_unknown() {
+    assert_eq!(project_section(""), Some("overview".to_owned()));
+    assert_eq!(project_section(" overview "), Some("overview".to_owned()));
+    assert_eq!(project_section("tasks"), Some("tasks".to_owned()));
+    assert_eq!(project_section("structure"), Some("structure".to_owned()));
+    assert_eq!(project_section("actuals"), Some("actuals".to_owned()));
+    assert_eq!(project_section("handoff"), Some("handoff".to_owned()));
+    assert_eq!(project_section("documents"), Some("documents".to_owned()));
+    assert_eq!(project_section("bogus"), None);
+    assert_eq!(project_section("Tasks"), None);
 }
 
 #[component]
@@ -6019,8 +6862,13 @@ fn ProjectListView(port: ProjectsPort, slug: String) -> Element {
 }
 
 #[component]
-fn ProjectRecordView(port: ProjectsPort, slug: String, id: String) -> Element {
-    erpx_projects_product_ui::ProjectRecord(port.0, slug, id)
+fn ProjectRecordSectionView(
+    port: ProjectsPort,
+    slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    erpx_projects_product_ui::ProjectRecordSection(port.0, slug, id, section)
 }
 
 #[component]
@@ -6040,7 +6888,7 @@ fn WbsRecordView(port: ProjectsPort, slug: String, id: String) -> Element {
 
 #[component]
 fn ProjectActualsView(port: ProjectsPort, slug: String, id: String) -> Element {
-    erpx_projects_product_ui::ProjectActuals(port.0, slug, id)
+    erpx_projects_product_ui::ProjectRecordSection(port.0, slug, id, "actuals".to_owned())
 }
 
 #[component]
@@ -6050,22 +6898,22 @@ fn ProjectGraphView(port: ProjectsPort, slug: String, id: String) -> Element {
 
 #[component]
 fn ProjectHandoffsView(port: ProjectsPort, slug: String, id: String) -> Element {
-    erpx_projects_product_ui::ProjectHandoffs(port.0, slug, id)
+    erpx_projects_product_ui::ProjectRecordSection(port.0, slug, id, "handoff".to_owned())
 }
 
 #[component]
 fn ProjectTasksView(port: ProjectsPort, slug: String, id: String) -> Element {
-    erpx_projects_product_ui::ProjectTasks(port.0, slug, id)
+    erpx_projects_product_ui::ProjectRecordSection(port.0, slug, id, "tasks".to_owned())
 }
 
 #[component]
 fn ProjectStructureView(port: ProjectsPort, slug: String, id: String) -> Element {
-    erpx_projects_product_ui::ProjectStructure(port.0, slug, id)
+    erpx_projects_product_ui::ProjectRecordSection(port.0, slug, id, "structure".to_owned())
 }
 
 #[component]
 fn ProjectAttachmentsView(port: ProjectsPort, slug: String, id: String) -> Element {
-    erpx_projects_product_ui::ProjectAttachments(port.0, slug, id)
+    erpx_projects_product_ui::ProjectRecordSection(port.0, slug, id, "documents".to_owned())
 }
 
 #[component]
@@ -6078,11 +6926,15 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     let mut screen = use_signal(|| ProjectsScreen::Home);
     let mut text = use_signal(String::new);
     let mut picked = use_signal(|| None::<String>);
+    let mut section_text = use_signal(String::new);
+    let mut section_pick = use_signal(|| None::<String>);
     let mut worker_text = use_signal(String::new);
     let mut worker_pick = use_signal(|| None::<String>);
     let now = *screen.read();
     let value = text.read().clone();
     let picked_id = picked.read().clone();
+    let section_value = section_text.read().clone();
+    let picked_section = section_pick.read().clone();
     let worker_value = worker_text.read().clone();
     let worker_picked = worker_pick.read().clone();
     rsx! {
@@ -6210,18 +7062,31 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                             aria_label: "Project ID",
                             oninput: move |evt| text.set(evt.value()),
                         }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{section_value}",
+                            placeholder: "Section (leave blank for overview)",
+                            aria_label: "Project section",
+                            oninput: move |evt| section_text.set(evt.value()),
+                        }
                         button {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: projects_id(&value).is_none(),
-                            onclick: move |_| picked.set(projects_id(&text.read())),
+                            onclick: move |_| {
+                                picked.set(projects_id(&text.read()));
+                                section_pick.set(project_section(&section_text.read()));
+                            },
                             "Open project"
                         }
                     }
-                    if let Some(id) = &picked_id {
-                        div { key: "{id}",
-                            ProjectRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    if let (Some(id), Some(section)) = (&picked_id, &picked_section) {
+                        div { key: "record-{section}-{id}",
+                            ProjectRecordSectionView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.clone() }
                         }
+                    } else if picked_id.is_some() {
+                        p { class: "fx-muted", "Enter a supported project section: overview, tasks, structure, actuals, handoff, or documents." }
                     } else {
                         p { class: "fx-muted", "Enter a project ID to open the project record." }
                     }
@@ -8654,7 +9519,10 @@ impl PartialEq for CustomerPort {
     }
 }
 
-fn live_customer_port(held: Option<erpx_client::Context>) -> CustomerPort {
+fn live_customer_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> CustomerPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -8688,6 +9556,9 @@ fn live_customer_port(held: Option<erpx_client::Context>) -> CustomerPort {
     let mut http = erpx_customer_product_ui::HttpCustomerPort::new(base, slug, headers, transport);
     if let Some(context) = context {
         http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
     }
     CustomerPort(Arc::new(http))
 }
@@ -11386,6 +12257,7 @@ enum PeopleScreen {
     BenefitPlan,
     Clearance,
     PayrollMonth,
+    UsersAccessLanding,
     UsersAccessUsers,
     UsersAccessRoles,
     UsersAccessTeams,
@@ -11400,6 +12272,17 @@ fn people_id(text: &str) -> Option<String> {
     erpx_people_product_ui::record_id_ok(id).then(|| id.to_owned())
 }
 
+fn benefit_section(text: &str) -> Option<String> {
+    let section = text.trim();
+    erpx_people_product_ui::benefit_record_section_ok(section).then(|| {
+        if section.is_empty() {
+            "overview".to_owned()
+        } else {
+            section.to_owned()
+        }
+    })
+}
+
 #[cfg(test)]
 #[test]
 fn people_id_trims_and_rejects_blank_control_or_overlong_text() {
@@ -11409,6 +12292,15 @@ fn people_id_trims_and_rejects_blank_control_or_overlong_text() {
     assert_eq!(people_id("person\n1"), None);
     assert_eq!(people_id(&"x".repeat(200)), Some("x".repeat(200)));
     assert_eq!(people_id(&"x".repeat(201)), None);
+}
+
+#[cfg(test)]
+#[test]
+fn benefit_section_defaults_to_overview_and_rejects_unknown() {
+    assert_eq!(benefit_section(""), Some("overview".to_owned()));
+    assert_eq!(benefit_section(" overview "), Some("overview".to_owned()));
+    assert_eq!(benefit_section("bogus"), None);
+    assert_eq!(benefit_section("tasks"), None);
 }
 
 #[component]
@@ -11482,8 +12374,13 @@ fn PplMyBenefitsListView(port: PeoplePort, slug: String) -> Element {
 }
 
 #[component]
-fn PplBenefitRecordView(port: PeoplePort, slug: String, id: String) -> Element {
-    erpx_people_product_ui::BenefitRecord(port.0, slug, id)
+fn PplBenefitRecordSectionView(
+    port: PeoplePort,
+    slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    erpx_people_product_ui::BenefitRecordSection(port.0, slug, id, section)
 }
 
 #[component]
@@ -11647,6 +12544,11 @@ fn PplPayrollMonthRecordView(port: PeoplePort, slug: String, id: String) -> Elem
 }
 
 #[component]
+fn PplUsersAccessLandingView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::UsersAccessLanding(port.0, slug)
+}
+
+#[component]
 fn PplUsersAccessUsersView(port: PeoplePort, slug: String) -> Element {
     erpx_people_product_ui::UsersAccessUsers(port.0, slug)
 }
@@ -11696,6 +12598,8 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let mut payslip_id = use_signal(|| None::<String>);
     let mut benefit_text = use_signal(String::new);
     let mut benefit_id = use_signal(|| None::<String>);
+    let mut benefit_section_text = use_signal(String::new);
+    let mut benefit_section_pick = use_signal(|| None::<String>);
     let mut org_draft_text = use_signal(String::new);
     let mut org_draft_id = use_signal(|| None::<String>);
     let mut org_move_text = use_signal(String::new);
@@ -11727,6 +12631,8 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let run_payslips_value = run_payslips_text.read().clone();
     let payslip_value = payslip_text.read().clone();
     let benefit_value = benefit_text.read().clone();
+    let benefit_section_value = benefit_section_text.read().clone();
+    let benefit_section_picked = benefit_section_pick.read().clone();
     let org_draft_value = org_draft_text.read().clone();
     let org_move_value = org_move_text.read().clone();
     let hire_value = hire_text.read().clone();
@@ -12136,6 +13042,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
+                    class: if now == PeopleScreen::UsersAccessLanding { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PeopleScreen::UsersAccessLanding { "true" } else { "false" },
+                    aria_label: "Open access landing",
+                    onclick: move |_| screen.set(PeopleScreen::UsersAccessLanding),
+                    span { class: "fx-tile-label", "Access landing" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
                     class: if now == PeopleScreen::UsersAccessUsers { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == PeopleScreen::UsersAccessUsers { "true" } else { "false" },
                     aria_label: "Open access users",
@@ -12360,18 +13274,31 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                             aria_label: "Benefit election ID",
                             oninput: move |evt| benefit_text.set(evt.value()),
                         }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{benefit_section_value}",
+                            placeholder: "Section (leave blank for overview)",
+                            aria_label: "Benefit section",
+                            oninput: move |evt| benefit_section_text.set(evt.value()),
+                        }
                         button {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: people_id(&benefit_value).is_none(),
-                            onclick: move |_| benefit_id.set(people_id(&benefit_text.read())),
+                            onclick: move |_| {
+                                benefit_id.set(people_id(&benefit_text.read()));
+                                benefit_section_pick.set(benefit_section(&benefit_section_text.read()));
+                            },
                             "Open benefit"
                         }
                     }
-                    if let Some(id) = &benefit {
-                        div { key: "people-benefit-{id}",
-                            PplBenefitRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    if let (Some(id), Some(section)) = (&benefit, &benefit_section_picked) {
+                        div { key: "people-benefit-{section}-{id}",
+                            PplBenefitRecordSectionView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.clone() }
                         }
+                    } else if benefit.is_some() {
+                        p { class: "fx-muted", "Enter a supported benefit section: overview, or leave it blank." }
                     } else {
                         p { class: "fx-muted", "Enter a benefit election ID to open the benefit." }
                     }
@@ -12679,6 +13606,9 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                         p { class: "fx-muted", "Enter a payroll month (YYYY-MM) to open the payroll month." }
                     }
                 },
+                PeopleScreen::UsersAccessLanding => rsx! {
+                    PplUsersAccessLandingView { port: port.clone(), slug: slug.clone() }
+                },
                 PeopleScreen::UsersAccessUsers => rsx! {
                     PplUsersAccessUsersView { port: port.clone(), slug: slug.clone() }
                 },
@@ -12809,6 +13739,7 @@ fn live_supply_port(held: Option<erpx_client::Context>) -> SupplyPort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SupplyScreen {
     Home,
+    InventoryQuality,
     Stock,
     Rfqs,
     NewRfq,
@@ -13186,6 +14117,11 @@ fn SupSupplyHomeView(port: SupplyPort, slug: String) -> Element {
 }
 
 #[component]
+fn SupInventoryQualityHomeView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::InventoryQualityHome(port.0, slug)
+}
+
+#[component]
 fn SupStockMovementJourneyView(port: SupplyPort) -> Element {
     erpx_supply_product_ui::StockMovementJourney(port.0)
 }
@@ -13538,6 +14474,14 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open supply home",
                     onclick: move |_| screen.set(SupplyScreen::Home),
                     span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == SupplyScreen::InventoryQuality { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::InventoryQuality { "true" } else { "false" },
+                    aria_label: "Open inventory and quality home",
+                    onclick: move |_| screen.set(SupplyScreen::InventoryQuality),
+                    span { class: "fx-tile-label", "Inventory & quality" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
@@ -13920,6 +14864,9 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
             match now {
                 SupplyScreen::Home => rsx! {
                     SupSupplyHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                SupplyScreen::InventoryQuality => rsx! {
+                    SupInventoryQualityHomeView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::Stock => rsx! {
                     SupStockMovementJourneyView { port: port.clone() }
@@ -14645,24 +15592,268 @@ impl PartialEq for LearnPort {
     }
 }
 
+struct LearnBytes {
+    inner: Live,
+    base: String,
+}
+
+fn pct_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = char::from(*bytes.get(index + 1)?).to_digit(16)?;
+            let lo = char::from(*bytes.get(index + 2)?).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn upload_segment_ok(segment: &str) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    let mut decoded = segment.to_owned();
+    for _ in 0..8 {
+        if decoded == "." || decoded == ".." {
+            return false;
+        }
+        if decoded.chars().any(|ch| {
+            ch.is_control()
+                || ch == '/'
+                || ch == '\\'
+                || ch == '?'
+                || ch == '#'
+                || ch == '@'
+        }) {
+            return false;
+        }
+        let Some(next) = pct_decode(&decoded) else {
+            return false;
+        };
+        if next == decoded {
+            return true;
+        }
+        decoded = next;
+    }
+    false
+}
+
+fn learn_upload_ok(base: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if url.is_empty()
+        || url.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || ch == '\\'
+                || ch == '@'
+                || ch == '?'
+                || ch == '#'
+        })
+    {
+        return false;
+    }
+    let rest = if base.is_empty() {
+        url
+    } else {
+        let Some(rest) = url.strip_prefix(base) else {
+            return false;
+        };
+        if origin_of(url) != origin_of(base) {
+            return false;
+        }
+        rest
+    };
+    rest.starts_with("/api/v1/holdings/")
+        && rest.contains("/uploads/")
+        && rest.ends_with("/content")
+        && rest.split('/').skip(1).all(upload_segment_ok)
+}
+
+fn learn_bytes(inner: Live, base: String) -> Arc<dyn erpx_learn_product_ui::BytesTransport> {
+    Arc::new(LearnBytes { inner, base })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_learn_product_ui::BytesTransport for LearnBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !learn_upload_ok(&self.base, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_learn_product_ui::BytesTransport for LearnBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !learn_upload_ok(&self.base, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        <erpx_client::Browser as erpx_learn_product_ui::BytesTransport>::put_bytes(
+            &erpx_client::Browser,
+            url,
+            headers,
+            body,
+        )
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn learn_upload_ok_allows_only_same_origin_upload_content() {
+    let base = "https://acme.example.test";
+    let good = "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content";
+    assert!(learn_upload_ok(base, good));
+    assert!(learn_upload_ok(
+        "",
+        "/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!learn_upload_ok(
+        base,
+        "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!learn_upload_ok(
+        base,
+        "https://acme.example.test.evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!learn_upload_ok(
+        base,
+        "https://acme.example.test@evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!learn_upload_ok(
+        base,
+        "//evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!learn_upload_ok(
+        base,
+        "https://acme.example.test/api/v1/holdings/acme/learning/courses"
+    ));
+    assert!(!learn_upload_ok(
+        base,
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content?x=1"
+    ));
+    assert!(!learn_upload_ok(
+        base,
+        "https://acme.example.test\\api\\v1\\holdings\\acme\\uploads\\intent-1\\content"
+    ));
+    assert!(!learn_upload_ok(
+        "",
+        "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!learn_upload_ok(
+        "",
+        "//evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    for denied in [
+        "https://acme.example.test/api/v1/holdings/acme/uploads/../../evil/content",
+        "https://acme.example.test/api/v1/holdings/../uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/./content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e/%2e%2e/evil/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/.%2E/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%2e./content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%2f..%2f..%2fevil/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%5c..%5c..%5cevil/content",
+        "https://acme.example.test/api/v1/holdings/acme%5C..%5Cvictim/uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%252e%252e/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%252f..%252fevil/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads//intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme%2f..%2fvictim/uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e%5cevil/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%09/content",
+    ] {
+        assert!(!learn_upload_ok(base, denied));
+    }
+    assert!(!learn_upload_ok(
+        "",
+        "/api/v1/holdings/acme/uploads/../evil/content"
+    ));
+    assert!(!learn_upload_ok(
+        "",
+        "/api/v1/holdings/acme/uploads/%2e%2e%2fevil/content"
+    ));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let bytes = LearnBytes {
+            inner: blocked_transport("config invalid".to_owned()),
+            base: base.to_owned(),
+        };
+        let denied = erpx_learn_product_ui::BytesTransport::put_bytes(
+            &bytes,
+            "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(denied.err(), Some("document upload URL refused".to_owned()));
+        let traversal = erpx_learn_product_ui::BytesTransport::put_bytes(
+            &bytes,
+            "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e/evil/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(
+            traversal.err(),
+            Some("document upload URL refused".to_owned())
+        );
+        let allowed =
+            erpx_learn_product_ui::BytesTransport::put_bytes(&bytes, good, &[], b"%PDF-1.7");
+        assert_eq!(allowed.err(), Some("config invalid".to_owned()));
+    }
+    use erpx_learn_product_ui::LearnPort as _;
+    use std::future::Future as _;
+    let port = live_learn_port(None);
+    let mut available = Box::pin(port.0.document_upload_available());
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert_eq!(
+        available.as_mut().poll(&mut cx),
+        std::task::Poll::Ready(Ok(true))
+    );
+}
+
 fn live_learn_port(held: Option<erpx_client::Context>) -> LearnPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor, transport) = match live_config() {
+    let (base, slug, anchor, transport, bytes) = match live_config() {
         Ok(config) => (
             config.base.clone(),
             config.slug.clone(),
             config.anchor.clone(),
             client_transport(config.fingerprint.clone()),
+            learn_bytes(
+                client_transport(config.fingerprint.clone()),
+                config.base.clone(),
+            ),
         ),
         Err(error) => (
             default_base(),
             String::new(),
             String::new(),
-            blocked_transport(error),
+            blocked_transport(error.clone()),
+            learn_bytes(blocked_transport(error), default_base()),
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -14676,7 +15867,8 @@ fn live_learn_port(held: Option<erpx_client::Context>) -> LearnPort {
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
-    let mut http = erpx_learn_product_ui::HttpLearnPort::new(base, slug, headers, transport);
+    let mut http = erpx_learn_product_ui::HttpLearnPort::new(base, slug, headers, transport)
+        .with_document_transport(bytes);
     if let Some(context) = context {
         http = http.with_context(context);
     }
@@ -14686,6 +15878,7 @@ fn live_learn_port(held: Option<erpx_client::Context>) -> LearnPort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LearnScreen {
     Home,
+    Index,
     Courses,
     Course,
     Assignments,
@@ -14710,6 +15903,7 @@ enum LearnLink {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LearnEntry {
     Nav,
+    Tab(LearnScreen),
     Link(LearnLink),
     Unavailable,
 }
@@ -14717,7 +15911,11 @@ enum LearnEntry {
 fn learn_clean_id(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()
+        && text != "."
+        && text != ".."
         && text.chars().count() <= 200
+        && !text.contains('%')
+        && !text.contains('\\')
         && !text
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '?' || ch == '#'))
@@ -14741,9 +15939,45 @@ fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
     if !path.starts_with("/learn/") {
         return LearnEntry::Nav;
     }
+    if !crate::front_access::valid_return_path(&raw) {
+        return LearnEntry::Unavailable;
+    }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() == 3 && parts[1] == "learn" && parts[2] == slug {
         return LearnEntry::Nav;
+    }
+    if parts.len() == 4 && parts[1] == "learn" && parts[2] == slug {
+        return match parts[3] {
+            "courses" => LearnEntry::Tab(LearnScreen::Courses),
+            "assignments" => LearnEntry::Tab(LearnScreen::Assignments),
+            "mine" => LearnEntry::Tab(LearnScreen::Mine),
+            "settings" => LearnEntry::Tab(LearnScreen::LearnerSettings),
+            _ => LearnEntry::Unavailable,
+        };
+    }
+    if parts.len() == 5
+        && parts[1] == "learn"
+        && parts[2] == slug
+        && parts[3] == "settings"
+        && parts[4] == "learners"
+    {
+        return LearnEntry::Tab(LearnScreen::LearnerSettings);
+    }
+    if parts.len() == 6 && parts[0] == "" && parts[1] == "learn" && parts[2] == slug {
+        let id = parts[4];
+        let section = parts[5];
+        if id.trim() != id
+            || learn_clean_id(id).is_none()
+            || section.is_empty()
+            || erpx_learn_product_ui::record_section(Some(section)).is_none()
+        {
+            return LearnEntry::Unavailable;
+        }
+        return match parts[3] {
+            "course" => LearnEntry::Link(LearnLink::Course(id.to_owned())),
+            "assignment" => LearnEntry::Link(LearnLink::Assignment(id.to_owned())),
+            _ => LearnEntry::Unavailable,
+        };
     }
     if parts.len() != 5 || parts[0] != "" || parts[1] != "learn" || parts[2] != slug {
         return LearnEntry::Unavailable;
@@ -14866,6 +16100,34 @@ fn learn_entry_links_open_typed_records_in_the_matching_workspace() {
         learn_entry("acme", Some("/nowhere".to_owned())),
         LearnEntry::Nav
     );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/courses".to_owned())),
+        LearnEntry::Tab(LearnScreen::Courses)
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/assignments".to_owned())),
+        LearnEntry::Tab(LearnScreen::Assignments)
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/mine".to_owned())),
+        LearnEntry::Tab(LearnScreen::Mine)
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/settings".to_owned())),
+        LearnEntry::Tab(LearnScreen::LearnerSettings)
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/settings/learners".to_owned())),
+        LearnEntry::Tab(LearnScreen::LearnerSettings)
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course/c1/overview".to_owned())),
+        LearnEntry::Link(LearnLink::Course("c1".to_owned()))
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/assignment/a1/overview".to_owned())),
+        LearnEntry::Link(LearnLink::Assignment("a1".to_owned()))
+    );
 }
 
 #[cfg(test)]
@@ -14902,11 +16164,40 @@ fn learn_entry_fails_closed_on_unscoped_or_malformed_record_links() {
         ),
         LearnEntry::Unavailable
     );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/bogus".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/settings/bogus".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course/c1/history".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/learner/p1/overview".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course/..".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/other/courses".to_owned())),
+        LearnEntry::Unavailable
+    );
 }
 
 #[component]
 fn LrnHomeView(port: LearnPort, slug: String) -> Element {
     erpx_learn_product_ui::LearnHome(port.0, slug)
+}
+
+#[component]
+fn LrnIndexView(port: LearnPort, slug: String) -> Element {
+    erpx_learn_product_ui::LearnIndex(port.0, slug)
 }
 
 #[component]
@@ -14959,6 +16250,7 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
         LearnEntry::Link(LearnLink::Course(_)) => LearnScreen::Course,
         LearnEntry::Link(LearnLink::Assignment(_)) => LearnScreen::Assignment,
         LearnEntry::Link(LearnLink::Learner(_)) => LearnScreen::LearnerRecord,
+        LearnEntry::Tab(tab) => *tab,
         LearnEntry::Nav | LearnEntry::Unavailable => LearnScreen::Home,
     };
     let linked_course = match &entry {
@@ -14989,8 +16281,10 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
         release: learn_release,
     });
     let mut pending_screen = use_signal(|| None::<LearnScreen>);
+    let mut pending_entry = use_signal(|| None::<LearnEntry>);
     let go = Callback::new(move |target: LearnScreen| {
         if target != *screen.peek() && *learn_guard.dirty.peek() {
+            pending_entry.set(None);
             pending_screen.set(Some(target));
             learn_guard.pending.set(true);
         } else {
@@ -14999,11 +16293,66 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
     });
     use_effect(move || {
         if *learn_guard.release.read() > 0 {
-            if let Some(target) = pending_screen.write().take() {
+            if let Some(pending) = pending_entry.write().take() {
+                let _ = pending_screen.write().take();
+                screen.set(match &pending {
+                    LearnEntry::Link(LearnLink::Course(_)) => LearnScreen::Course,
+                    LearnEntry::Link(LearnLink::Assignment(_)) => LearnScreen::Assignment,
+                    LearnEntry::Link(LearnLink::Learner(_)) => LearnScreen::LearnerRecord,
+                    LearnEntry::Tab(tab) => *tab,
+                    LearnEntry::Nav | LearnEntry::Unavailable => LearnScreen::Home,
+                });
+                let course = match &pending {
+                    LearnEntry::Link(LearnLink::Course(id)) => Some(id.clone()),
+                    _ => None,
+                };
+                course_text.set(course.clone().unwrap_or_default());
+                course_id.set(course);
+                let assignment = match &pending {
+                    LearnEntry::Link(LearnLink::Assignment(id)) => Some(id.clone()),
+                    _ => None,
+                };
+                assignment_text.set(assignment.clone().unwrap_or_default());
+                assignment_id.set(assignment);
+                let learner = match &pending {
+                    LearnEntry::Link(LearnLink::Learner(id)) => Some(id.clone()),
+                    _ => None,
+                };
+                learner_text.set(learner.clone().unwrap_or_default());
+                learner_id.set(learner);
+            } else if let Some(target) = pending_screen.write().take() {
                 screen.set(target);
             }
         }
     });
+    let mut seen_slug = use_signal(|| slug.clone());
+    let mut seen_entry = use_signal(|| entry.clone());
+    let slug_changed = *seen_slug.read() != slug;
+    let entry_changed = *seen_entry.read() != entry;
+    if slug_changed || entry_changed {
+        seen_slug.set(slug.clone());
+        seen_entry.set(entry.clone());
+        if slug_changed || !*learn_dirty.peek() {
+            pending_screen.set(None);
+            pending_entry.set(None);
+            let mut reset_pending = learn_pending;
+            reset_pending.set(false);
+            let mut reset_dirty = learn_dirty;
+            reset_dirty.set(false);
+            screen.set(linked_screen);
+            course_text.set(linked_course.clone().unwrap_or_default());
+            course_id.set(linked_course.clone());
+            assignment_text.set(linked_assignment.clone().unwrap_or_default());
+            assignment_id.set(linked_assignment.clone());
+            learner_text.set(linked_learner.clone().unwrap_or_default());
+            learner_id.set(linked_learner.clone());
+        } else {
+            pending_entry.set(Some(entry.clone()));
+            pending_screen.set(Some(linked_screen));
+            let mut defer_pending = learn_pending;
+            defer_pending.set(true);
+        }
+    }
     if entry == LearnEntry::Unavailable {
         return rsx! {
             section { class: "fx-card", aria_label: "Learn record link unavailable",
@@ -15013,6 +16362,8 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
         };
     }
     let mut keep_pending = learn_pending;
+    let mut keep_screen = pending_screen;
+    let mut keep_entry = pending_entry;
     let mut drop_pending = learn_pending;
     let mut drop_dirty = learn_dirty;
     let mut drop_release = learn_release;
@@ -15033,6 +16384,14 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
                     aria_label: "Open learn home",
                     onclick: move |_| go.call(LearnScreen::Home),
                     span { class: "fx-tile-label", "Home" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == LearnScreen::Index { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LearnScreen::Index { "true" } else { "false" },
+                    aria_label: "Open learn index",
+                    onclick: move |_| go.call(LearnScreen::Index),
+                    span { class: "fx-tile-label", "Index" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
@@ -15099,7 +16458,11 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
                     button {
                         class: "fx-btn fx-btn-ghost",
                         r#type: "button",
-                        onclick: move |_| keep_pending.set(false),
+                        onclick: move |_| {
+                            keep_pending.set(false);
+                            keep_screen.set(None);
+                            keep_entry.set(None);
+                        },
                         "Keep editing"
                     }
                     button {
@@ -15118,6 +16481,9 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
             match now {
                 LearnScreen::Home => rsx! {
                     LrnHomeView { port: LearnPort(port.clone()), slug: slug.clone() }
+                },
+                LearnScreen::Index => rsx! {
+                    LrnIndexView { port: LearnPort(port.clone()), slug: slug.clone() }
                 },
                 LearnScreen::Courses => rsx! {
                     LrnListView { port: LearnPort(port.clone()), slug: slug.clone() }
@@ -15728,6 +17094,7 @@ enum ServiceScreen {
     Evidence,
     Reports,
     PartsPrerequisites,
+    Settings,
 }
 
 fn service_id(text: &str) -> Option<String> {
@@ -15831,6 +17198,11 @@ fn ExecutiveReportView(port: ServicePort, slug: String) -> Element {
 #[component]
 fn PartsPrerequisitesView(port: ServicePort, slug: String) -> Element {
     erpx_service_product_ui::PartsPrerequisitesScreen(port.0, slug)
+}
+
+#[component]
+fn ServiceSettingsView(port: ServicePort, slug: String) -> Element {
+    erpx_service_product_ui::ServiceSettingsScreen(port.0, slug)
 }
 
 #[component]
@@ -16000,6 +17372,14 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     span { class: "fx-tile-label", "Service parts prerequisites" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
+                button {
+                    class: if now == ServiceScreen::Settings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ServiceScreen::Settings { "true" } else { "false" },
+                    aria_label: "Open service settings",
+                    onclick: move |_| screen.set(ServiceScreen::Settings),
+                    span { class: "fx-tile-label", "Service settings" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
             }
             match now {
                 ServiceScreen::Home => rsx! {
@@ -16148,6 +17528,9 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                 ServiceScreen::PartsPrerequisites => rsx! {
                     PartsPrerequisitesView { port: port.clone(), slug: slug.clone() }
                 },
+                ServiceScreen::Settings => rsx! {
+                    ServiceSettingsView { port: port.clone(), slug: slug.clone() }
+                },
             }
         }
     }
@@ -16228,6 +17611,45 @@ struct RoleSelected {
     id: String,
     revision: i64,
     href: String,
+}
+
+fn role_option_ok(option: &RoleOption) -> bool {
+    !option.id.trim().is_empty()
+        && option.id.chars().count() <= crate::MAX_NAV_TEXT
+        && !option.label.trim().is_empty()
+        && option.label.chars().count() <= crate::MAX_NAV_TEXT
+        && crate::safe_nav_href(&option.href)
+}
+
+fn role_options_revoked(list: &RoleList, company: &str) -> bool {
+    !list.valid
+        || list.company.trim().is_empty()
+        || company.trim().is_empty()
+        || list.company != company
+}
+
+fn role_visible_options(list: &RoleList, company: &str) -> Vec<RoleOption> {
+    if role_options_revoked(list, company) {
+        return Vec::new();
+    }
+    list.options
+        .iter()
+        .filter(|option| role_option_ok(option))
+        .cloned()
+        .collect()
+}
+
+fn role_pick_still_valid(
+    list: &RoleList,
+    company: &str,
+    pick: Option<&RoleOption>,
+) -> bool {
+    let Some(pick) = pick else {
+        return false;
+    };
+    role_visible_options(list, company)
+        .iter()
+        .any(|option| option == pick)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17239,6 +18661,212 @@ fn apps_id_trims_and_rejects_empty() {
     assert_eq!(apps_id("   "), None);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AppsLink {
+    Post(String),
+    PostActions(String),
+    PostComments(String),
+    Notice(String),
+    Conversation(String),
+    Team(String),
+    Handbook(String),
+    Executive(String),
+    Plan(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AppsEntry {
+    Nav,
+    Link(AppsLink),
+    Unavailable,
+}
+
+fn apps_clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()
+        && text != "."
+        && text != ".."
+        && text.chars().count() <= 100
+        && !text.contains('/')
+        && !text.contains('\\')
+        && !text.contains('%')
+        && !text
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace()))
+    .then(|| text.to_owned())
+}
+
+fn apps_entry(slug: &str, raw: Option<String>) -> AppsEntry {
+    let Some(raw) = raw else {
+        return AppsEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/apps/") {
+        return AppsEntry::Nav;
+    }
+    if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&raw) {
+        return AppsEntry::Unavailable;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "apps" && parts[2] == slug {
+        return AppsEntry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "apps" || parts[2] != slug {
+        return AppsEntry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || apps_clean_id(id).is_none() {
+        return AppsEntry::Unavailable;
+    }
+    match parts[3] {
+        "post" => AppsEntry::Link(AppsLink::Post(id.to_owned())),
+        "post-actions" => AppsEntry::Link(AppsLink::PostActions(id.to_owned())),
+        "post-comments" => AppsEntry::Link(AppsLink::PostComments(id.to_owned())),
+        "notice" => AppsEntry::Link(AppsLink::Notice(id.to_owned())),
+        "conversation" => AppsEntry::Link(AppsLink::Conversation(id.to_owned())),
+        "team" => AppsEntry::Link(AppsLink::Team(id.to_owned())),
+        "handbook" => AppsEntry::Link(AppsLink::Handbook(id.to_owned())),
+        "executive" => AppsEntry::Link(AppsLink::Executive(id.to_owned())),
+        "plan" if erpx_apps_product_ui::valid_plan_date(id) => {
+            AppsEntry::Link(AppsLink::Plan(id.to_owned()))
+        }
+        _ => AppsEntry::Unavailable,
+    }
+}
+
+fn apps_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = slug;
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = setting("ERPX_APPS_ROUTE") {
+            return Some(route);
+        }
+        if slug.is_empty() {
+            return None;
+        }
+        setting("ERPX_APPS_POST_ID")
+            .and_then(|value| apps_clean_id(&value))
+            .map(|id| format!("/apps/{slug}/post/{id}"))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_opens_first_post_link_and_fails_closed() {
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/post/post-9".to_owned())),
+        AppsEntry::Link(AppsLink::Post("post-9".to_owned()))
+    );
+    assert_eq!(apps_entry("acme", Some("/apps/acme".to_owned())), AppsEntry::Nav);
+    assert_eq!(apps_entry("acme", None), AppsEntry::Nav);
+    assert_eq!(
+        apps_entry("acme", Some("/apps/other/post/post-9".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/bogus/post-9".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/post/".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/post/has space".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry(
+            "acme",
+            Some(format!("/apps/acme/post/{}", "x".repeat(101)))
+        ),
+        AppsEntry::Unavailable
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_opens_typed_links_in_the_matching_workspace() {
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/post-actions/p1".to_owned())),
+        AppsEntry::Link(AppsLink::PostActions("p1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/post-comments/p1".to_owned())),
+        AppsEntry::Link(AppsLink::PostComments("p1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/notice/n1".to_owned())),
+        AppsEntry::Link(AppsLink::Notice("n1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/conversation/r1".to_owned())),
+        AppsEntry::Link(AppsLink::Conversation("r1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/team/t1".to_owned())),
+        AppsEntry::Link(AppsLink::Team("t1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/handbook/h1".to_owned())),
+        AppsEntry::Link(AppsLink::Handbook("h1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/executive/e1".to_owned())),
+        AppsEntry::Link(AppsLink::Executive("e1".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/plan/2026-09-26".to_owned())),
+        AppsEntry::Link(AppsLink::Plan("2026-09-26".to_owned()))
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/notice/n1?tab=pay".to_owned())),
+        AppsEntry::Link(AppsLink::Notice("n1".to_owned()))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_fails_closed_on_unscoped_or_malformed_typed_links() {
+    assert_eq!(
+        apps_entry("acme", Some("/apps/other/notice/n1".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/plan/2026-02-29".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/team/".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/executive/has space".to_owned())),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry(
+            "acme",
+            Some(format!("/apps/acme/handbook/{}", "x".repeat(101)))
+        ),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("acme", Some("/apps/acme/conversation/../r1".to_owned())),
+        AppsEntry::Unavailable
+    );
+}
+
 #[component]
 fn AppsPostActionsView(port: AppsPort, slug: String, id: String) -> Element {
     let first = port.0.clone();
@@ -17459,15 +19087,30 @@ fn AppsRoleChoiceView(
     });
     let changed = *notice.read();
     let got = list.read().clone();
+    let company_key = company.read().clone();
+    let effect_company = company_key.clone();
+    use_effect(move || {
+        if let Some(Ok(list_now)) = &*list.read() {
+            let held_pick = pick.read().clone();
+            if held_pick.is_some()
+                && !role_pick_still_valid(list_now, &effect_company, held_pick.as_ref())
+            {
+                pick.set(None);
+            }
+        }
+    });
+    let revoked = match &got {
+        Some(Ok(list)) => role_options_revoked(list, &company_key),
+        _ => false,
+    };
     let stamp = match &got {
         Some(Ok(list)) => list.revision,
         _ => 0,
     };
     let rows: Vec<(RoleOption, String)> = match &got {
-        Some(Ok(list)) => list
-            .options
-            .iter()
-            .map(|option| (option.clone(), list.company.clone()))
+        Some(Ok(list)) => role_visible_options(list, &company_key)
+            .into_iter()
+            .map(|option| (option, list.company.clone()))
             .collect(),
         _ => Vec::new(),
     };
@@ -17476,7 +19119,7 @@ fn AppsRoleChoiceView(
             section { class: "fx-card", aria_label: "Choose a work role",
                 h2 { class: "fx-h2", "Choose a work role" }
                 p { class: "fx-muted", "Choose the role to use in this workspace." }
-                if changed {
+                if changed || revoked {
                     p { class: "fx-error", role: "alert", "{ROLE_CHANGED_TEXT}" }
                 }
                 match got {
@@ -17493,7 +19136,7 @@ fn AppsRoleChoiceView(
                             "Check again"
                         }
                     },
-                    Some(Ok(list)) if list.options.is_empty() => rsx! {
+                    Some(Ok(list)) if rows.is_empty() => rsx! {
                         p { class: "fx-muted", role: "alert", "{ROLE_NONE_TEXT}" }
                     },
                     Some(Ok(list)) => rsx! {
@@ -17562,7 +19205,7 @@ fn AppsRoleConfirmView(
                             p { class: "fx-muted", "Role selected." }
                             div {
                                 a { class: "fx-btn", href: "{path}", "Open dashboard" }
-                                if !href.is_empty() {
+                                if crate::safe_nav_href(&href) {
                                     a { class: "fx-btn fx-btn-ghost", href: "{href}", "Open role home" }
                                 }
                             }
@@ -17936,6 +19579,33 @@ fn ApsNotificationListView(port: AppsPort, slug: String) -> Element {
     erpx_apps_product_ui::NotificationList(port.0, slug)
 }
 
+fn forms_host_key(slug: &str) -> Option<String> {
+    matches!(slug, "acme" | "northstar" | "erpx" | "ezze" | "local")
+        .then(|| "forms".to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn forms_host_key_follows_registered_slug_context() {
+    assert_eq!(forms_host_key("acme"), Some("forms".to_owned()));
+    assert_eq!(forms_host_key("northstar"), Some("forms".to_owned()));
+    assert_eq!(forms_host_key("erpx"), Some("forms".to_owned()));
+    assert_eq!(forms_host_key("ezze"), Some("forms".to_owned()));
+    assert_eq!(forms_host_key("local"), Some("forms".to_owned()));
+    assert_eq!(forms_host_key(""), None);
+    assert_eq!(forms_host_key("custom"), None);
+    assert_eq!(forms_host_key(" "), None);
+    assert_eq!(forms_host_key(" acme"), None);
+    assert_eq!(forms_host_key("acme "), None);
+    assert_eq!(forms_host_key("ACME"), None);
+    assert_eq!(forms_host_key("acme.jesadakorn.com"), None);
+}
+
+#[component]
+fn FormsEntryView(host_key: Option<String>) -> Element {
+    erpx_forms_product_ui::FormsEntry(host_key)
+}
+
 #[component]
 fn ApsMenuFormView(port: AppsPort, slug: String) -> Element {
     erpx_apps_product_ui::MenuForm(port.0, slug)
@@ -18054,19 +19724,70 @@ fn ApsStaffTaskListView(port: AppsPort, slug: String) -> Element {
 #[component]
 fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -> Element {
     let live = port.0.clone();
+    let entry = apps_entry(&slug, apps_raw_route(&slug));
+    let linked_screen = match &entry {
+        AppsEntry::Link(AppsLink::Post(_)) => Some(AppsScreen::Post),
+        AppsEntry::Link(AppsLink::PostActions(_)) => Some(AppsScreen::PostActions),
+        AppsEntry::Link(AppsLink::PostComments(_)) => Some(AppsScreen::PostComments),
+        AppsEntry::Link(AppsLink::Notice(_)) => Some(AppsScreen::Notice),
+        AppsEntry::Link(AppsLink::Conversation(_)) => Some(AppsScreen::Conversation),
+        AppsEntry::Link(AppsLink::Team(_)) => Some(AppsScreen::Team),
+        AppsEntry::Link(AppsLink::Handbook(_)) => Some(AppsScreen::HandbookRecord),
+        AppsEntry::Link(AppsLink::Executive(_)) => Some(AppsScreen::ExecutiveRecord),
+        AppsEntry::Link(AppsLink::Plan(_)) => Some(AppsScreen::DailyPlan),
+        AppsEntry::Nav | AppsEntry::Unavailable => None,
+    };
+    let linked_post = match &entry {
+        AppsEntry::Link(AppsLink::Post(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_pact = match &entry {
+        AppsEntry::Link(AppsLink::PostActions(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_pcom = match &entry {
+        AppsEntry::Link(AppsLink::PostComments(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_notice = match &entry {
+        AppsEntry::Link(AppsLink::Notice(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_room = match &entry {
+        AppsEntry::Link(AppsLink::Conversation(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_team = match &entry {
+        AppsEntry::Link(AppsLink::Team(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_hb = match &entry {
+        AppsEntry::Link(AppsLink::Handbook(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_exec = match &entry {
+        AppsEntry::Link(AppsLink::Executive(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_plan = match &entry {
+        AppsEntry::Link(AppsLink::Plan(id)) => Some(id.clone()),
+        _ => None,
+    };
     let mut screen = use_signal(|| {
-        if choice_launcher_open() {
+        if let Some(linked) = linked_screen {
+            linked
+        } else if choice_launcher_open() {
             AppsScreen::WorkspaceChoice
         } else {
             AppsScreen::Home
         }
     });
-    let mut post_text = use_signal(String::new);
-    let mut post_id = use_signal(|| None::<String>);
-    let mut pact_text = use_signal(String::new);
-    let mut pact_id = use_signal(|| None::<String>);
-    let mut pcom_text = use_signal(String::new);
-    let mut pcom_id = use_signal(|| None::<String>);
+    let mut post_text = use_signal(|| linked_post.clone().unwrap_or_default());
+    let mut post_id = use_signal(|| linked_post.clone());
+    let mut pact_text = use_signal(|| linked_pact.clone().unwrap_or_default());
+    let mut pact_id = use_signal(|| linked_pact.clone());
+    let mut pcom_text = use_signal(|| linked_pcom.clone().unwrap_or_default());
+    let mut pcom_id = use_signal(|| linked_pcom.clone());
     let mut prev_text = use_signal(String::new);
     let mut prev_id = use_signal(|| None::<String>);
     let mut prec_text = use_signal(String::new);
@@ -18077,10 +19798,10 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let mut cpost_id = use_signal(|| None::<String>);
     let mut comment_text = use_signal(String::new);
     let mut comment_id = use_signal(|| None::<String>);
-    let mut notice_text = use_signal(String::new);
-    let mut notice_id = use_signal(|| None::<String>);
-    let mut exec_text = use_signal(String::new);
-    let mut exec_id = use_signal(|| None::<String>);
+    let mut notice_text = use_signal(|| linked_notice.clone().unwrap_or_default());
+    let mut notice_id = use_signal(|| linked_notice.clone());
+    let mut exec_text = use_signal(|| linked_exec.clone().unwrap_or_default());
+    let mut exec_id = use_signal(|| linked_exec.clone());
     let mut edata_text = use_signal(String::new);
     let mut edata_id = use_signal(|| None::<String>);
     let role_pick = use_signal(|| None::<RoleOption>);
@@ -18089,8 +19810,8 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let role_epoch = use_signal(|| 0u64);
     let role_notice = use_signal(|| false);
     let choice_epoch = use_signal(|| 0u64);
-    let mut hb_text = use_signal(String::new);
-    let mut hb_id = use_signal(|| None::<String>);
+    let mut hb_text = use_signal(|| linked_hb.clone().unwrap_or_default());
+    let mut hb_id = use_signal(|| linked_hb.clone());
     let mut hbact_text = use_signal(String::new);
     let mut hbact_id = use_signal(|| None::<String>);
     let mut hbupd_text = use_signal(String::new);
@@ -18099,10 +19820,10 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let mut appt_id = use_signal(|| None::<String>);
     let mut ann_text = use_signal(String::new);
     let mut ann_id = use_signal(|| None::<String>);
-    let mut room_text = use_signal(String::new);
-    let mut room_id = use_signal(|| None::<String>);
-    let mut team_text = use_signal(String::new);
-    let mut team_id = use_signal(|| None::<String>);
+    let mut room_text = use_signal(|| linked_room.clone().unwrap_or_default());
+    let mut room_id = use_signal(|| linked_room.clone());
+    let mut team_text = use_signal(|| linked_team.clone().unwrap_or_default());
+    let mut team_id = use_signal(|| linked_team.clone());
     let mut chan_text = use_signal(String::new);
     let mut chan_id = use_signal(|| None::<String>);
     let mut msg_text = use_signal(String::new);
@@ -18111,8 +19832,8 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let mut rman_id = use_signal(|| None::<String>);
     let mut tman_text = use_signal(String::new);
     let mut tman_id = use_signal(|| None::<String>);
-    let mut plan_text = use_signal(String::new);
-    let mut plan_date = use_signal(|| None::<String>);
+    let mut plan_text = use_signal(|| linked_plan.clone().unwrap_or_default());
+    let mut plan_date = use_signal(|| linked_plan.clone());
     let now = *screen.read();
     let post_value = post_text.read().clone();
     let pact_value = pact_text.read().clone();
@@ -18160,6 +19881,14 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let rman = rman_id.read().clone();
     let tman = tman_id.read().clone();
     let plan = plan_date.read().clone();
+    if entry == AppsEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Apps record link unavailable",
+                h2 { class: "fx-h2", "Record link unavailable" }
+                p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+            }
+        };
+    }
     rsx! {
         section { class: "fx-card", aria_label: "Apps",
             nav { class: "fx-tiles", aria_label: "Apps screens",
@@ -18828,6 +20557,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
                     ApsNotificationListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Forms => rsx! {
+                    FormsEntryView { host_key: forms_host_key(&slug) }
                     ApsMenuFormView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Calendar => rsx! {
@@ -19643,7 +21373,7 @@ impl PartialEq for AgentPort {
     }
 }
 
-fn live_agent_port(held: Option<erpx_client::Context>) -> AgentPort {
+fn live_agent_port(held: Option<erpx_client::Context>, user: Option<String>) -> AgentPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -19674,9 +21404,181 @@ fn live_agent_port(held: Option<erpx_client::Context>) -> AgentPort {
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
-    AgentPort(Arc::new(erpx_agent_product_ui::HttpMenuEditorPort::new(
-        base, slug, headers, transport,
-    )))
+    let http = erpx_agent_product_ui::HttpMenuEditorPort::new(base, slug, headers, transport);
+    let http = match (&context, &user) {
+        (Some(context), Some(actor))
+            if !actor.trim().is_empty() && actor.trim() == actor.as_str() && actor.len() <= 256 =>
+        {
+            http.with_workspace_actor(context.clone(), actor.clone())
+        }
+        _ => http,
+    };
+    AgentPort(Arc::new(http))
+}
+
+const AGENT_WORKSPACE_UNAVAILABLE_TEXT: &str =
+    "Published supplementary workspace is not available for this workspace.";
+
+trait AgentWorkspacePort: Send + Sync {
+    fn published_workspace(&self, menu_id: &str) -> Result<String, String>;
+}
+
+struct LiveAgentWorkspace<T> {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    transport: T,
+    context: Option<erpx_client::Context>,
+    user: Option<String>,
+}
+
+fn agent_workspace_origin(base: &str) -> Option<String> {
+    let (scheme, rest) = base.split_once("://")?;
+    let mut scheme_chars = scheme.chars();
+    if !scheme_chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    if !scheme
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+impl<T: erpx_client::Transport + Send + Sync> AgentWorkspacePort for LiveAgentWorkspace<T> {
+    fn published_workspace(&self, menu_id: &str) -> Result<String, String> {
+        use erpx_client::Transport as _;
+        let unavailable = || AGENT_WORKSPACE_UNAVAILABLE_TEXT.to_owned();
+        if !erpx_agent_product_ui::port::menu_id_ok(menu_id) || !erpx_client::slug(&self.slug) {
+            return Err(unavailable());
+        }
+        let authorized = self.context.is_some()
+            && self.user.as_deref().is_some_and(|actor| {
+                !actor.trim().is_empty() && actor.trim() == actor && actor.len() <= 256
+            });
+        if !authorized {
+            return Err(unavailable());
+        }
+        let url = format!(
+            "{}/api/v1/holdings/{}/agent/supplementary-menus/{}/published/workspace",
+            self.base.trim_end_matches('/'),
+            erpx_client::wire::escape(&self.slug),
+            erpx_client::wire::escape(menu_id)
+        );
+        let reply = self
+            .transport
+            .get(&url, &self.headers)
+            .map_err(|_| unavailable())?;
+        if reply.body.len() > 1_000_000 || !(200..300).contains(&reply.status) {
+            return Err(unavailable());
+        }
+        let root = erpx_client::wire::json_value(&reply.body).map_err(|_| unavailable())?;
+        root.get("data")
+            .filter(|data| data.is_object())
+            .map(|data| data.to_string())
+            .ok_or_else(unavailable)
+    }
+}
+
+#[derive(Clone)]
+struct AgentWorkspaceWrap(Arc<dyn AgentWorkspacePort>);
+
+impl PartialEq for AgentWorkspaceWrap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_agent_workspace_port(
+    held: Option<erpx_client::Context>,
+    user: Option<String>,
+) -> AgentWorkspaceWrap {
+    let context = held_context(held);
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut headers =
+        with_selector_header(headers, context.as_ref(), stored_company_selector());
+    if let Some(origin) = agent_workspace_origin(&base) {
+        headers.push(("origin".to_owned(), origin));
+    }
+    AgentWorkspaceWrap(Arc::new(LiveAgentWorkspace {
+        base,
+        slug,
+        headers,
+        transport,
+        context,
+        user,
+    }))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AgentWorkspace {
+    document: crate::WorkspaceDocumentView,
+    page: String,
+    menu_version: i64,
+}
+
+fn agent_workspace_from_wire(wire: &str) -> Option<AgentWorkspace> {
+    let published = erpx_contracts::workspace::parse_published_workspace(wire).ok()?;
+    Some(AgentWorkspace {
+        document: published.document,
+        page: published.page_id,
+        menu_version: published.menu_version,
+    })
+}
+
+fn agent_scope_stamp(
+    work: Option<&erpx_client::WorkContext>,
+    snapshot: Option<&Confirmed>,
+) -> String {
+    format!(
+        "{}|{}",
+        selector_stamp(snapshot),
+        work.and_then(|work| work.user_id()).unwrap_or_default()
+    )
+}
+
+fn agent_load_current(
+    expected: &str,
+    got: Option<&(String, Result<AgentWorkspace, String>)>,
+) -> Option<Result<AgentWorkspace, String>> {
+    let (stamp, result) = got?;
+    (stamp == expected).then(|| result.clone())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19773,9 +21675,375 @@ fn CataloguePanel(
     }
 }
 
+fn agent_form_workspace_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= 200
+        && !value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        && !value.contains(['/', '?', '#', '\\'])
+}
+
+fn agent_json_string(value: &str, out: &mut String) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => {
+                out.push_str(&format!("\\u{:04x}", ch as u32));
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+}
+
+fn agent_form_values(
+    fields: &[crate::FormField],
+    submission: &crate::FormSubmission,
+) -> Option<String> {
+    let mut body = String::from("{");
+    let mut first = true;
+    for (name, value) in &submission.values {
+        if !fields.iter().any(|field| &field.id == name) {
+            return None;
+        }
+        if !first {
+            body.push(',');
+        }
+        first = false;
+        agent_json_string(name, &mut body);
+        body.push(':');
+        match value {
+            crate::FieldValueView::Text(text) => agent_json_string(text, &mut body),
+            crate::FieldValueView::Number(number) => body.push_str(&number.to_string()),
+            crate::FieldValueView::Boolean(flag) => {
+                body.push_str(if *flag { "true" } else { "false" })
+            }
+        }
+    }
+    body.push('}');
+    Some(body)
+}
+
+struct AgentFormPort;
+
+impl crate::FormPort for AgentFormPort {
+    fn submit(&self, _submission: &crate::FormSubmission) -> Result<(), String> {
+        Err("pending".to_owned())
+    }
+}
+
+fn agent_projected_widgets(
+    document: &crate::WorkspaceDocumentView,
+    page_id: &str,
+    ctx: &crate::WorkspaceRenderContext,
+) -> Vec<crate::ApprovedWidget> {
+    let Some(page) = document
+        .pages
+        .iter()
+        .find(|page| page.id == page_id)
+    else {
+        return Vec::new();
+    };
+    let grant = match ctx.expires_at() {
+        Some(expires_at) => {
+            crate::workspace_table::TableGrant::live_until(ctx.permissions().to_vec(), expires_at)
+        }
+        None => crate::workspace_table::TableGrant::live(ctx.permissions().to_vec()),
+    };
+    let mut widgets = Vec::new();
+    for node in &page.nodes {
+        let crate::WorkspaceNodeView::Form {
+            id,
+            label,
+            field_ids,
+        } = node
+        else {
+            continue;
+        };
+        let mut fields = Vec::new();
+        let mut values = Vec::new();
+        for field_id in field_ids {
+            let mut field_label = None;
+            let mut field_value = None;
+            for candidate in &page.nodes {
+                let crate::WorkspaceNodeView::FieldValue {
+                    id: candidate_id,
+                    label: candidate_label,
+                    value,
+                    ..
+                } = candidate
+                else {
+                    continue;
+                };
+                if candidate_id == field_id {
+                    field_label.clone_from(candidate_label);
+                    field_value.clone_from(value);
+                    break;
+                }
+            }
+            let kind = match &field_value {
+                Some(crate::FieldValueView::Number(_)) => crate::FormFieldKind::Number,
+                Some(crate::FieldValueView::Boolean(_)) => crate::FormFieldKind::Boolean,
+                _ => crate::FormFieldKind::Text,
+            };
+            fields.push(crate::FormField::new(
+                field_id.clone(),
+                field_label
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| field_id.clone()),
+                kind,
+            ));
+            values.push((field_id.clone(), field_value));
+        }
+        widgets.push(crate::ApprovedWidget::Form {
+            dom_id: format!("form-{id}"),
+            id: id.clone(),
+            title: label.clone().filter(|label| !label.is_empty()).unwrap_or_else(|| id.clone()),
+            fields,
+            values,
+            seed: format!("{}:{page_id}:{id}", document.id),
+            presentation: crate::FormPresentation::Inline,
+            grant: grant.clone(),
+            now_ms: 0,
+        });
+    }
+    widgets
+}
+
+fn agent_form_input(
+    document: &crate::WorkspaceDocumentView,
+    host: &crate::SupplementaryPageHost,
+    menu_version: Option<i64>,
+    form: &str,
+    submission: &crate::FormSubmission,
+    now_ms: i64,
+) -> Option<erpx_agent_product_ui::port::WorkspaceSubmissionInput> {
+    let expected_menu_version = menu_version.filter(|version| *version >= 1)?;
+    if !agent_form_workspace_ok(&document.id) || document.version < 1 {
+        return None;
+    }
+    if !host.bound() || host.version() != document.version || !host.accepts(host.ctx(), now_ms) {
+        return None;
+    }
+    if submission.key.is_empty()
+        || submission.key.trim() != submission.key
+        || submission.key.len() > 256
+        || submission.key.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let widgets = host.widgets()?;
+    let widget = widgets.widgets.iter().find(|candidate| candidate.id() == form)?;
+    let crate::ApprovedWidget::Form { fields, grant, .. } = widget else {
+        return None;
+    };
+    if !grant.is_live(now_ms)
+        || !grant
+            .permissions()
+            .iter()
+            .all(|permission| host.ctx().has_permission(permission))
+    {
+        return None;
+    }
+    let body = agent_form_values(fields, submission)?;
+    let values = erpx_client::wire::json_value(&body).ok()?;
+    Some(erpx_agent_product_ui::port::WorkspaceSubmissionInput {
+        workspace: document.id.clone(),
+        form: form.to_owned(),
+        expected_menu_version,
+        expected_document_version: document.version,
+        values,
+        nonce: submission.key.clone(),
+    })
+}
+
 #[component]
-fn AgentPanel(port: AgentPort, slug: String) -> Element {
-    erpx_agent_product_ui::MenuEditor(port.0, slug)
+fn AgentPanel(
+    port: AgentPort,
+    workspace_port: AgentWorkspaceWrap,
+    slug: String,
+    work: Option<erpx_client::WorkContext>,
+) -> Element {
+    let ctx = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .and_then(|work| crate::WorkspaceRenderContext::from_work(work, now_millis()));
+    let scope = agent_scope_stamp(work.as_ref(), company_snapshot().as_ref());
+    let mut live_scope = use_signal(|| scope.clone());
+    let mut load_epoch = use_signal(|| 0u64);
+    if live_scope.peek().as_str() != scope.as_str() {
+        live_scope.set(scope.clone());
+        let epoch = *load_epoch.peek() + 1;
+        load_epoch.set(epoch);
+    }
+    let mut menu_choice = use_signal(String::new);
+    let mut menu_selected = use_signal(String::new);
+    let mut menu_requested = use_signal(|| false);
+    let load_stamp = format!("{scope}|{}", menu_selected.read());
+    let first = workspace_port.clone();
+    let at_stamp = load_stamp.clone();
+    let loaded = use_resource(move || {
+        let loader = first.clone();
+        let stamp = at_stamp.clone();
+        let menu_id = menu_selected.read().clone();
+        let _epoch = *load_epoch.read();
+        async move {
+            let result = if menu_id.is_empty() {
+                Err(AGENT_WORKSPACE_UNAVAILABLE_TEXT.to_owned())
+            } else {
+                loader.0.published_workspace(&menu_id).and_then(|wire| {
+                    agent_workspace_from_wire(&wire)
+                        .ok_or_else(|| AGENT_WORKSPACE_UNAVAILABLE_TEXT.to_owned())
+                })
+            };
+            (stamp, result)
+        }
+    });
+    let got = loaded.read().clone();
+    let accepted = agent_load_current(&load_stamp, got.as_ref());
+    let menu_requested_now = *menu_requested.read();
+    let menu_choice_now = menu_choice.read().clone();
+    let (document, page, menu_version) = match &accepted {
+        Some(Ok(loaded_workspace)) => (
+            Some(loaded_workspace.document.clone()),
+            Some(loaded_workspace.page.clone()),
+            Some(loaded_workspace.menu_version),
+        ),
+        _ => (None, None, None),
+    };
+    let load_error = match &accepted {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let load_error = menu_requested_now.then_some(load_error).flatten();
+    let host = match (&document, &page) {
+        (Some(document), Some(page)) => {
+            let widgets = ctx
+                .as_ref()
+                .map_or_else(Vec::new, |ctx| agent_projected_widgets(document, page, ctx));
+            crate::SupplementaryPageHost::resolve_with_widgets(
+                document,
+                page,
+                ctx.clone(),
+                1_200,
+                widgets,
+                None,
+                Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+                now_millis(),
+            )
+            .ok()
+        }
+        _ => None,
+    };
+    let mut form_pending = use_signal(|| None::<String>);
+    let mut form_error = use_signal(|| None::<String>);
+    let mut form_saved = use_signal(|| None::<String>);
+    let submit_port = port.0.clone();
+    let submit_document = document.clone();
+    let submit_host = host.clone();
+    let submit_scope = scope.clone();
+    let on_move: Option<EventHandler<String>> = None;
+    let on_action: Option<EventHandler<String>> = None;
+    let on_widget_event = EventHandler::new(move |event: crate::ApprovedWidgetEvent| {
+        let crate::ApprovedWidgetEvent::FormSubmitted { widget, submission } = event else {
+            return;
+        };
+        if form_pending.peek().is_some() {
+            return;
+        }
+        let unavailable = "This form is not available for the current workspace.".to_owned();
+        let Some(document) = submit_document.as_ref() else {
+            form_error.set(Some(unavailable));
+            return;
+        };
+        let Some(host) = submit_host.as_ref() else {
+            form_error.set(Some(unavailable));
+            return;
+        };
+        let Some(input) = agent_form_input(document, host, menu_version, &widget, &submission, now_millis()) else {
+            form_error.set(Some(unavailable));
+            return;
+        };
+        let key = submission.key.clone();
+        form_pending.set(Some(key.clone()));
+        form_error.set(None);
+        form_saved.set(None);
+        let port = submit_port.clone();
+        let submit_scope = submit_scope.clone();
+        spawn(async move {
+            use erpx_agent_product_ui::MenuEditorPort as _;
+            let result = port.submit_workspace_form(&input).await;
+            if form_pending.peek().as_deref() == Some(key.as_str()) {
+                form_pending.set(None);
+            }
+            if live_scope.peek().as_str() != submit_scope.as_str() {
+                return;
+            }
+            match result {
+                Ok(receipt) => form_saved.set(Some(format!(
+                    "Saved {} version {}.",
+                    receipt.menu_id, receipt.version
+                ))),
+                Err(error) => form_error.set(Some(error.to_string())),
+            }
+        });
+    });
+    let pending_line = form_pending.read().clone();
+    let error_line = form_error.read().clone();
+    let saved_line = form_saved.read().clone();
+    rsx! {
+        { erpx_agent_product_ui::MenuEditor(port.0, slug) }
+        div {
+            input {
+                class: "fx-input",
+                r#type: "text",
+                value: "{menu_choice_now}",
+                placeholder: "Published menu ID",
+                aria_label: "Published menu ID",
+                oninput: move |evt| menu_choice.set(evt.value()),
+            }
+            button {
+                class: "fx-btn",
+                r#type: "button",
+                onclick: move |_| {
+                    menu_selected.set(menu_choice.peek().trim().to_owned());
+                    menu_requested.set(true);
+                    let epoch = *load_epoch.peek() + 1;
+                    load_epoch.set(epoch);
+                },
+                "Open workspace"
+            }
+        }
+        if got.is_none() && menu_requested_now {
+            p { class: "fx-muted", "Loading…" }
+        }
+        if let Some(line) = load_error.as_ref() {
+            p { class: "fx-error", role: "alert", "{line}" }
+        }
+        if pending_line.is_some() {
+            p { class: "fx-muted", "Saving…" }
+        }
+        if let Some(line) = error_line.as_ref() {
+            p { class: "fx-error", role: "alert", "{line}" }
+        }
+        if let Some(line) = saved_line.as_ref() {
+            p { class: "fx-muted", "{line}" }
+        }
+        crate::SupplementaryPageHostView {
+            host: host,
+            cols: 4,
+            max_rows: 0,
+            ctx: ctx,
+            on_move: on_move,
+            on_action: on_action,
+            on_widget_event: Some(on_widget_event),
+        }
+    }
 }
 
 #[component]
@@ -19872,13 +22140,25 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         Option<erpx_client::Context>,
     )>,
 ) -> Element {
+    screen_with(state, url_search())
+}
+
+fn screen_with<P: erpx_client::InboxPort + 'static>(
+    state: Signal<(
+        erpx_client::Inbox<P>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    )>,
+    search: String,
+) -> Element {
     let UrlQuery {
         filter: initial_filter,
         q: initial_q,
         task: initial_task,
         area: initial_area,
         tiles: tiles_on,
-    } = parse_query(&url_search());
+    } = parse_query(&search);
     let mut selected = use_signal(|| None::<u64>);
     let want = use_signal(|| initial_task.clone());
     let mut gone = use_signal(|| None::<String>);
@@ -19950,7 +22230,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 .and_then(|work| work.user_id().map(str::to_owned)),
         )
     });
-    let mut projects_port = use_signal(|| live_projects_port(state.read().3.clone()));
+    let mut projects_port = use_signal(|| {
+        live_projects_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut support_port = use_signal(|| {
         live_support_port(
             state.read().3.clone(),
@@ -19964,7 +22253,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut manufacturing_port = use_signal(|| live_manufacturing_port(state.read().3.clone()));
     let mut pms_port = use_signal(|| live_pms_port(state.read().3.clone()));
     let mut crm_port = use_signal(|| live_crm_port(state.read().3.clone()));
-    let mut customer_port = use_signal(|| live_customer_port(state.read().3.clone()));
+    let mut customer_port = use_signal(|| {
+        live_customer_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut legal_port = use_signal(|| live_legal_port(state.read().3.clone()));
     let mut portal_port = use_signal(|| live_portal_port(state.read().3.clone()));
     let mut legal_portal_port = use_signal(|| {
@@ -20012,7 +22310,26 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut role_port = use_signal(|| live_role_port(state.read().3.clone()));
     let mut choice_port = use_signal(|| live_choice_port(state.read().3.clone()));
     let mut booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
-    let mut agent_port = use_signal(|| live_agent_port(state.read().3.clone()));
+    let mut agent_port = use_signal(|| {
+        live_agent_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
+    let mut agent_workspace_port = use_signal(|| {
+        live_agent_workspace_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut ports_bound = use_signal(|| None::<String>);
     let mut user_bound = use_signal(|| {
         state
@@ -20037,8 +22354,33 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 bound.as_ref(),
                 now_stamp.as_ref(),
             );
+            let area_now = visible_area(
+                raw_area.as_deref(),
+                guard.0.work_context(),
+                guard.0.preference(),
+            );
+            let denied_now = denied_area(
+                raw_area.as_deref(),
+                guard.0.work_context(),
+                guard.0.preference(),
+            );
+            let task_now = if denied_now.is_some() {
+                let (_, active_now) = denied_selection(
+                    &rows_now,
+                    area_now.as_deref(),
+                    denied_now.as_deref(),
+                    current_selected,
+                );
+                active_now.map(|row| row.wire).or_else(|| {
+                    (!denied_rows_closed(denied_now.as_deref(), area_now.as_deref()))
+                        .then(|| current_want.clone())
+                        .flatten()
+                })
+            } else {
+                task_param(&rows_now, current_selected, current_want.as_deref())
+            };
             (
-                task_param(&rows_now, current_selected, current_want.as_deref()),
+                task_now,
                 landing(guard.0.work_context(), guard.0.preference()),
             )
         };
@@ -20055,7 +22397,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let Some(wanted) = wanted else {
             return;
         };
-        let (verdict, stamp_now) = {
+        let (verdict, stamp_now, denied_now) = {
             let guard = state.read();
             let load_failed = guard.1.is_some();
             let expired_now = guard.0.session_expired()
@@ -20075,9 +22417,28 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             let more_now = guard.0.has_more();
             let pending_now = guard.0.pending_completions();
             let rows_now = wire_rows(&guard.0, &pending_now);
+            let area_now = visible_area(
+                area.read().as_deref(),
+                guard.0.work_context(),
+                guard.0.preference(),
+            );
+            let denied_now = denied_area(
+                area.read().as_deref(),
+                guard.0.work_context(),
+                guard.0.preference(),
+            );
             (
-                link(&rows_now, Some(&wanted), expired_now, failed_now, more_now),
+                denied_link(
+                    &rows_now,
+                    Some(&wanted),
+                    expired_now,
+                    failed_now,
+                    more_now,
+                    denied_now.as_deref(),
+                    area_now.as_deref(),
+                ),
                 stamp_of(guard.0.work_context()),
+                denied_now,
             )
         };
         let rows_bound = rows_stamp.read().clone();
@@ -20112,6 +22473,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 query.set(String::new());
                 pending.set(None);
                 area.set(None);
+                if denied_now.is_some() {
+                    selected.set(None);
+                }
                 gone.set(Some(task));
                 cancel_link(want, link_pages, link_stamp);
             }
@@ -20130,7 +22494,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                     pages += 1;
                     link_pages.set(pages);
-                    let (next, stamp_next) = {
+                    let (next, stamp_next, denied_next) = {
                         let guard = state.read();
                         let load_failed = guard.1.is_some();
                         let expired_now = guard.0.session_expired()
@@ -20150,9 +22514,28 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         let more_now = guard.0.has_more();
                         let pending_now = guard.0.pending_completions();
                         let rows_now = wire_rows(&guard.0, &pending_now);
+                        let area_now = visible_area(
+                            area.read().as_deref(),
+                            guard.0.work_context(),
+                            guard.0.preference(),
+                        );
+                        let denied_next = denied_area(
+                            area.read().as_deref(),
+                            guard.0.work_context(),
+                            guard.0.preference(),
+                        );
                         (
-                            link(&rows_now, Some(&wanted), expired_now, failed_now, more_now),
+                            denied_link(
+                                &rows_now,
+                                Some(&wanted),
+                                expired_now,
+                                failed_now,
+                                more_now,
+                                denied_next.as_deref(),
+                                area_now.as_deref(),
+                            ),
                             stamp_of(guard.0.work_context()),
+                            denied_next,
                         )
                     };
                     let effective = bound.as_ref().or(stamp_now.as_ref());
@@ -20182,6 +22565,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             query.set(String::new());
                             pending.set(None);
                             area.set(None);
+                            if denied_next.is_some() {
+                                selected.set(None);
+                            }
                             gone.set(Some(task));
                             cancel_link(want, link_pages, link_stamp);
                             break;
@@ -20304,10 +22690,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             .as_ref()
             .and_then(|work| work.user_id().map(str::to_owned));
         let legal_user_now = user_now.clone();
+        let agent_user_now = user_now.clone();
         let quality_user_now = user_now.clone();
         let assets_user_now = user_now.clone();
         let support_user_now = user_now.clone();
         let pos_user_now = user_now.clone();
+        let customer_user_now = user_now.clone();
+        let projects_user_now = user_now.clone();
         let ports_key = format!(
             "{}|{}|{}",
             people_key(&held_now),
@@ -20321,12 +22710,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             sales_port.set(live_sales_port(held_now.clone()));
             assets_port.set(live_assets_port(held_now.clone(), assets_user_now));
             pos_port.set(live_pos_port(held_now.clone(), pos_user_now));
-            projects_port.set(live_projects_port(held_now.clone()));
+            projects_port.set(live_projects_port(held_now.clone(), projects_user_now));
             support_port.set(live_support_port(held_now.clone(), support_user_now));
             manufacturing_port.set(live_manufacturing_port(held_now.clone()));
             pms_port.set(live_pms_port(held_now.clone()));
             crm_port.set(live_crm_port(held_now.clone()));
-            customer_port.set(live_customer_port(held_now.clone()));
+            customer_port.set(live_customer_port(held_now.clone(), customer_user_now));
             legal_port.set(live_legal_port(held_now.clone()));
             portal_port.set(live_portal_port(held_now.clone()));
             legal_portal_port.set(live_legal_portal_port(held_now.clone(), legal_user_now));
@@ -20339,7 +22728,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             role_port.set(live_role_port(held_now.clone()));
             choice_port.set(live_choice_port(held_now.clone()));
             booking_port.set(live_booking_port(held_now.clone()));
-            agent_port.set(live_agent_port(held_now));
+            agent_workspace_port.set(live_agent_workspace_port(
+                held_now.clone(),
+                agent_user_now.clone(),
+            ));
+            agent_port.set(live_agent_port(held_now, agent_user_now));
         }
         let user_stale = user_bound.read().as_ref() != user_now.as_ref();
         if user_stale {
@@ -20358,7 +22751,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let bound_projects = projects_bound.read().clone();
         if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) || user_stale {
             projects_bound.set(people_now.clone());
-            projects_port.set(live_projects_port(people_now));
+            projects_port.set(live_projects_port(people_now, user_now.clone()));
         }
         let bound_learn = learn_bound.read().clone();
         if people_context_stale(bound_learn.as_ref(), learn_now.as_ref()) || user_stale {
@@ -20408,6 +22801,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         user_now.as_deref().unwrap_or_default()
     );
     let ports_fresh = !ports_stale(ports_bound.read().as_deref(), Some(&ports_now));
+    let mount_stamp = work_stamp(work.as_ref());
     let fin_on = finance_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let finance = finance_port.read().clone();
     let sales_on = sales_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -20440,12 +22834,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let people = people_port.read().clone();
-    let people_stamp = identity_stamp(&people_bound.read().clone(), user_bound.read().as_deref());
+    let people_stamp = format!("{}|{}", identity_stamp(&people_bound.read().clone(), user_bound.read().as_deref()), mount_stamp);
     let supply_on = supply_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let supply = supply_port.read().clone();
     let learn_on = learn_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let learn = learn_port.read().clone();
-    let learn_stamp = identity_stamp(&learn_bound.read().clone(), user_bound.read().as_deref());
+    let learn_stamp = format!("{}|{}", identity_stamp(&learn_bound.read().clone(), user_bound.read().as_deref()), mount_stamp);
     let recruit_on = recruit_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let recruit = recruit_port.read().clone();
     let service_on = service_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -20458,6 +22852,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let booking = booking_port.read().clone();
     let agent_on = agent_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let agent = agent_port.read().clone();
+    let agent_workspace = agent_workspace_port.read().clone();
     let catalog_on = catalog_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let draft_choice = if rows_ok {
         visible_draft(
@@ -20471,14 +22866,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let recovery = needs_recovery(work.as_ref());
     let ctx_nav = nav_items(work.as_ref(), held_preference.as_ref());
     let denied = denied_area(area.read().as_deref(), work.as_ref(), held_preference.as_ref());
-    let denied_line = denied
-        .as_ref()
-        .map(|term| {
-            format!(
-                "Area {term} isn't available for your role in this workspace. Your permitted areas are offered above instead."
-            )
-        })
-        .unwrap_or_default();
+    let denied_line = denied_line(denied.as_deref());
     let start_term = landing(work.as_ref(), held_preference.as_ref());
     let start_label = start_term
         .as_ref()
@@ -20490,6 +22878,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         .work_error()
         .filter(|message| is_origin_error(message))
         .map(str::to_owned);
+    let area_denied = denied.clone();
     let denied = if recovery || expired || conflict || origin_error.is_some() {
         None
     } else {
@@ -20511,22 +22900,22 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let meta = view.meta.clone();
     let all_caption = view.all_caption.clone();
     let progress = view.progress.clone();
-    let shown = area_rows(&view.filtered, area_now.as_deref());
-    let current = *selected.read();
-    let active = shown
-        .iter()
-        .find(|row| Some(row.id) == current)
-        .or_else(|| shown.first());
-    let active_id = active.map(|row| row.id);
-    let active_title = active.map(|row| row.title.clone()).unwrap_or_default();
-    let active_context = active.map(|row| row.context.clone()).unwrap_or_default();
-    let active_href = active.and_then(|row| row.href.clone());
-    let active_record = active.and_then(finance_record);
-    let active_support_record = active.and_then(support_record);
-    let active_pos_record = active.and_then(|row| pos_record(row, &panel_slug));
-    let active_sales_record = active.and_then(sales_record);
-    let active_done = active.is_none_or(|row| row.done);
-    let active_pending = active.is_some_and(|row| row.pending);
+    let (shown, active) = denied_selection(
+        &view.filtered,
+        area_now.as_deref(),
+        area_denied.as_deref(),
+        *selected.read(),
+    );
+    let active_id = active.as_ref().map(|row| row.id);
+    let active_title = active.as_ref().map(|row| row.title.clone()).unwrap_or_default();
+    let active_context = active.as_ref().map(|row| row.context.clone()).unwrap_or_default();
+    let active_href = active.as_ref().and_then(|row| row.href.clone());
+    let active_record = active.as_ref().and_then(finance_record);
+    let active_support_record = active.as_ref().and_then(support_record);
+    let active_pos_record = active.as_ref().and_then(|row| pos_record(row, &panel_slug));
+    let active_sales_record = active.as_ref().and_then(sales_record);
+    let active_done = active.as_ref().is_none_or(|row| row.done);
+    let active_pending = active.as_ref().is_some_and(|row| row.pending);
     let retry_target = if active_pending && !active_done {
         active_id
     } else {
@@ -20652,7 +23041,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
                                 refresh_context_task(state, selected, error, notice, gone, rows_stamp);
-                                projects_port.set(live_projects_port(state.read().3.clone()));
+                                projects_port.set(live_projects_port(
+                                    state.read().3.clone(),
+                                    state
+                                        .read()
+                                        .0
+                                        .work_context()
+                                        .and_then(|work| work.user_id().map(str::to_owned)),
+                                ));
                                 projects_bound.set(state.read().0.context().cloned());
                                 people_port.set(live_people_port(state.read().3.clone()));
                                 people_bound.set(state.read().0.context().cloned());
@@ -20788,7 +23184,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
                                 refresh_context_task(state, selected, error, notice, gone, rows_stamp);
-                                projects_port.set(live_projects_port(state.read().3.clone()));
+                                projects_port.set(live_projects_port(
+                                    state.read().3.clone(),
+                                    state
+                                        .read()
+                                        .0
+                                        .work_context()
+                                        .and_then(|work| work.user_id().map(str::to_owned)),
+                                ));
                                 projects_bound.set(state.read().0.context().cloned());
                                 people_port.set(live_people_port(state.read().3.clone()));
                                 people_bound.set(state.read().0.context().cloned());
@@ -20828,7 +23231,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
                                 refresh_context_task(state, selected, error, notice, gone, rows_stamp);
-                                projects_port.set(live_projects_port(state.read().3.clone()));
+                                projects_port.set(live_projects_port(
+                                    state.read().3.clone(),
+                                    state
+                                        .read()
+                                        .0
+                                        .work_context()
+                                        .and_then(|work| work.user_id().map(str::to_owned)),
+                                ));
                                 projects_bound.set(state.read().0.context().cloned());
                                 people_port.set(live_people_port(state.read().3.clone()));
                                 people_bound.set(state.read().0.context().cloned());
@@ -20898,49 +23308,79 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             }
             main { class: "fx-main",
                 if fin_on {
-                    FinancePanel { port: finance.clone(), slug: panel_slug.clone(), record: active_record.clone() }
+                    div { key: "finance-{mount_stamp}",
+                        FinancePanel { port: finance.clone(), slug: panel_slug.clone(), record: active_record.clone() }
+                    }
                 }
                 if sales_on {
-                    SalesPanel { port: sales.clone(), slug: panel_slug.clone(), record: active_sales_record.clone() }
+                    div { key: "sales-{mount_stamp}",
+                        SalesPanel { port: sales.clone(), slug: panel_slug.clone(), record: active_sales_record.clone() }
+                    }
                 }
                 if assets_on {
-                    AssetsPanel { port: assets.clone(), slug: panel_slug.clone() }
+                    div { key: "assets-{mount_stamp}",
+                        AssetsPanel { port: assets.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if pos_on {
-                    PosPanel { port: pos.clone(), slug: panel_slug.clone(), record: active_pos_record.clone() }
+                    div { key: "pos-{mount_stamp}",
+                        PosPanel { port: pos.clone(), slug: panel_slug.clone(), record: active_pos_record.clone() }
+                    }
                 }
                 if projects_on {
-                    ProjectsPanel { port: projects.clone(), slug: panel_slug.clone() }
+                    div { key: "projects-{mount_stamp}",
+                        ProjectsPanel { port: projects.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if support_on {
-                    SupportPanel { port: support.clone(), slug: panel_slug.clone(), record: active_support_record.clone() }
+                    div { key: "support-{mount_stamp}",
+                        SupportPanel { port: support.clone(), slug: panel_slug.clone(), record: active_support_record.clone() }
+                    }
                 }
                 if mfg_on {
-                    ManufacturingPanel { port: manufacturing.clone(), slug: panel_slug.clone() }
+                    div { key: "manufacturing-{mount_stamp}",
+                        ManufacturingPanel { port: manufacturing.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if pms_on {
-                    PmsPanel { port: pms.clone(), slug: panel_slug.clone() }
+                    div { key: "pms-{mount_stamp}",
+                        PmsPanel { port: pms.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if crm_on {
-                    CrmPanel { port: crm.clone(), slug: panel_slug.clone() }
+                    div { key: "crm-{mount_stamp}",
+                        CrmPanel { port: crm.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if customer_on {
-                    CustomerPanel { port: customer.clone(), slug: panel_slug.clone() }
+                    div { key: "customer-{mount_stamp}",
+                        CustomerPanel { port: customer.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if legal_on {
-                    LegalPanel { port: legal.clone(), slug: panel_slug.clone() }
+                    div { key: "legal-{mount_stamp}",
+                        LegalPanel { port: legal.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if portal_on {
-                    PortalPanel { port: portal.clone(), slug: panel_slug.clone() }
+                    div { key: "portal-{mount_stamp}",
+                        PortalPanel { port: portal.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if legal_portal_on {
-                    LegalPortalPanel { port: legal_portal.clone(), slug: panel_slug.clone() }
+                    div { key: "legal-portal-{mount_stamp}",
+                        LegalPortalPanel { port: legal_portal.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if quality_on {
-                    QualityPanel { port: quality.clone() }
+                    div { key: "quality-{mount_stamp}",
+                        QualityPanel { port: quality.clone() }
+                    }
                 }
                 if it_on {
-                    ItPanel { port: it.clone(), slug: panel_slug.clone() }
+                    div { key: "it-{mount_stamp}",
+                        ItPanel { port: it.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if people_on {
                     div { key: "people-{people_stamp}",
@@ -20948,7 +23388,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 if supply_on {
-                    SupplyPanel { port: supply.clone(), slug: panel_slug.clone() }
+                    div { key: "supply-{mount_stamp}",
+                        SupplyPanel { port: supply.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if learn_on {
                     div { key: "learn-{learn_stamp}",
@@ -20956,22 +23398,34 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 if recruit_on {
-                    RecruitPanel { port: recruit.clone(), slug: panel_slug.clone() }
+                    div { key: "recruit-{mount_stamp}",
+                        RecruitPanel { port: recruit.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if service_on {
-                    ServicePanel { port: service.clone(), slug: panel_slug.clone() }
+                    div { key: "service-{mount_stamp}",
+                        ServicePanel { port: service.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if apps_on {
-                    AppsPanel { port: apps.clone(), slug: panel_slug.clone(), role: role.clone(), choice: choice.clone() }
+                    div { key: "apps-{mount_stamp}",
+                        AppsPanel { port: apps.clone(), slug: panel_slug.clone(), role: role.clone(), choice: choice.clone() }
+                    }
                 }
                 if booking_on {
-                    BookingPanel { port: booking.clone(), slug: panel_slug.clone() }
+                    div { key: "booking-{mount_stamp}",
+                        BookingPanel { port: booking.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if agent_on {
-                    AgentPanel { port: agent.clone(), slug: panel_slug.clone() }
+                    div { key: "agent-{mount_stamp}",
+                        AgentPanel { port: agent.clone(), workspace_port: agent_workspace.clone(), slug: panel_slug.clone(), work: work.clone() }
+                    }
                 }
                 if catalog_on {
-                    CataloguePanel { work: work.clone(), preference: held_preference.clone() }
+                    div { key: "catalogue-{mount_stamp}",
+                        CataloguePanel { work: work.clone(), preference: held_preference.clone() }
+                    }
                 }
                 if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
@@ -21084,7 +23538,27 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         now_stamp.as_ref(),
                                     );
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
-                                    let next = step(&vis_now, active_id, true);
+                                    let step_rows = {
+                                        let guard = state.read();
+                                        denied_selection(
+                                            &vis_now,
+                                            visible_area(
+                                                area.read().as_deref(),
+                                                guard.0.work_context(),
+                                                guard.0.preference(),
+                                            )
+                                            .as_deref(),
+                                            denied_area(
+                                                area.read().as_deref(),
+                                                guard.0.work_context(),
+                                                guard.0.preference(),
+                                            )
+                                            .as_deref(),
+                                            active_id,
+                                        )
+                                        .0
+                                    };
+                                    let next = step(&step_rows, active_id, true);
                                     selected.set(next);
                                     gone.set(None);
                                     cancel_link(want, link_pages, link_stamp);
@@ -21102,7 +23576,27 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         now_stamp.as_ref(),
                                     );
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
-                                    let next = step(&vis_now, active_id, false);
+                                    let step_rows = {
+                                        let guard = state.read();
+                                        denied_selection(
+                                            &vis_now,
+                                            visible_area(
+                                                area.read().as_deref(),
+                                                guard.0.work_context(),
+                                                guard.0.preference(),
+                                            )
+                                            .as_deref(),
+                                            denied_area(
+                                                area.read().as_deref(),
+                                                guard.0.work_context(),
+                                                guard.0.preference(),
+                                            )
+                                            .as_deref(),
+                                            active_id,
+                                        )
+                                        .0
+                                    };
+                                    let next = step(&step_rows, active_id, false);
                                     selected.set(next);
                                     gone.set(None);
                                     cancel_link(want, link_pages, link_stamp);
@@ -21365,6 +23859,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph_editor::render_harness::{ClickData, FormText};
     use erpx_client::slug_for_host;
 
     fn ids(rows: &[Row]) -> Vec<u64> {
@@ -22128,6 +24623,272 @@ mod tests {
     }
 
     #[test]
+    fn pos_record_reads_front_desk_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                21,
+                "Receipt",
+                "pos · receipt",
+                Some("/pos/acme/receipt/s-1"),
+                Some("s-1"),
+            ),
+            fin_item(
+                22,
+                "Day report",
+                "pos · day report",
+                Some("/pos/acme/day-report/day-1"),
+                Some("day-1"),
+            ),
+            fin_item(
+                23,
+                "Initial stock",
+                "pos · initial stock",
+                Some("/pos/acme/initial-stock/st-1"),
+                Some("st-1"),
+            ),
+            fin_item(
+                24,
+                "Initial physical stock",
+                "pos · initial stock",
+                Some("/pos/acme/initial-physical-stock/st-2?tab=lines"),
+                Some("st-2"),
+            ),
+            fin_item(
+                25,
+                "Other slug report",
+                "pos · day report",
+                Some("/pos/other/day-report/day-1"),
+                Some("day-1"),
+            ),
+            fin_item(
+                26,
+                "Mismatched receipt",
+                "pos · receipt",
+                Some("/pos/acme/receipt/s-9"),
+                Some("s-1"),
+            ),
+            fin_item(27, "No href report", "pos · day report", None, Some("day-1")),
+            fin_item(
+                28,
+                "Spaced report id",
+                "pos · day report",
+                Some("/pos/acme/day-report/has space"),
+                Some("day-1"),
+            ),
+        ]);
+        assert_eq!(
+            pos_record(&rows[0], "acme"),
+            Some(PosRecord::Receipt("s-1".to_owned()))
+        );
+        assert_eq!(
+            pos_record(&rows[1], "acme"),
+            Some(PosRecord::DayReport("day-1".to_owned(), String::new()))
+        );
+        assert_eq!(
+            pos_record(&rows[2], "acme"),
+            Some(PosRecord::InitialStock("st-1".to_owned()))
+        );
+        assert_eq!(
+            pos_record(&rows[3], "acme"),
+            Some(PosRecord::InitialStock("st-2".to_owned()))
+        );
+        assert_eq!(pos_record(&rows[4], "acme"), None);
+        assert_eq!(pos_record(&rows[5], "acme"), None);
+        assert_eq!(pos_record(&rows[6], "acme"), None);
+        assert_eq!(pos_record(&rows[7], "acme"), None);
+        assert_eq!(pos_record(&rows[1], ""), None);
+        assert_eq!(pos_record(&rows[1], "other"), None);
+    }
+
+    #[test]
+    fn pos_record_reads_report_routes_and_binds_section_authority() {
+        let rows = snapshot(&[
+            fin_item(
+                31,
+                "Short overview query",
+                "pos · day report",
+                Some("/pos/acme/day-report/2026-01-01?recordSection=overview"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                32,
+                "Short section alias",
+                "pos · day report",
+                Some("/pos/acme/day-report/2026-01-01?section=overview&tab=lines"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                33,
+                "Short fragment",
+                "pos · day report",
+                Some("/pos/acme/day-report/2026-01-01#recordSection=history"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                34,
+                "Short invalid section",
+                "pos · day report",
+                Some("/pos/acme/day-report/2026-01-01?recordSection=history"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                35,
+                "Short malformed section",
+                "pos · day report",
+                Some("/pos/acme/day-report/2026-01-01?recordSection=%zz"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                36,
+                "Short duplicate section",
+                "pos · day report",
+                Some("/pos/acme/day-report/2026-01-01?recordSection=overview&section=overview"),
+                Some("2026-01-01"),
+            ),
+            fin_item(
+                37,
+                "Holdings report",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/r-1"),
+                Some("r-1"),
+            ),
+            fin_item(
+                38,
+                "Holdings report section",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/r-1/overview"),
+                Some("r-1"),
+            ),
+            fin_item(
+                39,
+                "Holdings record report",
+                "pos · day report",
+                Some("/holdings/acme/@record/pos/records/pos_report/r-1/overview"),
+                Some("r-1"),
+            ),
+            fin_item(
+                40,
+                "Holdings bad section",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/r-1/history"),
+                Some("r-1"),
+            ),
+            fin_item(
+                41,
+                "Holdings query conflict",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/r-1/overview?recordSection=history"),
+                Some("r-1"),
+            ),
+            fin_item(
+                42,
+                "Front desk report",
+                "pos · day report",
+                Some("/front/acme/co-acme/pos/branches/main/departments/operations/front-desk/records/pos_report/r-1/overview"),
+                Some("r-1"),
+            ),
+            fin_item(
+                43,
+                "Front desk bad section",
+                "pos · day report",
+                Some("/front/acme/co-acme/pos/branches/main/departments/operations/front-desk/records/pos_report/r-1/history"),
+                Some("r-1"),
+            ),
+            fin_item(
+                44,
+                "Front desk wrong app",
+                "pos · day report",
+                Some("/front/acme/co-acme/pms/branches/main/departments/operations/front-desk/records/pos_report/r-1/overview"),
+                Some("r-1"),
+            ),
+            fin_item(
+                45,
+                "Holdings other slug",
+                "pos · day report",
+                Some("/holdings/other/pos/records/pos_report/r-1/overview"),
+                Some("r-1"),
+            ),
+            fin_item(
+                46,
+                "Holdings mismatched source",
+                "pos · day report",
+                Some("/holdings/acme/pos/records/pos_report/r-9/overview"),
+                Some("r-1"),
+            ),
+        ]);
+        assert_eq!(
+            pos_record(&rows[0], "acme"),
+            Some(PosRecord::DayReport(
+                "2026-01-01".to_owned(),
+                "overview".to_owned()
+            ))
+        );
+        assert_eq!(
+            pos_record(&rows[1], "acme"),
+            Some(PosRecord::DayReport(
+                "2026-01-01".to_owned(),
+                "overview".to_owned()
+            ))
+        );
+        assert_eq!(
+            pos_record(&rows[2], "acme"),
+            Some(PosRecord::DayReport("2026-01-01".to_owned(), String::new()))
+        );
+        assert_eq!(pos_record(&rows[3], "acme"), None);
+        assert_eq!(pos_record(&rows[4], "acme"), None);
+        assert_eq!(pos_record(&rows[5], "acme"), None);
+        assert_eq!(
+            pos_record(&rows[6], "acme"),
+            Some(PosRecord::DayReport("r-1".to_owned(), String::new()))
+        );
+        assert_eq!(
+            pos_record(&rows[7], "acme"),
+            Some(PosRecord::DayReport("r-1".to_owned(), "overview".to_owned()))
+        );
+        assert_eq!(
+            pos_record(&rows[8], "acme"),
+            Some(PosRecord::DayReport("r-1".to_owned(), "overview".to_owned()))
+        );
+        assert_eq!(pos_record(&rows[9], "acme"), None);
+        assert_eq!(pos_record(&rows[10], "acme"), None);
+        assert_eq!(
+            pos_record(&rows[11], "acme"),
+            Some(PosRecord::DayReport("r-1".to_owned(), "overview".to_owned()))
+        );
+        assert_eq!(pos_record(&rows[12], "acme"), None);
+        assert_eq!(pos_record(&rows[13], "acme"), None);
+        assert_eq!(pos_record(&rows[14], "acme"), None);
+        assert_eq!(pos_record(&rows[15], "acme"), None);
+        assert_eq!(pos_record(&rows[7], ""), None);
+        assert_eq!(pos_record(&rows[11], "other"), None);
+    }
+
+    #[test]
+    fn pos_panel_mounts_front_desk_record_for_typed_selection() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("erpx_pos_product_ui::screens::FrontDeskRecord"));
+        let start = source.find("fn PosPanel").expect("panel");
+        let rest = &source[start..];
+        let end = rest.find("struct ProjectsPort").expect("next panel");
+        let panel = &rest[..end];
+
+        for needle in [
+            "PosFrontDeskRecordView",
+            "\"pos_sale\"",
+            "\"pos_shift\"",
+            "\"pos_receipt\"",
+            "\"pos_day_report\"",
+            "\"pos_initial_stock\"",
+            "PosRecord::Receipt(id)",
+            "PosRecord::DayReport(id, section)",
+            "PosRecord::InitialStock(id)",
+            "PosTicketView",
+        ] {
+            assert!(panel.contains(needle), "{needle} must mount in PosPanel");
+        }
+    }
+
+    #[test]
     fn projects_active_requires_the_projects_area_and_an_entitlement() {
         let work =
             work_context(true, &["projects.wbs"]).with_sections(vec![erpx_client::Section::new(
@@ -22352,6 +25113,25 @@ mod tests {
 
         assert!(!customer_active(Some("customer_360"), &[], &tiles));
         assert!(!customer_active(Some("customer_360"), &[], &[]));
+    }
+
+    #[test]
+    fn customer_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn live_customer_port(").expect("customer port");
+        let rest = &source[start..];
+        let end = rest.find("enum CustomerScreen").expect("customer screen enum");
+        let body = &rest[..end];
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(source.contains("live_customer_port(held_now.clone(), customer_user_now)"));
+        let init_start = source
+            .find("let mut customer_port = use_signal")
+            .expect("customer init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut legal_port").expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
     }
 
     #[test]
@@ -22652,6 +25432,33 @@ mod tests {
         let init_end = init_rest
             .find("let mut projects_port")
             .expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn projects_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn live_projects_port(").expect("projects port");
+        let rest = &source[start..];
+        let end = rest.find("enum ProjectsScreen").expect("projects screen enum");
+        let body = &rest[..end];
+        assert!(body.contains("if let Some(user_id) = user_id"));
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert_eq!(body.matches(".with_context_user(user_id)").count(), 1);
+        let fresh = body.find("HttpProjectsPort::new").expect("fresh port");
+        let guard = body.find("if let Some(user_id) = user_id").expect("user guard");
+        let stamp = body.find(".with_context_user(user_id)").expect("user stamp");
+        assert!(fresh < guard && guard < stamp);
+        assert!(!body.contains("unwrap_or_default()"));
+        assert!(source.contains("live_projects_port(held_now.clone(), projects_user_now)"));
+        assert!(source.contains("live_projects_port(people_now, user_now.clone())"));
+        let init_start = source
+            .find("let mut projects_port = use_signal")
+            .expect("projects init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut support_port").expect("next port init");
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("work.user_id()"));
@@ -22998,6 +25805,319 @@ mod tests {
 
         assert!(agent_active(Some("agent"), &[], &tiles));
         assert!(!agent_active(Some("agent"), &[], &[]));
+    }
+
+    fn agent_form_fixture() -> (
+        crate::WorkspaceDocumentView,
+        crate::SupplementaryPageHost,
+        crate::FormSubmission,
+    ) {
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec!["record.edit".to_owned()],
+            vec![],
+            Some("admin".to_owned()),
+            None,
+            None,
+            Some(9_000_000_000_000),
+        )
+        .with_user_id(Some("user-1".to_owned()))
+        .with_company(Some("company-1".to_owned()), None, None);
+        let ctx = crate::WorkspaceRenderContext::from_work(&work, 1_000).unwrap();
+        let document = crate::WorkspaceDocumentView {
+            id: "workspace-shift".to_owned(),
+            title: "Shift workspace".to_owned(),
+            version: 1,
+            pages: vec![crate::WorkspacePageView {
+                id: "page-main".to_owned(),
+                title: "Main".to_owned(),
+                route: "ext/shift-record".to_owned(),
+                nodes: vec![
+                    crate::WorkspaceNodeView::FieldValue {
+                        id: "node-field".to_owned(),
+                        label: Some("Note".to_owned()),
+                        value: Some(crate::FieldValueView::Text("first".to_owned())),
+                        show_empty: true,
+                    },
+                    crate::WorkspaceNodeView::Form {
+                        id: "node-form".to_owned(),
+                        label: Some("Shift note".to_owned()),
+                        field_ids: vec!["note".to_owned(), "qty".to_owned()],
+                    },
+                ],
+            }],
+        };
+        let widget = crate::ApprovedWidget::Form {
+            id: "node-form".to_owned(),
+            dom_id: "form-node-form".to_owned(),
+            title: "Shift note".to_owned(),
+            fields: vec![
+                crate::FormField::new("note", "Note", crate::FormFieldKind::Text).required(true),
+                crate::FormField::new("qty", "Quantity", crate::FormFieldKind::Number),
+            ],
+            values: vec![(
+                "note".to_owned(),
+                Some(crate::FieldValueView::Text("first".to_owned())),
+            )],
+            seed: "menu-1:record-9".to_owned(),
+            presentation: crate::FormPresentation::Inline,
+            grant: crate::workspace_table::TableGrant::live_until(
+                vec!["record.edit".to_owned()],
+                10_000,
+            ),
+            now_ms: 0,
+        };
+        let widgets = crate::ApprovedWidgetHost::new("page-main", 1_200, vec![widget]).with_form_port(
+            crate::FormPortHandle(std::sync::Arc::new(AgentFormPort)),
+        );
+        let host = crate::SupplementaryPageHost::resolve(
+            &document,
+            "page-main",
+            Some(ctx),
+            Some(widgets),
+            1_000,
+        )
+        .unwrap();
+        let submission = crate::FormSubmission {
+            key: "menu-1:record-9:0".to_owned(),
+            values: vec![
+                ("note".to_owned(), crate::FieldValueView::Text("done".to_owned())),
+                ("qty".to_owned(), crate::FieldValueView::Number(2)),
+            ],
+        };
+        (document, host, submission)
+    }
+
+    #[test]
+    fn agent_form_input_binds_the_approved_published_target() {
+        let (document, host, submission) = agent_form_fixture();
+        let input = agent_form_input(&document, &host, Some(3), "node-form", &submission, 1_000)
+            .expect("approved form target");
+        assert_eq!(input.workspace, "workspace-shift");
+        assert_eq!(input.form, "node-form");
+        assert_eq!(input.expected_menu_version, 3);
+        assert_eq!(input.expected_document_version, 1);
+        assert_eq!(input.nonce, "menu-1:record-9:0");
+        let values = input.values.to_string();
+        assert!(values.contains("\"note\":\"done\""), "{values}");
+        assert!(values.contains("\"qty\":2"), "{values}");
+        let forged = crate::FormSubmission {
+            key: submission.key.clone(),
+            values: vec![(
+                "salary".to_owned(),
+                crate::FieldValueView::Number(999),
+            )],
+        };
+        assert!(agent_form_input(&document, &host, Some(3), "frm", &forged, 1_000).is_none());
+        assert!(agent_form_input(&document, &host, Some(3), "nope", &submission, 1_000).is_none());
+        assert!(agent_form_input(&document, &host, None, "frm", &submission, 1_000).is_none());
+        assert!(agent_form_input(&document, &host, Some(3), "node-form", &submission, 10_000).is_none());
+    }
+
+    #[test]
+    fn agent_projected_widgets_bind_only_projected_form_nodes() {
+        let (document, _, _) = agent_form_fixture();
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec!["record.edit".to_owned()],
+            vec![],
+            Some("admin".to_owned()),
+            None,
+            None,
+            Some(9_000_000_000_000),
+        )
+        .with_user_id(Some("user-1".to_owned()))
+        .with_company(Some("company-1".to_owned()), None, None);
+        let ctx = crate::WorkspaceRenderContext::from_work(&work, 1_000).unwrap();
+        let widgets = agent_projected_widgets(&document, "page-main", &ctx);
+        assert_eq!(widgets.len(), 1);
+        let crate::ApprovedWidget::Form { id, fields, .. } = &widgets[0] else {
+            panic!("projected widget must be a form");
+        };
+        assert_eq!(id, "node-form");
+        assert_eq!(
+            fields.iter().map(|field| field.id.as_str()).collect::<Vec<_>>(),
+            vec!["note", "qty"]
+        );
+        let resolved = crate::SupplementaryPageHost::resolve_with_widgets(
+            &document,
+            "page-main",
+            Some(ctx.clone()),
+            1_200,
+            agent_projected_widgets(&document, "page-main", &ctx),
+            None,
+            Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+            1_000,
+        )
+        .unwrap();
+        assert!(resolved.bound());
+        assert_eq!(
+            resolved.widgets().map(|host| host.ids()),
+            Some(vec!["node-form"])
+        );
+        let mut tampered = agent_projected_widgets(&document, "page-main", &ctx);
+        let crate::ApprovedWidget::Form { fields, .. } = &mut tampered[0] else {
+            panic!("projected widget must be a form");
+        };
+        fields.push(crate::FormField::new(
+            "salary",
+            "Salary",
+            crate::FormFieldKind::Number,
+        ));
+        assert!(crate::SupplementaryPageHost::resolve_with_widgets(
+            &document,
+            "page-main",
+            Some(ctx.clone()),
+            1_200,
+            tampered,
+            None,
+            Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+            1_000,
+        )
+        .is_err());
+        let mut unbound = agent_projected_widgets(&document, "page-main", &ctx);
+        let crate::ApprovedWidget::Form { id, .. } = &mut unbound[0] else {
+            panic!("projected widget must be a form");
+        };
+        *id = "frm".to_owned();
+        assert!(crate::SupplementaryPageHost::resolve_with_widgets(
+            &document,
+            "page-main",
+            Some(ctx.clone()),
+            1_200,
+            unbound,
+            None,
+            Some(crate::FormPortHandle(Arc::new(AgentFormPort))),
+            1_000,
+        )
+        .is_err());
+        assert!(agent_projected_widgets(&document, "page-other", &ctx).is_empty());
+    }
+
+    #[test]
+    fn agent_panel_binds_projected_widget_and_form_port_through_host() {
+        let source = include_str!("foundation.rs");
+        let panel_at = source.find("fn AgentPanel(").expect("agent panel");
+        let screen_at = source.find("pub fn FoundationScreen").expect("screen");
+        let panel = &source[panel_at..screen_at];
+        assert!(panel.contains("agent_projected_widgets(document, page, ctx)"));
+        assert!(panel.contains("resolve_with_widgets("));
+        assert!(panel.contains("Some(crate::FormPortHandle(Arc::new(AgentFormPort)))"));
+    }
+
+    #[test]
+    fn agent_workspace_from_wire_binds_envelope_menu_version() {
+        let wire = r#"{"menuVersion":3,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[{"kind":"fieldValue","id":"note","label":"Note","value":"first","showEmpty":true},{"kind":"form","id":"node-form","label":"Shift note","fieldIds":["note"]}]}]}}"#;
+        let workspace = agent_workspace_from_wire(wire).expect("published envelope");
+        assert_eq!(workspace.menu_version, 3);
+        assert_eq!(workspace.document.version, 1);
+        assert_eq!(workspace.page, "page-main");
+        assert_eq!(workspace.document.id, "workspace-shift");
+        assert!(agent_workspace_from_wire("{}").is_none());
+        let stale = wire.replace("\"menuVersion\":3", "\"menuVersion\":0");
+        assert!(agent_workspace_from_wire(&stale).is_none());
+        let missing_page = wire.replace("\"pageId\":\"page-main\"", "\"pageId\":\"page-other\"");
+        assert!(agent_workspace_from_wire(&missing_page).is_none());
+    }
+
+    #[test]
+    fn agent_load_current_rejects_stale_scope() {
+        let workspace = AgentWorkspace {
+            document: crate::WorkspaceDocumentView {
+                id: "workspace-shift".to_owned(),
+                title: "Shift workspace".to_owned(),
+                version: 1,
+                pages: vec![],
+            },
+            page: "page-main".to_owned(),
+            menu_version: 3,
+        };
+        let got = ("co-a|user-1".to_owned(), Ok(workspace));
+        assert!(agent_load_current("co-a|user-1", Some(&got)).is_some());
+        assert!(agent_load_current("co-b|user-1", Some(&got)).is_none());
+        assert!(agent_load_current("co-a|user-1", None).is_none());
+    }
+
+    #[test]
+    fn shell_mounts_agent_panel_with_typed_workspace_port_not_none_props() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("live_agent_workspace_port(held_now.clone(), agent_user_now.clone())") || source.contains("live_agent_workspace_port(\n                held_now.clone(),\n                agent_user_now.clone(),\n            )"));
+        assert!(!source.contains(&["BlockedAgent", "Workspace"].join("")));
+        assert!(source.contains("published_workspace(&menu_id)"));
+        assert!(source.contains("menu_id: &str"));
+        assert!(source.contains("workspace_port: agent_workspace.clone()"));
+        let none_props = ["document: None", "page: None", "menu_version: None"].join(", ");
+        assert!(!source.contains(&none_props));
+        assert!(source.contains("parse_published_workspace"));
+        assert!(source.contains("submit_workspace_form(&input)"));
+    }
+
+    #[test]
+    fn live_agent_workspace_mounts_the_authorized_published_envelope() {
+        let envelope = r#"{"menuVersion":3,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[{"kind":"fieldValue","id":"note","label":"Note","value":"first","showEmpty":true},{"kind":"form","id":"node-form","label":"Shift note","fieldIds":["note"]}]}]}}"#;
+        let held = erpx_client::Context::new("co-acme", "as-1", 43, 5, None, None)
+            .expect("held context");
+        let port = LiveAgentWorkspace {
+            base: "http://127.0.0.1:3100".to_owned(),
+            slug: "acme".to_owned(),
+            headers: vec![(
+                "x-erpx-requested-company".to_owned(),
+                "co-acme".to_owned(),
+            )],
+            transport: Mock::new(vec![ok(&format!("{{\"data\":{envelope}}}"))], Vec::new()),
+            context: Some(held.clone()),
+            user: Some("user-1".to_owned()),
+        };
+        let wire = port
+            .published_workspace("menu-1")
+            .expect("authorized published workspace");
+        let workspace = agent_workspace_from_wire(&wire).expect("published envelope");
+        assert_eq!(workspace.menu_version, 3);
+        assert_eq!(workspace.page, "page-main");
+        assert_eq!(workspace.document.id, "workspace-shift");
+        let calls = port.transport.calls.lock().expect("calls");
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.ends_with("/agent/supplementary-menus/menu-1/published/workspace")),
+            "{calls:?}"
+        );
+        drop(calls);
+        let denied = LiveAgentWorkspace {
+            base: "http://127.0.0.1:3100".to_owned(),
+            slug: "acme".to_owned(),
+            headers: Vec::new(),
+            transport: Mock::new(
+                vec![Ok(erpx_client::TransportResponse {
+                    status: 403,
+                    body: "{}".to_owned(),
+                })],
+                Vec::new(),
+            ),
+            context: Some(held.clone()),
+            user: Some("user-1".to_owned()),
+        };
+        assert_eq!(
+            denied.published_workspace("menu-1"),
+            Err(AGENT_WORKSPACE_UNAVAILABLE_TEXT.to_owned())
+        );
+        let anonymous = LiveAgentWorkspace {
+            base: "http://127.0.0.1:3100".to_owned(),
+            slug: "acme".to_owned(),
+            headers: Vec::new(),
+            transport: Mock::new(vec![ok("{}")], Vec::new()),
+            context: None,
+            user: None,
+        };
+        assert_eq!(
+            anonymous.published_workspace("menu-1"),
+            Err(AGENT_WORKSPACE_UNAVAILABLE_TEXT.to_owned())
+        );
+        assert_eq!(
+            anonymous.published_workspace(""),
+            Err(AGENT_WORKSPACE_UNAVAILABLE_TEXT.to_owned())
+        );
+        assert!(anonymous.transport.calls.lock().expect("calls").is_empty());
     }
 
     #[test]
@@ -24331,12 +27451,12 @@ mod tests {
         }
     }
 
-    type HeaderLog = std::rc::Rc<std::cell::RefCell<Vec<Vec<(String, String)>>>>;
+    type HeaderLog = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
 
     struct Mock {
-        get: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
-        post: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
-        calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        get: std::sync::Mutex<Vec<Result<erpx_client::TransportResponse, String>>>,
+        post: std::sync::Mutex<Vec<Result<erpx_client::TransportResponse, String>>>,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         headers: HeaderLog,
     }
 
@@ -24346,10 +27466,10 @@ mod tests {
             post: Vec<Result<erpx_client::TransportResponse, String>>,
         ) -> Self {
             Self {
-                get: std::cell::RefCell::new(get),
-                post: std::cell::RefCell::new(post),
-                calls: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
-                headers: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                get: std::sync::Mutex::new(get),
+                post: std::sync::Mutex::new(post),
+                calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                headers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             }
         }
     }
@@ -24363,9 +27483,9 @@ mod tests {
             if url.ends_with("/api/health") {
                 return ok(HEALTH_OK);
             }
-            self.calls.borrow_mut().push(format!("GET {url}"));
-            self.headers.borrow_mut().push(headers.to_vec());
-            let mut queue = self.get.borrow_mut();
+            self.calls.lock().expect("calls").push(format!("GET {url}"));
+            self.headers.lock().expect("headers").push(headers.to_vec());
+            let mut queue = self.get.lock().expect("queue");
             if queue.is_empty() {
                 return Err("no canned GET response".into());
             }
@@ -24378,8 +27498,8 @@ mod tests {
             _headers: &[(String, String)],
             _body: &str,
         ) -> Result<erpx_client::TransportResponse, String> {
-            self.calls.borrow_mut().push(format!("POST {url}"));
-            let mut queue = self.post.borrow_mut();
+            self.calls.lock().expect("calls").push(format!("POST {url}"));
+            let mut queue = self.post.lock().expect("queue");
             if queue.is_empty() {
                 return Err("no canned POST response".into());
             }
@@ -24392,8 +27512,8 @@ mod tests {
             _headers: &[(String, String)],
             _body: &str,
         ) -> Result<erpx_client::TransportResponse, String> {
-            self.calls.borrow_mut().push(format!("PATCH {url}"));
-            let mut queue = self.post.borrow_mut();
+            self.calls.lock().expect("calls").push(format!("PATCH {url}"));
+            let mut queue = self.post.lock().expect("queue");
             if queue.is_empty() {
                 return Err("no canned PATCH response".into());
             }
@@ -24437,11 +27557,11 @@ mod tests {
         let _ = http.refresh();
         let _ = http.fetch_work_context();
         let mut inbox = erpx_client::Inbox::new(http);
-        calls.borrow_mut().clear();
+        calls.lock().expect("calls").clear();
 
         load_preference(&mut inbox);
 
-        assert!(calls.borrow().is_empty());
+        assert!(calls.lock().expect("calls").is_empty());
         assert_eq!(inbox.preference(), None);
     }
 
@@ -24462,7 +27582,7 @@ mod tests {
         let _ = http.refresh();
         let _ = http.fetch_work_context();
         let mut inbox = erpx_client::Inbox::new(http);
-        calls.borrow_mut().clear();
+        calls.lock().expect("calls").clear();
 
         load_preference(&mut inbox);
 
@@ -24472,7 +27592,8 @@ mod tests {
         );
         assert_eq!(
             calls
-                .borrow()
+                .lock()
+                .expect("calls")
                 .iter()
                 .filter(|call| call.contains("workspace-preference"))
                 .count(),
@@ -24507,10 +27628,10 @@ mod tests {
         assert_eq!(work.company_id(), Some("co-acme"));
         http.refresh().unwrap();
 
-        assert_eq!(calls.borrow().len(), 2);
-        assert!(calls.borrow()[0].contains("work-roles/context"));
-        assert!(calls.borrow()[1].contains("inbox/notifications"));
-        let sent = headers.borrow();
+        assert_eq!(calls.lock().expect("calls").len(), 2);
+        assert!(calls.lock().expect("calls")[0].contains("work-roles/context"));
+        assert!(calls.lock().expect("calls")[1].contains("inbox/notifications"));
+        let sent = headers.lock().expect("headers");
         assert!(
             !sent[0]
                 .iter()
@@ -24533,7 +27654,7 @@ mod tests {
         drop(sent);
 
         assert!(http.bootstrap().unwrap().unwrap().valid());
-        assert_eq!(calls.borrow().len(), 2);
+        assert_eq!(calls.lock().expect("calls").len(), 2);
     }
 
     #[test]
@@ -24871,7 +27992,7 @@ mod tests {
             http.save_preference(Some("finance"), 0).unwrap_err(),
             "writes blocked: version unverified: no probe has completed"
         );
-        assert!(calls.borrow().is_empty());
+        assert!(calls.lock().expect("calls").is_empty());
         assert_eq!(http.refresh(), Ok(()));
         assert!(http.writes_allowed());
         assert_eq!(http.complete(1), Ok(()));
@@ -25105,6 +28226,115 @@ mod tests {
                 area: None,
                 tiles: false,
             }
+        );
+    }
+
+    #[test]
+    fn search_from_args_reads_explicit_flag_first_value_wins() {
+        assert_eq!(
+            search_from_args(&["--search=?task=n-1".to_owned()]),
+            "?task=n-1"
+        );
+        assert_eq!(
+            search_from_args(&[
+                "--search=?task=n-1".to_owned(),
+                "--search=?task=n-2".to_owned()
+            ]),
+            "?task=n-1"
+        );
+        assert_eq!(
+            search_from_args(&[
+                "?task=bare".to_owned(),
+                "--search=?task=explicit".to_owned()
+            ]),
+            "?task=explicit"
+        );
+        assert_eq!(
+            search_from_args(&["--search".to_owned(), "?q=payroll".to_owned()]),
+            "?q=payroll"
+        );
+        assert_eq!(search_from_args(&["?task=bare".to_owned()]), "?task=bare");
+    }
+
+    #[test]
+    fn search_from_args_ignores_unknown_and_empty_args() {
+        assert_eq!(search_from_args(&[]), "");
+        assert_eq!(
+            search_from_args(&["-psn_0_123".to_owned(), "--launcher=open".to_owned()]),
+            ""
+        );
+        assert_eq!(search_from_args(&["?".to_owned()]), "");
+        assert_eq!(search_from_args(&["--search=".to_owned()]), "");
+        assert_eq!(search_from_args(&["--search".to_owned()]), "");
+        assert_eq!(search_from_args(&["?bogus=1&other=2".to_owned()]), "");
+        assert_eq!(
+            search_from_args(&[format!("?q={}", "x".repeat(3000))]),
+            ""
+        );
+    }
+
+    #[test]
+    fn search_from_args_drops_secret_keys() {
+        let search = search_from_args(&[
+            "--search=?token=sekret&q=ok&error=boom&catalog_id=9&task=n-1".to_owned(),
+        ]);
+        assert_eq!(search, "?q=ok&task=n-1");
+        assert!(!search.contains("sekret"));
+        assert!(!search.contains("boom"));
+        assert_eq!(
+            search_from_args(&[
+                "--search=?TOKEN=a&%54oken=b&%65rror=c&CATALOG_X=d&+token=e&filter=all"
+                    .to_owned(),
+            ]),
+            "?filter=all"
+        );
+        assert_eq!(
+            parse_query(&search_from_args(&[
+                "--search=?token=sekret&task=n-1".to_owned()
+            ]))
+            .task,
+            Some("n-1".to_owned())
+        );
+    }
+
+    #[test]
+    fn search_from_args_denies_unsupported_host() {
+        assert_eq!(
+            search_from_args(&["erpx://evil.example/?task=n-1".to_owned()]),
+            ""
+        );
+        assert_eq!(
+            search_from_args(&["--search=https://evil.example/?task=n-1".to_owned()]),
+            ""
+        );
+        assert_eq!(
+            search_from_args(&["//evil.example/?task=n-1".to_owned()]),
+            ""
+        );
+        assert_eq!(
+            parse_query(&search_from_args(&[
+                "https://evil.example/?area=finance&tiles=1".to_owned()
+            ]))
+            .area,
+            None
+        );
+    }
+
+    #[test]
+    fn native_args_feed_parse_query_task_area_tiles() {
+        let query = parse_query(&search_from_args(&[
+            "--search=?filter=done&q=payroll&task=n-9&area=finance&tiles=1".to_owned(),
+        ]));
+        assert_eq!(query.filter, Filter::Done);
+        assert_eq!(query.q, "payroll");
+        assert_eq!(query.task, Some("n-9".to_owned()));
+        assert_eq!(query.area, Some("finance".to_owned()));
+        assert!(query.tiles);
+        let bare = parse_query(&search_from_args(&["?task=n-1&task=n-2".to_owned()]));
+        assert_eq!(bare.task, Some("n-1".to_owned()));
+        assert_eq!(
+            parse_query(&search_from_args(&["?%71=hello".to_owned()])).q,
+            "hello"
         );
     }
 
@@ -25419,6 +28649,205 @@ mod tests {
         );
         assert_eq!(denied_area(absent.as_deref(), Some(&work), Some(&saved)), None);
         assert_eq!(visible_area(absent.as_deref(), Some(&work), Some(&saved)), None);
+    }
+
+    #[test]
+    fn partial_role_denied_area_line_closes_rows_without_a_landing() {
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            None,
+            None,
+            Some(1893456000000),
+        )
+        .with_sections(vec![erpx_client::Section::new(
+            "finance",
+            "Finance",
+            Some("finance.read".to_owned()),
+        )]);
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let area = parse_query("?area=payroll").area;
+        let rows = sample_rows();
+        let fallback = visible_area(area.as_deref(), Some(&work), Some(&saved));
+
+        assert_eq!(
+            denied_area(area.as_deref(), Some(&work), Some(&saved)),
+            Some("payroll".to_owned())
+        );
+        assert_eq!(fallback.as_deref(), Some("finance"));
+        assert_eq!(ids(&area_rows(&rows, fallback.as_deref())), vec![3]);
+        assert!(finance_active(
+            fallback.as_deref(),
+            &ordered_sections(Some(&work), Some(&saved)),
+            &area_tiles(Some(&work))
+        ));
+        assert_eq!(visible_area(area.as_deref(), Some(&work), None), None);
+        assert_eq!(
+            denied_area(area.as_deref(), Some(&work), None),
+            Some("payroll".to_owned())
+        );
+        assert_eq!(ids(&area_rows(&rows, None)), vec![1, 2, 3, 4, 5]);
+
+        let mut linked = rows.clone();
+        linked[0].href = Some("/payroll/runs/pr-9".to_owned());
+        let foreign = &linked[0];
+        let denied = denied_area(area.as_deref(), Some(&work), Some(&saved));
+
+        assert!(denied_rows_closed(denied.as_deref(), None));
+        assert!(!denied_rows_closed(denied.as_deref(), fallback.as_deref()));
+        assert!(denied_line(denied.as_deref()).contains("payroll"));
+        assert_eq!(denied_line(None), String::new());
+
+        let (shown, active) = denied_selection(
+            &linked,
+            fallback.as_deref(),
+            denied.as_deref(),
+            Some(foreign.id),
+        );
+        assert_eq!(ids(&shown), vec![3]);
+        assert_eq!(active.as_ref().map(|row| row.id), Some(3));
+        assert_ne!(
+            active.as_ref().map(|row| row.title.as_str()),
+            Some(foreign.title.as_str())
+        );
+        assert_ne!(
+            active.as_ref().and_then(|row| row.href.as_deref()),
+            foreign.href.as_deref()
+        );
+
+        let (shown, active) = denied_selection(&linked, None, denied.as_deref(), Some(foreign.id));
+        assert!(shown.is_empty());
+        assert!(active.is_none());
+        assert_eq!(step(&shown, Some(foreign.id), true), None);
+
+        assert_eq!(
+            denied_link(
+                &linked,
+                Some(foreign.wire.as_str()),
+                false,
+                false,
+                true,
+                denied.as_deref(),
+                fallback.as_deref()
+            ),
+            Link::Gone(foreign.wire.clone())
+        );
+        assert_eq!(
+            denied_link(
+                &linked,
+                Some("3"),
+                false,
+                false,
+                false,
+                denied.as_deref(),
+                fallback.as_deref()
+            ),
+            Link::Pick(3)
+        );
+        assert_eq!(
+            denied_link(&linked, Some("3"), false, false, false, denied.as_deref(), None),
+            Link::Gone("3".to_owned())
+        );
+        assert_eq!(
+            denied_link(
+                &linked,
+                Some(foreign.wire.as_str()),
+                false,
+                false,
+                false,
+                None,
+                None
+            ),
+            Link::Pick(foreign.id)
+        );
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct DeniedShellProps {
+        search: String,
+        saved: bool,
+    }
+
+    fn denied_shell_state(
+        saved: bool,
+    ) -> (
+        erpx_client::Inbox<erpx_client::HttpInbox<Mock>>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    ) {
+        let page = r#"{"data":{"items":[{"id":"n-1","eventId":"e-1","category":"work","message":"Approve the March payroll run","href":"/payroll/runs/pr-9","createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","eventId":"e-2","category":"records","message":"File the signed contract","href":"/records/rc-7","createdAt":1710000001,"readAt":null,"archivedAt":null,"sourceType":"record","sourceId":"rc-7","source":null}],"nextCursor":null,"hasMore":false}}"#;
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"records","label":"Records","permission":"records.read"},{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+        let mut gets = vec![ok(page), ok(context_body)];
+        if saved {
+            gets.push(ok(r#"{"data":{"sectionId":"records","revision":3}}"#));
+        }
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(gets, vec![]),
+        );
+        let _ = http.refresh();
+        let _ = http.fetch_work_context();
+        let mut inbox = erpx_client::Inbox::new(http);
+        if saved {
+            let _ = inbox.fetch_preference();
+        }
+        (inbox, None, "acme".to_owned(), None)
+    }
+
+    fn denied_shell_root(props: DeniedShellProps) -> Element {
+        let saved = props.saved;
+        let state = use_signal(move || denied_shell_state(saved));
+        screen_with(state, props.search.clone())
+    }
+
+    fn hrefs(live: &PanelLive) -> Vec<String> {
+        live.tree
+            .els
+            .iter()
+            .flat_map(|el| el.attrs.iter())
+            .filter(|(name, _)| name.as_str() == "href")
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+
+    #[test]
+    fn production_screen_denied_area_hides_foreign_row_and_detail_for_partial_role() {
+        let fallback = PanelLive::start(
+            denied_shell_root,
+            DeniedShellProps {
+                search: "?area=payroll&filter=all".to_owned(),
+                saved: true,
+            },
+        );
+        let text = fallback.text();
+        assert!(text.contains("Area payroll isn't available"));
+        assert_eq!(text.matches("File the signed contract").count(), 2);
+        assert!(!text.contains("Approve the March payroll run"));
+        let links = hrefs(&fallback);
+        assert!(links.iter().any(|href| href == "/records/rc-7"));
+        assert!(!links.iter().any(|href| href.contains("pr-9")));
+
+        let closed = PanelLive::start(
+            denied_shell_root,
+            DeniedShellProps {
+                search: "?area=payroll&filter=all".to_owned(),
+                saved: false,
+            },
+        );
+        let text = closed.text();
+        assert!(text.contains("Area payroll isn't available"));
+        assert!(!text.contains("Approve the March payroll run"));
+        assert!(!text.contains("File the signed contract"));
+        assert!(text.contains("Select a task from the inbox to see its details here."));
+        let links = hrefs(&closed);
+        assert!(!links
+            .iter()
+            .any(|href| href.contains("pr-9") || href.contains("rc-7")));
     }
 
     #[test]
@@ -25995,6 +29424,36 @@ mod tests {
     }
 
     #[test]
+    fn work_stamp_changes_with_role_and_branch_for_the_same_company() {
+        fn switched(role: &str, branch: &str) -> erpx_client::WorkContext {
+            erpx_client::WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some(role.to_owned()),
+                Some(branch.to_owned()),
+                Some("payroll".to_owned()),
+                Some(1893456000000),
+            )
+            .with_company(
+                Some("co-acme".to_owned()),
+                Some("acme".to_owned()),
+                None,
+            )
+            .with_user_id(Some("u-7".to_owned()))
+        }
+        let base = switched("payroll_approver", "bangkok");
+        let other_role = switched("warehouse_clerk", "bangkok");
+        let other_branch = switched("payroll_approver", "chiangmai");
+
+        assert_ne!(work_stamp(Some(&base)), work_stamp(Some(&other_role)));
+        assert_ne!(work_stamp(Some(&base)), work_stamp(Some(&other_branch)));
+        assert_eq!(work_stamp(Some(&base)), work_stamp(Some(&base.clone())));
+        assert_eq!(work_stamp(None), String::new());
+        assert_eq!(work_stamp(Some(&work_context(false, &[]))), String::new());
+    }
+
+    #[test]
     fn workspace_label_falls_back_to_the_live_window_snapshot() {
         let work = work_context(true, &[]).with_company(
             Some("co-acme".to_owned()),
@@ -26445,7 +29904,7 @@ mod tests {
             .find("people_context_stale(bound_projects.as_ref(), people_now.as_ref())")
             .expect("stale check");
         let rebind = source
-            .find("projects_port.set(live_projects_port(people_now))")
+            .find("projects_port.set(live_projects_port(people_now, user_now.clone()))")
             .expect("rebind");
         assert!(init < stale && stale < rebind);
     }
@@ -26471,7 +29930,7 @@ mod tests {
                 .expect("tile refresh");
             let tail = &before[refresh..];
             let projects = tail
-                .find("projects_port.set(live_projects_port(state.read().3.clone()));")
+                .find("projects_port.set(live_projects_port(")
                 .expect("projects rebind");
             let projects_bound = tail
                 .find("projects_bound.set(state.read().0.context().cloned());")
@@ -26593,7 +30052,7 @@ mod tests {
         window_a.refresh().unwrap();
 
         assert_eq!(stamp_of(window_b.work_context()), stamp_b);
-        let sent_a = headers_a.borrow();
+        let sent_a = headers_a.lock().expect("headers");
         assert_eq!(
             sent_a[0]
                 .iter()
@@ -26614,7 +30073,7 @@ mod tests {
             Some("co-acme")
         );
         drop(sent_a);
-        let sent_b = headers_b.borrow();
+        let sent_b = headers_b.lock().expect("headers");
         assert_eq!(
             sent_b[0]
                 .iter()
@@ -28321,6 +31780,99 @@ mod tests {
         assert!(live.text().contains("Assets home"));
     }
 
+    fn assets_fail_port() -> AssetPort {
+        AssetPort(Arc::new(erpx_assets_product_ui::HttpAssetsPort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            FailTransport,
+        )))
+    }
+
+    #[test]
+    fn assets_panel_asset_link_seeds_asset_screen_and_id() {
+        let live = PanelLive::start(
+            assets_seeded_root,
+            AssetsSeededRootProps {
+                port: assets_fail_port(),
+                slug: "local".to_owned(),
+                entry: AssetsEntry::Link(AssetsLink::Asset("a1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Asset a1"), "{}", live.text());
+        assert!(!live.text().contains("Enter an asset ID to open the asset."));
+        assert!(!live.text().contains("Assets home"));
+    }
+
+    #[test]
+    fn assets_panel_work_link_seeds_work_screen_and_id() {
+        let live = PanelLive::start(
+            assets_seeded_root,
+            AssetsSeededRootProps {
+                port: assets_fail_port(),
+                slug: "local".to_owned(),
+                entry: AssetsEntry::Link(AssetsLink::WorkOrder("w1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Work w1"), "{}", live.text());
+        assert!(!live.text().contains("Enter a work ID to open the work order."));
+        assert!(!live.text().contains("Assets home"));
+    }
+
+    #[test]
+    fn assets_panel_unavailable_link_mounts_no_screen() {
+        let live = PanelLive::start(
+            assets_seeded_root,
+            AssetsSeededRootProps {
+                port: assets_fail_port(),
+                slug: "local".to_owned(),
+                entry: AssetsEntry::Unavailable,
+            },
+        );
+        assert!(live.text().contains("Record link unavailable"));
+        assert!(!live.text().contains("Assets home"));
+        assert!(!live.text().contains("Asset a1"));
+    }
+
+    #[test]
+    fn assets_panel_link_entry_switch_replaces_record_for_same_holding() {
+        let mut live = PanelLive::start(
+            assets_switch_root,
+            AssetsSwitchRootProps {
+                port: assets_fail_port(),
+                slug: "local".to_owned(),
+                entry: AssetsEntry::Nav,
+            },
+        );
+        assert!(live.text().contains("Assets home"), "{}", live.text());
+        live.click("Switch assets asset link");
+        assert!(live.text().contains("Asset a1"), "{}", live.text());
+        assert!(!live.text().contains("Enter an asset ID to open the asset."));
+        live.click("Switch assets work link");
+        assert!(live.text().contains("Work w1"), "{}", live.text());
+        assert!(!live.text().contains("Asset a1"));
+        live.click("Switch assets home");
+        assert!(live.text().contains("Assets home"), "{}", live.text());
+        assert!(!live.text().contains("Work w1"));
+    }
+
+    #[test]
+    fn assets_panel_holding_switch_clears_stale_selection() {
+        let mut live = PanelLive::start(
+            assets_switch_root,
+            AssetsSwitchRootProps {
+                port: assets_fail_port(),
+                slug: "local".to_owned(),
+                entry: AssetsEntry::Link(AssetsLink::Asset("a1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Asset a1"), "{}", live.text());
+        live.click("Switch assets holding");
+        assert!(live.text().contains("Assets home"), "{}", live.text());
+        assert!(!live.text().contains("Asset a1"));
+        assert!(!live.text().contains("Enter an asset ID to open the asset."));
+    }
+
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     #[test]
     fn read_client_file_enforces_permissions_symlink_and_relative_paths() {
@@ -28605,6 +32157,46 @@ mod tests {
         }
     }
 
+    struct TodayDraftTransport;
+
+    impl erpx_client::Transport for TodayDraftTransport {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            let body = if url.ends_with("/finance/today") {
+                r#"{"data":{"canApprove":false,"canPay":false,"canPrepare":true,"currency":"THB","totalAttention":1,"attention":[{"id":"att-1","label":"Draft invoices","description":"Invoices still in draft","count":1,"amountMinor":null,"currency":null,"href":"finance/invoices?status=draft","tone":"urgent"}]}}"#
+            } else if url.ends_with("/finance/invoices") {
+                r#"{"data":{"items":[{"id":"inv-draft","invoice_number":"INV-DRAFT","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft"},{"id":"inv-posted","invoice_number":"INV-POSTED","party_name":"Beta","total_minor":700,"currency":"THB","status":"posted"}],"nextCursor":null}}"#
+            } else {
+                return Err("unexpected url".into());
+            };
+            Ok(erpx_client::TransportResponse {
+                status: 200,
+                body: body.to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("transport down".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("transport down".into())
+        }
+    }
+
     #[derive(Clone, PartialEq, Props)]
     struct LearnRootProps {
         port: LearnPort,
@@ -28627,6 +32219,28 @@ mod tests {
     fn learn_seeded_root(props: LearnSeededRootProps) -> Element {
         rsx! {
             LearnView { port: props.port, slug: props.slug, entry: props.entry }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct LearnSwitchRootProps {
+        port: LearnPort,
+        slug: String,
+        entry: LearnEntry,
+    }
+
+    fn learn_switch_root(props: LearnSwitchRootProps) -> Element {
+        let mut slug = use_signal(|| props.slug.clone());
+        let mut entry = use_signal(|| props.entry.clone());
+        let current_slug = slug.read().clone();
+        let current_entry = entry.read().clone();
+        rsx! {
+            button { aria_label: "Switch learn courses tab", onclick: move |_| entry.set(LearnEntry::Tab(LearnScreen::Courses)), "Courses tab" }
+            button { aria_label: "Switch learn assignments tab", onclick: move |_| entry.set(LearnEntry::Tab(LearnScreen::Assignments)), "Assignments tab" }
+            button { aria_label: "Switch learn assignment link", onclick: move |_| entry.set(LearnEntry::Link(LearnLink::Assignment("a1".to_owned()))), "Assignment link" }
+            button { aria_label: "Switch learn home", onclick: move |_| entry.set(LearnEntry::Nav), "Home entry" }
+            button { aria_label: "Switch learn holding", onclick: move |_| { slug.set("northstar".to_owned()); entry.set(LearnEntry::Nav); }, "Other holding" }
+            LearnView { port: props.port.clone(), slug: current_slug, entry: current_entry }
         }
     }
 
@@ -28717,6 +32331,17 @@ mod tests {
     }
 
     #[derive(Clone, PartialEq, Props)]
+    struct FormsRootProps {
+        host_key: Option<String>,
+    }
+
+    fn forms_root(props: FormsRootProps) -> Element {
+        rsx! {
+            FormsEntryView { host_key: props.host_key }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
     struct BookingRootProps {
         port: BookPort,
         slug: String,
@@ -28749,6 +32374,40 @@ mod tests {
     fn assets_root(props: AssetsRootProps) -> Element {
         rsx! {
             AssetsPanel { port: props.port, slug: props.slug }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct AssetsSeededRootProps {
+        port: AssetPort,
+        slug: String,
+        entry: AssetsEntry,
+    }
+
+    fn assets_seeded_root(props: AssetsSeededRootProps) -> Element {
+        rsx! {
+            AssetsView { port: props.port, slug: props.slug, entry: props.entry }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct AssetsSwitchRootProps {
+        port: AssetPort,
+        slug: String,
+        entry: AssetsEntry,
+    }
+
+    fn assets_switch_root(props: AssetsSwitchRootProps) -> Element {
+        let mut slug = use_signal(|| props.slug.clone());
+        let mut entry = use_signal(|| props.entry.clone());
+        let current_slug = slug.read().clone();
+        let current_entry = entry.read().clone();
+        rsx! {
+            button { aria_label: "Switch assets asset link", onclick: move |_| entry.set(AssetsEntry::Link(AssetsLink::Asset("a1".to_owned()))), "Asset link" }
+            button { aria_label: "Switch assets work link", onclick: move |_| entry.set(AssetsEntry::Link(AssetsLink::WorkOrder("w1".to_owned()))), "Work link" }
+            button { aria_label: "Switch assets home", onclick: move |_| entry.set(AssetsEntry::Nav), "Home entry" }
+            button { aria_label: "Switch assets holding", onclick: move |_| { slug.set("northstar".to_owned()); entry.set(AssetsEntry::Nav); }, "Other holding" }
+            AssetsView { port: props.port.clone(), slug: current_slug, entry: current_entry }
         }
     }
 
@@ -29028,121 +32687,6 @@ mod tests {
         }
     }
 
-    struct ClickData;
-
-    impl dioxus::html::InteractionLocation for ClickData {
-        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
-            dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
-        }
-
-        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
-            dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
-        }
-
-        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
-            dioxus::html::geometry::PagePoint::new(0.0, 0.0)
-        }
-    }
-
-    impl dioxus::html::InteractionElementOffset for ClickData {
-        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
-            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
-        }
-    }
-
-    impl dioxus::html::ModifiersInteraction for ClickData {
-        fn modifiers(&self) -> dioxus::html::Modifiers {
-            dioxus::html::Modifiers::empty()
-        }
-    }
-
-    impl dioxus::html::PointerInteraction for ClickData {
-        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
-            Some(dioxus::html::input_data::MouseButton::Primary)
-        }
-
-        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
-            dioxus::html::input_data::MouseButtonSet::new()
-        }
-    }
-
-    impl dioxus::html::HasMouseData for ClickData {
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
-    struct FormText {
-        value: String,
-    }
-
-    impl dioxus::html::HasFileData for FormText {
-        fn files(&self) -> Vec<dioxus::html::FileData> {
-            Vec::new()
-        }
-    }
-
-    impl dioxus::html::HasFormData for FormText {
-        fn value(&self) -> String {
-            self.value.clone()
-        }
-
-        fn valid(&self) -> bool {
-            true
-        }
-
-        fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
-            vec![(
-                "value".to_owned(),
-                dioxus::html::FormValue::Text(self.value.clone()),
-            )]
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
-    struct TestConverter;
-
-    impl dioxus::html::HtmlEventConverter for TestConverter {
-        fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
-        fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
-        fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
-        fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
-        fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
-        fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
-        fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
-        fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
-            let data = e.downcast::<FormText>().expect("form text events carry text");
-            dioxus::html::FormData::new(FormText {
-                value: data.value.clone(),
-            })
-        }
-        fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
-        fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
-        fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
-        fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
-        fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
-            let _ = e.downcast::<dioxus::html::MouseData>().expect("mouse data");
-            dioxus::html::MouseData::new(ClickData)
-        }
-        fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
-        fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
-        fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
-        fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
-        fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
-        fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
-        fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
-        fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
-        fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
-    }
-
-    fn install_converter() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(TestConverter)));
-    }
-
     struct PanelLive {
         dom: dioxus::dioxus_vdom::VirtualDom,
         tree: Tree,
@@ -29150,7 +32694,7 @@ mod tests {
 
     impl PanelLive {
         fn start<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> Self {
-            install_converter();
+            crate::graph_editor::render_harness::install();
             let mut live = Self {
                 dom: dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props),
                 tree: Tree::new(),
@@ -29374,6 +32918,92 @@ mod tests {
         live.click("Open learn home");
         assert!(live.text().contains("Learn home"), "{}", live.text());
         assert!(!live.text().contains("Discard changes?"));
+    }
+
+    #[test]
+    fn learn_panel_tab_entry_switch_replaces_screen_for_same_holding() {
+        let mut live = PanelLive::start(
+            learn_switch_root,
+            LearnSwitchRootProps {
+                port: LearnPort(Arc::new(StubLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Nav,
+            },
+        );
+        assert!(live.text().contains("Learn home"), "{}", live.text());
+        live.click("Switch learn courses tab");
+        assert!(live.text().contains("Create a course"), "{}", live.text());
+        assert!(!live.text().contains("Learn home"));
+        live.click("Switch learn assignments tab");
+        assert!(live.text().contains("malformed course row"), "{}", live.text());
+        assert!(!live.text().contains("Create a course"));
+        live.click("Switch learn home");
+        assert!(live.text().contains("Learn home"), "{}", live.text());
+    }
+
+    #[test]
+    fn learn_panel_link_entry_switch_replaces_record_for_same_holding() {
+        let mut live = PanelLive::start(
+            learn_switch_root,
+            LearnSwitchRootProps {
+                port: LearnPort(Arc::new(StubLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Course not found"), "{}", live.text());
+        live.click("Switch learn assignment link");
+        assert!(
+            live.text()
+                .contains("Assignment detail is not available in this workspace."),
+            "{}",
+            live.text()
+        );
+        assert!(!live.text().contains("Course not found"));
+    }
+
+    #[test]
+    fn learn_panel_entry_switch_waits_for_dirty_discard_for_same_holding() {
+        let mut live = PanelLive::start(
+            learn_switch_root,
+            LearnSwitchRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.send_form("lrn-enroll-due", "input", "2026-02-01");
+        live.click("Switch learn courses tab");
+        assert!(live.text().contains("Discard changes?"), "{}", live.text());
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.click_text("Keep editing");
+        assert!(!live.text().contains("Discard changes?"), "{}", live.text());
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.click("Switch learn assignments tab");
+        assert!(live.text().contains("Discard changes?"), "{}", live.text());
+        live.click_text("Discard draft");
+        assert!(!live.text().contains("Discard changes?"), "{}", live.text());
+        assert!(!live.text().contains("Enroll a learner"), "{}", live.text());
+    }
+
+    #[test]
+    fn learn_panel_holding_switch_clears_stale_restricted_screen_and_draft() {
+        let mut live = PanelLive::start(
+            learn_switch_root,
+            LearnSwitchRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.send_form("lrn-enroll-due", "input", "2026-02-01");
+        live.click("Switch learn holding");
+        assert!(live.text().contains("Learn home"), "{}", live.text());
+        assert!(!live.text().contains("Discard changes?"));
+        assert!(!live.text().contains("Enroll a learner"));
+        assert!(!live.text().contains("Course not found"));
     }
 
     #[test]
@@ -29627,6 +33257,34 @@ mod tests {
         assert!(live.text().contains("Finance home"));
     }
 
+    #[test]
+    fn finance_panel_today_draft_filter_opens_filtered_invoices() {
+        let http = erpx_finance_product_ui::HttpFinancePort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            TodayDraftTransport,
+        );
+        let mut live = PanelLive::start(
+            finance_root,
+            FinanceRootProps {
+                port: FinPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        live.click("Open today");
+        assert!(live.text().contains("Draft invoices"));
+        live.click_text("Open");
+        assert!(live.text().contains("Showing draft invoices filtered from Today."));
+        assert!(live.text().contains("INV-DRAFT"));
+        assert!(!live.text().contains("INV-POSTED"));
+        live.click("Open journals");
+        live.click("Open invoices");
+        assert!(!live.text().contains("Showing draft invoices filtered from Today."));
+        assert!(live.text().contains("INV-DRAFT"));
+        assert!(live.text().contains("INV-POSTED"));
+    }
+
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     #[test]
     fn read_client_file_rejects_oversize_files() {
@@ -29841,6 +33499,58 @@ mod tests {
     }
 
     #[test]
+    fn role_visible_options_and_pick_deny_stale_choices() {
+        let good = RoleOption {
+            id: "r1".to_owned(),
+            version: 1,
+            label: "Payroll".to_owned(),
+            href: "/holdings/acme/payroll".to_owned(),
+        };
+        let evil = RoleOption {
+            id: "r2".to_owned(),
+            version: 1,
+            label: "Evil".to_owned(),
+            href: "https://evil.example/x".to_owned(),
+        };
+        let blank = RoleOption {
+            id: "r3".to_owned(),
+            version: 1,
+            label: " ".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        let list = RoleList {
+            options: vec![good.clone(), evil, blank],
+            revision: 3,
+            selected: Some("r1".to_owned()),
+            valid: true,
+            company: "co-acme".to_owned(),
+        };
+        assert_eq!(role_visible_options(&list, "co-acme"), vec![good.clone()]);
+        assert!(!role_options_revoked(&list, "co-acme"));
+        assert!(role_pick_still_valid(&list, "co-acme", Some(&good)));
+        assert!(!role_pick_still_valid(&list, "co-acme", None));
+        let stale = RoleOption {
+            version: 2,
+            ..good.clone()
+        };
+        assert!(!role_pick_still_valid(&list, "co-acme", Some(&stale)));
+        let other_company = RoleList {
+            company: "co-other".to_owned(),
+            ..list.clone()
+        };
+        assert!(role_options_revoked(&other_company, "co-acme"));
+        assert!(role_visible_options(&other_company, "co-acme").is_empty());
+        assert!(!role_pick_still_valid(&other_company, "co-acme", Some(&good)));
+        let invalid = RoleList {
+            valid: false,
+            ..list
+        };
+        assert!(role_options_revoked(&invalid, "co-acme"));
+        assert!(role_visible_options(&invalid, "co-acme").is_empty());
+        assert!(role_options_revoked(&invalid, ""));
+    }
+
+    #[test]
     fn apps_role_screens_mount_in_apps_panel_behind_tiles() {
         let source = include_str!("foundation.rs");
         assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n    WorkspaceChoice,\n    StaffTasks,\n}"));
@@ -29849,11 +33559,15 @@ mod tests {
         let choice = &source[choice_at..confirm_at];
         assert!(choice.contains("p.list()"));
         assert!(!choice.contains(".select("));
+        assert!(choice.contains("role_visible_options(list, &company_key)"));
+        assert!(choice.contains("role_pick_still_valid(list_now, &effect_company, held_pick.as_ref())"));
+        assert!(choice.contains("role_options_revoked(list, &company_key)"));
         let panel_at = source.find("fn AppsPanel").expect("panel");
         let confirm = &source[confirm_at..panel_at];
         assert!(confirm.contains(".select("));
         assert!(confirm.contains("RoleError::Conflict"));
         assert!(confirm.contains("role_launch_path"));
+        assert!(confirm.contains("crate::safe_nav_href(&href)"));
         let panel_end = panel_at
             + source[panel_at..]
                 .find("\n#[derive(Clone)]\nstruct BookPort")
@@ -30097,5 +33811,130 @@ mod tests {
         assert!(panel.contains("AppsScreen::StaffTasks"));
         assert!(panel.contains("Open staff tasks"));
         assert!(panel.contains("ApsStaffTaskListView"));
+    }
+
+    #[test]
+    fn forms_entry_mounts_owner_component_with_registered_host_context() {
+        let source = include_str!("foundation.rs");
+        let view_at = source.find("fn FormsEntryView").expect("view");
+        let panel_at = source.find("fn AppsPanel").expect("panel");
+        let view = &source[view_at..panel_at];
+        assert!(view.contains("erpx_forms_product_ui::FormsEntry(host_key)"));
+        assert!(!view.contains("EmptyState"));
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct BookPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("FormsEntryView { host_key: forms_host_key(&slug) }"));
+        assert!(!panel.contains("Some(\"forms\".to_owned())"));
+        let guided = PanelLive::start(
+            forms_root,
+            FormsRootProps {
+                host_key: forms_host_key("acme"),
+            },
+        );
+        assert!(guided.text().contains("Forms"));
+        assert!(guided
+            .text()
+            .contains("Use the published form link supplied by the company."));
+        assert!(!guided.text().contains("This page is not available."));
+        let missing = PanelLive::start(
+            forms_root,
+            FormsRootProps {
+                host_key: forms_host_key(""),
+            },
+        );
+        assert!(missing.text().contains("Not found"));
+        assert!(missing.text().contains("This page is not available."));
+        assert!(!missing
+            .text()
+            .contains("Use the published form link supplied by the company."));
+        let unregistered = PanelLive::start(
+            forms_root,
+            FormsRootProps {
+                host_key: forms_host_key("custom"),
+            },
+        );
+        assert!(unregistered.text().contains("Not found"));
+        assert!(unregistered.text().contains("This page is not available."));
+        assert!(!unregistered
+            .text()
+            .contains("Use the published form link supplied by the company."));
+    }
+
+    #[test]
+    fn learn_index_mounts_owner_component_behind_tile() {
+        let source = include_str!("foundation.rs");
+        let view_at = source.find("fn LrnIndexView").expect("view");
+        let panel_at = source.find("fn LearnPanel").expect("panel");
+        let view = &source[view_at..panel_at];
+        assert!(view.contains("erpx_learn_product_ui::LearnIndex(port.0, slug)"));
+        assert!(!view.contains("EmptyState"));
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct RecruitPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("LearnScreen::Index"));
+        assert!(panel.contains("Open learn index"));
+        assert!(panel.contains("go.call(LearnScreen::Index)"));
+        assert!(panel.contains("LrnIndexView { port: LearnPort(port.clone()), slug: slug.clone() }"));
+    }
+
+    #[test]
+    fn supply_inventory_quality_home_mounts_owner_component_behind_tile() {
+        let source = include_str!("foundation.rs");
+        let view_at = source.find("fn SupInventoryQualityHomeView").expect("view");
+        let next_at = source.find("fn SupStockMovementJourneyView").expect("next");
+        let view = &source[view_at..next_at];
+        assert!(view.contains("erpx_supply_product_ui::InventoryQualityHome(port.0, slug)"));
+        assert!(!view.contains("EmptyState"));
+        let panel_at = source.find("fn SupplyPanel").expect("panel");
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct LearnPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("SupplyScreen::InventoryQuality"));
+        assert!(panel.contains("Open inventory and quality home"));
+        assert!(panel.contains("SupInventoryQualityHomeView { port: port.clone(), slug: slug.clone() }"));
+    }
+
+    #[test]
+    fn people_users_access_landing_mounts_owner_component_behind_tile() {
+        let source = include_str!("foundation.rs");
+        let view_at = source.find("fn PplUsersAccessLandingView").expect("view");
+        let next_at = source.find("fn PplUsersAccessUsersView").expect("next");
+        let view = &source[view_at..next_at];
+        assert!(view.contains("erpx_people_product_ui::UsersAccessLanding(port.0, slug)"));
+        assert!(!view.contains("EmptyState"));
+        let panel_at = source.find("fn PeoplePanel").expect("panel");
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct SupplyPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("PeopleScreen::UsersAccessLanding"));
+        assert!(panel.contains("Open access landing"));
+        assert!(panel.contains("PplUsersAccessLandingView { port: port.clone(), slug: slug.clone() }"));
+    }
+
+    #[test]
+    fn service_settings_mounts_owner_component_behind_tile() {
+        let source = include_str!("foundation.rs");
+        let view_at = source.find("fn ServiceSettingsView").expect("view");
+        let panel_at = source.find("fn ServicePanel").expect("panel");
+        let view = &source[view_at..panel_at];
+        assert!(view.contains("erpx_service_product_ui::ServiceSettingsScreen(port.0, slug)"));
+        assert!(!view.contains("EmptyState"));
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct AppsPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("ServiceScreen::Settings"));
+        assert!(panel.contains("Open service settings"));
+        assert!(panel.contains("ServiceSettingsView { port: port.clone(), slug: slug.clone() }"));
     }
 }

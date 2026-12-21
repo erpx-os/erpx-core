@@ -35,7 +35,14 @@
 //! `router = crate::expenses_r3::mount(router, config, pools)?;`
 
 use crate::private_development_api::DevelopmentApiConfiguration;
-use axum::Router;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::{Request, State},
+    http::{Method, header},
+    middleware::{self, Next},
+    response::Response,
+};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience, SystemAccountClock,
     account_inbound_http::{
@@ -590,6 +597,51 @@ impl AuthorizedExpenseCommands {
         }
         Ok((inbound.into_proof(), selection))
     }
+
+    fn resolve_context<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+    ) -> OwnerFuture<'a, Value> {
+        let parsed = self.context(headers);
+        let authorizer = self.authorizer.clone();
+        let holding = self.holding.clone();
+        let company = self.company.clone();
+        Box::pin(async move {
+            let (proof, selection) = parsed?;
+            authorizer
+                .execute_with_sources_deferred(
+                    host,
+                    proof,
+                    move || Ok(selection),
+                    Self::access(),
+                    ExpenseSources,
+                    move |_connection, current| {
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        let result = if current.holding_id() != &holding
+                            || workspace.company_id != company
+                        {
+                            Err(missing_context())
+                        } else if now_ms().is_err() {
+                            Err(unavailable())
+                        } else if current.expires_at() <= now_ms().unwrap_or(i64::MAX) {
+                            Err(changed())
+                        } else {
+                            Ok(serde_json::json!({
+                                "companyId": workspace.company_id.as_str(),
+                                "role": assignment.role.clone(),
+                                "permissions": current.command_iam_metadata().permissions,
+                            }))
+                        };
+                        Box::pin(async move { result.map_err(PgTransactionError::Business) })
+                    },
+                )
+                .await
+                .map_err(business)
+        })
+    }
 }
 
 impl ExpenseCommandPort for AuthorizedExpenseCommands {
@@ -642,6 +694,81 @@ impl ExpenseCommandPort for AuthorizedExpenseCommands {
                 .await
                 .map_err(business)
         })
+    }
+}
+
+struct ExpenseContextState {
+    targets: Vec<(String, String, Arc<AuthorizedExpenseCommands>)>,
+}
+
+fn expense_root_slug(path: &str, method: &Method) -> Option<String> {
+    if *method != Method::GET {
+        return None;
+    }
+    let rest = path.strip_prefix("/api/v1/holdings/")?;
+    let (slug, tail) = rest.split_once('/')?;
+    if slug.is_empty() || tail != "expenses" {
+        return None;
+    }
+    Some(slug.to_owned())
+}
+
+fn inject_expense_context(bytes: &[u8], context: Value) -> Option<Vec<u8>> {
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    let object = value.as_object_mut()?;
+    if !object.contains_key("data") || object.contains_key("context") {
+        return None;
+    }
+    object.insert("context".to_owned(), context);
+    serde_json::to_vec(&value).ok()
+}
+
+async fn expense_root_context(
+    State(state): State<Arc<ExpenseContextState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(slug) = expense_root_slug(request.uri().path(), request.method()) else {
+        return next.run(request).await;
+    };
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return next.run(request).await;
+    };
+    let Ok(host) = host.to_str() else {
+        return next.run(request).await;
+    };
+    let host = host.to_owned();
+    let Some(commands) = state
+        .targets
+        .iter()
+        .find(|(target_host, target_slug, _)| target_host == &host && target_slug == &slug)
+        .map(|(_, _, commands)| commands.clone())
+    else {
+        return next.run(request).await;
+    };
+    let headers = request.headers().clone();
+    let Ok(context) = commands.resolve_context(&host, &headers).await else {
+        return next.run(request).await;
+    };
+    let response = next.run(request).await;
+    if !response.status().is_success() {
+        return response;
+    }
+    let status = response.status();
+    let response_headers = response.headers().clone();
+    let rebuild = |body: Body| {
+        let mut rebuilt = Response::new(body);
+        *rebuilt.status_mut() = status;
+        *rebuilt.headers_mut() = response_headers.clone();
+        rebuilt
+    };
+    let Ok(bytes) = to_bytes(response.into_body(), 8 * 1024 * 1024).await else {
+        return rebuild(Body::empty());
+    };
+    match inject_expense_context(&bytes, context) {
+        Some(injected) => rebuild(Body::from(injected)),
+        None => rebuild(Body::from(bytes)),
     }
 }
 
@@ -722,6 +849,7 @@ pub fn mount(
     let targets = build_targets(config, pools)?;
     validate_targets(&targets)?;
     let mut entries: Vec<(ExpenseTarget, Arc<ExpensePorts>)> = Vec::new();
+    let mut context_targets: Vec<(String, String, Arc<AuthorizedExpenseCommands>)> = Vec::new();
     for (index, target) in targets.iter().enumerate() {
         let Some(company) = &target.company else {
             continue;
@@ -760,6 +888,11 @@ pub fn mount(
             company: company_id,
             inner,
         });
+        context_targets.push((
+            target.host.clone(),
+            target.holding_slug.clone(),
+            commands.clone(),
+        ));
         let cross = Arc::new(ExpenseCrossPorts {
             approval: Arc::new(PgExpenseApproval::new(pool.clone())),
             payers: Arc::new(PgExpensePayers::new(pool.clone())),
@@ -800,6 +933,12 @@ pub fn mount(
         return Ok(router);
     }
     let expenses = router_with_ports(entries).map_err(|_| "PRIVATE_API_EXPENSES_R3_INVALID")?;
+    let expenses = expenses.layer(middleware::from_fn_with_state(
+        Arc::new(ExpenseContextState {
+            targets: context_targets,
+        }),
+        expense_root_context,
+    ));
     Ok(router.merge(expenses))
 }
 
@@ -848,6 +987,46 @@ mod tests {
             work_context_for("u-1", "h001", "acme-co", "a-1", None, None, 7, 3, 3),
         ] {
             assert_ne!(hash, changed);
+        }
+    }
+
+    #[test]
+    fn root_slug_only_matches_get_collection() {
+        assert_eq!(
+            expense_root_slug("/api/v1/holdings/acme/expenses", &Method::GET).as_deref(),
+            Some("acme")
+        );
+        for (path, method) in [
+            ("/api/v1/holdings/acme/expenses", Method::POST),
+            ("/api/v1/holdings/acme/expenses/e-1", Method::GET),
+            ("/api/v1/holdings/acme/expenses/", Method::GET),
+            ("/api/v1/holdings//expenses", Method::GET),
+            ("/api/v1/holdings/acme", Method::GET),
+            ("/api/v1/holdings/acme/expenses/preview", Method::GET),
+        ] {
+            assert_eq!(expense_root_slug(path, &method), None, "{path} {method}");
+        }
+    }
+
+    #[test]
+    fn inject_context_adds_sibling_without_touching_data() {
+        let context = serde_json::json!({
+            "companyId": "acme-co",
+            "role": "finance_preparer",
+            "permissions": ["finance.read", "finance.write", "expense.prepare"],
+        });
+        let bytes = br#"{"data":{"expenses":[],"options":{"people":[]}}}"#;
+        let injected = inject_expense_context(bytes, context.clone()).expect("injected");
+        let value: Value = serde_json::from_slice(&injected).expect("json");
+        assert_eq!(value["context"], context);
+        assert_eq!(value["data"]["options"]["people"], serde_json::json!([]));
+        for rejected in [
+            br#"{"error":{"code":"X"}}"#.as_slice(),
+            br#"{"data":{},"context":{}}"#.as_slice(),
+            br#"not-json"#.as_slice(),
+            br#"[]"#.as_slice(),
+        ] {
+            assert_eq!(inject_expense_context(rejected, context.clone()), None);
         }
     }
 }

@@ -59,6 +59,11 @@ pub(crate) fn owned_predicate() -> String {
 
 struct OwnerSources<'a> {
     write: &'a mut PgConnection,
+    company: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+fn record_company(seen: &Arc<std::sync::Mutex<Option<String>>>, company: &str) {
+    *seen.lock().unwrap_or_else(|error| error.into_inner()) = Some(company.to_owned());
 }
 
 fn people_fact(
@@ -76,8 +81,13 @@ fn people_fact(
 impl ProjectionOwnerSources for OwnerSources<'_> {
     fn task<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
         let connection = &mut *self.write;
+        let seen = self.company.clone();
         Box::pin(async move {
-            Ok(task_projection_source(connection, id).await?.map(|fact| {
+            let fact = task_projection_source(connection, id).await?;
+            if let Some(fact) = &fact {
+                record_company(&seen, &fact.company_id);
+            }
+            Ok(fact.map(|fact| {
                 ProjectionSource::new(
                     fact.state,
                     fact.version,
@@ -91,34 +101,40 @@ impl ProjectionOwnerSources for OwnerSources<'_> {
 
     fn leave<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
         let connection = &mut *self.write;
+        let seen = self.company.clone();
         Box::pin(async move {
-            Ok(
-                people_projection_source(connection, PeopleProjectionKind::Leave, id)
-                    .await?
-                    .map(people_fact),
-            )
+            let fact =
+                people_projection_source(connection, PeopleProjectionKind::Leave, id).await?;
+            if let Some(fact) = &fact {
+                record_company(&seen, &fact.company_id);
+            }
+            Ok(fact.map(people_fact))
         })
     }
 
     fn overtime<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
         let connection = &mut *self.write;
+        let seen = self.company.clone();
         Box::pin(async move {
-            Ok(
-                people_projection_source(connection, PeopleProjectionKind::Overtime, id)
-                    .await?
-                    .map(people_fact),
-            )
+            let fact =
+                people_projection_source(connection, PeopleProjectionKind::Overtime, id).await?;
+            if let Some(fact) = &fact {
+                record_company(&seen, &fact.company_id);
+            }
+            Ok(fact.map(people_fact))
         })
     }
 
     fn payroll<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
         let connection = &mut *self.write;
+        let seen = self.company.clone();
         Box::pin(async move {
-            Ok(
-                people_projection_source(connection, PeopleProjectionKind::Payroll, id)
-                    .await?
-                    .map(people_fact),
-            )
+            let fact =
+                people_projection_source(connection, PeopleProjectionKind::Payroll, id).await?;
+            if let Some(fact) = &fact {
+                record_company(&seen, &fact.company_id);
+            }
+            Ok(fact.map(people_fact))
         })
     }
 }
@@ -424,12 +440,60 @@ fn projection_failure(error: sqlx::Error) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Receipt {
+    Missing,
+    Matching,
+    Mismatched,
+}
+
+async fn receipt(
+    connection: &mut PgConnection,
+    job: &OutboxJob,
+) -> Result<Receipt, &'static str> {
+    let row: Option<(String, i64)> = sqlx::query_as(
+        "SELECT aggregate_id,aggregate_version FROM projection_receipts WHERE event_id=$1",
+    )
+    .bind(&job.id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(projection_failure)?;
+    Ok(match row {
+        None => Receipt::Missing,
+        Some((aggregate_id, version))
+            if aggregate_id == job.aggregate_id && version == job.aggregate_version =>
+        {
+            Receipt::Matching
+        }
+        Some(_) => Receipt::Mismatched,
+    })
+}
+
+fn effective_company(refreshed: Option<&str>, payload: &str) -> Option<String> {
+    let company = refreshed.unwrap_or(payload);
+    (!company.is_empty()).then(|| company.to_owned())
+}
+
+fn receipt_verified(found: Receipt) -> bool {
+    found == Receipt::Matching
+}
+
+fn payload_company(payload_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(payload_json)
+        .ok()?
+        .get("companyId")?
+        .as_str()
+        .filter(|company| !company.is_empty())
+        .map(str::to_owned)
+}
+
 /// The retained TypeScript `commitWorkflowProjection` receipt/checkpoint
 /// statements for a family with no work item. Delivery/AI side effects run
 /// before this unit so a failed effect never acknowledges the event.
 async fn project_generic(
     connection: &mut PgConnection,
     job: &OutboxJob,
+    company: Option<&str>,
     now: i64,
 ) -> Result<(), &'static str> {
     sqlx::query(
@@ -443,25 +507,63 @@ async fn project_generic(
     .execute(&mut *connection)
     .await
     .map_err(projection_failure)?;
+    if receipt(&mut *connection, job).await? != Receipt::Matching {
+        return Err("PROJECTION_WRITE_FAILED");
+    }
+    let mut keys = vec![String::from("work-items")];
+    if let Some(company) = company {
+        keys.push(format!("work-items:{company}"));
+    }
+    for key in keys {
+        checkpoint(&mut *connection, &key, &job.id, now).await?;
+    }
+    Ok(())
+}
+
+async fn checkpoint(
+    connection: &mut PgConnection,
+    key: &str,
+    event_id: &str,
+    now: i64,
+) -> Result<(), &'static str> {
     sqlx::query(
         "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) \
-         VALUES('work-items',$1,$2,$3) ON CONFLICT(projector) DO UPDATE SET \
+         VALUES($1,$2,$3,$4) ON CONFLICT(projector) DO UPDATE SET \
          last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,\
-         updated_at=excluded.updated_at",
+         updated_at=excluded.updated_at WHERE projection_checkpoints.last_event_at IS NULL \
+         OR projection_checkpoints.last_event_at<=excluded.last_event_at",
     )
-    .bind(&job.id)
+    .bind(key)
+    .bind(event_id)
     .bind(now)
     .bind(now)
     .execute(&mut *connection)
     .await
-    .map_err(projection_failure)?;
-    Ok(())
+    .map_err(projection_failure)
+    .map(|_| ())
 }
 
 impl OutboxJobHandler for WorkflowProjectionHandler {
     fn handle<'a>(&'a self, _write: &'a PgPool, job: &'a OutboxJob, now: i64) -> WorkerFuture<'a> {
         Box::pin(async move {
             if generic_projection_event(&job.event_type) {
+                let company = payload_company(&job.payload_json);
+                {
+                    let mut seen = self
+                        .read
+                        .raw()
+                        .acquire()
+                        .await
+                        .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                    match receipt(&mut seen, job).await {
+                        Ok(Receipt::Matching) => return Ok(WorkerOutcome::Complete),
+                        Ok(Receipt::Mismatched) => {
+                            return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
+                        }
+                        Ok(Receipt::Missing) => {}
+                        Err(code) => return Ok(WorkerOutcome::Fail(code)),
+                    }
+                }
                 // Effects read only event_type/aggregate_id; the strict payload
                 // parse stays on the work-projection branch below so the
                 // legacy reconcile seed (`payload_json='{}'`) still receipts.
@@ -475,7 +577,7 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                         id: job.aggregate_id.clone(),
                         state: None,
                         version: job.aggregate_version,
-                        company_id: String::new(),
+                        company_id: company.clone().unwrap_or_default(),
                         branch_id: None,
                         department_id: None,
                     },
@@ -506,7 +608,7 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     .begin()
                     .await
                     .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
-                match project_generic(&mut unit, job, now).await {
+                match project_generic(&mut unit, job, company.as_deref(), now).await {
                     Ok(()) => match unit.commit().await {
                         Ok(()) => Ok(WorkerOutcome::Complete),
                         Err(_) => Ok(WorkerOutcome::Fail("PROJECTION_COMMIT_FAILED")),
@@ -559,6 +661,22 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                         }
                     }
                 }
+                {
+                    let mut seen = self
+                        .read
+                        .raw()
+                        .acquire()
+                        .await
+                        .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                    match receipt(&mut seen, job).await {
+                        Ok(Receipt::Matching) => return Ok(WorkerOutcome::Complete),
+                        Ok(Receipt::Mismatched) => {
+                            return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
+                        }
+                        Ok(Receipt::Missing) => {}
+                        Err(code) => return Ok(WorkerOutcome::Fail(code)),
+                    }
+                }
                 let mut sources_connection = self
                     .write
                     .raw()
@@ -571,8 +689,10 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     .acquire()
                     .await
                     .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let seen_company = Arc::new(std::sync::Mutex::new(None));
                 let mut sources = OwnerSources {
                     write: &mut sources_connection,
+                    company: seen_company.clone(),
                 };
                 let unit = &mut *projection_connection;
                 let mut unit = unit
@@ -596,6 +716,38 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                 .await
                 {
                     Ok(ProjectionResult::Projected) => {
+                        match receipt(&mut unit, job).await {
+                            Ok(found) if receipt_verified(found) => {}
+                            Ok(_) => {
+                                unit.rollback()
+                                    .await
+                                    .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                                return Ok(WorkerOutcome::Fail("PROJECTION_WRITE_FAILED"));
+                            }
+                            Err(code) => {
+                                unit.rollback()
+                                    .await
+                                    .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                                return Ok(WorkerOutcome::Fail(code));
+                            }
+                        }
+                        let refreshed = seen_company
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .clone();
+                        if let Some(company) =
+                            effective_company(refreshed.as_deref(), &message.payload.company_id)
+                        {
+                            let key = format!("work-items:{company}");
+                            if let Err(code) =
+                                checkpoint(&mut unit, &key, &job.id, now).await
+                            {
+                                unit.rollback()
+                                    .await
+                                    .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                                return Ok(WorkerOutcome::Fail(code));
+                            }
+                        }
                         unit.commit()
                             .await
                             .map_err(|_| worker_failure("PROJECTION_COMMIT_FAILED"))?;
@@ -713,4 +865,33 @@ pub(crate) async fn record_projection_attestation(
     )
     .await
     .map_err(|_| "WORKFLOW_PROJECTION_ATTESTATION_FAILED")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refreshed_company_overrides_stale_payload_company() {
+        let company = effective_company(Some("payroll-company"), "stale-company");
+        assert_eq!(company.as_deref(), Some("payroll-company"));
+        assert_eq!(
+            format!("work-items:{}", company.unwrap()),
+            "work-items:payroll-company"
+        );
+    }
+
+    #[test]
+    fn payload_company_used_without_refresh_and_empty_skips() {
+        assert_eq!(effective_company(None, "acme").as_deref(), Some("acme"));
+        assert_eq!(effective_company(None, ""), None);
+        assert_eq!(effective_company(Some(""), "acme"), None);
+    }
+
+    #[test]
+    fn only_matching_receipt_verifies() {
+        assert!(receipt_verified(Receipt::Matching));
+        assert!(!receipt_verified(Receipt::Mismatched));
+        assert!(!receipt_verified(Receipt::Missing));
+    }
 }

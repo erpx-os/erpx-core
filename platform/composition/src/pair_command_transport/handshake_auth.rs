@@ -178,6 +178,16 @@ pub fn verify_confirm(wire: &PairHandshakeConfirmWire) -> Result<(), BusinessErr
     )
 }
 
+pub fn verify_confirm_for_pair(
+    wire: &PairHandshakeConfirmWire,
+    pair: &InstallationPair,
+    now: i64,
+) -> Result<(), BusinessError> {
+    require_fresh(wire.signed_at_ms, now)?;
+    verify_confirm(wire)?;
+    crate::pair_handshake::require_confirm_matches_pair_at(wire, pair, now)
+}
+
 pub fn verify_deny(wire: &PairHandshakeDenyWire) -> Result<(), BusinessError> {
     if wire.signed_at_ms <= 0
         || !text(&wire.pair_id)
@@ -305,10 +315,20 @@ impl HandshakeSigner {
             || !code(approver_person_id)
             || pair.state != PairState::Active
             || pair.version < 1
+            || pair.proposed_at <= 0
+            || signed_at_ms < pair.proposed_at
             || pair.holding_id != self.holding_id
             || pair.company_id != self.company_id
+            || pair.initiator_company_id != pair.company_id
             || pair.peer_company_id != self.company_id
             || pair.peer_installation_id.as_str() != self.installation_id.as_str()
+            || approver_person_id == pair.initiator_person_id
+            || approver_user_id.as_str() == pair.initiator_user_id.as_str()
+            || pair.peer_approver_person_id.as_deref() != Some(approver_person_id)
+            || !pair
+                .peer_approver_user_id
+                .as_ref()
+                .is_some_and(|user| user.as_str() == approver_user_id.as_str())
             || pair
                 .expires_at
                 .is_some_and(|expiry| expiry <= signed_at_ms)
@@ -365,5 +385,171 @@ impl std::fmt::Debug for HandshakeSigner {
             .field("holding_id", &self.holding_id)
             .field("company_id", &self.company_id)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_identity_access_server::public::field_sharing::InstallationId;
+    use erpx_platform_shared_server::public::RecordId;
+
+    const NOW: i64 = 2_000_000;
+
+    fn peer_signer() -> HandshakeSigner {
+        HandshakeSigner::from_seed(
+            [7u8; 32],
+            "install-b",
+            HoldingId::new("holding-1").unwrap(),
+            CompanyId::new("company-1").unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn pair(peer_fingerprint: String, active: bool) -> InstallationPair {
+        let mut pair = InstallationPair {
+            id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            initiator_company_id: CompanyId::new("company-1").unwrap(),
+            peer_company_id: CompanyId::new("company-1").unwrap(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint,
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: "a".repeat(64),
+            state: PairState::Proposed,
+            version: 1,
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: UserId::new("user-initiator").unwrap(),
+            peer_approver_person_id: None,
+            peer_approver_user_id: None,
+            proposed_at: NOW - 1000,
+            effective_at: None,
+            expires_at: Some(NOW + 100_000),
+            decided_at: None,
+            terminal_at: None,
+        };
+        if active {
+            pair.state = PairState::Active;
+            pair.version = 2;
+            pair.peer_approver_person_id = Some("person-peer".to_owned());
+            pair.peer_approver_user_id = Some(UserId::new("user-peer").unwrap());
+        }
+        pair
+    }
+
+    fn approver() -> UserId {
+        UserId::new("user-peer").unwrap()
+    }
+
+    #[test]
+    fn confirm_wire_mints_pair_bound_wire() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(&pair(peer.fingerprint(), true), "person-peer", &approver(), NOW)
+            .unwrap();
+        assert_eq!(wire.pair_version, 2);
+        assert_eq!(wire.peer_installation_id, "install-b");
+        assert_eq!(wire.peer_fingerprint, peer.fingerprint());
+        assert_eq!(wire.grant_revision, "a".repeat(64));
+        verify_confirm(&wire).unwrap();
+        verify_confirm_for_pair(&wire, &pair(peer.fingerprint(), false), NOW).unwrap();
+    }
+
+    #[test]
+    fn confirm_wire_rejects_wrong_or_unstored_scoped_actor() {
+        let peer = peer_signer();
+        let active = pair(peer.fingerprint(), true);
+        assert!(
+            peer.confirm_wire(&active, "person-initiator", &approver(), NOW)
+                .is_err()
+        );
+        assert!(
+            peer.confirm_wire(
+                &active,
+                "person-peer",
+                &UserId::new("user-initiator").unwrap(),
+                NOW,
+            )
+            .is_err()
+        );
+        let mut unstored = active.clone();
+        unstored.peer_approver_person_id = None;
+        unstored.peer_approver_user_id = None;
+        assert!(
+            peer.confirm_wire(&unstored, "person-peer", &approver(), NOW)
+                .is_err()
+        );
+        let mut other_actor = active;
+        other_actor.peer_approver_person_id = Some("person-other".to_owned());
+        assert!(
+            peer.confirm_wire(&other_actor, "person-peer", &approver(), NOW)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn confirm_wire_rejects_predated_expired_and_wrong_scope_invitation() {
+        let peer = peer_signer();
+        let active = pair(peer.fingerprint(), true);
+        assert!(
+            peer.confirm_wire(&active, "person-peer", &approver(), NOW - 2000)
+                .is_err()
+        );
+        let mut expired = active.clone();
+        expired.expires_at = Some(NOW);
+        assert!(
+            peer.confirm_wire(&expired, "person-peer", &approver(), NOW)
+                .is_err()
+        );
+        let mut wrong_scope = active;
+        wrong_scope.initiator_company_id = CompanyId::new("company-2").unwrap();
+        assert!(
+            peer.confirm_wire(&wrong_scope, "person-peer", &approver(), NOW)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn verify_confirm_for_pair_rejects_wrong_key_self_approval_stale_and_expired() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(&pair(peer.fingerprint(), true), "person-peer", &approver(), NOW)
+            .unwrap();
+        let proposed = pair(peer.fingerprint(), false);
+        verify_confirm_for_pair(&wire, &proposed, NOW).unwrap();
+
+        let wrong_key = HandshakeSigner::from_seed(
+            [9u8; 32],
+            "install-b",
+            HoldingId::new("holding-1").unwrap(),
+            CompanyId::new("company-1").unwrap(),
+        )
+        .unwrap();
+        let mut claimed = wire.clone();
+        claimed.peer_public_key = wrong_key.public_key_hex();
+        claimed.peer_fingerprint = wrong_key.fingerprint();
+        claimed.signature = wrong_key.sign_confirm(&claimed).unwrap();
+        verify_confirm(&claimed).unwrap();
+        assert!(verify_confirm_for_pair(&claimed, &proposed, NOW).is_err());
+
+        let mut self_approved = wire.clone();
+        self_approved.approver_person_id = "person-initiator".to_owned();
+        self_approved.approver_user_id = "user-initiator".to_owned();
+        self_approved.signature = peer.sign_confirm(&self_approved).unwrap();
+        verify_confirm(&self_approved).unwrap();
+        assert!(verify_confirm_for_pair(&self_approved, &proposed, NOW).is_err());
+
+        let mut rotated = proposed.clone();
+        rotated.version = 5;
+        assert!(verify_confirm_for_pair(&wire, &rotated, NOW).is_err());
+        let mut regranted = proposed;
+        regranted.grant_revision = "b".repeat(64);
+        assert!(verify_confirm_for_pair(&wire, &regranted, NOW).is_err());
+
+        let mut expired = pair(peer.fingerprint(), false);
+        expired.expires_at = Some(NOW);
+        assert!(verify_confirm_for_pair(&wire, &expired, NOW).is_err());
     }
 }

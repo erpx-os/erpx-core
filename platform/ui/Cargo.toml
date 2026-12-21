@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 dioxus = { workspace = true, default-features = false }
 erpx-client = { path = "../client" }
+erpx-forms-product-ui = { path = "../../products/forms/ui" }
 erpx-contracts.workspace = true
 erpx-finance-product-ui = { path = "../../products/finance/ui" }
 erpx-sales-product-ui = { path = "../../products/sales/ui" }

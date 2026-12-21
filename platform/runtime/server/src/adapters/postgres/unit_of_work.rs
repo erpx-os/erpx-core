@@ -37,6 +37,16 @@ impl From<erpx_platform_shared_server::public::BusinessError>
         Self::Business(error)
     }
 }
+fn commit_err(error: sqlx::Error) -> PersistenceError {
+    if error.as_database_error().is_some() {
+        error.into()
+    } else {
+        PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS")
+    }
+}
+fn can_retry<T, E>(result: &Result<T, PgTransactionError<E>>) -> bool {
+    matches!(result, Err(PgTransactionError::Persistence(e)) if e.retryable())
+}
 pub type PgWorkFuture<'c, T, E> =
     Pin<Box<dyn Future<Output = Result<T, PgTransactionError<E>>> + Send + 'c>>;
 #[derive(Clone)]
@@ -144,24 +154,31 @@ impl PgUnitOfWork {
                     .execute(lease.connection())
                     .await?;
             }
-            let result = async {
-                let mut tx = lease
+            let (result, done) = async {
+                let mut tx = match lease
                     .connection()
                     .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
-                    .await?;
+                    .await
+                {
+                    Ok(tx) => tx,
+                    Err(error) => return (Err(error.into()), false),
+                };
                 if options.prefer_indexed_reads {
-                    sqlx::query("SET LOCAL enable_seqscan=off")
+                    if let Err(error) = sqlx::query("SET LOCAL enable_seqscan=off")
                         .execute(&mut *tx)
-                        .await?;
+                        .await
+                    {
+                        return (Err(error.into()), false);
+                    }
                 }
                 match action(&mut tx, context).await {
-                    Ok(value) => {
-                        tx.commit().await?;
-                        Ok(value)
-                    }
+                    Ok(value) => match tx.commit().await {
+                        Ok(()) => (Ok(value), true),
+                        Err(error) => (Err(commit_err(error).into()), false),
+                    },
                     Err(error) => {
-                        tx.rollback().await?;
-                        Err(error)
+                        let rolled_back = tx.rollback().await.is_ok();
+                        (Err(error), rolled_back)
                     }
                 }
             }
@@ -178,12 +195,10 @@ impl PgUnitOfWork {
                 }
                 None => Ok(true),
             };
-            match unlocked {
-                Ok(true) => lease.dirty = false,
-                _ => return Err(PersistenceError::new("TRANSACTION_SESSION_UNLOCK_FAILED").into()),
+            if done && matches!(unlocked, Ok(true)) {
+                lease.dirty = false;
             }
-            let retry = matches!(&result,Err(PgTransactionError::Persistence(e)) if e.retryable())
-                && attempt + 1 < attempts;
+            let retry = can_retry(&result) && attempt + 1 < attempts;
             drop(lease);
             drop(_turn);
             if !retry {
@@ -192,5 +207,40 @@ impl PgUnitOfWork {
             tokio::time::sleep(Duration::from_millis(10 * (1 << attempt))).await;
         }
         unreachable!("the final attempt always returns")
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ambiguous_commit_is_not_retryable() {
+        let error = commit_err(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "commit response lost",
+        )));
+        assert_eq!(error.code, "TRANSACTION_COMMIT_AMBIGUOUS");
+        assert!(!error.retryable());
+        let result: Result<(), PgTransactionError<&str>> =
+            Err(PgTransactionError::Persistence(error));
+        assert!(!can_retry(&result));
+    }
+    #[test]
+    fn pool_closed_commit_is_not_retryable() {
+        let error = commit_err(sqlx::Error::PoolClosed);
+        assert_eq!(error.code, "TRANSACTION_COMMIT_AMBIGUOUS");
+        assert!(!error.retryable());
+    }
+    #[test]
+    fn business_error_after_write_is_not_retryable() {
+        let result: Result<(), PgTransactionError<&str>> =
+            Err(PgTransactionError::Business("validation"));
+        assert!(!can_retry(&result));
+    }
+    #[test]
+    fn serialization_failure_is_retryable() {
+        let result: Result<(), PgTransactionError<&str>> = Err(PgTransactionError::Persistence(
+            PersistenceError::serialization_failure("TEST_SER"),
+        ));
+        assert!(can_retry(&result));
     }
 }

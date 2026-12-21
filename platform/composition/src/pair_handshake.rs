@@ -5,7 +5,8 @@ use crate::pair_command_transport::{
 };
 use erpx_identity_access_server::public::field_sharing::{
     FieldSharingError, InstallationPair, InstallationPairRepository, PairState,
-    cross_company_forbidden, pair_state_invalid, revoke_installation_pair, transport_invalid,
+    cross_company_forbidden, pair_expired, pair_state_invalid, revoke_installation_pair,
+    self_approval_forbidden, transport_invalid,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, UserId};
 
@@ -41,6 +42,22 @@ fn destination_unavailable() -> BusinessError {
     )
 }
 
+fn grant_revision_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "INSTALLATION_PAIR_GRANT_REVISION_MISMATCH",
+        "Both installations must record the same grant revision before activation.",
+    )
+}
+
+fn pair_revision_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "INSTALLATION_PAIR_REVISION_STALE",
+        "This installation pair changed. Reload before retrying.",
+    )
+}
+
 pub fn handshake_identity(signer: &handshake_auth::HandshakeSigner) -> PairInstallationIdentity {
     PairInstallationIdentity {
         installation_id: signer.installation_id().to_owned(),
@@ -61,6 +78,23 @@ pub fn require_propose_timing(wire: &PairHandshakeProposeWire) -> Result<(), Bus
     }
 }
 
+pub fn require_propose_timing_at(
+    wire: &PairHandshakeProposeWire,
+    now: i64,
+) -> Result<(), BusinessError> {
+    if !propose_timing_ok(wire.proposed_at, wire.signed_at_ms, wire.expires_at) {
+        return Err(sender_unauthenticated());
+    }
+    handshake_auth::require_fresh(wire.signed_at_ms, now)?;
+    if wire.proposed_at > now {
+        return Err(sender_unauthenticated());
+    }
+    if wire.expires_at <= now {
+        return Err(pair_expired());
+    }
+    Ok(())
+}
+
 pub fn build_signed_propose(
     signer: &handshake_auth::HandshakeSigner,
     initiator_person_id: &str,
@@ -73,6 +107,7 @@ pub fn build_signed_propose(
         || request.peer_installation_id.is_empty()
         || request.peer_installation_id == signer.installation_id()
         || !hex64(&request.peer_fingerprint)
+        || request.peer_fingerprint == signer.fingerprint()
         || request.agreement_ref.is_empty()
         || !hex64(&request.grant_revision)
         || initiator_person_id.is_empty()
@@ -101,6 +136,27 @@ pub fn build_signed_propose(
     Ok(wire)
 }
 
+fn propose_outcome(
+    wire: &PairHandshakeProposeWire,
+    status: u16,
+    bytes: &[u8],
+) -> Result<HandshakeProposeOutcome, BusinessError> {
+    if status == 200 {
+        let receipt: PairHandshakeReceiptWire =
+            serde_json::from_slice(bytes).map_err(|_| destination_unavailable())?;
+        if receipt.pair_id != wire.pair_id {
+            return Err(destination_unavailable());
+        }
+        return Ok(HandshakeProposeOutcome::Proposed(receipt));
+    }
+    let deny: PairHandshakeDenyWire =
+        serde_json::from_slice(bytes).map_err(|_| destination_unavailable())?;
+    if deny.pair_id != wire.pair_id {
+        return Err(destination_unavailable());
+    }
+    Ok(HandshakeProposeOutcome::Denied(deny))
+}
+
 pub async fn send_signed_propose(
     destination: &PairPeerDestination,
     signer: &handshake_auth::HandshakeSigner,
@@ -116,15 +172,7 @@ pub async fn send_signed_propose(
         destination.tls_fingerprint.as_deref(),
     )
     .await?;
-    if status == 200 {
-        let receipt: PairHandshakeReceiptWire =
-            serde_json::from_slice(&bytes).map_err(|_| destination_unavailable())?;
-        return Ok(HandshakeProposeOutcome::Proposed(receipt));
-    }
-    match serde_json::from_slice::<PairHandshakeDenyWire>(&bytes) {
-        Ok(deny) => Ok(HandshakeProposeOutcome::Denied(deny)),
-        Err(_) => Err(destination_unavailable()),
-    }
+    propose_outcome(wire, status, &bytes)
 }
 
 pub async fn send_signed_confirmation(
@@ -145,7 +193,12 @@ pub async fn send_signed_confirmation(
     if status != 200 {
         return Err(destination_unavailable());
     }
-    serde_json::from_slice(&bytes).map_err(|_| destination_unavailable())
+    let receipt: PairHandshakeReceiptWire =
+        serde_json::from_slice(&bytes).map_err(|_| destination_unavailable())?;
+    if receipt.pair_id != wire.pair_id {
+        return Err(destination_unavailable());
+    }
+    Ok(receipt)
 }
 
 pub async fn apply_signed_deny<R>(
@@ -171,49 +224,101 @@ where
     if let Err(error) = handshake_auth::verify_deny(deny) {
         return Err(error.into());
     }
+    if pair.initiator_company_id != pair.company_id
+        || pair.peer_company_id != pair.company_id
+    {
+        return Err(cross_company_forbidden().into());
+    }
+    if pair.proposed_at <= 0
+        || pair.proposed_at > now
+        || deny.signed_at_ms < pair.proposed_at
+    {
+        return Err(sender_unauthenticated().into());
+    }
+    if pair
+        .expires_at
+        .is_some_and(|expiry| expiry <= now || expiry <= deny.signed_at_ms)
+    {
+        return Err(pair_expired().into());
+    }
     if pair.state != PairState::Proposed {
         return Err(pair_state_invalid().into());
     }
     revoke_installation_pair(repository, deny.pair_id.as_str(), pair.version, now).await
 }
 
-pub fn require_confirm_matches_pair(
+pub fn require_confirm_matches_pair_at(
     wire: &PairHandshakeConfirmWire,
     pair: &InstallationPair,
+    now: i64,
 ) -> Result<(), BusinessError> {
+    if wire.pair_id != pair.id.as_str() {
+        return Err(sender_unauthenticated());
+    }
     if wire.peer_installation_id != pair.peer_installation_id.as_str()
         || wire.peer_fingerprint != pair.peer_fingerprint
     {
         return Err(sender_unauthenticated());
     }
+    if wire.signed_at_ms <= 0
+        || wire.signed_at_ms < pair.proposed_at
+        || wire.approver_person_id.is_empty()
+        || wire.approver_user_id.is_empty()
+    {
+        return Err(sender_unauthenticated());
+    }
+    if pair.proposed_at <= 0 || pair.proposed_at > now {
+        return Err(sender_unauthenticated());
+    }
+    handshake_auth::require_fresh(wire.signed_at_ms, now)?;
     if wire.holding_id != pair.holding_id.as_str()
         || wire.company_id != pair.company_id.as_str()
+        || pair.initiator_company_id != pair.company_id
+        || pair.peer_company_id != pair.company_id
     {
         return Err(cross_company_forbidden());
     }
     if wire.agreement_ref != pair.agreement_ref {
         return Err(pair_state_invalid());
     }
-    match pair.state {
-        PairState::Proposed
-            if wire.pair_version == pair.version.saturating_add(1)
-                && wire.grant_revision == pair.grant_revision =>
-        {
-            Ok(())
-        }
-        PairState::Active
-            if wire.pair_version == pair.version
-                && wire.grant_revision == pair.grant_revision
-                && pair.peer_approver_person_id.as_deref()
-                    == Some(wire.approver_person_id.as_str())
-                && pair.peer_approver_user_id.as_ref().is_some_and(|user| {
-                    user.as_str() == wire.approver_user_id.as_str()
-                }) =>
-        {
-            Ok(())
-        }
-        _ => Err(pair_state_invalid()),
+    if pair
+        .expires_at
+        .is_some_and(|expiry| expiry <= now || expiry <= wire.signed_at_ms)
+    {
+        return Err(pair_expired());
     }
+    if wire.approver_person_id == pair.initiator_person_id
+        || wire.approver_user_id == pair.initiator_user_id.as_str()
+    {
+        return Err(self_approval_forbidden());
+    }
+    if wire.grant_revision != pair.grant_revision {
+        return Err(grant_revision_mismatch());
+    }
+    if pair.version < 1 {
+        return Err(pair_state_invalid());
+    }
+    let expected_version = match pair.state {
+        PairState::Proposed => pair.version.saturating_add(1),
+        PairState::Active => pair.version,
+        _ => return Err(pair_state_invalid()),
+    };
+    if wire.pair_version != expected_version {
+        return Err(if wire.pair_version < expected_version {
+            pair_revision_stale()
+        } else {
+            pair_state_invalid()
+        });
+    }
+    if pair.state == PairState::Active
+        && (pair.peer_approver_person_id.as_deref() != Some(wire.approver_person_id.as_str())
+            || !pair.peer_approver_user_id.as_ref().is_some_and(|user| {
+                user.as_str() == wire.approver_user_id.as_str()
+            }))
+    {
+        return Err(pair_state_invalid());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -442,6 +547,58 @@ mod tests {
             .unwrap();
         assert!(apply_signed_deny(&mut repo, &deny, NOW).await.is_err());
         assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Proposed);
+    }
+
+    #[tokio::test]
+    async fn signed_deny_replay_after_expiry_refused() {
+        let peer = peer_signer();
+        let mut pair = proposed_pair(peer.fingerprint());
+        pair.expires_at = Some(NOW + 1_000);
+        let deny = peer
+            .deny_wire("pair-1", "PAIR_SENDER_UNAUTHENTICATED", NOW)
+            .unwrap();
+        let mut before_expiry = FakeRepo {
+            pair: Some(pair.clone()),
+        };
+        let revoked = apply_signed_deny(&mut before_expiry, &deny, NOW + 999)
+            .await
+            .unwrap();
+        assert_eq!(revoked.state, PairState::Revoked);
+        let mut at_expiry = FakeRepo { pair: Some(pair) };
+        assert!(apply_signed_deny(&mut at_expiry, &deny, NOW + 1_000)
+            .await
+            .is_err());
+        let stored = at_expiry.pair.as_ref().unwrap();
+        assert_eq!(stored.state, PairState::Proposed);
+        assert_eq!(stored.version, 1);
+    }
+
+    #[tokio::test]
+    async fn signed_deny_before_proposal_and_cross_company_pair_refused() {
+        let peer = peer_signer();
+        let pair = proposed_pair(peer.fingerprint());
+        let pre_proposal = peer
+            .deny_wire(
+                "pair-1",
+                "PAIR_SENDER_UNAUTHENTICATED",
+                pair.proposed_at - 1,
+            )
+            .unwrap();
+        let mut repo = FakeRepo {
+            pair: Some(pair.clone()),
+        };
+        assert!(apply_signed_deny(&mut repo, &pre_proposal, NOW).await.is_err());
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Proposed);
+        let mut corrupt = pair;
+        corrupt.peer_company_id = CompanyId::new("company-2").unwrap();
+        let deny = peer
+            .deny_wire("pair-1", "PAIR_SENDER_UNAUTHENTICATED", NOW)
+            .unwrap();
+        let mut repo = FakeRepo { pair: Some(corrupt) };
+        assert!(apply_signed_deny(&mut repo, &deny, NOW).await.is_err());
+        let stored = repo.pair.as_ref().unwrap();
+        assert_eq!(stored.state, PairState::Proposed);
+        assert_eq!(stored.version, 1);
     }
 
     #[test]
@@ -683,8 +840,8 @@ mod tests {
                 NOW,
             )
             .unwrap();
-        require_confirm_matches_pair(&wire, &proposed_pair(peer.fingerprint())).unwrap();
-        require_confirm_matches_pair(&wire, &active_pair(peer.fingerprint())).unwrap();
+        require_confirm_matches_pair_at(&wire, &proposed_pair(peer.fingerprint()), NOW).unwrap();
+        require_confirm_matches_pair_at(&wire, &active_pair(peer.fingerprint()), NOW).unwrap();
     }
 
     #[test]
@@ -707,7 +864,7 @@ mod tests {
         holding.holding_id = "holding-2".to_owned();
         resign(&mut holding);
         assert_eq!(
-            require_confirm_matches_pair(&holding, &proposed)
+            require_confirm_matches_pair_at(&holding, &proposed, NOW)
                 .unwrap_err()
                 .code,
             "CROSS_COMPANY_PAIRING_FORBIDDEN"
@@ -716,7 +873,7 @@ mod tests {
         company.company_id = "company-2".to_owned();
         resign(&mut company);
         assert_eq!(
-            require_confirm_matches_pair(&company, &proposed)
+            require_confirm_matches_pair_at(&company, &proposed, NOW)
                 .unwrap_err()
                 .code,
             "CROSS_COMPANY_PAIRING_FORBIDDEN"
@@ -725,7 +882,7 @@ mod tests {
         fingerprint.peer_fingerprint = "b".repeat(64);
         resign(&mut fingerprint);
         assert_eq!(
-            require_confirm_matches_pair(&fingerprint, &proposed)
+            require_confirm_matches_pair_at(&fingerprint, &proposed, NOW)
                 .unwrap_err()
                 .code,
             "PAIR_SENDER_UNAUTHENTICATED"
@@ -734,23 +891,729 @@ mod tests {
             let mut stale = wire.clone();
             stale.pair_version = version;
             resign(&mut stale);
-            assert!(require_confirm_matches_pair(&stale, &proposed).is_err());
-            assert!(require_confirm_matches_pair(&stale, &active).is_err());
+            assert!(require_confirm_matches_pair_at(&stale, &proposed, NOW).is_err());
+            assert!(require_confirm_matches_pair_at(&stale, &active, NOW).is_err());
         }
         let mut grant = wire.clone();
         grant.grant_revision = "b".repeat(64);
         resign(&mut grant);
-        assert!(require_confirm_matches_pair(&grant, &proposed).is_err());
-        assert!(require_confirm_matches_pair(&grant, &active).is_err());
+        assert!(require_confirm_matches_pair_at(&grant, &proposed, NOW).is_err());
+        assert!(require_confirm_matches_pair_at(&grant, &active, NOW).is_err());
         let mut approver = wire.clone();
         approver.approver_person_id = "person-other".to_owned();
         resign(&mut approver);
-        assert!(require_confirm_matches_pair(&approver, &active).is_err());
+        assert!(require_confirm_matches_pair_at(&approver, &active, NOW).is_err());
         let mut revoked = proposed.clone();
         revoked.state = PairState::Revoked;
         revoked.version = 2;
-        assert!(require_confirm_matches_pair(&wire, &revoked).is_err());
+        assert!(require_confirm_matches_pair_at(&wire, &revoked, NOW).is_err());
         assert_eq!(proposed.version, 1);
         assert_eq!(active.version, 2);
+    }
+
+    #[test]
+    fn build_signed_propose_rejects_self_fingerprint_as_peer() {
+        let initiator = initiator_signer();
+        let peer = peer_signer();
+        let user = UserId::new("user-initiator").unwrap();
+        let mut alias = propose_request(&peer);
+        alias.peer_fingerprint = initiator.fingerprint();
+        assert!(build_signed_propose(&initiator, "person-initiator", &user, &alias, NOW).is_err());
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_wrong_pair_and_incoherent_company_pair() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        let proposed = proposed_pair(peer.fingerprint());
+        let active = active_pair(peer.fingerprint());
+        let mut wrong_pair = wire.clone();
+        wrong_pair.pair_id = "pair-2".to_owned();
+        wrong_pair.signature = peer.sign_confirm(&wrong_pair).unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&wrong_pair, &proposed, NOW)
+                .unwrap_err()
+                .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+        assert_eq!(
+            require_confirm_matches_pair_at(&wrong_pair, &active, NOW)
+                .unwrap_err()
+                .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+        let mut corrupt_peer = active.clone();
+        corrupt_peer.peer_company_id = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&wire, &corrupt_peer, NOW)
+                .unwrap_err()
+                .code,
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+        let mut corrupt_initiator = proposed.clone();
+        corrupt_initiator.initiator_company_id = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&wire, &corrupt_initiator, NOW)
+                .unwrap_err()
+                .code,
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        );
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_replay_of_changed_agreement() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        let mut changed_wire = wire.clone();
+        changed_wire.agreement_ref = "agreement-2".to_owned();
+        changed_wire.signature = peer.sign_confirm(&changed_wire).unwrap();
+        for pair in [
+            proposed_pair(peer.fingerprint()),
+            active_pair(peer.fingerprint()),
+        ] {
+            assert_eq!(
+                require_confirm_matches_pair_at(&changed_wire, &pair, NOW)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_STATE_INVALID"
+            );
+        }
+        let mut changed_pair = active_pair(peer.fingerprint());
+        changed_pair.agreement_ref = "agreement-2".to_owned();
+        assert!(require_confirm_matches_pair_at(&wire, &changed_pair, NOW).is_err());
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_expired_at_signing() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        for expiry in [NOW - 1, NOW] {
+            let mut proposed = proposed_pair(peer.fingerprint());
+            proposed.expires_at = Some(expiry);
+            assert_eq!(
+                require_confirm_matches_pair_at(&wire, &proposed, NOW)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+            let mut active = active_pair(peer.fingerprint());
+            active.expires_at = Some(expiry);
+            assert!(require_confirm_matches_pair_at(&wire, &active, NOW).is_err());
+        }
+        let mut proposed = proposed_pair(peer.fingerprint());
+        proposed.expires_at = Some(NOW + 1);
+        require_confirm_matches_pair_at(&wire, &proposed, NOW).unwrap();
+        let mut active = active_pair(peer.fingerprint());
+        active.expires_at = Some(NOW + 1);
+        require_confirm_matches_pair_at(&wire, &active, NOW).unwrap();
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_signed_after_expiry() {
+        let peer = peer_signer();
+        let mut wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        wire.signed_at_ms = NOW + 1_000;
+        wire.signature = peer.sign_confirm(&wire).unwrap();
+        for expiry in [NOW + 999, NOW + 1_000] {
+            let mut proposed = proposed_pair(peer.fingerprint());
+            proposed.expires_at = Some(expiry);
+            assert_eq!(
+                require_confirm_matches_pair_at(&wire, &proposed, NOW)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+            let mut active = active_pair(peer.fingerprint());
+            active.expires_at = Some(expiry);
+            assert_eq!(
+                require_confirm_matches_pair_at(&wire, &active, NOW)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+        }
+        let mut proposed = proposed_pair(peer.fingerprint());
+        proposed.expires_at = Some(NOW + 1_001);
+        require_confirm_matches_pair_at(&wire, &proposed, NOW).unwrap();
+        let mut active = active_pair(peer.fingerprint());
+        active.expires_at = Some(NOW + 1_001);
+        require_confirm_matches_pair_at(&wire, &active, NOW).unwrap();
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_stale_grant_revision_and_version_with_typed_codes() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        let proposed = proposed_pair(peer.fingerprint());
+        let active = active_pair(peer.fingerprint());
+        let mut grant = wire.clone();
+        grant.grant_revision = "b".repeat(64);
+        grant.signature = peer.sign_confirm(&grant).unwrap();
+        for pair in [&proposed, &active] {
+            assert_eq!(
+                require_confirm_matches_pair_at(&grant, pair, NOW)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_GRANT_REVISION_MISMATCH"
+            );
+        }
+        let mut stale = wire.clone();
+        stale.pair_version = 1;
+        stale.signature = peer.sign_confirm(&stale).unwrap();
+        for pair in [&proposed, &active] {
+            assert_eq!(
+                require_confirm_matches_pair_at(&stale, pair, NOW)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_REVISION_STALE"
+            );
+        }
+        let mut future = wire;
+        future.pair_version = 99;
+        future.signature = peer.sign_confirm(&future).unwrap();
+        for pair in [&proposed, &active] {
+            assert_eq!(
+                require_confirm_matches_pair_at(&future, pair, NOW)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_STATE_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_self_approval() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        let proposed = proposed_pair(peer.fingerprint());
+        let mut person = wire.clone();
+        person.approver_person_id = proposed.initiator_person_id.clone();
+        person.signature = peer.sign_confirm(&person).unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&person, &proposed, NOW)
+                .unwrap_err()
+                .code,
+            "INSTALLATION_PAIR_SELF_APPROVAL_FORBIDDEN"
+        );
+        let mut user = wire.clone();
+        user.approver_user_id = proposed.initiator_user_id.as_str().to_owned();
+        user.signature = peer.sign_confirm(&user).unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&user, &proposed, NOW)
+                .unwrap_err()
+                .code,
+            "INSTALLATION_PAIR_SELF_APPROVAL_FORBIDDEN"
+        );
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_pre_proposal_and_empty_approver_approval() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        let proposed = proposed_pair(peer.fingerprint());
+        let active = active_pair(peer.fingerprint());
+        let mut pre_proposal = wire.clone();
+        pre_proposal.signed_at_ms = proposed.proposed_at - 1;
+        pre_proposal.signature = peer.sign_confirm(&pre_proposal).unwrap();
+        for pair in [&proposed, &active] {
+            assert_eq!(
+                require_confirm_matches_pair_at(&pre_proposal, pair, NOW)
+                    .unwrap_err()
+                    .code,
+                "PAIR_SENDER_UNAUTHENTICATED"
+            );
+        }
+        let mut boundary = wire.clone();
+        boundary.signed_at_ms = proposed.proposed_at;
+        boundary.signature = peer.sign_confirm(&boundary).unwrap();
+        require_confirm_matches_pair_at(&boundary, &proposed, NOW).unwrap();
+        require_confirm_matches_pair_at(&boundary, &active, NOW).unwrap();
+        let mut no_person = wire.clone();
+        no_person.approver_person_id = String::new();
+        no_person.signature = peer.sign_confirm(&no_person).unwrap();
+        let mut no_user = wire.clone();
+        no_user.approver_user_id = String::new();
+        no_user.signature = peer.sign_confirm(&no_user).unwrap();
+        for empty in [&no_person, &no_user] {
+            assert_eq!(
+                require_confirm_matches_pair_at(empty, &proposed, NOW)
+                    .unwrap_err()
+                    .code,
+                "PAIR_SENDER_UNAUTHENTICATED"
+            );
+            assert!(require_confirm_matches_pair_at(empty, &active, NOW).is_err());
+        }
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_replay_of_prior_success_across_org_and_expiry() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        handshake_auth::verify_confirm(&wire).unwrap();
+        require_confirm_matches_pair_at(&wire, &proposed_pair(peer.fingerprint()), NOW).unwrap();
+        require_confirm_matches_pair_at(&wire, &active_pair(peer.fingerprint()), NOW).unwrap();
+        let fingerprint = peer.fingerprint();
+        let mut other_org = [
+            proposed_pair(fingerprint.clone()),
+            active_pair(fingerprint.clone()),
+        ];
+        for pair in &mut other_org {
+            pair.holding_id = HoldingId::new("holding-2").unwrap();
+            pair.company_id = CompanyId::new("company-2").unwrap();
+            pair.initiator_company_id = CompanyId::new("company-2").unwrap();
+            pair.peer_company_id = CompanyId::new("company-2").unwrap();
+        }
+        let mut other_holding = [
+            proposed_pair(fingerprint.clone()),
+            active_pair(fingerprint.clone()),
+        ];
+        let mut other_company = [proposed_pair(fingerprint.clone()), active_pair(fingerprint)];
+        for pair in &mut other_holding {
+            pair.holding_id = HoldingId::new("holding-2").unwrap();
+        }
+        for pair in &mut other_company {
+            pair.company_id = CompanyId::new("company-2").unwrap();
+            pair.initiator_company_id = CompanyId::new("company-2").unwrap();
+            pair.peer_company_id = CompanyId::new("company-2").unwrap();
+        }
+        for pair in other_org
+            .iter()
+            .chain(other_holding.iter())
+            .chain(other_company.iter())
+        {
+            assert_eq!(
+                require_confirm_matches_pair_at(&wire, pair, NOW).unwrap_err().code,
+                "CROSS_COMPANY_PAIRING_FORBIDDEN"
+            );
+        }
+        for expiry in [NOW - 1, NOW] {
+            let mut proposed = proposed_pair(peer.fingerprint());
+            proposed.expires_at = Some(expiry);
+            let mut active = active_pair(peer.fingerprint());
+            active.expires_at = Some(expiry);
+            for pair in [&proposed, &active] {
+                assert_eq!(
+                    require_confirm_matches_pair_at(&wire, pair, NOW).unwrap_err().code,
+                    "INSTALLATION_PAIR_EXPIRED"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_expired_replay_at_acceptance() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        let mut proposed = proposed_pair(peer.fingerprint());
+        proposed.expires_at = Some(NOW + 1_000);
+        let mut active = active_pair(peer.fingerprint());
+        active.expires_at = Some(NOW + 1_000);
+        require_confirm_matches_pair_at(&wire, &proposed, NOW + 999).unwrap();
+        require_confirm_matches_pair_at(&wire, &active, NOW + 999).unwrap();
+        for pair in [&proposed, &active] {
+            for now in [NOW + 1_000, NOW + 1_001] {
+                assert_eq!(
+                    require_confirm_matches_pair_at(&wire, pair, now)
+                        .unwrap_err()
+                        .code,
+                    "INSTALLATION_PAIR_EXPIRED"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_future_dated_proposal_at_acceptance() {
+        let peer = peer_signer();
+        let mut wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        wire.signed_at_ms = NOW + 1_000;
+        wire.signature = peer.sign_confirm(&wire).unwrap();
+        let mut proposed = proposed_pair(peer.fingerprint());
+        proposed.proposed_at = NOW + 1_000;
+        let mut active = active_pair(peer.fingerprint());
+        active.proposed_at = NOW + 1_000;
+        for pair in [&proposed, &active] {
+            assert_eq!(
+                require_confirm_matches_pair_at(&wire, pair, NOW)
+                    .unwrap_err()
+                    .code,
+                "PAIR_SENDER_UNAUTHENTICATED"
+            );
+        }
+        require_confirm_matches_pair_at(&wire, &proposed, NOW + 1_000).unwrap();
+        require_confirm_matches_pair_at(&wire, &active, NOW + 1_000).unwrap();
+    }
+
+    #[test]
+    fn confirm_matches_pair_rejects_stale_and_future_signed_at_acceptance() {
+        let peer = peer_signer();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                NOW,
+            )
+            .unwrap();
+        let proposed = proposed_pair(peer.fingerprint());
+        assert_eq!(
+            require_confirm_matches_pair_at(
+                &wire,
+                &proposed,
+                NOW + handshake_auth::HANDSHAKE_MAX_SKEW_MS + 1,
+            )
+            .unwrap_err()
+            .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+        let mut future = wire.clone();
+        future.signed_at_ms = NOW + handshake_auth::HANDSHAKE_MAX_SKEW_MS + 1;
+        future.signature = peer.sign_confirm(&future).unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&future, &proposed, NOW)
+                .unwrap_err()
+                .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+        let mut boundary = wire;
+        boundary.signed_at_ms = NOW + handshake_auth::HANDSHAKE_MAX_SKEW_MS;
+        boundary.signature = peer.sign_confirm(&boundary).unwrap();
+        let mut extended = proposed.clone();
+        extended.expires_at = Some(NOW + handshake_auth::HANDSHAKE_MAX_SKEW_MS + 1);
+        require_confirm_matches_pair_at(&boundary, &extended, NOW).unwrap();
+    }
+
+    #[test]
+    fn propose_timing_at_rejects_future_proposal_and_expiry_at_acceptance() {
+        let initiator = initiator_signer();
+        let peer = peer_signer();
+        let wire = build_signed_propose(
+            &initiator,
+            "person-initiator",
+            &UserId::new("user-initiator").unwrap(),
+            &propose_request(&peer),
+            NOW,
+        )
+        .unwrap();
+        require_propose_timing_at(&wire, NOW).unwrap();
+        let mut future = wire.clone();
+        future.proposed_at = NOW + 1_000;
+        future.signed_at_ms = NOW + 1_000;
+        future.signature = initiator.sign_propose(&future).unwrap();
+        assert_eq!(
+            require_propose_timing_at(&future, NOW).unwrap_err().code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+        require_propose_timing_at(&future, NOW + 1_000).unwrap();
+        let mut expired_at_acceptance = wire.clone();
+        expired_at_acceptance.proposed_at = NOW - 2_000;
+        expired_at_acceptance.signed_at_ms = NOW - 1_000;
+        expired_at_acceptance.expires_at = NOW - 500;
+        expired_at_acceptance.signature = initiator.sign_propose(&expired_at_acceptance).unwrap();
+        require_propose_timing(&expired_at_acceptance).unwrap();
+        assert_eq!(
+            require_propose_timing_at(&expired_at_acceptance, NOW)
+                .unwrap_err()
+                .code,
+            "INSTALLATION_PAIR_EXPIRED"
+        );
+        assert_eq!(
+            require_propose_timing_at(&wire, NOW + handshake_auth::HANDSHAKE_MAX_SKEW_MS + 1)
+                .unwrap_err()
+                .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+    }
+
+    fn trusted_now() -> i64 {
+        let duration = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        i64::try_from(duration.as_millis()).unwrap()
+    }
+
+    #[test]
+    fn confirm_matches_pair_at_rejects_expired_replay_at_injected_acceptance() {
+        let now = trusted_now();
+        let peer = peer_signer();
+        let mut active = active_pair(peer.fingerprint());
+        active.proposed_at = now - 2_000;
+        active.expires_at = Some(now + 100_000);
+        let wire = peer
+            .confirm_wire(
+                &active,
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                now - 1_000,
+            )
+            .unwrap();
+        require_confirm_matches_pair_at(&wire, &active, now).unwrap();
+        let mut expired = active.clone();
+        expired.expires_at = Some(now - 500);
+        assert_eq!(
+            require_confirm_matches_pair_at(&wire, &expired, now)
+                .unwrap_err()
+                .code,
+            "INSTALLATION_PAIR_EXPIRED"
+        );
+    }
+
+    #[test]
+    fn confirm_matches_pair_at_rejects_future_dated_proposal_at_injected_acceptance() {
+        let now = trusted_now();
+        let peer = peer_signer();
+        let mut future_active = active_pair(peer.fingerprint());
+        future_active.proposed_at = now + 100_000;
+        future_active.expires_at = Some(now + 200_000);
+        let future_wire = peer
+            .confirm_wire(
+                &future_active,
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                now + 100_000,
+            )
+            .unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&future_wire, &future_active, now)
+                .unwrap_err()
+                .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+        let mut active = active_pair(peer.fingerprint());
+        active.proposed_at = now - 2_000;
+        active.expires_at = Some(now + 500_000);
+        let mut future_signed = peer
+            .confirm_wire(
+                &active,
+                "person-peer",
+                &UserId::new("user-peer").unwrap(),
+                now,
+            )
+            .unwrap();
+        future_signed.signed_at_ms = now + handshake_auth::HANDSHAKE_MAX_SKEW_MS + 1;
+        future_signed.signature = peer.sign_confirm(&future_signed).unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&future_signed, &active, now)
+                .unwrap_err()
+                .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+    }
+
+    #[test]
+    fn confirm_matches_pair_at_typed_version_errors_use_injected_timebase() {
+        let peer = peer_signer();
+        let approver = UserId::new("user-peer").unwrap();
+        let wire = peer
+            .confirm_wire(
+                &active_pair(peer.fingerprint()),
+                "person-peer",
+                &approver,
+                NOW,
+            )
+            .unwrap();
+        let proposed = proposed_pair(peer.fingerprint());
+        let mut stale = wire.clone();
+        stale.pair_version = 1;
+        stale.signature = peer.sign_confirm(&stale).unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&stale, &proposed, NOW)
+                .unwrap_err()
+                .code,
+            "INSTALLATION_PAIR_REVISION_STALE"
+        );
+        let mut future = wire;
+        future.pair_version = 99;
+        future.signature = peer.sign_confirm(&future).unwrap();
+        assert_eq!(
+            require_confirm_matches_pair_at(&future, &proposed, NOW)
+                .unwrap_err()
+                .code,
+            "INSTALLATION_PAIR_STATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn propose_timing_at_accepts_wire_valid_only_at_injected_future_now() {
+        let initiator = initiator_signer();
+        let peer = peer_signer();
+        let signed_at = trusted_now() + 10_000_000;
+        let mut wire = build_signed_propose(
+            &initiator,
+            "person-initiator",
+            &UserId::new("user-initiator").unwrap(),
+            &propose_request(&peer),
+            NOW,
+        )
+        .unwrap();
+        wire.proposed_at = signed_at - 1_000;
+        wire.signed_at_ms = signed_at;
+        wire.expires_at = signed_at + 100_000;
+        wire.signature = initiator.sign_propose(&wire).unwrap();
+        require_propose_timing_at(&wire, signed_at).unwrap();
+        assert_eq!(
+            require_propose_timing_at(
+                &wire,
+                signed_at + handshake_auth::HANDSHAKE_MAX_SKEW_MS + 1,
+            )
+            .unwrap_err()
+            .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+    }
+
+    #[test]
+    fn propose_outcome_rejects_deny_and_receipt_for_other_pair() {
+        let initiator = initiator_signer();
+        let peer = peer_signer();
+        let wire = build_signed_propose(
+            &initiator,
+            "person-initiator",
+            &UserId::new("user-initiator").unwrap(),
+            &propose_request(&peer),
+            NOW,
+        )
+        .unwrap();
+        let foreign_deny = peer
+            .deny_wire("pair-2", "PAIR_SENDER_UNAUTHENTICATED", NOW)
+            .unwrap();
+        assert_eq!(
+            propose_outcome(
+                &wire,
+                400,
+                &serde_json::to_vec(&foreign_deny).unwrap()
+            )
+            .err()
+            .unwrap()
+            .code,
+            "PAIR_DESTINATION_UNAVAILABLE"
+        );
+        let own_deny = peer
+            .deny_wire("pair-1", "PAIR_SENDER_UNAUTHENTICATED", NOW)
+            .unwrap();
+        match propose_outcome(&wire, 400, &serde_json::to_vec(&own_deny).unwrap()).unwrap() {
+            HandshakeProposeOutcome::Denied(deny) => assert_eq!(deny.pair_id, "pair-1"),
+            HandshakeProposeOutcome::Proposed(_) => panic!("expected denied outcome"),
+        }
+        let foreign_receipt = PairHandshakeReceiptWire {
+            pair_id: "pair-2".to_owned(),
+            state: "PROPOSED".to_owned(),
+            version: 2,
+        };
+        assert_eq!(
+            propose_outcome(
+                &wire,
+                200,
+                &serde_json::to_vec(&foreign_receipt).unwrap()
+            )
+            .err()
+            .unwrap()
+            .code,
+            "PAIR_DESTINATION_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn verify_propose_future_wire_passes_intrinsic_and_timing_at_gates_acceptance() {
+        let initiator = initiator_signer();
+        let peer = peer_signer();
+        let signed_at = trusted_now() + 10_000_000;
+        let mut wire = build_signed_propose(
+            &initiator,
+            "person-initiator",
+            &UserId::new("user-initiator").unwrap(),
+            &propose_request(&peer),
+            NOW,
+        )
+        .unwrap();
+        wire.proposed_at = signed_at - 1_000;
+        wire.signed_at_ms = signed_at;
+        wire.expires_at = signed_at + 100_000;
+        wire.signature = initiator.sign_propose(&wire).unwrap();
+        require_propose_timing(&wire).unwrap();
+        handshake_auth::verify_propose(&wire).unwrap();
+        require_propose_timing_at(&wire, signed_at).unwrap();
+        assert_eq!(
+            require_propose_timing_at(&wire, trusted_now())
+                .unwrap_err()
+                .code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+        assert_eq!(
+            require_propose_timing_at(&wire, signed_at + 100_000)
+                .unwrap_err()
+                .code,
+            "INSTALLATION_PAIR_EXPIRED"
+        );
     }
 }

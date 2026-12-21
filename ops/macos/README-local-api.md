@@ -33,20 +33,26 @@ ops/macos/install-local-api.sh                 # install only, do not load
 ops/macos/install-local-api.sh --load          # install and bootstrap the agent
 ops/macos/install-local-api.sh --verify        # read-only checks of an existing install
 ops/macos/install-local-api.sh --verify --lan-listen 192.168.1.50:3443   # also compare LAN settings
+ops/macos/install-local-api.sh --revoke-lan --dry-run   # preview a LAN revocation stamp; change nothing
+ops/macos/install-local-api.sh --revoke-lan             # stamp lanRevokedAt in the existing private.json
 ops/macos/install-local-api.sh --data-home "$HOME/Library/Application Support/ERPX Local" --listen 127.0.0.1:3320
 ```
 
 `--dry-run` and `--verify` are read-only on any host OS (off macOS they
-print `WARN` lines and change nothing); a real install still requires
-macOS and still aborts inside a dev workspace. See Verification.
+print `WARN` lines and change nothing); `--revoke-lan --dry-run` is
+likewise read-only on any host OS. A real install or a real revocation
+still requires macOS and still aborts inside a dev workspace. See
+Verification and Revoking LAN sharing.
 
 Options: `--data-home PATH` (default
 `$HOME/Library/Application Support/ERPX Local`), `--listen ADDR` (loopback
 only, default `127.0.0.1:3320`), `--lan-listen IP:PORT` (private IPv4
 only, opt-in LAN sharing), `--lan-days N` (sharing expiry; requires
 `--lan-listen`), `--binary PATH`, `--load`, `--dry-run`, `--verify`
-(read-only; cannot be combined with `--load` or `--dry-run`), `--help`.
-Each option may be given at most once.
+(read-only; cannot be combined with `--load` or `--dry-run`),
+`--revoke-lan` (stamp `lanRevokedAt` in an existing owned config;
+compatible only with `--data-home` and `--dry-run` — see Revoking LAN
+sharing), `--help`. Each option may be given at most once.
 
 ## What it creates
 
@@ -198,7 +204,23 @@ marker is a `FAIL` (`PG_VERSION` alone is not ownership). When
 file that probe degrades to a `WARN`, so `--verify` of a stopped but
 correctly installed home still passes.
 `WARN` lines never fail the run; `FAIL` lines do. `--verify` cannot be
-combined with `--load` or `--dry-run`.
+combined with `--load` or `--dry-run`. It also cannot be combined with
+`--revoke-lan`: pick `--verify` to inspect or `--revoke-lan` to stamp.
+A config carrying an unsigned-integer `lanRevokedAt` verifies with a
+non-failing `WARN` line naming the stamp (the server denies LAN startup
+and requests regardless of expiry); a malformed `lanRevokedAt` is
+normally a `FAIL`, because the server rejects that config outright (its
+field is `Option<u64>`). Known defect: `--verify` currently matches the
+stamp with the prefix pattern `"lanRevokedAt": *[0-9]+`, so a fractional
+or suffixed value such as `1.5` yields the non-failing `WARN` instead of
+`FAIL` even though the server rejects it. Treat any non-integer
+`lanRevokedAt` as failed verification until the installer anchors that
+match; this strict type probe is the regression check for that case
+(exit 0 only when the field is absent or a non-negative `int`):
+
+```sh
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get("lanRevokedAt"); sys.exit(0 if v is None or (type(v) is int and v>=0) else 1)' "$HOME/Library/Application Support/ERPX Local/private.json"
+```
 
 The install run itself verifies as it goes: both roles must log in
 over TCP with the passwords from `secrets.env`, both databases must
@@ -226,6 +248,109 @@ joining device; an existing certificate pair is never regenerated, so
 an installation created before that SAN needs a new data home to gain
 it.
 
+### Revoking LAN sharing (`--revoke-lan`)
+
+`--revoke-lan` stamps `lanRevokedAt` (current Unix time in seconds) into
+the `private.json` of an existing installation that already has LAN
+sharing enabled. It changes no other field, deletes no certificate, and
+takes no launchd, database, listener, or restart action — the installer
+only edits the owned config file:
+
+```sh
+ops/macos/install-local-api.sh --revoke-lan --dry-run   # preview only; change nothing
+ops/macos/install-local-api.sh --revoke-lan             # stamp the default data home
+ops/macos/install-local-api.sh --revoke-lan --data-home "$HOME/Library/Application Support/ERPX Local"
+```
+
+Compatible options are only `--data-home PATH` (default as above) and
+`--dry-run`, each at most once. Combining `--revoke-lan` with `--load`,
+`--verify`, `--lan-listen`, `--lan-days`, `--listen`, `--binary`,
+`--database-port`, `--read-databases`, `--jobs-roles`,
+`--web-bundle-dir`, `--scanner-env`, `--preview-env`, `--label`, or
+`--plist-dir` aborts before anything is changed, because revocation
+touches no listener, plist, or database setting (`--verify` stays the
+read-only inspection mode; `--revoke-lan` is the stamping mode).
+
+Ownership and file mode are enforced before anything is modified, in
+dry-run and real runs alike: `python3` must be on `PATH`; the data home
+must exist, must not be a symlink, and must pass the same path checks
+as an install (absolute, no dev-cluster components; see Safety rules);
+`private.json` inside it must be an existing regular non-symlink file
+with mode exactly `0600`, owned by the invoking user's uid, whose
+`dataHome` field matches the requested data home exactly; and the
+document must validate as this install's owned Local config with
+`lanSharing=true` and non-empty `lanListen`/`lanTlsCert`/`lanTlsKey`
+(`lanExpiresAt`, when present, an unsigned integer; duplicate keys are
+refused). Secret values are never printed while checking. A config
+without LAN sharing aborts with `LAN sharing is not enabled ... nothing
+to revoke`; a malformed config is refused untouched. A real revocation
+still requires macOS and aborts inside a dev workspace; the dry-run
+preview warns there and changes nothing.
+
+The stamp is published atomically: the validated copy is written to a
+temporary file in the data home, set to mode `0600`, re-checked against
+the untouched original (byte comparison, mode, and a fresh
+`lanRevokedAt` validation), given the original file's modification
+time, and renamed over `private.json`, so the result stays mode `0600`
+owned by the invoking user with every other field unchanged. If any
+step fails, the original is left unchanged. A preserved pre-revoke copy
+(mode `0600`) is kept in the data home for manual recovery only on the
+later failures: the installer names it when creating the stamped
+temporary file fails, when `private.json` changed during revocation,
+when the stamped copy fails validation, or when publishing it fails.
+Earlier failures remove the temporary copies instead: creating or
+securing the preserved copy, stamping it, or setting mode `0600` on the
+stamped copy. On success the installer prints `REVOKED: stamped lanRevokedAt=<seconds>
+in <path> ...` and exits 0.
+
+Safe dry-run: `--revoke-lan --dry-run` runs the full validation above,
+discards the stamped copy, prints `DRY-RUN: would stamp
+lanRevokedAt=<seconds> in <path> atomically (mode 0600 preserved, all
+other fields unchanged; no launchd, database, listener or restart
+actions)`, and creates or modifies nothing. Run it first whenever the
+ownership or mode of `private.json` is in doubt — a refusal there means
+the real run would refuse too.
+
+Idempotence: running `--revoke-lan` against an already-revoked config
+(including with `--dry-run`) prints `ALREADY REVOKED:
+lanRevokedAt=<existing seconds> in <path> (unchanged; ...)` and exits
+0 without modifying the file or refreshing the timestamp. The stamp
+also survives later install re-runs, which never overwrite an existing
+`private.json`. There is no un-revoke option; only a manual config edit
+with the server stopped (keeping mode `0600`) removes the stamp, and
+sharing then resumes only if `lanExpiresAt` is absent or still future.
+
+Revocation, expiry, and loopback are distinct gates. Expiry is the
+optional `lanExpiresAt` written at install time from `--lan-days`:
+once the current time reaches it, LAN startup and LAN requests are
+denied; with no `lanExpiresAt` there is no time-based denial (the
+certificate's own validity window still applies). Revocation is the
+explicit `lanRevokedAt` stamp: the mere presence of the field (any
+unsigned value, `0` included) denies LAN startup and LAN requests
+regardless of `lanExpiresAt` — a far-future expiry does not override
+it, and an already-expired sharing stays revoked. Both denials affect
+only the LAN TLS listener: the loopback listener (`listen`, default
+`127.0.0.1:3320`) and its router carry no LAN gate, so local use keeps
+working — a server started with a revoked or expired config logs that
+LAN sharing is denied and serves loopback only. Because the installer
+performs no restart, an already-running server picks the stamp up on
+its next LAN request (it re-reads `private.json` per request); a server
+started after revocation never binds the LAN listener at all.
+
+Authenticated requests are not a way around either gate. The LAN gate
+runs before downstream authentication and dispatch: a denied request
+gets a plain `404 Not Found` and never reaches the handler, with or
+without a valid `Authorization` header. When sharing is live, the gate
+strips forged edge-identity headers first and downstream session
+authentication still decides (`401` unauthenticated, normal dispatch
+when authenticated), exactly as on loopback, which has no gate layer.
+
+Physical LAN verification is pending: the installer behavior, server
+gates, and authenticated/unauthenticated dispatch above are covered by
+the installer self-test and the server's LAN-gate tests, but no real
+second-device request over a physical LAN has been performed yet.
+Treat a joined device as unverified until that check passes.
+
 ## Safety rules
 
 - Refuses to run when `ERPX_DEV_WORKSPACE_KEY` is set (never inside a dev
@@ -237,7 +362,9 @@ it.
 - Idempotent and non-destructive: re-running skips existing passwords,
   cluster data, roles, databases, certificates, and `private.json`
   (printed as `SKIPPED`), and never overwrites `secrets.env` or
-  `private.json`. LAN/listen changes therefore need a new data home or a
+  `private.json`. `--revoke-lan` is the sole exception: it adds only
+  `lanRevokedAt` to an existing `private.json` under the ownership and
+  mode checks above, and a normal re-run still preserves that stamp. LAN/listen changes therefore need a new data home or a
   manual config edit; when they differ from the preserved config the
   installer warns with both values instead of silently keeping the old
   ones. `secrets.env` and `private.json` are published atomically
@@ -290,3 +417,11 @@ it.
   fix that item (modes are `0700`/`0600`) and re-run `--verify` until
   it exits 0. `WARN` lines (stopped cluster, missing validator) are
   non-fatal by design.
+- `--revoke-lan` refuses to stamp — the message names the exact failed
+  check (`python3` missing, symlinked or missing data home/config,
+  config mode other than `0600`, config owned by another uid,
+  `dataHome` mismatch, LAN sharing not enabled, or malformed config).
+  Fix that item and preview with `--revoke-lan --dry-run` before
+  re-running; a sharing-off config needs LAN enabled at install time
+  (a new data home when the preserved `private.json` has no LAN
+  fields), because revocation never creates sharing.

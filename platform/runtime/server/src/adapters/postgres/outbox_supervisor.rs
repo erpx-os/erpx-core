@@ -492,6 +492,7 @@ impl OutboxSupervisor {
         let holding = &target.holding;
         let event_id = job.id.clone();
         let started = std::time::Instant::now();
+        let mut deadline = lease_deadline(now);
         let work = target.handler.handle(&holding.write, &job, now);
         tokio::pin!(work);
         let mut refresh = tokio::time::interval(self.policy.lease_refresh);
@@ -506,7 +507,7 @@ impl OutboxSupervisor {
                         Err(_) => Err(sqlx::Error::PoolClosed),
                     };
                     match renewed {
-                        Ok(true) => {}
+                        Ok(true) => deadline = lease_deadline(clock),
                         Ok(false) => break HandleResult::LeaseLost,
                         Err(_) => break HandleResult::RenewFailed,
                     }
@@ -514,6 +515,27 @@ impl OutboxSupervisor {
             }
         };
         let clock = now.saturating_add(elapsed_millis(started));
+        match &handled {
+            HandleResult::LeaseLost => {
+                return OutboxHoldingOutcome::Rejected {
+                    event_id: Some(event_id.clone()),
+                    code: "WORKER_LEASE_LOST",
+                };
+            }
+            HandleResult::RenewFailed => {
+                return OutboxHoldingOutcome::Rejected {
+                    event_id: Some(event_id.clone()),
+                    code: "OUTBOX_RENEW_FAILED",
+                };
+            }
+            HandleResult::Done(_) => {}
+        }
+        if lease_expired_at(clock, deadline) {
+            return OutboxHoldingOutcome::Rejected {
+                event_id: Some(event_id.clone()),
+                code: "WORKER_LEASE_LOST",
+            };
+        }
         let mut connection = match holding.write.acquire().await {
             Ok(connection) => connection,
             Err(_) => {
@@ -523,40 +545,60 @@ impl OutboxSupervisor {
                 };
             }
         };
-        match handled {
-            HandleResult::LeaseLost => OutboxHoldingOutcome::Rejected {
+        let HandleResult::Done(result) = handled else {
+            return OutboxHoldingOutcome::Rejected {
                 event_id: Some(event_id.clone()),
                 code: "WORKER_LEASE_LOST",
-            },
-            HandleResult::RenewFailed => OutboxHoldingOutcome::Rejected {
-                event_id: Some(event_id.clone()),
-                code: "OUTBOX_RENEW_FAILED",
-            },
-            HandleResult::Done(Ok(WorkerOutcome::Complete)) => {
+            };
+        };
+        match result {
+            Ok(WorkerOutcome::Complete) => {
                 match complete_lease(&mut connection, &job.id, &job.lease_token, clock).await {
-                    Ok(LeaseCompletion::Applied) => OutboxHoldingOutcome::Completed {
-                        event_id: event_id.clone(),
-                        replayed: false,
-                    },
-                    Ok(LeaseCompletion::AlreadyCompleted) => OutboxHoldingOutcome::Completed {
-                        event_id: event_id.clone(),
-                        replayed: true,
-                    },
-                    Ok(LeaseCompletion::LeaseLost) => OutboxHoldingOutcome::Rejected {
-                        event_id: Some(event_id.clone()),
-                        code: "WORKER_LEASE_LOST",
-                    },
+                    Ok(completion) => {
+                        let processed_at =
+                            if completion == LeaseCompletion::AlreadyCompleted {
+                                match sqlx::query_scalar::<_, Option<i64>>(
+                                    "SELECT processed_at FROM outbox_events WHERE id=$1",
+                                )
+                                .bind(&job.id)
+                                .fetch_one(&mut *connection)
+                                .await
+                                {
+                                    Ok(processed_at) => processed_at,
+                                    Err(_) => {
+                                        return OutboxHoldingOutcome::Rejected {
+                                            event_id: Some(event_id.clone()),
+                                            code: "OUTBOX_COMPLETE_FAILED",
+                                        };
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                        match ack_decision(completion, processed_at, deadline) {
+                            AckDecision::Completed { replayed } => {
+                                OutboxHoldingOutcome::Completed {
+                                    event_id: event_id.clone(),
+                                    replayed,
+                                }
+                            }
+                            AckDecision::LeaseLost => OutboxHoldingOutcome::Rejected {
+                                event_id: Some(event_id.clone()),
+                                code: "WORKER_LEASE_LOST",
+                            },
+                        }
+                    }
                     Err(_) => OutboxHoldingOutcome::Rejected {
                         event_id: Some(event_id.clone()),
                         code: "OUTBOX_COMPLETE_FAILED",
                     },
                 }
             }
-            HandleResult::Done(Ok(WorkerOutcome::Fail(code))) => {
+            Ok(WorkerOutcome::Fail(code)) => {
                 self.record_failure(&mut connection, holding, &job, job.attempts, code, clock)
                     .await
             }
-            HandleResult::Done(Err(error)) => {
+            Err(error) => {
                 self.record_failure(
                     &mut connection,
                     holding,
@@ -671,6 +713,37 @@ enum HandleResult {
     RenewFailed,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AckDecision {
+    Completed { replayed: bool },
+    LeaseLost,
+}
+
+fn lease_deadline(clock: i64) -> i64 {
+    clock.saturating_add(DEFAULT_LEASE_MILLIS)
+}
+
+fn lease_expired_at(clock: i64, deadline: i64) -> bool {
+    clock > deadline
+}
+
+fn ack_decision(
+    completion: LeaseCompletion,
+    processed_at: Option<i64>,
+    deadline: i64,
+) -> AckDecision {
+    match completion {
+        LeaseCompletion::Applied => AckDecision::Completed { replayed: false },
+        LeaseCompletion::AlreadyCompleted => match processed_at {
+            Some(processed_at) if processed_at <= deadline => {
+                AckDecision::Completed { replayed: true }
+            }
+            _ => AckDecision::LeaseLost,
+        },
+        LeaseCompletion::LeaseLost => AckDecision::LeaseLost,
+    }
+}
+
 fn elapsed_millis(started: std::time::Instant) -> i64 {
     i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
@@ -761,4 +834,68 @@ where
     F: Future<Output = ()> + Send,
 {
     supervisor.run(clock, shutdown).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AckDecision, DEFAULT_LEASE_MILLIS, LeaseCompletion, ack_decision, lease_deadline,
+        lease_expired_at,
+    };
+
+    #[test]
+    fn stale_worker_cannot_acknowledge_a_successor_completion() {
+        let deadline = lease_deadline(1_800_000_000_000);
+        assert_eq!(
+            ack_decision(
+                LeaseCompletion::AlreadyCompleted,
+                Some(deadline + 1),
+                deadline
+            ),
+            AckDecision::LeaseLost
+        );
+        assert_eq!(
+            ack_decision(LeaseCompletion::AlreadyCompleted, None, deadline),
+            AckDecision::LeaseLost
+        );
+        assert_eq!(
+            ack_decision(LeaseCompletion::LeaseLost, Some(0), deadline),
+            AckDecision::LeaseLost
+        );
+    }
+
+    #[test]
+    fn handler_commit_within_our_deadline_is_replayed_success() {
+        let deadline = lease_deadline(1_800_000_000_000);
+        assert_eq!(
+            ack_decision(
+                LeaseCompletion::AlreadyCompleted,
+                Some(deadline),
+                deadline
+            ),
+            AckDecision::Completed { replayed: true }
+        );
+        assert_eq!(
+            ack_decision(
+                LeaseCompletion::AlreadyCompleted,
+                Some(deadline - 1),
+                deadline
+            ),
+            AckDecision::Completed { replayed: true }
+        );
+        assert_eq!(
+            ack_decision(LeaseCompletion::Applied, None, deadline),
+            AckDecision::Completed { replayed: false }
+        );
+    }
+
+    #[test]
+    fn deadline_extends_on_renew_and_expires_only_after_it() {
+        let start = 1_800_000_000_000_i64;
+        let deadline = lease_deadline(start);
+        assert_eq!(deadline, start + DEFAULT_LEASE_MILLIS);
+        assert!(!lease_expired_at(deadline, deadline));
+        assert!(lease_expired_at(deadline + 1, deadline));
+        assert_eq!(lease_deadline(i64::MAX), i64::MAX);
+    }
 }

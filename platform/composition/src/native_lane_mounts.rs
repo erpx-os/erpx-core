@@ -1170,6 +1170,7 @@ pub fn mount(
     mut router: Router,
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
+    holding_product_pools: &BTreeMap<(HoldingId, String), DatabasePool>,
 ) -> Result<Router, &'static str> {
     if pools.len() != config.holdings.len() + 1 {
         return Err("PRIVATE_API_NATIVE_LANE_POOL_MISMATCH");
@@ -4263,6 +4264,21 @@ pub fn mount(
         {
             service = service.with_booking_mail_config(booking_mail);
         }
+        let mut service = service.with_pool(pools[i + 1].clone());
+        match config.scoped_product_database(&holding.registration.holding_id, "pos") {
+            Ok(_) => {
+                let pos_pool = holding_product_pools
+                    .get(&(
+                        holding.registration.holding_id.clone(),
+                        "pos".to_owned(),
+                    ))
+                    .cloned()
+                    .ok_or("PRIVATE_API_PMS_NIGHT_AUDIT_INVALID")?;
+                service = service.with_pos_pool(pos_pool);
+            }
+            Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
+            Err(_) => return Err("PRIVATE_API_PMS_NIGHT_AUDIT_INVALID"),
+        }
         night_audit_targets.push(
             erpx_pms_server::public::night_audit::PmsNightAuditHttpTarget {
                 host: holding.host.clone(),
@@ -4271,7 +4287,7 @@ pub fn mount(
                 backend: Arc::new(crate::pms::PmsBackend::new(
                     config.account_policy(),
                     Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
-                    Arc::new(service.with_pool(pools[i + 1].clone())),
+                    Arc::new(service),
                 )),
             },
         );

@@ -9,22 +9,24 @@ use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, CommandTarget,
     CommandTransportOutcome, DecidePair, DetachApproval, DetachSuccessorProof,
     DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem, DetachWorkKind, FieldClass,
-    FieldPublication, FieldSharingError, FieldSharingKey, InstallationId, InstallationPair,
+    FieldPublication, FieldRevocationTombstone, FieldSharingError, FieldSharingKey,
+    FieldSharingPolicy, InstallationId, InstallationPair,
     InstallationPairRepository, PairCommandRepository, PairCommandTransport, PairDirection,
     PairFuture, PairReplayAfterLookup, PairReplayPrepare, PairState, PairVerifyPrepare,
     PgFieldSharing, ProjectedField, ProposePair, PublicationRegistry, ReceiptOutcome,
     TransportReply, admit_field_write, admits, command_payload_hash_targeted,
     cross_company_forbidden, decide_field_sharing, decide_installation_pair,
-    detach_installation_pair_with_clearance, field_not_registered, field_write_denied,
+    detach_installation_pair_with_clearance, field_not_registered,
+    field_publication_invalid, field_write_denied,
     finalize_replay_lookup, finalize_replay_send, finalize_verify_pair_command,
-    fingerprint_mismatch, lookup_prepared_pair_verify, lookup_prepared_replay, pair_expired,
+    field_revoked, fingerprint_mismatch, lookup_prepared_pair_verify, lookup_prepared_replay,
+    pair_expired,
     pair_state_invalid, prepare_replay_lookup, prepare_verify_pair_command, project_publication,
     propose_installation_pair, propose_pair, send_prepared_replay, transport_command_not_found,
-    transport_invalid,
+    transport_invalid, validate_revocation_tombstones,
 };
 use erpx_identity_access_server::public::field_sharing_replay::{
     QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, reconcile_queued_pair_commands,
-    require_field_not_revoked,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -54,7 +56,7 @@ pub const DETACH_PROOF_MAX_AGE_MS: i64 = 86_400_000;
 
 fn proof_text(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
         && !value.chars().any(char::is_whitespace)
 }
@@ -1037,6 +1039,105 @@ pub(crate) fn authenticate_sender(
     Ok(())
 }
 
+fn cross_company_pair(pair: &InstallationPair, company_id: &CompanyId) -> bool {
+    company_id != &pair.company_id
+        || pair.initiator_company_id != pair.company_id
+        || pair.peer_company_id != pair.company_id
+}
+
+enum Seg {
+    N(String),
+    I(Option<u64>),
+}
+
+fn segs(path: &str) -> Option<Vec<Seg>> {
+    if path.is_empty()
+        || path.chars().count() > 200
+        || path.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let chars: Vec<char> = path.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        while i < chars.len() && chars[i] != '.' && chars[i] != '[' && chars[i] != ']' {
+            i += 1;
+        }
+        if i == start || (i < chars.len() && chars[i] == ']') {
+            return None;
+        }
+        out.push(Seg::N(chars[start..i].iter().collect()));
+        while i < chars.len() && chars[i] == '[' {
+            i += 1;
+            let start = i;
+            while i < chars.len() && chars[i] != ']' {
+                i += 1;
+            }
+            if i >= chars.len() {
+                return None;
+            }
+            let text: String = chars[start..i].iter().collect();
+            i += 1;
+            if text.is_empty() {
+                out.push(Seg::I(None));
+            } else if text.bytes().all(|byte| byte.is_ascii_digit()) {
+                out.push(Seg::I(Some(text.parse().ok()?)));
+            } else {
+                return None;
+            }
+        }
+        if i >= chars.len() {
+            break;
+        }
+        if chars[i] != '.' {
+            return None;
+        }
+        i += 1;
+        if i >= chars.len() {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn key_matches(pattern: &FieldSharingKey, key: &FieldSharingKey) -> bool {
+    if pattern.app_id != key.app_id
+        || pattern.module_id != key.module_id
+        || pattern.record_type != key.record_type
+    {
+        return false;
+    }
+    let (Some(pat), Some(val)) = (segs(&pattern.field_id), segs(&key.field_id)) else {
+        return pattern.field_id == key.field_id;
+    };
+    pat.len() == val.len()
+        && val.iter().all(|seg| !matches!(seg, Seg::I(None)))
+        && pat.iter().zip(&val).all(|(left, right)| match (left, right) {
+            (Seg::N(left), Seg::N(right)) => left == right,
+            (Seg::I(None), Seg::I(Some(_))) => true,
+            (Seg::I(left), Seg::I(right)) => left == right,
+            _ => false,
+        })
+}
+
+fn require_not_revoked(
+    tombstones: &[FieldRevocationTombstone],
+    policy: &FieldSharingPolicy,
+    key: &FieldSharingKey,
+) -> Result<(), BusinessError> {
+    validate_revocation_tombstones(tombstones)?;
+    policy.validate()?;
+    if tombstones
+        .iter()
+        .any(|tombstone| tombstone.blocks_replay_for_key(policy, key))
+    {
+        return Err(field_revoked());
+    }
+    Ok(())
+}
+
 async fn destination_gate<R>(
     repo: &mut R,
     pair: &erpx_identity_access_server::public::field_sharing::InstallationPair,
@@ -1047,10 +1148,7 @@ async fn destination_gate<R>(
 where
     R: PairCommandRepository<Error = FieldSharingError>,
 {
-    if envelope.company_id != pair.company_id
-        || pair.initiator_company_id != pair.company_id
-        || pair.peer_company_id != pair.company_id
-    {
+    if cross_company_pair(pair, &envelope.company_id) {
         return Err(cross_company_forbidden().into());
     }
     if let Some(target) = target {
@@ -1078,10 +1176,8 @@ where
         .iter()
         .map(|field| (field.key.clone(), field.value))
         .collect();
-    let projected = project_publication(pair, &registry, &envelope.purpose, now, &input_fields)?;
-    if projected != envelope.fields {
-        return Err(field_not_registered().into());
-    }
+    let _projected =
+        project_publication(pair, &registry, &envelope.purpose, now, &input_fields)?;
     let recomputed = charge_payload_hash(
         &pair.id,
         &envelope.package_id,
@@ -1093,26 +1189,73 @@ where
     if recomputed != envelope.payload_hash {
         return Err(transport_invalid().into());
     }
+    if envelope
+        .fields
+        .iter()
+        .any(|field| field.key.app_id != envelope.package_id)
+    {
+        return Err(field_publication_invalid().into());
+    }
+    let mut bound = envelope.clone();
+    if bound.target.is_none() {
+        bound.target = target.map(charge_target_domain);
+    }
+    crate::pair_field_masking::verify_masked_envelope(&registry, &bound, now)?;
     let policies = repo.load_policies(pair.id.as_str()).await?;
     let tombstones = repo.load_revocation_tombstones(pair.id.as_str()).await?;
     let access_grants = repo.load_field_access(pair.id.as_str()).await?;
     for field in &envelope.fields {
-        decide_field_sharing(
-            pair,
-            &policies,
-            &field.key,
-            &envelope.purpose,
-            &pair.grant_revision,
-            now,
-        )?;
-        let policy = policies
+        let policy = match policies
             .iter()
             .find(|row| row.pair_id == pair.id && row.key() == field.key)
-            .ok_or_else(field_not_registered)?;
-        require_field_not_revoked(&tombstones, policy)?;
+        {
+            Some(policy) => {
+                decide_field_sharing(
+                    pair,
+                    &policies,
+                    &field.key,
+                    &envelope.purpose,
+                    &pair.grant_revision,
+                    now,
+                )?;
+                policy
+            }
+            None => {
+                let mut matched: Vec<_> = policies
+                    .iter()
+                    .filter(|row| row.pair_id == pair.id && key_matches(&row.key(), &field.key))
+                    .collect();
+                if matched.len() != 1 {
+                    return Err(field_not_registered().into());
+                }
+                let policy = matched.pop().unwrap();
+                let mut concrete = policy.clone();
+                concrete.app_id = field.key.app_id.clone();
+                concrete.module_id = field.key.module_id.clone();
+                concrete.record_type = field.key.record_type.clone();
+                concrete.field_id = field.key.field_id.clone();
+                decide_field_sharing(
+                    pair,
+                    &[concrete],
+                    &field.key,
+                    &envelope.purpose,
+                    &pair.grant_revision,
+                    now,
+                )?;
+                policy
+            }
+        };
+        require_not_revoked(&tombstones, policy, &field.key)?;
         let access = access_grants
             .iter()
             .find(|grant| grant.key == field.key)
+            .or_else(|| {
+                let mut matched: Vec<_> = access_grants
+                    .iter()
+                    .filter(|grant| key_matches(&grant.key, &field.key))
+                    .collect();
+                (matched.len() == 1).then(|| matched.pop().unwrap())
+            })
             .map(|grant| &grant.access)
             .ok_or_else(field_write_denied)?;
         admit_field_write(pair, policy, access, field.value, &pair.grant_revision, now)?;
@@ -1176,6 +1319,9 @@ where
             return Err(transport_invalid().into());
         }
         if existing.payload_hash == envelope.payload_hash {
+            if cross_company_pair(&pair, &envelope.company_id) {
+                return Err(cross_company_forbidden().into());
+            }
             return Ok(existing);
         }
         let mut receipt = existing;
@@ -1793,9 +1939,12 @@ async fn replay_one(
     let mut outcome = match prepared {
         PairReplayPrepare::Done(outcome) => outcome,
         PairReplayPrepare::Lookup(prepared) => {
-            transport
-                .known
-                .insert(prepared.intent.command_id.clone(), pair_id.to_owned());
+            if let Err(error) = transport.remember_verified_intent(
+                &prepared.intent.command_id,
+                prepared.intent.pair_id.as_str(),
+            ) {
+                return replay_held_outcome(intent, error.code);
+            }
             let lookup_started = Instant::now();
             let lookup = lookup_prepared_replay(&mut transport, &prepared).await;
             let lookup_now = replay_lookup_finalize_now(intent_now, lookup_started);
@@ -2289,8 +2438,8 @@ where
         }
     }
     transport
-        .known
-        .insert(intent.command_id.clone(), pair_id.to_owned());
+        .remember_verified_intent(&intent.command_id, pair_id)
+        .map_err(FieldSharingError::from)?;
     Ok(Some(intent))
 }
 
@@ -2682,9 +2831,10 @@ impl PairCommandBackend {
             PairVerifyPrepare::Ready(prepared) => prepared,
         };
         let mut transport = self.transport();
-        transport
-            .known
-            .insert(prepared.intent.command_id.clone(), pair_id.to_owned());
+        transport.remember_verified_intent(
+            &prepared.intent.command_id,
+            prepared.intent.pair_id.as_str(),
+        )?;
         let lookup_started = Instant::now();
         let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
         let finalize_now = verify_finalize_now(now, lookup_started);
@@ -3372,6 +3522,29 @@ impl HttpPairCommandTransport {
         validate_peer_map(&peers)?;
         Ok(Self::new_pinned(peers, identity))
     }
+
+    pub(crate) fn remember_verified_intent(
+        &mut self,
+        command_id: &str,
+        pair_id: &str,
+    ) -> Result<(), BusinessError> {
+        if command_id.is_empty()
+            || command_id.chars().count() > 200
+            || command_id.chars().any(char::is_control)
+            || command_id.chars().any(char::is_whitespace)
+        {
+            return Err(transport_invalid());
+        }
+        RecordId::new(pair_id).map_err(|_| transport_invalid())?;
+        if let Some(bound_pair) = self.known.get(command_id) {
+            if bound_pair != pair_id {
+                return Err(transport_invalid());
+            }
+            return Ok(());
+        }
+        self.known.insert(command_id.to_owned(), pair_id.to_owned());
+        Ok(())
+    }
 }
 
 impl PairCommandTransport for HttpPairCommandTransport {
@@ -3466,8 +3639,8 @@ impl PairCommandTransport for HttpPairCommandTransport {
                     envelope_wire_with_target(envelope, target.as_ref())
                 }
             };
-            self.known
-                .insert(envelope.command_id.clone(), pair_id.clone());
+            self.remember_verified_intent(&envelope.command_id, &pair_id)
+                .map_err(FieldSharingError::from)?;
             let (status, bytes) = peer_request(
                 reqwest::Method::POST,
                 &base_url,
@@ -3480,10 +3653,19 @@ impl PairCommandTransport for HttpPairCommandTransport {
             if status != 200 {
                 return Err(unavailable().into());
             }
-            let receipt_wire: PairCommandReceiptWire =
-                serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-            let receipt = receipt_from_wire(&receipt_wire).map_err(FieldSharingError::from)?;
-            Ok(TransportReply::Receipt(receipt))
+            let parsed = serde_json::from_slice::<PairCommandReceiptWire>(&bytes)
+                .map_err(|_| transport_invalid())
+                .and_then(|wire| receipt_from_wire(&wire))
+                .and_then(|receipt| receipt.validate().map(|()| receipt));
+            Ok(match parsed {
+                Ok(receipt)
+                    if receipt.command_id == envelope.command_id
+                        && receipt.pair_id == envelope.pair_id =>
+                {
+                    TransportReply::Receipt(receipt)
+                }
+                _ => TransportReply::Unknown,
+            })
         })
     }
 
@@ -3521,6 +3703,9 @@ impl PairCommandTransport for HttpPairCommandTransport {
                         serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
                     let receipt =
                         receipt_from_wire(&receipt_wire).map_err(FieldSharingError::from)?;
+                    if receipt.validate().is_err() {
+                        return Err(unavailable().into());
+                    }
                     if receipt.command_id != command_id || receipt.pair_id.as_str() != pair_id {
                         return Err(unavailable().into());
                     }
@@ -3786,7 +3971,7 @@ where
     if wire.agreement_ref != pair.agreement_ref {
         return Err(pair_state_invalid().into());
     }
-    if let Err(error) = crate::pair_handshake::require_confirm_matches_pair(wire, &pair) {
+    if let Err(error) = crate::pair_handshake::require_confirm_matches_pair_at(wire, &pair, now) {
         return Err(error.into());
     }
     if pair.state == PairState::Active {
@@ -4072,6 +4257,148 @@ mod tests {
         let finalize_now = replay_send_finalize_now(700, started);
         assert!(finalize_now >= 950);
         assert!(finalize_now > 700);
+    }
+
+    #[test]
+    fn remember_verified_intent_rejects_conflicting_pair_binding() {
+        let mut transport = HttpPairCommandTransport::new(BTreeMap::new(), None);
+        transport
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
+        transport
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
+        let error = transport
+            .remember_verified_intent("cmd-0001", "pair-2")
+            .unwrap_err();
+        assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+        assert_eq!(
+            transport.known.get("cmd-0001").map(|bound| bound.as_str()),
+            Some("pair-1")
+        );
+    }
+
+    #[test]
+    fn remember_verified_intent_rejects_invalid_ids() {
+        let mut transport = HttpPairCommandTransport::new(BTreeMap::new(), None);
+        let error = transport
+            .remember_verified_intent("", "pair-1")
+            .unwrap_err();
+        assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+        let error = transport
+            .remember_verified_intent("cmd-0001", "")
+            .unwrap_err();
+        assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+        assert!(transport.known.is_empty());
+    }
+
+    #[test]
+    fn remember_verified_intent_accepts_multibyte_command_id_within_char_limit() {
+        let mut transport = HttpPairCommandTransport::new(BTreeMap::new(), None);
+        let command_id = "\u{e9}".repeat(101);
+        assert!(command_id.len() > 200);
+        assert_eq!(command_id.chars().count(), 101);
+        transport
+            .remember_verified_intent(&command_id, "pair-1")
+            .unwrap();
+        assert_eq!(
+            transport.known.get(&command_id).map(|bound| bound.as_str()),
+            Some("pair-1")
+        );
+        let boundary = "\u{e9}".repeat(200);
+        transport
+            .remember_verified_intent(&boundary, "pair-1")
+            .unwrap();
+        let too_long = "\u{e9}".repeat(201);
+        let error = transport
+            .remember_verified_intent(&too_long, "pair-1")
+            .unwrap_err();
+        assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+        assert!(!transport.known.contains_key(&too_long));
+    }
+
+    #[test]
+    fn proof_text_accepts_multibyte_charge_target_within_char_limit() {
+        let within = "\u{e9}".repeat(101);
+        assert!(within.len() > 200);
+        assert_eq!(within.chars().count(), 101);
+        let valid = PairChargeTargetWire {
+            property_id: "property-1".to_owned(),
+            account_id: within,
+            stay_id: "stay-1".to_owned(),
+        };
+        valid.validate().unwrap();
+        charge_target_domain(&valid).validate().unwrap();
+        let boundary = PairChargeTargetWire {
+            property_id: "property-1".to_owned(),
+            account_id: "\u{e9}".repeat(200),
+            stay_id: "stay-1".to_owned(),
+        };
+        boundary.validate().unwrap();
+        let too_long = PairChargeTargetWire {
+            property_id: "property-1".to_owned(),
+            account_id: "\u{e9}".repeat(201),
+            stay_id: "stay-1".to_owned(),
+        };
+        assert_eq!(
+            too_long.validate().unwrap_err().code,
+            transport_invalid().code
+        );
+    }
+
+    #[test]
+    fn proof_text_accepts_multibyte_scoped_owner_kind_within_char_limit() {
+        let owner: Arc<dyn PairCommandOwner> = Arc::new(DeniedPairCommandOwner);
+        let within = "\u{e9}".repeat(101);
+        assert!(within.len() > 200);
+        assert_eq!(within.chars().count(), 101);
+        ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            within.clone(),
+            Arc::clone(&owner),
+        )]))
+        .unwrap();
+        let boundary = "\u{e9}".repeat(200);
+        ScopedPairCommandOwner::try_new(BTreeMap::new())
+            .unwrap()
+            .with_owner(boundary, Arc::clone(&owner))
+            .unwrap();
+        let too_long = "\u{e9}".repeat(201);
+        let error = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            too_long.clone(),
+            Arc::clone(&owner),
+        )]))
+        .err()
+        .unwrap();
+        assert_eq!(error.code, transport_invalid().code);
+        let error = ScopedPairCommandOwner::try_new(BTreeMap::new())
+            .unwrap()
+            .with_owner(too_long, owner)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, transport_invalid().code);
+    }
+
+    #[test]
+    fn proof_text_accepts_multibyte_detach_refs_within_char_limit() {
+        let within = "\u{e9}".repeat(101);
+        assert!(within.len() > 200);
+        assert_eq!(within.chars().count(), 101);
+        let mut stored_pair = pair();
+        stored_pair.agreement_ref = within.clone();
+        let mut proof = detach_proof();
+        proof.agreement_ref = within.clone();
+        proof.manifest_ref = "\u{e8}".repeat(101);
+        let mut reasons = Vec::new();
+        push_stored_proof_reasons(&mut reasons, &stored_pair, &proof, 300);
+        assert!(reasons.is_empty(), "{reasons:?}");
+        proof.manifest_ref = "\u{e8}".repeat(200);
+        let mut reasons = Vec::new();
+        push_stored_proof_reasons(&mut reasons, &stored_pair, &proof, 300);
+        assert!(reasons.is_empty(), "{reasons:?}");
+        proof.manifest_ref = "\u{e8}".repeat(201);
+        let mut reasons = Vec::new();
+        push_stored_proof_reasons(&mut reasons, &stored_pair, &proof, 300);
+        assert_eq!(reasons, vec!["DETACH_SUCCESSOR_PROOF_INVALID".to_owned()]);
     }
 
     fn pair() -> InstallationPair {
@@ -4740,6 +5067,10 @@ mod tests {
         fake.detach_work = Some(Vec::new());
         fake.detach_proof = Some(detach_proof());
         let approval = detach_approval();
+        fake.pair.as_mut().unwrap().peer_approver_person_id =
+            Some(approval.centre_approver_person_id.clone());
+        fake.pair.as_mut().unwrap().peer_approver_user_id =
+            Some(approval.centre_approver_user_id.clone());
         let proof = detach_write_proof(&approval, 2, 300);
         let outcome = detach_pair_with_clearance_pinned_destination(
             &mut fake,
@@ -4770,7 +5101,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(fake.pair_saves, 1);
-        assert_ne!(error_code(&replay), "PAIR_SENDER_UNAUTHENTICATED");
+        assert_eq!(error_code(&replay), "PAIR_SENDER_UNAUTHENTICATED");
     }
 
     #[cfg(feature = "existing-business")]
@@ -4835,6 +5166,10 @@ mod tests {
         let mut self_approval = detach_approval();
         self_approval.branch_approver_person_id = "person-initiator".to_owned();
         self_approval.branch_approver_user_id = UserId::new("user-initiator").unwrap();
+        fake.pair.as_mut().unwrap().peer_approver_person_id =
+            Some(self_approval.centre_approver_person_id.clone());
+        fake.pair.as_mut().unwrap().peer_approver_user_id =
+            Some(self_approval.centre_approver_user_id.clone());
         let proof = detach_write_proof(&self_approval, 2, 300);
         let error = detach_pair_with_clearance_pinned_destination(
             &mut fake,
@@ -5636,6 +5971,134 @@ mod tests {
         assert!(fake.receipts.is_empty());
     }
 
+    fn foreign_key() -> FieldSharingKey {
+        FieldSharingKey {
+            app_id: "crm".to_owned(),
+            module_id: "crm".to_owned(),
+            record_type: "lead".to_owned(),
+            field_id: "lead.contact_name".to_owned(),
+        }
+    }
+
+    fn wrong_package_repo() -> FakeRepo {
+        let mut fake = repo();
+        fake.registry.as_mut().unwrap().fields.push(PublishedField {
+            key: foreign_key(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "charge".to_owned(),
+            kind: FieldClass::Normal,
+            effective_at: 150,
+        });
+        let mut foreign_policy = policy();
+        foreign_policy.app_id = "crm".to_owned();
+        foreign_policy.module_id = "crm".to_owned();
+        foreign_policy.record_type = "lead".to_owned();
+        foreign_policy.field_id = "lead.contact_name".to_owned();
+        fake.policies.push(foreign_policy);
+        let mut foreign_access = access();
+        foreign_access.key = foreign_key();
+        fake.access.push(foreign_access);
+        fake
+    }
+
+    fn wrong_package_envelope(fields: Vec<ProjectedField<i64>>) -> CommandEnvelope {
+        let mut env = non_charge_envelope();
+        env.fields = fields;
+        env.payload_hash = charge_payload_hash(
+            &env.pair_id,
+            &env.package_id,
+            &env.kind,
+            &env.purpose,
+            &env.fields,
+            None,
+        )
+        .unwrap();
+        env
+    }
+
+    #[tokio::test]
+    async fn non_charge_wrong_package_field_denied_before_owner() {
+        let mut fake = wrong_package_repo();
+        let trusted = trusted_initiator_sender();
+        fake.pair.as_mut().unwrap().peer_fingerprint = trusted.fingerprint.clone();
+        let local = peer_local();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let env = wrong_package_envelope(vec![ProjectedField {
+            key: foreign_key(),
+            value: 1500,
+            masked: false,
+        }]);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &trusted,
+            Some(&local),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some(field_publication_invalid().code)
+        );
+        assert_eq!(receipt.package_id.as_str(), "pos");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn non_charge_mixed_package_fields_denied_before_owner() {
+        let mut fake = wrong_package_repo();
+        let trusted = trusted_initiator_sender();
+        fake.pair.as_mut().unwrap().peer_fingerprint = trusted.fingerprint.clone();
+        let local = peer_local();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let env = wrong_package_envelope(vec![
+            ProjectedField {
+                key: key(),
+                value: 1500,
+                masked: false,
+            },
+            ProjectedField {
+                key: foreign_key(),
+                value: 1500,
+                masked: false,
+            },
+        ]);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &trusted,
+            Some(&local),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some(field_publication_invalid().code)
+        );
+        assert_eq!(receipt.package_id.as_str(), "pos");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
     #[test]
     fn sender_pin_charge_exempt_admits_self_asserted_initiator() {
         let pair = pair();
@@ -6241,6 +6704,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pair_command_destination_cross_company_replay_denied_before_owner() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        fake.pair.as_mut().unwrap().peer_company_id = CompanyId::new("company-2").unwrap();
+        let error = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            400,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "CROSS_COMPANY_PAIRING_FORBIDDEN");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Confirmed);
+    }
+
+    #[tokio::test]
     async fn pair_command_destination_sender_mismatch_records_nothing() {
         let mut fake = repo();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -6572,6 +7074,218 @@ mod tests {
         assert!(stored.intents.is_empty());
     }
 
+    fn wildcard_key(field_id: &str) -> FieldSharingKey {
+        FieldSharingKey {
+            app_id: "pos".to_owned(),
+            module_id: "pos".to_owned(),
+            record_type: "room_charge".to_owned(),
+            field_id: field_id.to_owned(),
+        }
+    }
+
+    fn wildcard_registry() -> PublicationRegistry {
+        let mut reg = masked_registry();
+        reg.fields[0].key = wildcard_key("room_charge.items[].amount");
+        reg
+    }
+
+    fn wildcard_envelope(field_id: &str, value: i64, masked: bool) -> CommandEnvelope {
+        let mut env = envelope();
+        env.fields = vec![ProjectedField {
+            key: wildcard_key(field_id),
+            value,
+            masked,
+        }];
+        env.payload_hash = command_payload_hash(
+            &env.pair_id,
+            &env.package_id,
+            &env.kind,
+            &env.purpose,
+            &env.fields,
+        )
+        .unwrap();
+        env
+    }
+
+    #[tokio::test]
+    async fn wildcard_masked_concrete_destination_confirmed() {
+        let mut fake = repo();
+        fake.registry = Some(wildcard_registry());
+        let mut pol = policy();
+        pol.field_id = "room_charge.items[0].amount".to_owned();
+        pol.sharing = SharingDisposition::ShareableMasked;
+        fake.policies = vec![pol];
+        let mut acc = access();
+        acc.key = wildcard_key("room_charge.items[0].amount");
+        fake.access = vec![acc];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let env = wildcard_envelope("room_charge.items[0].amount", 0, true);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn wildcard_masked_pattern_policy_destination_confirmed() {
+        let mut fake = repo();
+        fake.registry = Some(wildcard_registry());
+        let mut pol = policy();
+        pol.field_id = "room_charge.items[].amount".to_owned();
+        pol.sharing = SharingDisposition::ShareableMasked;
+        fake.policies = vec![pol];
+        let mut acc = access();
+        acc.key = wildcard_key("room_charge.items[].amount");
+        fake.access = vec![acc];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let env = wildcard_envelope("room_charge.items[0].amount", 0, true);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn wildcard_masked_pattern_policy_concrete_tombstone_denied() {
+        let mut fake = repo();
+        fake.registry = Some(wildcard_registry());
+        let mut pol = policy();
+        pol.field_id = "room_charge.items[].amount".to_owned();
+        pol.sharing = SharingDisposition::ShareableMasked;
+        fake.policies = vec![pol];
+        let mut acc = access();
+        acc.key = wildcard_key("room_charge.items[].amount");
+        fake.access = vec![acc];
+        let mut concrete = policy();
+        concrete.field_id = "room_charge.items[0].amount".to_owned();
+        concrete.sharing = SharingDisposition::ShareableMasked;
+        fake.tombstones = vec![
+            FieldRevocationTombstone::for_field(
+                &concrete,
+                "person-peer",
+                "revoked-for-replay-test",
+                300,
+                CentralCopyRetention::RevokeCentralCopy,
+                false,
+            )
+            .unwrap(),
+        ];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let env = wildcard_envelope("room_charge.items[0].amount", 0, true);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(receipt.reason.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn destination_denies_wildcard_payload_and_unmasked_masked_fields() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let mut fake = repo();
+        fake.registry = Some(wildcard_registry());
+        let env = wildcard_envelope("room_charge.items[].amount", 0, true);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some("FIELD_SHARING_NOT_REGISTERED")
+        );
+        let mut fake = repo();
+        fake.registry = Some(masked_registry());
+        let env = wildcard_envelope("room_charge.amount", 1500, false);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some(field_publication_invalid().code)
+        );
+        let mut fake = repo();
+        fake.registry = Some(masked_registry());
+        let env = wildcard_envelope("room_charge.amount", 1500, true);
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &env,
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some(field_publication_invalid().code)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
     #[derive(Clone, Copy, PartialEq)]
     enum StubMode {
         Confirm,
@@ -6579,6 +7293,10 @@ mod tests {
         HashMismatch,
         NotFound,
         Drop,
+        DropFirst,
+        MalformedBody,
+        InvalidReceipt,
+        InvalidLookupReceipt,
         LostReplyConfirmLookup,
     }
 
@@ -6635,6 +7353,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let stored: Arc<std::sync::Mutex<Option<String>>> =
             Arc::new(std::sync::Mutex::new(None));
+        let posts = Arc::new(AtomicUsize::new(0));
         let captured = requests.clone();
         tokio::spawn(async move {
             loop {
@@ -6643,6 +7362,7 @@ mod tests {
                 };
                 let captured = captured.clone();
                 let stored = stored.clone();
+                let posts = posts.clone();
                 tokio::spawn(async move {
                     let (head, body) = read_request(&mut socket).await;
                     captured.lock().unwrap().push(format!("{head}\n{body}"));
@@ -6683,12 +7403,40 @@ mod tests {
                     if mode == StubMode::Drop {
                         return;
                     }
+                    if mode == StubMode::DropFirst
+                        && head.starts_with("POST ")
+                        && posts.fetch_add(1, Ordering::SeqCst) == 0
+                    {
+                        return;
+                    }
                     let (code, payload) = match mode {
+                        StubMode::MalformedBody => (200, "not-a-receipt".to_owned()),
+                        StubMode::InvalidReceipt => (
+                            200,
+                            serde_json::to_string(&receipt_wire_for(&body, "bad")).unwrap(),
+                        ),
+                        StubMode::InvalidLookupReceipt => (
+                            200,
+                            serde_json::to_string(&PairCommandReceiptWire {
+                                command_id: "cmd-0001".to_owned(),
+                                pair_id: "pair-1".to_owned(),
+                                package_id: "pos".to_owned(),
+                                kind: "charge_to_room".to_owned(),
+                                payload_hash: envelope().payload_hash,
+                                outcome: "denied".to_owned(),
+                                reason: None,
+                                recorded_at: 0,
+                                checked_at: 0,
+                            })
+                            .unwrap(),
+                        ),
                         StubMode::ConfirmAfterLookupMiss if head.starts_with("GET ") => (
                             404,
                             "{\"error\":{\"code\":\"PAIR_COMMAND_NOT_FOUND\"}}".to_owned(),
                         ),
-                        StubMode::ConfirmAfterLookupMiss | StubMode::Confirm => {
+                        StubMode::ConfirmAfterLookupMiss
+                        | StubMode::Confirm
+                        | StubMode::DropFirst => {
                             let sent: PairCommandEnvelopeWire =
                                 serde_json::from_str(&body).unwrap();
                             (
@@ -6779,6 +7527,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pair_command_lookup_malformed_denied_receipt_is_unavailable() {
+        let (base, requests) = stub_server(StubMode::InvalidLookupReceipt).await;
+        let mut transport = transport_to(base);
+        transport
+            .known
+            .insert("cmd-0001".to_owned(), "pair-1".to_owned());
+        let error = transport.lookup_receipt("cmd-0001").await.unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_TRANSPORT_UNAVAILABLE");
+        assert_eq!(
+            transport.known.get("cmd-0001").map(String::as_str),
+            Some("pair-1")
+        );
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("GET "));
+    }
+
+    #[tokio::test]
     async fn pair_command_lost_reply_stays_awaiting_outcome() {
         let (base, _requests) = stub_server(StubMode::Drop).await;
         let mut fake = repo();
@@ -6802,6 +7568,69 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.status, CommandStatus::Conflicted);
         assert!(fake.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_malformed_success_is_unknown_outcome() {
+        let (base, _requests) = stub_server(StubMode::MalformedBody).await;
+        let mut transport = transport_to(base);
+        let reply = transport.send(&envelope()).await.unwrap();
+        assert!(matches!(reply, TransportReply::Unknown));
+        assert_eq!(
+            transport.known.get("cmd-0001").map(String::as_str),
+            Some("pair-1")
+        );
+
+        let (base, _requests) = stub_server(StubMode::InvalidReceipt).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base);
+        let outcome = prepare_and_send_pair_command(&mut fake, &mut transport, &input(), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert!(outcome.receipt.is_none());
+        assert!(fake.receipts.is_empty());
+        assert_eq!(fake.intents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_command_offline_retry_preserves_command_identity() {
+        let (base, requests) = stub_server(StubMode::DropFirst).await;
+        let mut transport = transport_to(base);
+        assert!(transport.send(&envelope()).await.is_err());
+        let reply = transport.send(&envelope()).await.unwrap();
+        let receipt = match reply {
+            TransportReply::Receipt(receipt) => receipt,
+            TransportReply::Unknown => panic!("offline retry must confirm on second send"),
+        };
+        assert_eq!(receipt.command_id, "cmd-0001");
+        assert_eq!(receipt.pair_id.as_str(), "pair-1");
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        let bodies: Vec<PairCommandEnvelopeWire> = sent
+            .iter()
+            .map(|request| serde_json::from_str(request.rsplit('\n').next().unwrap()).unwrap())
+            .collect();
+        assert_eq!(bodies[0].command_id, "cmd-0001");
+        assert_eq!(bodies[1].command_id, bodies[0].command_id);
+        assert_eq!(bodies[1].payload_hash, bodies[0].payload_hash);
+        assert_eq!(bodies[1].pair_id, bodies[0].pair_id);
+    }
+
+    #[tokio::test]
+    async fn pair_command_send_rejects_command_id_bound_to_other_pair() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let mut transport = transport_to(base);
+        transport
+            .known
+            .insert("cmd-0001".to_owned(), "pair-2".to_owned());
+        let error = transport.send(&envelope()).await.unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_COMMAND_INVALID");
+        assert!(requests.lock().unwrap().is_empty());
+        assert_eq!(
+            transport.known.get("cmd-0001").map(String::as_str),
+            Some("pair-2")
+        );
     }
 
     #[tokio::test]
@@ -8884,7 +9713,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             error,
-            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_STATE_INVALID"
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_REVISION_STALE"
         ));
         assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Proposed);
         assert_eq!(repo.pair_saves, 0);
@@ -8925,7 +9754,7 @@ mod tests {
                 .unwrap_err();
         assert!(matches!(
             error,
-            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_STATE_INVALID"
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_REVISION_STALE"
         ));
         assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
         assert_eq!(repo.pair.as_ref().unwrap().version, 2);

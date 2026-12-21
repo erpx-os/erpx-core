@@ -128,6 +128,75 @@ impl NavItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplementaryEntry {
+    id: String,
+    label: String,
+    href: String,
+    permission: Option<String>,
+    roles: Vec<String>,
+    approved: bool,
+    expires_at: Option<i64>,
+}
+
+impl SupplementaryEntry {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        href: impl Into<String>,
+        approved: bool,
+        expires_at: Option<i64>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            href: href.into(),
+            permission: None,
+            roles: Vec::new(),
+            approved,
+            expires_at,
+        }
+    }
+
+    pub fn with_permission(mut self, permission: impl Into<String>) -> Self {
+        self.permission = Some(permission.into());
+        self
+    }
+
+    pub fn with_roles(mut self, roles: Vec<String>) -> Self {
+        self.roles = roles;
+        self
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn href(&self) -> &str {
+        &self.href
+    }
+
+    pub fn permission(&self) -> Option<&str> {
+        self.permission.as_deref()
+    }
+
+    pub fn roles(&self) -> &[String] {
+        &self.roles
+    }
+
+    pub fn approved(&self) -> bool {
+        self.approved
+    }
+
+    pub fn expires_at(&self) -> Option<i64> {
+        self.expires_at
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavGrant {
     permissions: Vec<String>,
     valid: bool,
@@ -486,6 +555,36 @@ impl NavState {
             .collect()
     }
 
+    fn fallback_id(&self, now_ms: i64) -> Option<String> {
+        if let Some(id) = self.pinned.as_deref() {
+            if self.is_visible(id, now_ms) {
+                return Some(id.to_owned());
+            }
+        }
+        self.visible_items(now_ms)
+            .first()
+            .map(|item| item.id.clone())
+    }
+
+    fn fallback_excluding(&self, excluded: &BTreeSet<String>, now_ms: i64) -> Option<String> {
+        if let Some(id) = self.pinned.as_deref() {
+            if !excluded.contains(id) && self.is_visible(id, now_ms) {
+                return Some(id.to_owned());
+            }
+        }
+        self.visible_items(now_ms)
+            .iter()
+            .map(|item| item.id.clone())
+            .find(|id| !excluded.contains(id))
+    }
+
+    pub fn effective_current(&self, now_ms: i64) -> Option<String> {
+        match self.current.as_deref() {
+            Some(id) if self.is_visible(id, now_ms) => Some(id.to_owned()),
+            _ => self.fallback_id(now_ms),
+        }
+    }
+
     pub fn pin(&mut self, id: &str, now_ms: i64) -> Result<bool, NavError> {
         if !self.items.iter().any(|item| item.id == id) {
             return Err(NavError::Unknown(id.to_owned()));
@@ -540,6 +639,13 @@ impl NavState {
             .filter(|id| self.is_visible(id, now_ms))
             .map(str::to_owned);
         self.revision = preference.revision;
+        if self
+            .current
+            .as_deref()
+            .is_some_and(|id| !self.is_visible(id, now_ms))
+        {
+            self.current = self.fallback_id(now_ms);
+        }
         Ok(true)
     }
 
@@ -571,6 +677,71 @@ impl NavState {
         self.finish_refresh(before, now_ms)
     }
 
+    pub fn publish_items(
+        &mut self,
+        items: Vec<NavItem>,
+        now_ms: i64,
+    ) -> Result<RefreshReport, NavError> {
+        validate_items(&items)?;
+        let before = self.visible_ids(now_ms);
+        let href_of = |catalogue: &[NavItem], id: &str| {
+            catalogue
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| item.href.clone())
+        };
+        let pinned_route = self
+            .pinned
+            .as_deref()
+            .map(|id| (id.to_owned(), href_of(&self.items, id)));
+        let current_route = self
+            .current
+            .as_deref()
+            .map(|id| (id.to_owned(), href_of(&self.items, id)));
+        self.items = items;
+        let pinned_changed = match pinned_route.as_ref() {
+            Some((id, href)) => href_of(&self.items, id).as_ref() != href.as_ref(),
+            None => false,
+        };
+        let current_changed = match current_route.as_ref() {
+            Some((id, href)) => href_of(&self.items, id).as_ref() != href.as_ref(),
+            None => false,
+        };
+        let mut changed: BTreeSet<String> = BTreeSet::new();
+        if pinned_changed {
+            if let Some((id, _)) = pinned_route.as_ref() {
+                changed.insert(id.clone());
+            }
+            self.pinned = None;
+        }
+        if current_changed {
+            if let Some((id, _)) = current_route.as_ref() {
+                changed.insert(id.clone());
+            }
+            self.current = None;
+        }
+        let mut report = self.finish_refresh(before, now_ms);
+        if pinned_changed {
+            report.pinned_cleared = true;
+        }
+        if current_changed {
+            report.current_cleared = true;
+            self.current = self.fallback_excluding(&changed, now_ms);
+        } else if report.current_cleared
+            && self
+                .current
+                .as_deref()
+                .is_some_and(|id| changed.contains(id))
+        {
+            self.current = self.fallback_excluding(&changed, now_ms);
+        }
+        report.visible = self.visible_ids(now_ms);
+        if pinned_changed || current_changed {
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(report)
+    }
+
     pub fn set_scope(
         &mut self,
         scope: NavScope,
@@ -579,10 +750,15 @@ impl NavState {
     ) -> RefreshReport {
         let before = self.visible_ids(now_ms);
         let had_pinned = self.pinned.is_some();
+        let had_current = self.current.is_some();
+        let scope_changed = scope != self.scope;
         self.scope = scope;
         self.pinned = None;
+        if scope_changed {
+            self.current = None;
+        }
         if let Some(saved) = preference {
-            if saved.applies_to(&self.scope) {
+            if saved.applies_to(&self.scope) && !saved.is_stale(self.revision) {
                 self.revision = self.revision.max(saved.revision);
                 if let Some(id) = saved.item_id() {
                     if self.is_visible(id, now_ms) {
@@ -594,6 +770,9 @@ impl NavState {
         let mut report = self.finish_refresh(before, now_ms);
         if had_pinned && self.pinned.is_none() {
             report.pinned_cleared = true;
+        }
+        if scope_changed && had_current && self.current.is_none() {
+            report.current_cleared = true;
         }
         report
     }
@@ -614,7 +793,7 @@ impl NavState {
         };
         let current_cleared = match self.current.as_deref() {
             Some(id) if !visible.iter().any(|kept| kept == id) => {
-                self.current = None;
+                self.current = self.fallback_id(now_ms);
                 true
             }
             _ => false,
@@ -628,6 +807,65 @@ impl NavState {
     }
 }
 
+pub fn supplementary_items(
+    core: &[NavItem],
+    entries: Vec<SupplementaryEntry>,
+    scope: &NavScope,
+    grant: &NavGrant,
+    now_ms: i64,
+) -> Result<Vec<NavItem>, NavError> {
+    validate_items(core)?;
+    let mut out = core.to_vec();
+    let mut ids: BTreeSet<String> = core.iter().map(|item| item.id.clone()).collect();
+    let mut hrefs: BTreeSet<String> = core.iter().map(|item| item.href.clone()).collect();
+    for entry in entries {
+        if !bounded_text(&entry.id) {
+            return Err(NavError::EmptyId);
+        }
+        if !bounded_text(&entry.label) {
+            return Err(NavError::EmptyLabel);
+        }
+        if entry
+            .permission
+            .as_deref()
+            .is_some_and(|permission| !printable(permission, 256))
+            || entry.roles.iter().any(|role| !printable(role, 256))
+        {
+            return Err(NavError::Denied(entry.id.clone()));
+        }
+        if !entry.approved
+            || entry
+                .expires_at
+                .is_some_and(|expires| expires <= now_ms)
+            || !grant.is_live(now_ms)
+        {
+            return Err(NavError::Denied(entry.id.clone()));
+        }
+        if !safe_nav_href(&entry.href) {
+            return Err(NavError::UnsafeHref(entry.href.clone()));
+        }
+        if ids.contains(&entry.id) || hrefs.contains(&entry.href) {
+            return Err(NavError::Duplicate(entry.id.clone()));
+        }
+        let item = NavItem {
+            id: entry.id.clone(),
+            label: entry.label.clone(),
+            href: entry.href.clone(),
+            permission: entry.permission.clone(),
+            roles: entry.roles.clone(),
+        };
+        let role_ok = item.roles.is_empty() || item.roles.contains(&scope.role);
+        if !role_ok || !grant.allows(&item) {
+            continue;
+        }
+        ids.insert(item.id.clone());
+        hrefs.insert(item.href.clone());
+        out.push(item);
+    }
+    NavState::new(scope.clone(), out.clone(), grant.clone(), None, now_ms)?;
+    Ok(out)
+}
+
 #[component]
 pub fn WorkspaceNavigation(
     scope: NavScope,
@@ -639,8 +877,8 @@ pub fn WorkspaceNavigation(
     on_select: Option<EventHandler<String>>,
     on_pin: Option<EventHandler<String>>,
 ) -> Element {
-    let pinned_pick = use_signal(|| None::<String>);
-    let current_pick = use_signal(|| None::<String>);
+    let pinned_pick = use_signal(|| None::<(NavScope, String, String)>);
+    let current_pick = use_signal(|| None::<(NavScope, String, String)>);
     let built = NavState::new(
         scope.clone(),
         items.clone(),
@@ -658,11 +896,25 @@ pub fn WorkspaceNavigation(
             }
         },
         Ok(mut state) => {
-            if let Some(id) = pinned_pick.read().clone() {
-                let _ = state.pin(&id, now_ms);
+            if let Some((picked_scope, id, href)) = pinned_pick.read().clone() {
+                let route_live = state
+                    .items()
+                    .iter()
+                    .any(|item| item.id == id && item.href == href);
+                if !(picked_scope == scope && route_live && state.pin(&id, now_ms).is_ok()) {
+                    let mut picked = pinned_pick;
+                    picked.set(None);
+                }
             }
-            if let Some(id) = current_pick.read().clone() {
-                let _ = state.select(&id, now_ms);
+            if let Some((picked_scope, id, href)) = current_pick.read().clone() {
+                let route_live = state
+                    .items()
+                    .iter()
+                    .any(|item| item.id == id && item.href == href);
+                if !(picked_scope == scope && route_live && state.select(&id, now_ms).is_ok()) {
+                    let mut picked = current_pick;
+                    picked.set(None);
+                }
             }
             let deep_notice = match deep_link.as_deref() {
                 Some(href) => match state.resolve_deep_link(href, now_ms) {
@@ -677,13 +929,13 @@ pub fn WorkspaceNavigation(
             };
             let visible = state.visible_items(now_ms);
             let pinned_now = state.pinned().map(str::to_owned);
-            let current_now = state.current().map(str::to_owned);
+            let current_now = state.effective_current(now_ms);
             let role_label = scope.role().to_owned();
             rsx! {
                 nav { class: "workspace-nav", role: "region", aria_label: "Workspace navigation",
                     p { class: "fx-muted", "Pages for {role_label}" }
                     if let Some(notice) = deep_notice.as_deref() {
-                        p { class: "fx-error", role: "alert", "{notice}" }
+                        p { class: "fx-error", role: "alert", tabindex: "-1", autofocus: true, "{notice}" }
                     }
                     if visible.is_empty() {
                         p { class: "fx-muted", "No pages available for this role." }
@@ -701,6 +953,10 @@ pub fn WorkspaceNavigation(
                                     let select_handler = on_select.clone();
                                     let pin_id = id.clone();
                                     let pin_handler = on_pin.clone();
+                                    let select_scope = scope.clone();
+                                    let pin_scope = scope.clone();
+                                    let select_href = href.clone();
+                                    let pin_href = href.clone();
                                     let pin_label = format!("Pin {label}");
                                     let pin_text = if is_pinned { "Pinned" } else { "Pin" };
                                     let current_attr = if is_current { "page" } else { "false" };
@@ -717,7 +973,11 @@ pub fn WorkspaceNavigation(
                                                 aria_current: "{current_attr}",
                                                 onclick: move |_| {
                                                     let mut picked = current_pick;
-                                                    picked.set(Some(select_id.clone()));
+                                                    picked.set(Some((
+                                                        select_scope.clone(),
+                                                        select_id.clone(),
+                                                        select_href.clone(),
+                                                    )));
                                                     if let Some(handler) = select_handler.as_ref() {
                                                         handler.call(select_id.clone());
                                                     }
@@ -732,7 +992,11 @@ pub fn WorkspaceNavigation(
                                                 disabled: is_pinned,
                                                 onclick: move |_| {
                                                     let mut picked = pinned_pick;
-                                                    picked.set(Some(pin_id.clone()));
+                                                    picked.set(Some((
+                                                        pin_scope.clone(),
+                                                        pin_id.clone(),
+                                                        pin_href.clone(),
+                                                    )));
                                                     if let Some(handler) = pin_handler.as_ref() {
                                                         handler.call(pin_id.clone());
                                                     }
@@ -794,6 +1058,10 @@ mod tests {
             NOW,
         )
         .unwrap()
+    }
+
+    fn supp(id: &str, label: &str, href: &str) -> SupplementaryEntry {
+        SupplementaryEntry::new(id, label, href, true, None)
     }
 
     fn ids(items: &[NavItem]) -> Vec<String> {
@@ -1083,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn set_scope_drops_foreign_pin_and_keeps_only_visible_current() {
+    fn set_scope_drops_foreign_pin_and_selection_on_branch_change() {
         let mut nav = state();
         nav.pin("payroll", NOW).unwrap();
         nav.select("finance", NOW).unwrap();
@@ -1098,8 +1366,9 @@ mod tests {
         let report = nav.set_scope(north, Some(&foreign), NOW);
         assert_eq!(nav.scope().branch(), Some("north"));
         assert_eq!(nav.pinned(), None);
-        assert_eq!(nav.current(), Some("finance"));
-        assert!(!report.pinned_cleared || report.visible.contains(&"finance".to_owned()));
+        assert_eq!(nav.current(), None);
+        assert!(report.pinned_cleared);
+        assert!(report.current_cleared);
         let home_pref = NavPreference::new(nav.scope().clone(), Some("home".to_owned()), 6);
         nav.set_scope(nav.scope().clone(), Some(&home_pref), NOW);
         assert_eq!(nav.pinned(), Some("home"));
@@ -1119,6 +1388,31 @@ mod tests {
             revoked_nav.resolve_deep_link("/holdings/acme/finance", NOW),
             Err(NavError::Denied("finance".to_owned()))
         );
+    }
+
+    #[test]
+    fn set_scope_rejects_stale_preference_after_role_revocation() {
+        let mut nav = state();
+        nav.pin("finance", NOW).unwrap();
+        nav.select("finance", NOW).unwrap();
+        let reviewer =
+            NavScope::new("us-1", "co-acme", Some("bangkok".to_owned()), "reviewer").unwrap();
+        let stale = NavPreference::new(reviewer.clone(), Some("home".to_owned()), 0);
+        assert!(stale.is_stale(nav.revision()));
+        let report = nav.set_scope(reviewer.clone(), Some(&stale), NOW);
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), None);
+        assert!(report.pinned_cleared);
+        assert!(report.current_cleared);
+        assert_eq!(nav.revision(), 1);
+        assert_eq!(
+            nav.select("finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+        let fresh = NavPreference::new(reviewer, Some("home".to_owned()), 5);
+        nav.set_scope(nav.scope().clone(), Some(&fresh), NOW);
+        assert_eq!(nav.pinned(), Some("home"));
+        assert_eq!(nav.revision(), 5);
     }
 
     #[test]
@@ -1151,4 +1445,528 @@ mod tests {
         assert!(nav.unpin());
         assert!(!nav.unpin());
     }
+
+    #[test]
+    fn supplementary_conversion_filters_by_role_and_permission_keeping_core() {
+        let entries = vec![
+            supp("reports", "Reports", "/holdings/acme/reports")
+                .with_permission("reports.read")
+                .with_roles(vec!["payroll_approver".to_owned()]),
+            supp("audit", "Audit", "/holdings/acme/audit")
+                .with_roles(vec!["reviewer".to_owned()]),
+            supp("billing", "Billing", "/holdings/acme/billing")
+                .with_permission("billing.read"),
+        ];
+        let held = grant(&["payroll.read", "reports.read"]);
+        let items = supplementary_items(&[home(), payroll()], entries, &scope(), &held, NOW)
+            .unwrap();
+        assert_eq!(ids(&items), vec!["home", "payroll", "reports"]);
+        let nav = NavState::new(scope(), items, held, None, NOW).unwrap();
+        assert!(nav.is_visible("reports", NOW));
+        assert_eq!(
+            ids(&nav.visible_items(NOW)),
+            vec!["home", "payroll", "reports"]
+        );
+    }
+
+    #[test]
+    fn supplementary_conversion_rejects_unapproved_expired_and_core_override() {
+        let core = [home()];
+        let live = grant(&[]);
+        let unapproved = SupplementaryEntry::new("x", "X", "/holdings/acme/x", false, None);
+        assert_eq!(
+            supplementary_items(core.as_slice(), vec![unapproved], &scope(), &live, NOW),
+            Err(NavError::Denied("x".to_owned()))
+        );
+        let expired =
+            SupplementaryEntry::new("x", "X", "/holdings/acme/x", true, Some(NOW));
+        assert_eq!(
+            supplementary_items(core.as_slice(), vec![expired], &scope(), &live, NOW),
+            Err(NavError::Denied("x".to_owned()))
+        );
+        let fresh =
+            SupplementaryEntry::new("x", "X", "/holdings/acme/x", true, Some(NOW + 1));
+        assert_eq!(
+            ids(
+                &supplementary_items(core.as_slice(), vec![fresh], &scope(), &live, NOW)
+                    .unwrap()
+            ),
+            vec!["home", "x"]
+        );
+        let dead_grant = NavGrant::new(
+            vec!["reports.read".to_owned()],
+            true,
+            Some(NOW - 1),
+        );
+        let reports = supp("reports", "Reports", "/holdings/acme/reports")
+            .with_permission("reports.read");
+        assert_eq!(
+            supplementary_items(
+                core.as_slice(),
+                vec![reports],
+                &scope(),
+                &dead_grant,
+                NOW
+            ),
+            Err(NavError::Denied("reports".to_owned()))
+        );
+        for href in ["javascript:alert(1)", "//evil.example/x"] {
+            assert_eq!(
+                supplementary_items(
+                    core.as_slice(),
+                    vec![supp("x", "X", href)],
+                    &scope(),
+                    &live,
+                    NOW
+                ),
+                Err(NavError::UnsafeHref(href.to_owned())),
+                "{href}"
+            );
+        }
+        assert_eq!(
+            supplementary_items(
+                core.as_slice(),
+                vec![supp("other", "Other", "/holdings/acme/home")],
+                &scope(),
+                &live,
+                NOW
+            ),
+            Err(NavError::Duplicate("other".to_owned()))
+        );
+        assert_eq!(
+            supplementary_items(
+                core.as_slice(),
+                vec![supp("home", "Home2", "/holdings/acme/other")],
+                &scope(),
+                &live,
+                NOW
+            ),
+            Err(NavError::Duplicate("home".to_owned()))
+        );
+        assert_eq!(
+            supplementary_items(
+                core.as_slice(),
+                vec![
+                    supp("x", "X", "/holdings/acme/x"),
+                    supp("x", "X2", "/holdings/acme/y")
+                ],
+                &scope(),
+                &live,
+                NOW
+            ),
+            Err(NavError::Duplicate("x".to_owned()))
+        );
+    }
+
+    #[test]
+    fn supplementary_revocation_invalidates_stale_preference() {
+        let held = grant(&["reports.read"]);
+        let entry = supp("reports", "Reports", "/holdings/acme/reports")
+            .with_permission("reports.read")
+            .with_roles(vec!["payroll_approver".to_owned()]);
+        let items =
+            supplementary_items(&[home()], vec![entry], &scope(), &held, NOW).unwrap();
+        let mut nav = NavState::new(scope(), items, held, None, NOW).unwrap();
+        let stale = NavPreference::new(scope(), Some("reports".to_owned()), 0);
+        assert_eq!(nav.pin("reports", NOW), Ok(true));
+        assert_eq!(nav.select("reports", NOW), Ok(true));
+        let report = nav.refresh(grant(&[]), NOW);
+        assert_eq!(report.revoked, vec!["reports".to_owned()]);
+        assert!(report.pinned_cleared && report.current_cleared);
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), Some("home"));
+        assert_eq!(nav.effective_current(NOW), Some("home".to_owned()));
+        assert_eq!(nav.adopt_preference(&stale, NOW), Ok(false));
+        assert_eq!(nav.pinned(), None);
+        let fresh = NavPreference::new(scope(), Some("reports".to_owned()), 9);
+        assert_eq!(nav.adopt_preference(&fresh, NOW), Ok(true));
+        assert_eq!(nav.pinned(), None);
+    }
+
+    #[test]
+    fn multi_window_distinct_branches_do_not_share_preference_or_selection() {
+        let bangkok = scope();
+        let north = NavScope::new(
+            "us-1",
+            "co-acme",
+            Some("north".to_owned()),
+            "payroll_approver",
+        )
+        .unwrap();
+        let mut window_a = state();
+        window_a.pin("payroll", NOW).unwrap();
+        window_a.select("finance", NOW).unwrap();
+        let a_preference = window_a.preference();
+        assert!(a_preference.applies_to(&bangkok));
+        assert!(!a_preference.applies_to(&north));
+        assert_eq!(a_preference.scope().branch(), Some("bangkok"));
+        let mut window_b = NavState::new(
+            north.clone(),
+            vec![home(), payroll(), finance()],
+            grant(&["payroll.read", "finance.read"]),
+            Some(&a_preference),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(window_b.pinned(), None);
+        assert_eq!(window_b.current(), None);
+        assert_eq!(window_b.revision(), 0);
+        window_b.pin("home", NOW).unwrap();
+        window_b.select("home", NOW).unwrap();
+        assert_eq!(
+            window_b.adopt_preference(&a_preference, NOW),
+            Err(NavError::ScopeMismatch)
+        );
+        assert_eq!(window_b.pinned(), Some("home"));
+        assert_eq!(window_b.current(), Some("home"));
+        assert!(window_b.preference().applies_to(&north));
+        assert!(!window_b.preference().applies_to(&bangkok));
+        let report = window_a.set_scope(north.clone(), Some(&a_preference), NOW);
+        assert_eq!(window_a.scope().branch(), Some("north"));
+        assert_eq!(window_a.pinned(), None);
+        assert_eq!(window_a.current(), None);
+        assert!(report.pinned_cleared);
+        assert!(report.current_cleared);
+        assert_eq!(window_b.pinned(), Some("home"));
+        assert_eq!(window_b.current(), Some("home"));
+        let north_preference = NavPreference::new(north, Some("home".to_owned()), 5);
+        window_a.set_scope(window_a.scope().clone(), Some(&north_preference), NOW);
+        assert_eq!(window_a.pinned(), Some("home"));
+        assert_eq!(window_a.preference().revision(), 5);
+    }
+
+    #[test]
+    fn publish_items_revokes_pinned_and_current_supplementary_routes() {
+        let held = grant(&["reports.read"]);
+        let entry = supp("reports", "Reports", "/holdings/acme/reports")
+            .with_permission("reports.read")
+            .with_roles(vec!["payroll_approver".to_owned()]);
+        let items =
+            supplementary_items(&[home()], vec![entry], &scope(), &held, NOW).unwrap();
+        let mut nav = NavState::new(scope(), items.clone(), held.clone(), None, NOW).unwrap();
+        nav.pin("reports", NOW).unwrap();
+        nav.select("reports", NOW).unwrap();
+        let kept = nav.publish_items(items.clone(), NOW).unwrap();
+        assert!(kept.revoked.is_empty());
+        assert!(!kept.pinned_cleared && !kept.current_cleared);
+        assert_eq!(nav.pinned(), Some("reports"));
+        assert_eq!(nav.current(), Some("reports"));
+        let denied = nav
+            .publish_items(
+                vec![
+                    home(),
+                    NavItem::new("reports", "Reports", "/holdings/acme/reports")
+                        .with_permission("reports.read")
+                        .with_roles(vec!["reviewer".to_owned()]),
+                ],
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(denied.revoked, vec!["reports".to_owned()]);
+        assert!(denied.pinned_cleared && denied.current_cleared);
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), Some("home"));
+        assert_eq!(nav.visible_ids(NOW), vec!["home".to_owned()]);
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/reports", NOW),
+            Err(NavError::Denied("reports".to_owned()))
+        );
+        let mut removed =
+            NavState::new(scope(), items.clone(), held.clone(), None, NOW).unwrap();
+        removed.pin("reports", NOW).unwrap();
+        removed.select("reports", NOW).unwrap();
+        let gone = removed.publish_items(vec![home()], NOW).unwrap();
+        assert_eq!(gone.revoked, vec!["reports".to_owned()]);
+        assert!(gone.pinned_cleared && gone.current_cleared);
+        assert_eq!(removed.pinned(), None);
+        assert_eq!(removed.current(), Some("home"));
+        let mut invalid = NavState::new(scope(), items, held, None, NOW).unwrap();
+        invalid.pin("reports", NOW).unwrap();
+        invalid.select("reports", NOW).unwrap();
+        assert_eq!(
+            invalid.publish_items(vec![home(), home()], NOW),
+            Err(NavError::Duplicate("home".to_owned()))
+        );
+        assert_eq!(invalid.pinned(), Some("reports"));
+        assert_eq!(invalid.current(), Some("reports"));
+        assert!(invalid.is_visible("reports", NOW));
+    }
+
+    #[test]
+    fn role_switch_revokes_active_supplemental_page() {
+        let held = grant(&["reports.read"]);
+        let entry = supp("reports", "Reports", "/holdings/acme/reports")
+            .with_permission("reports.read")
+            .with_roles(vec!["payroll_approver".to_owned()]);
+        let items =
+            supplementary_items(&[home()], vec![entry], &scope(), &held, NOW).unwrap();
+        let mut nav = NavState::new(scope(), items, held.clone(), None, NOW).unwrap();
+        nav.pin("reports", NOW).unwrap();
+        nav.select("reports", NOW).unwrap();
+        let reviewer =
+            NavScope::new("us-1", "co-acme", Some("bangkok".to_owned()), "reviewer").unwrap();
+        let stale = NavPreference::new(scope(), Some("reports".to_owned()), 99);
+        let report = nav.set_scope(reviewer.clone(), Some(&stale), NOW);
+        assert_eq!(report.revoked, vec!["reports".to_owned()]);
+        assert!(report.pinned_cleared && report.current_cleared);
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), None);
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/reports", NOW),
+            Err(NavError::Denied("reports".to_owned()))
+        );
+        assert_eq!(
+            nav.deep_link_href("/holdings/acme/reports", NOW),
+            Err(NavError::Denied("reports".to_owned()))
+        );
+        assert_eq!(
+            nav.select("reports", NOW),
+            Err(NavError::Denied("reports".to_owned()))
+        );
+        assert_eq!(
+            nav.pin("reports", NOW),
+            Err(NavError::Denied("reports".to_owned()))
+        );
+        let entry = supp("reports", "Reports", "/holdings/acme/reports")
+            .with_permission("reports.read")
+            .with_roles(vec!["payroll_approver".to_owned()]);
+        let reviewer_items =
+            supplementary_items(&[home()], vec![entry], &reviewer, &held, NOW).unwrap();
+        assert_eq!(ids(&reviewer_items), vec!["home".to_owned()]);
+        let published = nav.publish_items(reviewer_items, NOW).unwrap();
+        assert!(published.revoked.is_empty());
+        assert!(!published.pinned_cleared && !published.current_cleared);
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), None);
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/reports", NOW),
+            Err(NavError::Unknown("/holdings/acme/reports".to_owned()))
+        );
+        assert_eq!(nav.visible_ids(NOW), vec!["home".to_owned()]);
+        assert_eq!(nav.select("home", NOW), Ok(true));
+        assert_eq!(nav.current(), Some("home"));
+    }
+
+    #[test]
+    fn adopt_preference_clears_current_when_grant_expires() {
+        let expiring =
+            NavGrant::new(vec!["payroll.read".to_owned()], true, Some(NOW + 1_000));
+        let mut nav =
+            NavState::new(scope(), vec![home(), payroll()], expiring, None, NOW).unwrap();
+        nav.select("payroll", NOW).unwrap();
+        let fresh = NavPreference::new(scope(), Some("home".to_owned()), 4);
+        assert_eq!(nav.adopt_preference(&fresh, NOW + 2_000), Ok(true));
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), None);
+        assert!(nav.visible_items(NOW + 2_000).is_empty());
+    }
+
+    #[test]
+    fn downgrade_refresh_falls_back_from_selection_to_prior_default() {
+        let mut nav = state();
+        nav.pin("payroll", NOW).unwrap();
+        nav.select("finance", NOW).unwrap();
+        let report = nav.refresh(grant(&["payroll.read"]), NOW);
+        assert_eq!(report.revoked, vec!["finance".to_owned()]);
+        assert!(report.current_cleared);
+        assert!(!report.pinned_cleared);
+        assert_eq!(nav.pinned(), Some("payroll"));
+        assert_eq!(nav.current(), Some("payroll"));
+        assert_eq!(nav.effective_current(NOW), Some("payroll".to_owned()));
+        assert_eq!(
+            nav.select("finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+        assert_eq!(
+            nav.pin("finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+        assert_eq!(
+            nav.deep_link_href("/holdings/acme/finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+    }
+
+    #[test]
+    fn downgrade_refresh_falls_back_to_first_visible_when_default_revoked() {
+        let mut nav = state();
+        nav.pin("finance", NOW).unwrap();
+        nav.select("finance", NOW).unwrap();
+        let report = nav.refresh(grant(&["payroll.read"]), NOW);
+        assert_eq!(report.revoked, vec!["finance".to_owned()]);
+        assert!(report.pinned_cleared && report.current_cleared);
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), Some("home"));
+        assert_eq!(nav.effective_current(NOW), Some("home".to_owned()));
+        assert_eq!(
+            nav.select("finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+    }
+
+    #[test]
+    fn role_switch_effective_current_is_fail_closed_with_fallback() {
+        let mut nav = state();
+        nav.select("finance", NOW).unwrap();
+        let reviewer =
+            NavScope::new("us-1", "co-acme", Some("bangkok".to_owned()), "reviewer").unwrap();
+        let report = nav.set_scope(reviewer, None, NOW);
+        assert!(report.current_cleared);
+        assert_eq!(nav.current(), None);
+        assert_eq!(nav.effective_current(NOW), Some("home".to_owned()));
+        assert_eq!(
+            nav.select("finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+        assert_eq!(
+            nav.pin("finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/finance", NOW),
+            Err(NavError::Denied("finance".to_owned()))
+        );
+    }
+
+    #[test]
+    fn effective_current_never_returns_expired_selection() {
+        let expiring =
+            NavGrant::new(vec!["payroll.read".to_owned()], true, Some(NOW + 1_000));
+        let mut nav =
+            NavState::new(scope(), vec![home(), payroll()], expiring, None, NOW).unwrap();
+        nav.select("payroll", NOW).unwrap();
+        assert_eq!(nav.effective_current(NOW), Some("payroll".to_owned()));
+        assert_eq!(nav.effective_current(NOW + 2_000), None);
+        assert_eq!(
+            nav.select("payroll", NOW + 2_000),
+            Err(NavError::Denied("payroll".to_owned()))
+        );
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/payroll", NOW + 2_000),
+            Err(NavError::Denied("payroll".to_owned()))
+        );
+    }
+
+    #[test]
+    fn publish_items_clears_selection_when_route_changes_under_same_id() {
+        let mut nav = state();
+        nav.pin("payroll", NOW).unwrap();
+        nav.select("payroll", NOW).unwrap();
+        let revision = nav.revision();
+        let report = nav
+            .publish_items(
+                vec![
+                    home(),
+                    NavItem::new("payroll", "Payroll moved", "/holdings/acme/payroll-moved")
+                        .with_permission("payroll.read"),
+                    finance(),
+                ],
+                NOW,
+            )
+            .unwrap();
+        assert!(report.pinned_cleared && report.current_cleared);
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), Some("home"));
+        assert_eq!(nav.effective_current(NOW), Some("home".to_owned()));
+        assert!(nav.is_visible("home", NOW));
+        assert_eq!(nav.revision(), revision + 1);
+        assert!(nav
+            .visible_items(NOW)
+            .iter()
+            .all(|item| item.href != "/holdings/acme/payroll"));
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/payroll", NOW),
+            Err(NavError::Unknown("/holdings/acme/payroll".to_owned()))
+        );
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/payroll-moved", NOW),
+            Ok("payroll".to_owned())
+        );
+    }
+
+    #[test]
+    fn publish_items_falls_back_to_unchanged_pinned_route() {
+        let mut nav = state();
+        nav.pin("payroll", NOW).unwrap();
+        nav.select("finance", NOW).unwrap();
+        let report = nav.publish_items(vec![home(), payroll()], NOW).unwrap();
+        assert_eq!(report.revoked, vec!["finance".to_owned()]);
+        assert!(report.current_cleared);
+        assert!(!report.pinned_cleared);
+        assert_eq!(nav.pinned(), Some("payroll"));
+        assert_eq!(nav.current(), Some("payroll"));
+        assert_eq!(nav.effective_current(NOW), Some("payroll".to_owned()));
+        assert!(nav
+            .visible_items(NOW)
+            .iter()
+            .all(|item| item.label != "Finance"));
+        assert_eq!(
+            nav.resolve_deep_link("/holdings/acme/finance", NOW),
+            Err(NavError::Unknown("/holdings/acme/finance".to_owned()))
+        );
+    }
+
+    #[test]
+    fn publish_items_does_not_fall_back_to_route_changed_pin() {
+        let moved = || {
+            NavItem::new("payroll", "Payroll moved", "/holdings/acme/payroll-moved")
+                .with_permission("payroll.read")
+        };
+        let mut nav = state();
+        nav.pin("payroll", NOW).unwrap();
+        nav.select("finance", NOW).unwrap();
+        let revision = nav.revision();
+        let report = nav.publish_items(vec![home(), moved()], NOW).unwrap();
+        assert_eq!(report.revoked, vec!["finance".to_owned()]);
+        assert!(report.pinned_cleared && report.current_cleared);
+        assert_eq!(
+            report.visible,
+            vec!["home".to_owned(), "payroll".to_owned()]
+        );
+        assert_eq!(nav.pinned(), None);
+        assert_eq!(nav.current(), Some("home"));
+        assert_eq!(nav.effective_current(NOW), Some("home".to_owned()));
+        assert_eq!(nav.visible_ids(NOW), report.visible);
+        assert_eq!(nav.revision(), revision + 1);
+        let mut reordered = state();
+        reordered.pin("payroll", NOW).unwrap();
+        reordered.select("finance", NOW).unwrap();
+        let moved_first = reordered.publish_items(vec![moved(), home()], NOW).unwrap();
+        assert!(moved_first.pinned_cleared && moved_first.current_cleared);
+        assert_eq!(reordered.pinned(), None);
+        assert_eq!(reordered.current(), Some("home"));
+        let mut unsafe_nav = state();
+        unsafe_nav.pin("payroll", NOW).unwrap();
+        unsafe_nav.select("finance", NOW).unwrap();
+        let unsafe_revision = unsafe_nav.revision();
+        let unsafe_report = unsafe_nav
+            .publish_items(
+                vec![
+                    home(),
+                    NavItem::new("payroll", "Payroll", "javascript:alert(1)")
+                        .with_permission("payroll.read"),
+                    finance(),
+                ],
+                NOW,
+            )
+            .unwrap();
+        assert!(unsafe_report.pinned_cleared);
+        assert!(!unsafe_report.current_cleared);
+        assert_eq!(
+            unsafe_report.visible,
+            vec!["home".to_owned(), "finance".to_owned()]
+        );
+        assert_eq!(unsafe_nav.pinned(), None);
+        assert_eq!(unsafe_nav.current(), Some("finance"));
+        assert_eq!(unsafe_nav.revision(), unsafe_revision + 1);
+    }
+
 }

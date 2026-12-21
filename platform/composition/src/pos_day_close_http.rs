@@ -16,7 +16,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, Router};
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
@@ -59,6 +61,33 @@ fn unavailable() -> BusinessError {
     )
 }
 
+fn pool_unbound() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_SCOPED_POOL_REQUIRED",
+        "The POS scoped pool is not bound to the configured Company.",
+    )
+}
+
+fn pool_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_SCOPED_POOL_MISMATCH",
+        "The POS scoped pool does not match the authorized unit.",
+    )
+}
+
+fn select_pool(
+    configured_company: &CompanyId,
+    authorized_company: &CompanyId,
+    pool: Option<&DatabasePool>,
+) -> Result<DatabasePool, BusinessError> {
+    if configured_company != authorized_company {
+        return Err(pool_mismatch());
+    }
+    pool.cloned().ok_or_else(pool_unbound)
+}
+
 fn business(error: Error) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -79,11 +108,28 @@ impl HoldingWorkSourcePreparation for DayCloseSources {
 pub struct DayCloseConfiguration {
     holding: HoldingId,
     company: CompanyId,
+    pool: Option<DatabasePool>,
 }
 
 impl DayCloseConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            company,
+            pool: None,
+        }
+    }
+
+    pub fn new_scoped(holding: HoldingId, company: CompanyId, pool: DatabasePool) -> Self {
+        Self {
+            holding,
+            company,
+            pool: Some(pool),
+        }
+    }
+
+    fn pool_for(&self, authorized_company: &CompanyId) -> Result<DatabasePool, BusinessError> {
+        select_pool(&self.company, authorized_company, self.pool.as_ref())
     }
 }
 
@@ -354,6 +400,10 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
     {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
+        let configured_pool = self.configuration.pool.clone();
+        self.configuration
+            .pool_for(&company)
+            .map_err(PgTransactionError::Business)?;
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -362,9 +412,10 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
                 self.input(input),
                 Self::access(),
                 DayCloseSources,
-                move |connection, current| {
+                move |_connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let configured_pool = configured_pool.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
@@ -375,6 +426,11 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("pos.reports")?;
+                        let pool = select_pool(
+                            &company,
+                            &current.selection().workspace().company_id,
+                            configured_pool.as_ref(),
+                        )?;
                         let selected = current.selection();
                         let workspace = selected.workspace();
                         let actor = PosActor {
@@ -403,6 +459,19 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
                             &raw_input,
                         )?;
                         let now = clock.now();
+                        let user_id = current.user_id().clone();
+                        let mut witness_current = current;
+                        let result = PgUnitOfWork::new(pool)
+                            .run_with_context::<_, BusinessError, _, _>(
+                                TransactionOptions::default(),
+                                &mut witness_current,
+                                move |connection, current| {
+                                    let company = company.clone();
+                                    let actor = actor.clone();
+                                    let identity = identity.clone();
+                                    let command = command.clone();
+                                    let user_id = user_id.clone();
+                                    Box::pin(async move {
                         let branch_and_date = match &command {
                             DayCloseCommand::Prepare { branch_id, business_date } => {
                                 (branch_id.clone(), business_date.clone())
@@ -431,7 +500,7 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
                         let report=read_current_day_report(connection,company.as_str(),&branch_id,&business_date).await?;
                         let report = report_facts(&report)?;
                         let witness = CurrentDayWitness {
-                            current,
+                            current: *current,
                             report,
                             today: erpx_pos_server::public::read::PosWorkspaceRepository::business_date(&mut erpx_pos_server::public::read::PgPosWorkspaceRead::new(connection),&company,now).await?,
                         };
@@ -442,10 +511,15 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
                         Ok(DayCloseHttpResponse {
                             data: day_close_acknowledgement(&id, &receipt, &command)?,
                             context: serde_json::json!({
-                                "userId": current.user_id().as_str(),
-                                "companyId": workspace.company_id.as_str(),
+                                "userId": user_id.as_str(),
+                                "companyId": company.as_str(),
                             }),
                         })
+                                    })
+                                }
+                            )
+                            .await?;
+                        Ok(result)
                     })
                 },
             )
@@ -578,4 +652,43 @@ fn day_close_receipt_matches_command_and_record() {
     ] {
         assert!(day_close_acknowledgement("close1", invalid, &command).is_err());
     }
+}
+
+#[tokio::test]
+async fn day_close_scoped_pool_selection_requires_bound_matching_company() {
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+    let holding = HoldingId::new("h001").unwrap();
+    let company = CompanyId::new("company").unwrap();
+    let other = CompanyId::new("other").unwrap();
+    let pool = connect_pool_lazy(
+        &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+            .unwrap(),
+        PoolLimits::default(),
+    )
+    .unwrap();
+    let unbound = DayCloseConfiguration::new(holding.clone(), company.clone());
+    assert_eq!(
+        unbound.pool_for(&company).err().unwrap().code,
+        "POS_SCOPED_POOL_REQUIRED"
+    );
+    assert_eq!(
+        select_pool(&company, &other, Some(&pool))
+            .err()
+            .unwrap()
+            .code,
+        "POS_SCOPED_POOL_MISMATCH"
+    );
+    assert_eq!(
+        select_pool(&company, &other, None).err().unwrap().code,
+        "POS_SCOPED_POOL_MISMATCH"
+    );
+    assert!(select_pool(&company, &company, Some(&pool)).is_ok());
+    let bound = DayCloseConfiguration::new_scoped(holding, company.clone(), pool);
+    assert!(bound.pool_for(&company).is_ok());
+    assert_eq!(
+        bound.pool_for(&other).err().unwrap().code,
+        "POS_SCOPED_POOL_MISMATCH"
+    );
 }

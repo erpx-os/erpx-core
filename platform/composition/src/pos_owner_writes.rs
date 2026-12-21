@@ -105,15 +105,152 @@ fn pos_now() -> TimestampMillis {
     )
 }
 
-async fn pos_package_decision(
+fn pos_package_unbound() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_PACKAGE_DEPENDENCY_UNBOUND",
+        "The POS package dependency is not bound.",
+    )
+}
+
+fn pos_pool_unbound() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_OWNER_POOL_UNBOUND",
+        "The POS owner pool is not bound for this company.",
+    )
+}
+
+fn unbound_package_decision(
+    mode: PackageEnforcementMode,
+) -> Result<(bool, bool, bool), BusinessError> {
+    match mode {
+        PackageEnforcementMode::Disabled => Ok((false, true, true)),
+        _ => Err(pos_package_unbound()),
+    }
+}
+
+pub type PosPackageAccessFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(bool, bool, bool), BusinessError>> + Send + 'a>,
+>;
+
+pub trait PosPackageAccessPort: Send + Sync {
+    fn decide<'a>(
+        &'a self,
+        holding: &'a HoldingId,
+        company: &'a CompanyId,
+    ) -> PosPackageAccessFuture<'a>;
+}
+
+pub struct UnboundPosPackageAccess;
+
+impl PosPackageAccessPort for UnboundPosPackageAccess {
+    fn decide<'a>(
+        &'a self,
+        _holding: &'a HoldingId,
+        _company: &'a CompanyId,
+    ) -> PosPackageAccessFuture<'a> {
+        Box::pin(async move { unbound_package_decision(crate::pos::pos_purchase_mode()?) })
+    }
+}
+
+pub struct PgPosPackageAccess {
+    fallback: Option<DatabasePool>,
+    holdings: BTreeMap<String, DatabasePool>,
+    companies: BTreeMap<String, DatabasePool>,
+}
+
+impl PgPosPackageAccess {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self {
+            fallback: Some(pool),
+            holdings: BTreeMap::new(),
+            companies: BTreeMap::new(),
+        }
+    }
+
+    pub fn split(
+        holdings: BTreeMap<String, DatabasePool>,
+        companies: BTreeMap<String, DatabasePool>,
+    ) -> Self {
+        Self {
+            fallback: None,
+            holdings,
+            companies,
+        }
+    }
+
+    pub fn with_holdings(mut self, holdings: BTreeMap<String, DatabasePool>) -> Self {
+        self.holdings = holdings;
+        self
+    }
+
+    pub fn with_companies(mut self, companies: BTreeMap<String, DatabasePool>) -> Self {
+        self.companies = companies;
+        self
+    }
+
+    fn pool(&self, holding: &HoldingId, company: &CompanyId) -> Option<DatabasePool> {
+        select_package_pool(
+            &self.companies,
+            &self.holdings,
+            &self.fallback,
+            holding.as_str(),
+            company.as_str(),
+        )
+        .cloned()
+    }
+}
+
+fn select_package_pool<'a>(
+    companies: &'a BTreeMap<String, DatabasePool>,
+    holdings: &'a BTreeMap<String, DatabasePool>,
+    fallback: &'a Option<DatabasePool>,
+    holding: &str,
+    company: &str,
+) -> Option<&'a DatabasePool> {
+    if companies.is_empty() && holdings.is_empty() {
+        return fallback.as_ref();
+    }
+    companies.get(company).or_else(|| holdings.get(holding))
+}
+
+impl PosPackageAccessPort for PgPosPackageAccess {
+    fn decide<'a>(
+        &'a self,
+        holding: &'a HoldingId,
+        company: &'a CompanyId,
+    ) -> PosPackageAccessFuture<'a> {
+        Box::pin(async move {
+            let mode = crate::pos::pos_purchase_mode()?;
+            if mode == PackageEnforcementMode::Disabled {
+                return Ok((false, true, true));
+            }
+            let holding = holding.clone();
+            let company = company.clone();
+            let pool = self.pool(&holding, &company).ok_or_else(pos_package_unbound)?;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        pos_package_on_connection(connection, &holding, &company, mode)
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+async fn pos_package_on_connection(
     connection: &mut PgConnection,
     holding: &HoldingId,
     company: &CompanyId,
+    mode: PackageEnforcementMode,
 ) -> Result<(bool, bool, bool), BusinessError> {
-    let mode = crate::pos::pos_purchase_mode()?;
-    if mode == PackageEnforcementMode::Disabled {
-        return Ok((false, true, true));
-    }
     let catalogue = current_package_catalogue()?;
     let now = pos_now();
     let mut history_capabilities = vec!["pos.sales".to_owned()];
@@ -174,6 +311,7 @@ fn claimed_company(headers: &HeaderMap) -> Result<String, BusinessError> {
 pub struct SessionPosActorContextPort {
     policy: Arc<AccountPolicy>,
     targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
+    package: Arc<dyn PosPackageAccessPort>,
 }
 
 impl SessionPosActorContextPort {
@@ -181,7 +319,41 @@ impl SessionPosActorContextPort {
         policy: Arc<AccountPolicy>,
         targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
     ) -> Self {
-        Self { policy, targets }
+        Self {
+            policy,
+            targets,
+            package: Arc::new(UnboundPosPackageAccess),
+        }
+    }
+
+    pub fn with_package_access(mut self, package: Arc<dyn PosPackageAccessPort>) -> Self {
+        self.package = package;
+        self
+    }
+
+    pub fn bound(
+        policy: Arc<AccountPolicy>,
+        targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
+        package: Arc<dyn PosPackageAccessPort>,
+    ) -> Self {
+        Self::new(policy, targets).with_package_access(package)
+    }
+
+    pub fn with_package_pools(
+        self,
+        holdings: BTreeMap<String, DatabasePool>,
+        companies: BTreeMap<String, DatabasePool>,
+    ) -> Self {
+        self.with_package_access(Arc::new(PgPosPackageAccess::split(holdings, companies)))
+    }
+
+    pub fn bound_pools(
+        policy: Arc<AccountPolicy>,
+        targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
+        holdings: BTreeMap<String, DatabasePool>,
+        companies: BTreeMap<String, DatabasePool>,
+    ) -> Self {
+        Self::new(policy, targets).with_package_pools(holdings, companies)
     }
 
     fn target(
@@ -233,71 +405,76 @@ impl PosActorContextPort for SessionPosActorContextPort {
                 .ok_or_else(pos_actor_unavailable)?;
             let holding = holding_id.clone();
             let claimed_company = claimed.clone();
-            authorizer
-                .execute(
-                    &target_host,
-                    inbound.into_proof(),
-                    HoldingWorkspaceRequest {
-                        company_id: CompanyId::new(claimed)?,
-                        branch_slug: None,
-                        department_slug: None,
-                        expected: None,
-                        mutation: false,
-                    },
-                    WorkAuthorizationRequest {
-                        permission: WorkPermissionRequirement::SelectedAssignment,
-                        module: None,
-                        destination: "pos".into(),
-                        api: true,
-                    },
-                    move |connection, current| {
-                        let holding = holding.clone();
-                        let claimed_company = claimed_company.clone();
-                        Box::pin(async move {
-                            let workspace = current.selection().workspace();
-                            if current.holding_id() != &holding
-                                || workspace.company_id.as_str() != claimed_company.as_str()
-                            {
-                                return Err(PgTransactionError::Business(scope_mismatch()));
-                            }
-                            let (enforced, history, settle_existing) = pos_package_decision(
-                                connection,
-                                &holding,
-                                &workspace.company_id,
-                            )
-                            .await
-                            .map_err(PgTransactionError::Business)?;
-                            let assignment = current.selection().assignment();
-                            let branch = workspace
-                                .branch_id
-                                .as_ref()
-                                .map(|value| value.as_str().to_owned());
-                            let department = workspace
-                                .department_id
-                                .as_ref()
-                                .map(|value| value.as_str().to_owned());
-                            Ok(PosActorContext::new(
-                                current.user_id().as_str(),
-                                assignment.id.as_str(),
-                                workspace.company_id.as_str(),
-                                branch.as_deref(),
-                                department.as_deref(),
-                                current.command_iam_metadata().permissions.clone(),
-                                current
-                                    .command_iam_metadata()
-                                    .person_user_ids
-                                    .iter()
-                                    .map(|id| id.as_str().to_owned())
-                                    .collect(),
-                                enforced,
-                                history,
-                                settle_existing,
-                            ))
-                        })
-                    },
-                )
-                .await
-                .map_err(business)
+            let (user_id, assignment_id, company_id, branch, department, permissions, people) =
+                authorizer
+                    .execute(
+                        &target_host,
+                        inbound.into_proof(),
+                        HoldingWorkspaceRequest {
+                            company_id: CompanyId::new(claimed)?,
+                            branch_slug: None,
+                            department_slug: None,
+                            expected: None,
+                            mutation: false,
+                        },
+                        WorkAuthorizationRequest {
+                            permission: WorkPermissionRequirement::SelectedAssignment,
+                            module: None,
+                            destination: "pos".into(),
+                            api: true,
+                        },
+                        move |_connection, current| {
+                            let holding = holding.clone();
+                            let claimed_company = claimed_company.clone();
+                            Box::pin(async move {
+                                let workspace = current.selection().workspace();
+                                if current.holding_id() != &holding
+                                    || workspace.company_id.as_str() != claimed_company.as_str()
+                                {
+                                    return Err(PgTransactionError::Business(scope_mismatch()));
+                                }
+                                let assignment = current.selection().assignment();
+                                let branch = workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned());
+                                let department = workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned());
+                                Ok((
+                                    current.user_id().as_str().to_owned(),
+                                    assignment.id.as_str().to_owned(),
+                                    workspace.company_id.clone(),
+                                    branch,
+                                    department,
+                                    current.command_iam_metadata().permissions.clone(),
+                                    current
+                                        .command_iam_metadata()
+                                        .person_user_ids
+                                        .iter()
+                                        .map(|id| id.as_str().to_owned())
+                                        .collect::<Vec<String>>(),
+                                ))
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(business)?;
+            let (enforced, history, settle_existing) =
+                self.package.decide(&holding_id, &company_id).await?;
+            Ok(PosActorContext::new(
+                &user_id,
+                &assignment_id,
+                company_id.as_str(),
+                branch.as_deref(),
+                department.as_deref(),
+                permissions,
+                people,
+                enforced,
+                history,
+                settle_existing,
+            ))
         })
     }
 }
@@ -381,6 +558,7 @@ impl PosOwnerWriteBackend for PosOwnerWriteBackendImpl {
 pub struct PosOwnerWriteCompanyExecutor {
     holding: DatabasePool,
     companies: BTreeMap<String, DatabasePool>,
+    legacy: bool,
 }
 
 impl PosOwnerWriteCompanyExecutor {
@@ -388,6 +566,7 @@ impl PosOwnerWriteCompanyExecutor {
         Self {
             holding,
             companies: BTreeMap::new(),
+            legacy: false,
         }
     }
 
@@ -396,12 +575,29 @@ impl PosOwnerWriteCompanyExecutor {
         self
     }
 
-    fn pool(&self, company: &str) -> DatabasePool {
-        self.companies
-            .get(company)
-            .cloned()
-            .unwrap_or_else(|| self.holding.clone())
+    pub fn with_legacy_fallback(mut self) -> Self {
+        self.legacy = true;
+        self
     }
+
+    fn pool(&self, company: &str) -> Option<DatabasePool> {
+        select_executor_pool(&self.companies, &self.holding, self.legacy, company).cloned()
+    }
+}
+
+fn select_executor_pool<'a>(
+    companies: &'a BTreeMap<String, DatabasePool>,
+    holding: &'a DatabasePool,
+    legacy: bool,
+    company: &str,
+) -> Option<&'a DatabasePool> {
+    if let Some(pool) = companies.get(company) {
+        return Some(pool);
+    }
+    if company == "system" || companies.is_empty() || legacy {
+        return Some(holding);
+    }
+    None
 }
 
 impl PosOwnerWriteExecutor for PosOwnerWriteCompanyExecutor {
@@ -413,7 +609,7 @@ impl PosOwnerWriteExecutor for PosOwnerWriteCompanyExecutor {
         _key: &'a str,
     ) -> PosOwnerWriteFuture<'a> {
         Box::pin(async move {
-            let pool = self.pool(company_id);
+            let pool = self.pool(company_id).ok_or_else(pos_pool_unbound)?;
             let company = company_id.to_owned();
             let kind = kind.to_owned();
             let values = values.to_vec();
@@ -442,7 +638,7 @@ impl PosOwnerWriteExecutor for PosOwnerWriteCompanyExecutor {
         Box<dyn std::future::Future<Output = Result<Value, BusinessError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            let pool = self.pool(company_id);
+            let pool = self.pool(company_id).ok_or_else(pos_pool_unbound)?;
             let company = company_id.to_owned();
             let kind = kind.to_owned();
             let values = values.to_vec();
@@ -521,5 +717,147 @@ pub fn serializable_required() -> BusinessError {
         "POS_OWNER_SERIALIZABLE_REQUIRED",
         "The POS owner write requires a serializable unit.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:1/postgres").unwrap(),
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: std::time::Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unbound_package_access_preserves_disabled_and_fails_closed_when_enforced() {
+        assert_eq!(
+            unbound_package_decision(PackageEnforcementMode::Disabled),
+            Ok((false, true, true))
+        );
+        for mode in [PackageEnforcementMode::Shadow, PackageEnforcementMode::Enforced] {
+            let error = unbound_package_decision(mode).unwrap_err();
+            assert_eq!(error.code, "POS_PACKAGE_DEPENDENCY_UNBOUND");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_package_pools_fail_closed_without_legacy_fallback() {
+        let holding = HoldingId::new("ho-1").unwrap();
+        let other_holding = HoldingId::new("ho-2").unwrap();
+        let company = CompanyId::new("co-1").unwrap();
+        let other_company = CompanyId::new("co-2").unwrap();
+        let access = PgPosPackageAccess::split(
+            [("ho-1".to_owned(), pool())].into_iter().collect(),
+            [("co-1".to_owned(), pool())].into_iter().collect(),
+        );
+        assert!(access.pool(&holding, &company).is_some());
+        assert!(access.pool(&holding, &other_company).is_some());
+        assert!(access.pool(&other_holding, &other_company).is_none());
+        let holdings_only = PgPosPackageAccess::split(
+            [("ho-1".to_owned(), pool())].into_iter().collect(),
+            BTreeMap::new(),
+        );
+        assert!(holdings_only.pool(&holding, &other_company).is_some());
+        assert!(holdings_only.pool(&other_holding, &company).is_none());
+        let legacy = PgPosPackageAccess::new(pool());
+        assert!(legacy.pool(&other_holding, &other_company).is_some());
+        let configured_legacy = PgPosPackageAccess::new(pool())
+            .with_companies([("co-1".to_owned(), pool())].into_iter().collect());
+        assert!(configured_legacy.pool(&holding, &other_company).is_none());
+    }
+
+    #[tokio::test]
+    async fn package_pool_prefers_company_then_holding_then_legacy() {
+        let company_pool = pool();
+        let holding_pool = pool();
+        let legacy_pool = pool();
+        let companies: BTreeMap<String, DatabasePool> =
+            [("co-1".to_owned(), company_pool.clone())].into_iter().collect();
+        let holdings: BTreeMap<String, DatabasePool> =
+            [("ho-1".to_owned(), holding_pool.clone())].into_iter().collect();
+        let fallback = Some(legacy_pool.clone());
+        let company_hit =
+            select_package_pool(&companies, &holdings, &fallback, "ho-1", "co-1").unwrap();
+        assert!(std::ptr::eq(company_hit, companies.get("co-1").unwrap()));
+        let holding_hit =
+            select_package_pool(&companies, &holdings, &fallback, "ho-1", "co-2").unwrap();
+        assert!(std::ptr::eq(holding_hit, holdings.get("ho-1").unwrap()));
+        assert!(select_package_pool(&companies, &holdings, &fallback, "ho-2", "co-2").is_none());
+        assert!(
+            select_package_pool(&companies, &BTreeMap::new(), &fallback, "ho-1", "co-2")
+                .is_none()
+        );
+        let empty_companies: BTreeMap<String, DatabasePool> = BTreeMap::new();
+        let empty_holdings: BTreeMap<String, DatabasePool> = BTreeMap::new();
+        let legacy_hit =
+            select_package_pool(&empty_companies, &empty_holdings, &fallback, "ho-2", "co-2")
+                .unwrap();
+        assert!(std::ptr::eq(legacy_hit, fallback.as_ref().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn configured_executor_pools_fail_closed_without_legacy_fallback() {
+        let executor = PosOwnerWriteCompanyExecutor::new(pool())
+            .with_companies([("co-1".to_owned(), pool())].into_iter().collect());
+        assert!(executor.pool("co-1").is_some());
+        assert!(executor.pool("co-2").is_none());
+        let legacy = PosOwnerWriteCompanyExecutor::new(pool())
+            .with_companies([("co-1".to_owned(), pool())].into_iter().collect())
+            .with_legacy_fallback();
+        assert!(legacy.pool("co-2").is_some());
+        assert!(PosOwnerWriteCompanyExecutor::new(pool()).pool("co-2").is_some());
+    }
+
+    #[tokio::test]
+    async fn system_company_resolves_to_holding_pool_without_legacy_fallback() {
+        let executor = PosOwnerWriteCompanyExecutor::new(pool())
+            .with_companies([("co-1".to_owned(), pool())].into_iter().collect());
+        let system = select_executor_pool(
+            &executor.companies,
+            &executor.holding,
+            executor.legacy,
+            "system",
+        )
+        .unwrap();
+        assert!(std::ptr::eq(system, &executor.holding));
+        assert!(executor.pool("system").is_some());
+        assert!(executor.pool("co-2").is_none());
+        let registered = PosOwnerWriteCompanyExecutor::new(pool())
+            .with_companies([("system".to_owned(), pool())].into_iter().collect());
+        let hit = select_executor_pool(
+            &registered.companies,
+            &registered.holding,
+            registered.legacy,
+            "system",
+        )
+        .unwrap();
+        assert!(std::ptr::eq(
+            hit,
+            registered.companies.get("system").unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn configured_executor_rejects_unregistered_company_before_pool_use() {
+        let executor = PosOwnerWriteCompanyExecutor::new(pool())
+            .with_companies([("co-1".to_owned(), pool())].into_iter().collect());
+        let error = executor
+            .execute("co-2", "kind", &[], "key")
+            .await
+            .err()
+            .expect("unregistered company must fail closed");
+        assert_eq!(error.code, "POS_OWNER_POOL_UNBOUND");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
 }
 

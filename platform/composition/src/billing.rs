@@ -15,9 +15,7 @@ use erpx_billing_server::public::admin_command_http::{
     BillingAdminCommand, BillingAdminCommandHttpBackend, BillingAdminCommandHttpFuture,
     BillingAdminCommandHttpRequest, BillingAdminCommandHttpResponse,
 };
-use erpx_billing_server::public::approve_target::{
-    ApproveTarget, execute_approve_target_with_customer_port,
-};
+use erpx_billing_server::public::approve_target::{ApproveTarget, execute_approve_target_with};
 use erpx_billing_server::public::billing_http::{
     BillingCommandHttpRequest, BillingHttpBackend, BillingHttpFuture, BillingHttpResponse,
     BillingWorkspaceHttpRequest,
@@ -25,7 +23,9 @@ use erpx_billing_server::public::billing_http::{
 use erpx_billing_server::public::billing_owner_write::{BillingOwnerWriteInput, build_owner_write};
 use erpx_billing_server::public::owner_write_execute::PgBillingOwnerWriteExecutor;
 use erpx_billing_server::public::cost::PgBillingCostCommand;
-use erpx_billing_server::public::cost::{BillingCostCommand, execute_cost_command};
+use erpx_billing_server::public::cost::{
+    BillingCostCommand, CommandReceipt, RecordCost, execute_cost_command,
+};
 use erpx_billing_server::public::enroll::{Enroll, execute_enroll_with_stripe_ports};
 use erpx_billing_server::public::enroll_http::{
     BillingEnrollHttpBackend, BillingEnrollHttpFuture, BillingEnrollHttpRequest,
@@ -203,11 +203,31 @@ fn unavailable() -> BusinessError {
     )
 }
 
+fn verify_cost_receipt(receipt: &CommandReceipt) -> Result<(), BusinessError> {
+    if receipt.digest.chars().count() != 64
+        || !receipt.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(unavailable());
+    }
+    let parsed: Value = serde_json::from_str(&receipt.result_json).map_err(|_| unavailable())?;
+    if parsed.as_object().is_some_and(|object| {
+        object.len() == 1 && object.get("ok").and_then(Value::as_bool) == Some(true)
+    }) {
+        Ok(())
+    } else {
+        Err(unavailable())
+    }
+}
+
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
     }
+}
+
+fn read_options() -> TransactionOptions {
+    TransactionOptions::default()
 }
 
 fn owner_write_system(headers: &HeaderMap) -> bool {
@@ -316,6 +336,14 @@ async fn billing_actor(
 /// projection adds no new DB read.
 fn actor_context(actor: &BillingActor, target: &HoldingId) -> Result<Value, BusinessError> {
     serde_json::to_value(actor.context(target)).map_err(|_| unavailable())
+}
+
+fn approve_entitled(actor: &BillingActor) -> bool {
+    actor.platform && actor.role == "platform_admin"
+}
+
+fn rate_entitled(actor: &BillingActor, holding: &HoldingId) -> bool {
+    !actor.platform && actor.role == "holding_owner" && actor.holding_id.as_ref() == Some(holding)
 }
 
 pub struct BillingService<C> {
@@ -557,13 +585,14 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         let now = clock.now();
                         let actor = billing_actor(current, connection, now).await?;
                         let mut repository = PgBillingCostCommand::new(connection);
-                        let _receipt =
+                        let receipt =
                             execute_cost_command(&actor, &holding, &command, &mut repository, now)
                                 .await
                                 .map_err(|error| match error {
                                     PgTransactionError::Business(error) => error,
                                     PgTransactionError::Persistence(_) => unavailable(),
                                 })?;
+                        verify_cost_receipt(&receipt)?;
                         Ok(BillingHttpResponse {
                             data: serde_json::json!({"ok": true}),
                             context: actor_context(&actor, &holding)?,
@@ -728,18 +757,23 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         current.require_permission("records.read")?;
                         let now = clock.now();
                         let actor = billing_actor(current, connection, now).await?;
-                        let entitled = !actor.platform
-                            && actor.role == "holding_owner"
-                            && actor.holding_id.as_ref() == Some(&holding);
                         let proof = PgTargetBillingRepository::license_proof(
                             actor.user_id.clone(),
+                            actor.assignment_id.clone(),
                             holding.clone(),
-                            entitled,
+                            rate_entitled(&actor, &holding),
                         );
                         let mut repository =
                             PgTargetBillingRepository::new_with_license_proof(connection, proof);
-                        execute_rate_target_with(&actor, &holding, &command, &mut repository, now)
-                            .await?;
+                        let receipt = execute_rate_target_with(
+                            &actor,
+                            &holding,
+                            &command,
+                            &mut repository,
+                            now,
+                        )
+                        .await?;
+                        verify_cost_receipt(&receipt)?;
                         Ok(BillingHttpResponse {
                             data: serde_json::json!({"ok": true}),
                             context: actor_context(&actor, &holding)?,
@@ -1111,13 +1145,21 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         current.require_permission("records.read")?;
                         let now = clock.now();
                         let actor = billing_actor(current, connection, now).await?;
+                        let proof = PgTargetBillingRepository::license_proof(
+                            actor.user_id.clone(),
+                            actor.assignment_id.clone(),
+                            holding.clone(),
+                            approve_entitled(&actor),
+                        );
+                        let mut repository =
+                            PgTargetBillingRepository::new_with_license_proof(connection, proof);
                         let mut customer_port =
                             crate::billing_stripe::CompositionStripeCustomer::from_env()?;
-                        execute_approve_target_with_customer_port(
-                            connection,
+                        execute_approve_target_with(
                             &actor,
                             &holding,
                             &command,
+                            &mut repository,
                             &mut customer_port,
                             now,
                         )
@@ -1178,15 +1220,21 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                                 current.has_permission("manage_erpx.access"),
                             )?;
                         }
-                        let mut connection = control.raw().acquire().await.map_err(|_| {
-                            PgTransactionError::Business(unavailable())
-                        })?;
-                        let baseline = erpx_billing_server::public::forecast_read::read_seat_forecast_baseline(
-                            &mut connection,
-                            &holding,
-                            clock.now().get(),
-                        )
-                        .await?;
+                        let now = clock.now();
+                        let run_holding = holding.clone();
+                        let baseline = PgUnitOfWork::new(control)
+                            .run(read_options(), move |connection| {
+                                let holding = run_holding.clone();
+                                Box::pin(async move {
+                                    erpx_billing_server::public::forecast_read::read_seat_forecast_baseline(
+                                        connection,
+                                        &holding,
+                                        now.get(),
+                                    )
+                                    .await
+                                })
+                            })
+                            .await?;
                         let data = serde_json::to_value(baseline).map_err(|_| unavailable())?;
                         Ok(
                             erpx_billing_server::public::forecast_http::BillingForecastHttpResponse {
@@ -1245,18 +1293,18 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                             workspace.department_id.is_some(),
                         )?;
                         forecast_company_authority(current.has_permission("manage_erpx.access"))?;
-                        let mut connection = control
-                            .raw()
-                            .acquire()
-                            .await
-                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
-                        let view = read_target_billing_period(
-                            &mut connection,
-                            &holding,
-                            &month,
-                            clock.now(),
-                        )
-                        .await?;
+                        let run_holding = holding.clone();
+                        let view = PgUnitOfWork::new(control)
+                            .run(read_options(), move |connection| {
+                                let holding = run_holding.clone();
+                                let month = month.clone();
+                                let now = clock.now();
+                                Box::pin(async move {
+                                    read_target_billing_period(connection, &holding, &month, now)
+                                        .await
+                                })
+                            })
+                            .await?;
                         Ok(BillingHoldingTargetHttpResponse {
                             view,
                             context: serde_json::json!({
@@ -2014,5 +2062,152 @@ mod tests {
         let statement = build_owner_write(&holding, &command).unwrap();
         assert!(statement.sql.starts_with("UPDATE billing_accounts"));
         assert_eq!(statement.values.len(), 2);
+    }
+
+    #[test]
+    fn approve_entitled_derives_only_from_platform_admin_administrator() {
+        let actor = |platform: bool, role: &str| BillingActor {
+            user_id: erpx_platform_shared_server::public::UserId::new("u001").unwrap(),
+            assignment_id: AssignmentId::new("a001").unwrap(),
+            holding_id: None,
+            platform,
+            role: role.to_owned(),
+            expires_at: None,
+        };
+        assert!(approve_entitled(&actor(true, "platform_admin")));
+        assert!(!approve_entitled(&actor(true, "platform_auditor")));
+        assert!(!approve_entitled(&actor(true, "holding_owner")));
+        assert!(!approve_entitled(&actor(false, "platform_admin")));
+        assert!(!approve_entitled(&actor(false, "holding_owner")));
+    }
+
+    #[test]
+    fn rate_entitled_requires_bound_holding_owner() {
+        let holding = HoldingId::new("h001").unwrap();
+        let actor = |platform: bool, role: &str, holding_id: Option<&str>| BillingActor {
+            user_id: erpx_platform_shared_server::public::UserId::new("u001").unwrap(),
+            assignment_id: AssignmentId::new("a001").unwrap(),
+            holding_id: holding_id.map(|value| HoldingId::new(value).unwrap()),
+            platform,
+            role: role.to_owned(),
+            expires_at: None,
+        };
+        assert!(rate_entitled(
+            &actor(false, "holding_owner", Some("h001")),
+            &holding
+        ));
+        assert!(!rate_entitled(
+            &actor(false, "holding_owner", Some("h002")),
+            &holding
+        ));
+        assert!(!rate_entitled(
+            &actor(false, "holding_owner", None),
+            &holding
+        ));
+        assert!(!rate_entitled(
+            &actor(true, "holding_owner", Some("h001")),
+            &holding
+        ));
+        assert!(!rate_entitled(
+            &actor(false, "platform_admin", Some("h001")),
+            &holding
+        ));
+    }
+
+    fn record(
+        category: &str,
+        amount_satang: i64,
+        simulated: bool,
+        evidence_id: Option<&str>,
+        original_invoice_id: Option<&str>,
+    ) -> RecordCost {
+        use erpx_platform_shared_server::public::{CommandKey, RecordId};
+        RecordCost {
+            key: CommandKey::new("key-0001").unwrap(),
+            expected_version: 0,
+            reason: "review".to_owned(),
+            period_id: RecordId::new("p001").unwrap(),
+            cost_id: None,
+            category: category.to_owned(),
+            amount_satang,
+            service_start: 1,
+            service_end: 2,
+            note: "note".to_owned(),
+            simulated,
+            evidence_id: evidence_id.map(|id| RecordId::new(id).unwrap()),
+            original_invoice_id: original_invoice_id.map(|id| RecordId::new(id).unwrap()),
+        }
+    }
+
+    #[test]
+    fn record_cost_domain_requires_evidence_for_every_actual_category() {
+        for (category, original) in [
+            ("hosting", None),
+            ("storage", None),
+            ("provider_ai", None),
+            ("adjustment", Some("i001")),
+        ] {
+            let error =
+                record(category, 100, false, None, original).validate().unwrap_err();
+            assert_eq!(error.code, "EVIDENCE_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+        assert!(record("provider_ai", 100, true, None, None).validate().is_ok());
+        assert!(record("provider_ai", 100, false, Some("e001"), None)
+            .validate()
+            .is_ok());
+        assert!(record("hosting", 0, false, Some("e001"), None).validate().is_ok());
+        assert!(record("adjustment", -5, false, Some("e001"), Some("i001"))
+            .validate()
+            .is_ok());
+    }
+
+    #[test]
+    fn record_cost_domain_rejects_invalid_charge_shape() {
+        for invalid in [
+            record("unknown", 100, false, Some("e001"), None),
+            record("hosting", -1, false, Some("e001"), None),
+            record("provider_ai", 100_000_001, false, Some("e001"), None),
+            record("adjustment", -5, false, Some("e001"), None),
+        ] {
+            assert!(invalid.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn read_options_reject_session_lock_and_index_preference() {
+        let options = read_options();
+        assert!(options.session_lock.is_none());
+        assert!(!options.prefer_indexed_reads);
+    }
+
+    #[test]
+    fn verify_cost_receipt_binds_digest_and_ok_result() {
+        let receipt = CommandReceipt {
+            digest: "a".repeat(64),
+            result_json: "{\"ok\":true}".to_owned(),
+        };
+        assert!(verify_cost_receipt(&receipt).is_ok());
+        for bad in [
+            CommandReceipt {
+                digest: "abc".to_owned(),
+                result_json: "{\"ok\":true}".to_owned(),
+            },
+            CommandReceipt {
+                digest: "z".repeat(64),
+                result_json: "{\"ok\":true}".to_owned(),
+            },
+            CommandReceipt {
+                digest: "a".repeat(64),
+                result_json: "{\"ok\":false}".to_owned(),
+            },
+            CommandReceipt {
+                digest: "a".repeat(64),
+                result_json: "not-json".to_owned(),
+            },
+        ] {
+            let error = verify_cost_receipt(&bad).unwrap_err();
+            assert_eq!(error.code, "BILLING_UNAVAILABLE");
+        }
     }
 }

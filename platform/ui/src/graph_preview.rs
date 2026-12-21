@@ -61,14 +61,28 @@ pub enum GraphPreviewError {
     Port(String),
 }
 
+fn stale_copy(expected: u64, actual: u64) -> String {
+    if expected == actual {
+        format!(
+            "The published revision has changed since this preview (version {expected}). Rebase before continuing."
+        )
+    } else {
+        format!(
+            "This preview is based on version {expected}, but version {actual} is now published. Rebase before continuing."
+        )
+    }
+}
+
+fn stale_banner_copy(expected: u64, actual: u64) -> String {
+    format!("Stale preview: {}", stale_copy(expected, actual))
+}
+
 pub fn graph_preview_error_copy(error: &GraphPreviewError) -> String {
     match error {
         GraphPreviewError::Forbidden => {
             "Your role cannot publish or roll back graph revisions.".to_owned()
         }
-        GraphPreviewError::Stale { expected, actual } => format!(
-            "This preview is based on version {expected}, but version {actual} is now published. Rebase before continuing."
-        ),
+        GraphPreviewError::Stale { expected, actual } => stale_copy(*expected, *actual),
         GraphPreviewError::InvalidGraph(inner) => format!("{inner}"),
         GraphPreviewError::InvalidRevision(message) => message.clone(),
         GraphPreviewError::NoChanges => "The candidate matches the published revision.".to_owned(),
@@ -286,6 +300,7 @@ pub enum TraceOutcome {
     Stuck(String),
     StepLimit,
     Invalid,
+    Incomplete(String),
 }
 
 impl TraceOutcome {
@@ -296,6 +311,9 @@ impl TraceOutcome {
             Self::Stuck(id) => format!("Stopped at {id} with no outgoing connection."),
             Self::StepLimit => "Stopped at the synthetic step limit.".to_owned(),
             Self::Invalid => "No trace: the graph is invalid.".to_owned(),
+            Self::Incomplete(id) => format!(
+                "Stopped at {id}: split/join barriers are unsupported by the synthetic trace, so the remaining branches are incomplete."
+            ),
         }
     }
 }
@@ -345,6 +363,9 @@ pub fn synthetic_trace(document: &GraphDocumentView) -> GraphTrace {
             via_edge: via.clone(),
             visit,
         });
+        if matches!(node.kind, GraphNodeKind::Split | GraphNodeKind::Join) {
+            break TraceOutcome::Incomplete(current.clone());
+        }
         if node.kind == GraphNodeKind::End {
             break TraceOutcome::ReachedEnd;
         }
@@ -544,6 +565,8 @@ pub struct GraphPreviewState {
     published: GraphRevision,
     previous: Option<GraphRevision>,
     base_version: u64,
+    base_graph_id: String,
+    base_document: GraphDocumentView,
     candidate: GraphDocumentView,
     authority: PreviewAuthority,
     diff: GraphDiff,
@@ -561,8 +584,13 @@ impl GraphPreviewState {
         candidate: GraphDocumentView,
         authority: PreviewAuthority,
     ) -> Self {
+        let base_version = published.version;
+        let base_graph_id = published.graph_id.clone();
+        let base_document = published.document.clone();
         let mut state = Self {
-            base_version: published.version,
+            base_version,
+            base_graph_id,
+            base_document,
             published,
             previous,
             candidate,
@@ -634,6 +662,8 @@ impl GraphPreviewState {
 
     pub fn is_stale(&self) -> bool {
         self.base_version != self.published.version
+            || self.base_graph_id != self.published.graph_id
+            || self.base_document != self.published.document
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -651,11 +681,18 @@ impl GraphPreviewState {
     pub fn can_rollback(&self) -> bool {
         self.authority.can_publish()
             && !self.is_stale()
-            && self.previous.is_some()
+            && self.previous.as_ref().is_some_and(|previous| {
+                previous.graph_id == self.published.graph_id
+                    && validate_graph(&previous.document).is_ok()
+            })
             && self.status != PreviewStatus::Publishing
     }
 
     pub fn set_authority(&mut self, authority: PreviewAuthority) {
+        if self.authority.can_publish() && !authority.can_publish() {
+            self.status = PreviewStatus::Ready;
+            self.error = None;
+        }
         self.authority = authority;
     }
 
@@ -703,7 +740,9 @@ impl GraphPreviewState {
         {
             return false;
         }
-        let reset = published != self.published || candidate != self.candidate;
+        let reset = published != self.published
+            || candidate != self.candidate
+            || (self.authority.can_publish() && !authority.can_publish());
         self.published = published;
         self.previous = previous;
         self.candidate = candidate;
@@ -718,6 +757,8 @@ impl GraphPreviewState {
 
     pub fn rebase(&mut self) {
         self.base_version = self.published.version;
+        self.base_graph_id = self.published.graph_id.clone();
+        self.base_document = self.published.document.clone();
         self.status = PreviewStatus::Ready;
         self.error = None;
     }
@@ -765,6 +806,9 @@ impl GraphPreviewState {
                 "The previous revision belongs to a different graph.".to_owned(),
             ));
         }
+        if let Err(error) = validate_graph(&previous.document) {
+            return Err(GraphPreviewError::InvalidGraph(error));
+        }
         Ok(RollbackIntent {
             graph_id: self.published.graph_id.clone(),
             expected_version: self.base_version,
@@ -777,6 +821,8 @@ impl GraphPreviewState {
         let old = std::mem::replace(&mut self.published, revision);
         self.previous = Some(old);
         self.base_version = self.published.version;
+        self.base_graph_id = self.published.graph_id.clone();
+        self.base_document = self.published.document.clone();
         self.candidate = self.published.document.clone();
         self.status = status;
         self.error = None;
@@ -883,6 +929,7 @@ pub fn GraphPreview(
     let rollbackable = snapshot.can_rollback();
     let authority_label = snapshot.authority().label();
     let base_version = snapshot.base_version();
+    let stale_banner = stale_banner_copy(base_version, current.version);
     drop(snapshot);
     let publish_port = port.clone();
     let rollback_port = port.clone();
@@ -911,7 +958,7 @@ pub fn GraphPreview(
                 p {
                     class: "fx-error",
                     role: "alert",
-                    "Stale preview: version {current.version} is now published. Rebase before publishing or rolling back."
+                    "{stale_banner}"
                 }
             }
             if let Some(message) = shown_validation.as_ref() {
@@ -1193,6 +1240,59 @@ mod tests {
         )
     }
 
+    fn split_join() -> GraphDocumentView {
+        let mut fork = n("sp", GraphNodeKind::Split, 1);
+        fork.config = cfg("{\"join\":\"j\"}");
+        GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                fork,
+                n("a", GraphNodeKind::Task, 2),
+                n("b", GraphNodeKind::Task, 3),
+                n("j", GraphNodeKind::Join, 4),
+                n("e", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("e1", "s", "sp"),
+                e("e2", "sp", "a"),
+                e("e3", "sp", "b"),
+                e("e4", "a", "j"),
+                e("e5", "b", "j"),
+                e("e6", "j", "e"),
+            ],
+        )
+    }
+
+    fn joined_partial() -> GraphDocumentView {
+        let mut fork = n("sp", GraphNodeKind::Split, 1);
+        fork.config = cfg("{\"join\":\"j\"}");
+        let mut gate = n("c", GraphNodeKind::Condition, 2);
+        gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                fork,
+                gate,
+                n("a", GraphNodeKind::Task, 3),
+                n("a2", GraphNodeKind::Task, 4),
+                n("b", GraphNodeKind::Task, 5),
+                n("j", GraphNodeKind::Join, 6),
+                n("e", GraphNodeKind::End, 7),
+            ],
+            vec![
+                e("e1", "s", "sp"),
+                e("e2", "sp", "c"),
+                e("e3", "sp", "b"),
+                e("e4", "c", "a"),
+                e("e5", "c", "a2"),
+                e("e6", "a", "j"),
+                e("e7", "a2", "j"),
+                e("e8", "b", "j"),
+                e("e9", "j", "e"),
+            ],
+        )
+    }
+
     fn revision(version: u64, document: GraphDocumentView) -> GraphRevision {
         GraphRevision::new("graph-1", version, document)
     }
@@ -1409,6 +1509,37 @@ mod tests {
         let trace = synthetic_trace(&invalid);
         assert_eq!(trace.outcome, TraceOutcome::Invalid);
         assert!(trace.steps.is_empty());
+    }
+
+    #[test]
+    fn synthetic_trace_stops_incomplete_at_split_without_completing_one_branch() {
+        assert!(validate_graph(&split_join()).is_ok());
+        let trace = synthetic_trace(&split_join());
+        assert_eq!(trace.outcome, TraceOutcome::Incomplete("sp".to_owned()));
+        assert_ne!(trace.outcome, TraceOutcome::ReachedEnd);
+        let ids: Vec<&str> = trace
+            .steps
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["s", "sp"]);
+        assert!(trace.outcome.label().contains("incomplete"));
+    }
+
+    #[test]
+    fn synthetic_trace_partial_parallel_branch_is_incomplete_not_complete() {
+        assert!(validate_graph(&joined_partial()).is_ok());
+        let trace = synthetic_trace(&joined_partial());
+        assert_eq!(trace.outcome, TraceOutcome::Incomplete("sp".to_owned()));
+        assert_ne!(trace.outcome, TraceOutcome::ReachedEnd);
+        let ids: Vec<&str> = trace
+            .steps
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["s", "sp"]);
+        assert_eq!(trace.steps[1].kind, GraphNodeKind::Split);
+        assert!(trace.outcome.label().contains("incomplete"));
     }
 
     #[test]
@@ -1800,6 +1931,83 @@ mod tests {
     }
 
     #[test]
+    fn authority_loss_clears_failed_publish_state() {
+        let mut state = GraphPreviewState::new(
+            revision(1, chain()),
+            Some(revision(0, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        let failing = FakePort::failing(GraphPreviewError::Port("boom".to_owned()));
+        assert!(state.publish(&failing).is_err());
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert!(state.error().is_some());
+        state.set_authority(PreviewAuthority::Editor);
+        assert_eq!(state.status(), PreviewStatus::Ready);
+        assert_eq!(state.error(), None);
+        assert!(!state.can_publish());
+        assert!(!state.can_rollback());
+        state.set_authority(PreviewAuthority::Publisher);
+        assert_eq!(state.status(), PreviewStatus::Ready);
+        assert_eq!(state.error(), None);
+        assert!(state.can_publish());
+        let port = FakePort::ok(2);
+        assert!(state.publish(&port).is_ok());
+    }
+
+    #[test]
+    fn authority_loss_via_sync_props_clears_failed_publish_state() {
+        let mut state = GraphPreviewState::new(
+            revision(1, chain()),
+            Some(revision(0, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        let failing = FakePort::failing(GraphPreviewError::Port("boom".to_owned()));
+        assert!(state.publish(&failing).is_err());
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        assert!(state.sync_props(
+            revision(1, chain()),
+            Some(revision(0, chain())),
+            relabelled(),
+            PreviewAuthority::Editor,
+        ));
+        assert_eq!(state.status(), PreviewStatus::Ready);
+        assert_eq!(state.error(), None);
+        assert!(!state.can_publish());
+        assert!(!state.can_rollback());
+        assert_eq!(state.publish_intent(), Err(GraphPreviewError::Forbidden));
+        assert_eq!(state.rollback_intent(), Err(GraphPreviewError::Forbidden));
+        assert!(state.sync_props(
+            revision(1, chain()),
+            Some(revision(0, chain())),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        ));
+        assert_eq!(state.error(), None);
+        assert!(state.can_publish());
+        assert!(state.can_rollback());
+    }
+
+    #[test]
+    fn draft_change_clears_failed_publish_state() {
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        let failing = FakePort::failing(GraphPreviewError::Port("boom".to_owned()));
+        assert!(state.publish(&failing).is_err());
+        assert_eq!(state.status(), PreviewStatus::Failed);
+        let mut alpha = chain();
+        for node in &mut alpha.nodes {
+            if node.id == "a" {
+                node.label = cfg("Alpha");
+            }
+        }
+        assert!(state.sync_candidate(alpha));
+        assert_eq!(state.status(), PreviewStatus::Ready);
+        assert_eq!(state.error(), None);
+        assert!(state.can_publish());
+    }
+
+    #[test]
     fn preview_mount_renders_diff_and_role() {
         let port = std::sync::Arc::new(FakePort::ok(2));
         let held = held();
@@ -1873,5 +2081,92 @@ mod tests {
         assert!(text.contains("graph-1 v9 -> v9"), "{text}");
         assert!(live.button_disabled("Publish candidate"), "{text}");
         assert_eq!(port.calls().len(), 1);
+    }
+
+    #[test]
+    fn revision_change_and_invalid_edit_block_publish() {
+        let mut state = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        assert!(state.can_publish());
+        assert_eq!(state.publish_intent().unwrap().expected_version, 1);
+        let mut other = chain();
+        for node in &mut other.nodes {
+            if node.id == "a" {
+                node.label = cfg("Alpha");
+            }
+        }
+        assert!(state.set_published(revision(1, other)));
+        assert!(state.is_stale());
+        assert!(!state.can_publish());
+        let stale = GraphPreviewError::Stale {
+            expected: 1,
+            actual: 1,
+        };
+        assert_eq!(state.publish_intent(), Err(stale.clone()));
+        let message = graph_preview_error_copy(&stale);
+        assert!(
+            message.contains("published revision has changed"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("but version 1 is now published"),
+            "{message}"
+        );
+        let banner = stale_banner_copy(1, 1);
+        assert!(banner.contains("published revision has changed"), "{banner}");
+        assert!(!banner.contains("version 1 is now published"), "{banner}");
+        assert!(graph_preview_error_copy(&GraphPreviewError::Stale {
+            expected: 1,
+            actual: 9,
+        })
+        .contains("but version 9 is now published"));
+        assert!(stale_banner_copy(1, 9).contains("version 9 is now published"));
+        let port = FakePort::ok(2);
+        assert_eq!(state.publish(&port), Err(stale.clone()));
+        assert!(port.calls().is_empty());
+        state.rebase();
+        assert!(!state.is_stale());
+        assert!(state.can_publish());
+        let mut invalid = relabelled();
+        invalid.nodes.retain(|node| node.id != "e");
+        assert!(state.sync_candidate(invalid));
+        assert_eq!(state.validation(), Some(&GraphValidationError::MissingEnd));
+        assert_eq!(state.trace().outcome, TraceOutcome::Invalid);
+        assert!(!state.can_publish());
+        let invalid_graph = GraphPreviewError::InvalidGraph(GraphValidationError::MissingEnd);
+        assert_eq!(state.publish_intent(), Err(invalid_graph.clone()));
+        assert_eq!(state.publish(&port), Err(invalid_graph));
+        assert!(port.calls().is_empty());
+        assert_eq!(state.published().version, 1);
+        let mut foreign = preview(chain(), relabelled(), PreviewAuthority::Publisher);
+        assert!(foreign.set_published(GraphRevision::new("graph-2", 1, chain())));
+        assert!(foreign.is_stale());
+        assert!(!foreign.can_publish());
+        assert_eq!(foreign.publish_intent(), Err(stale));
+    }
+
+    #[test]
+    fn invalid_or_foreign_previous_revision_blocks_rollback() {
+        let mut invalid_previous = chain();
+        invalid_previous.nodes.retain(|node| node.id != "e");
+        let mut state = GraphPreviewState::new(
+            revision(2, relabelled()),
+            Some(revision(1, invalid_previous)),
+            relabelled(),
+            PreviewAuthority::Publisher,
+        );
+        assert!(!state.can_rollback());
+        let invalid_graph = GraphPreviewError::InvalidGraph(GraphValidationError::MissingEnd);
+        assert_eq!(state.rollback_intent(), Err(invalid_graph.clone()));
+        let port = FakePort::ok(3);
+        assert_eq!(state.rollback(&port), Err(invalid_graph));
+        assert!(port.calls().is_empty());
+        assert!(state.set_previous(Some(GraphRevision::new("graph-2", 1, chain()))));
+        assert!(!state.can_rollback());
+        assert_eq!(
+            state.rollback_intent(),
+            Err(GraphPreviewError::InvalidRevision(
+                "The previous revision belongs to a different graph.".to_owned()
+            ))
+        );
     }
 }

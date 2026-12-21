@@ -14,9 +14,9 @@ use erpx_agent_server::public::menu_generation_http::{
     menu_generation_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
-    FieldAccess, MenuDefinition, MenuDraftRecord, MenuFieldKind, MenuGenerationRecord,
-    MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts,
-    parse_menu_definition,
+    FieldAccess, MenuDefinition, MenuDefinitionState, MenuDraftRecord, MenuFieldKind,
+    MenuGenerationRecord, MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError,
+    SupplementaryMenuPorts, parse_menu_definition,
 };
 use erpx_agent_server::public::transport::{AiEndpoint, AiMessage, generate_provider_json};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
@@ -157,6 +157,47 @@ fn generation_field_access(
                 },
             )
         })
+        .collect()
+}
+
+fn published_field_access(
+    published: &MenuDefinition,
+    source: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    money_read: bool,
+) -> BTreeMap<String, FieldAccess> {
+    let mut published = published.clone();
+    published.materialize_audiences();
+    source
+        .fields
+        .iter()
+        .filter_map(|field| {
+            let stored = published.fields.iter().find(|stored| {
+                stored.name == field.name && stored.extension_field == field.extension_field
+            })?;
+            if !stored.read_permitted(roles)
+                || (stored.kind == MenuFieldKind::Money && !money_read)
+            {
+                return None;
+            }
+            Some((
+                field.name.clone(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn intersect_field_access(
+    client: BTreeMap<String, FieldAccess>,
+    published: BTreeMap<String, FieldAccess>,
+) -> BTreeMap<String, FieldAccess> {
+    client
+        .into_iter()
+        .filter(|(name, _)| published.contains_key(name))
         .collect()
 }
 
@@ -337,6 +378,39 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 &company_id,
             );
             let money_read = generation_money_read(&permissions);
+            let mut store = DeferredPgSupplementaryMenu::new(pool.clone());
+            let parsed_source = parse_menu_definition(&request.input.source, &approved).ok();
+            let published_access = match &parsed_source {
+                Some(source) => {
+                    let stored = store
+                        .published(&source.id, &company_id)
+                        .await
+                        .map_err(into_business)?;
+                    match stored {
+                        Some(stored)
+                            if stored.id == source.id
+                                && stored.company_id == company_id
+                                && stored.state == MenuDefinitionState::Published =>
+                        {
+                            Some(published_field_access(&stored, source, &roles, money_read))
+                        }
+                        Some(_) => Some(BTreeMap::new()),
+                        None => None,
+                    }
+                }
+                None => None,
+            };
+            let client_access = generation_field_access(
+                &request.input.source,
+                &approved,
+                &company_id,
+                &roles,
+                money_read,
+            );
+            let field_access = match published_access {
+                Some(published_access) => intersect_field_access(client_access, published_access),
+                None => BTreeMap::new(),
+            };
             let context = MenuGenerationContext {
                 actor_id: Some(verified.actor_id.clone()),
                 approved_extension_fields: approved.clone(),
@@ -345,13 +419,7 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 request_id: request.key.to_owned(),
                 branch_id: verified.branch_id.clone(),
                 has_publish_permission: permissions.contains(MENU_PUBLISH_PERMISSION),
-                field_access: generation_field_access(
-                    &request.input.source,
-                    &approved,
-                    &company_id,
-                    &roles,
-                    money_read,
-                ),
+                field_access,
                 money_read,
             };
             let mut generation = PgMenuGeneration::new(
@@ -362,7 +430,6 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 self.credential_keys.clone(),
                 Arc::new(MenuTransport { pool: pool.clone() }),
             );
-            let mut store = DeferredPgSupplementaryMenu::new(pool);
             generate_http(&mut generation, &mut store, &context, &request.input)
                 .await
                 .map_err(into_business)
@@ -391,7 +458,7 @@ pub fn supplementary_menu_generation_router(
 mod tests {
     use super::{
         MenuGenerationHttpBackendImpl, generation_field_access, generation_money_read,
-        verified_generation_scope,
+        intersect_field_access, published_field_access, verified_generation_scope,
     };
     use crate::agent_supplementary_menu::sanitize;
     use erpx_agent_server::public::supplementary_menu::{ApprovedFields, project_schema};
@@ -592,6 +659,46 @@ mod tests {
             assert!(!payload.contains(forbidden), "{forbidden} in {payload}");
         }
         assert!(with_money.fields.iter().all(|field| field.default.is_none()));
+    }
+
+    #[test]
+    fn published_access_ignores_client_audience_and_kind_tampering() {
+        use erpx_agent_server::public::supplementary_menu::parse_menu_definition;
+        let stored = parse_menu_definition(&source(), &approved()).unwrap();
+        let mut tampered = source();
+        tampered["fields"][1]["kind"] = json!("text");
+        tampered["fields"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("readAudience");
+        tampered["fields"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("readAudience");
+        let client_source = parse_menu_definition(&tampered, &approved()).unwrap();
+        let roles = set(&["managers"]);
+        let client_denied = generation_field_access(&tampered, &approved(), "co-1", &roles, false);
+        assert_eq!(
+            client_denied.keys().cloned().collect::<BTreeSet<_>>(),
+            set(&["audit", "cost", "note"])
+        );
+        let published_denied = published_field_access(&stored, &client_source, &roles, false);
+        assert_eq!(
+            intersect_field_access(client_denied, published_denied)
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            set(&["note"])
+        );
+        let client_money = generation_field_access(&tampered, &approved(), "co-1", &roles, true);
+        let published_money = published_field_access(&stored, &client_source, &roles, true);
+        assert_eq!(
+            intersect_field_access(client_money, published_money)
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            set(&["cost", "note"])
+        );
     }
 
     #[test]

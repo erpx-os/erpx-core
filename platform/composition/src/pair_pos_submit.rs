@@ -1,12 +1,14 @@
 use crate::pair_command_transport::{
     CHARGE_TO_ROOM_KIND, CHARGE_TO_ROOM_PACKAGE, HttpPairCommandTransport, PairChargeTargetWire,
-    charge_target_domain, charge_to_room_field_publications, sender_unauthenticated,
+    charge_target_domain, charge_to_room_field_publications, sender_unauthenticated, sha256_hex,
 };
 use erpx_identity_access_server::public::field_sharing::{
-    CommandCallerBinding, CommandInput, CommandTransportOutcome, FieldSharingKey, InstallationId,
-    PairCommandPrepare, PairCommandRepository, PairCommandTransport, PgFieldSharing,
-    TransportReply, cross_company_forbidden, prepare_pair_command, record_pair_command_reply,
-    transport_invalid,
+    CommandCallerBinding, CommandInput, CommandIntent, CommandReceipt, CommandStatus,
+    CommandTransportOutcome, FieldSharingKey, InstallationId, PairCommandPrepare,
+    PairCommandRepository, PairCommandTransport, PairVerifyPrepare, PgFieldSharing,
+    TransportReply, cross_company_forbidden, finalize_verify_pair_command,
+    lookup_prepared_pair_verify, prepare_pair_command, prepare_verify_pair_command,
+    record_pair_command_reply, transport_invalid, verify_pair_command,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -28,6 +30,8 @@ pub struct PosRoomChargeSubmitRequest {
     pub property_id: String,
     pub stay_id: String,
     pub account_id: String,
+    #[serde(default)]
+    pub sale_operation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,8 +90,39 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+fn effective_command_id(
+    pair_id: &RecordId,
+    authority: &PosPairSubmitAuthority,
+    request: &PosRoomChargeSubmitRequest,
+) -> Result<String, BusinessError> {
+    let Some(operation) = &request.sale_operation_id else {
+        return Ok(request.command_id.clone());
+    };
+    if operation.is_empty()
+        || operation.chars().count() > 200
+        || operation.chars().any(|value| value.is_control() || value.is_whitespace())
+    {
+        return Err(transport_invalid());
+    }
+    let preimage = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        pair_id.as_str(),
+        authority.company_id.as_str(),
+        authority.holding_id.as_str(),
+        authority.branch_id.as_str(),
+        authority.user_id.as_str(),
+        authority.local_installation_id.as_str(),
+        CHARGE_TO_ROOM_PACKAGE,
+        CHARGE_TO_ROOM_KIND,
+        POS_ROOM_CHARGE_PURPOSE,
+        operation,
+    );
+    Ok(format!("pos-room-charge-{}", sha256_hex(preimage.as_bytes())))
+}
+
 fn build_input(
     pair_id: &RecordId,
+    authority: &PosPairSubmitAuthority,
     request: &PosRoomChargeSubmitRequest,
 ) -> Result<CommandInput, BusinessError> {
     if request.amount_minor <= 0 {
@@ -95,7 +130,7 @@ fn build_input(
     }
     let target = requested_target(request)?;
     let input = CommandInput {
-        command_id: request.command_id.clone(),
+        command_id: effective_command_id(pair_id, authority, request)?,
         pair_id: pair_id.clone(),
         package_id: CHARGE_TO_ROOM_PACKAGE.to_owned(),
         kind: CHARGE_TO_ROOM_KIND.to_owned(),
@@ -160,7 +195,7 @@ where
     if authority.local_installation_id != pair.initiator_installation_id {
         return Err(sender_unauthenticated().into());
     }
-    let input = match build_input(&pair.id, request) {
+    let input = match build_input(&pair.id, authority, request) {
         Ok(input) => input,
         Err(error) => return Err(error.into()),
     };
@@ -180,8 +215,16 @@ where
         None => {}
     }
     let prepared = prepare_pair_command(repository, &input, now).await?;
-    if matches!(prepared, PairCommandPrepare::Done(_)) {
-        return Ok(prepared);
+    if let PairCommandPrepare::Done(mut outcome) = prepared {
+        if let Some(stored_intent) = &intent {
+            if let Some(receipt) = &outcome.receipt {
+                if !receipt_matches(stored_intent, receipt) {
+                    outcome.status = CommandStatus::Conflicted;
+                    outcome.receipt = None;
+                }
+            }
+        }
+        return Ok(PairCommandPrepare::Done(outcome));
     }
     if binding.is_none() {
         repository
@@ -199,6 +242,51 @@ where
     Ok(prepared)
 }
 
+fn receipt_matches(intent: &CommandIntent, receipt: &CommandReceipt) -> bool {
+    receipt.command_id == intent.command_id
+        && receipt.pair_id == intent.pair_id
+        && receipt.package_id == intent.package_id
+        && receipt.kind == intent.kind
+        && receipt.payload_hash == intent.payload_hash
+}
+
+fn conflicted_outcome(
+    intent: &CommandIntent,
+    receipt: CommandReceipt,
+) -> CommandTransportOutcome {
+    CommandTransportOutcome {
+        command_id: intent.command_id.clone(),
+        status: CommandStatus::Conflicted,
+        payload_hash: intent.payload_hash.clone(),
+        receipt: Some(receipt),
+        held: None,
+    }
+}
+
+fn receipt_conflict(
+    intent: &CommandIntent,
+    reply: &TransportReply,
+) -> Option<CommandTransportOutcome> {
+    match reply {
+        TransportReply::Receipt(receipt) if !receipt_matches(intent, receipt) => {
+            Some(conflicted_outcome(intent, receipt.clone()))
+        }
+        _ => None,
+    }
+}
+
+async fn reconcile_lost_ack<T>(transport: &mut T, intent: &CommandIntent) -> TransportReply
+where
+    T: PairCommandTransport,
+{
+    match transport.lookup_receipt(&intent.command_id).await {
+        Ok(Some(receipt)) if receipt.command_id == intent.command_id => {
+            TransportReply::Receipt(receipt)
+        }
+        _ => TransportReply::Unknown,
+    }
+}
+
 pub async fn submit_pos_room_charge_first_send<R, T>(
     repository: &mut R,
     transport: &mut T,
@@ -211,15 +299,150 @@ where
     T: PairCommandTransport<Error = R::Error>,
 {
     match prepare_pos_first_send(repository, authority, request, now).await? {
-        PairCommandPrepare::Done(outcome) => Ok(outcome),
+        PairCommandPrepare::Done(outcome) => {
+            if outcome.status == CommandStatus::AwaitingOutcome && outcome.receipt.is_none() {
+                let command_id = outcome.command_id.clone();
+                match verify_pair_command(repository, transport, &command_id, now).await {
+                    Ok(verified) => Ok(verified),
+                    Err(_) => Ok(outcome),
+                }
+            } else {
+                Ok(outcome)
+            }
+        }
         PairCommandPrepare::Ready { intent, envelope } => {
             let reply = match transport.send(&envelope).await {
-                Ok(reply) => reply,
-                Err(_) => TransportReply::Unknown,
+                Ok(TransportReply::Receipt(receipt)) => TransportReply::Receipt(receipt),
+                Ok(TransportReply::Unknown) => reconcile_lost_ack(transport, &intent).await,
+                Err(_) => reconcile_lost_ack(transport, &intent).await,
             };
+            if let Some(outcome) = receipt_conflict(&intent, &reply) {
+                return Ok(outcome);
+            }
             record_pair_command_reply(repository, &intent, reply).await
         }
     }
+}
+
+async fn verify_awaiting_pos_command(
+    pool: &DatabasePool,
+    transport: &mut HttpPairCommandTransport,
+    authority: &PosPairSubmitAuthority,
+    pair_id: &str,
+    command_id: &str,
+) -> Result<CommandTransportOutcome, BusinessError> {
+    let pair_record = RecordId::new(pair_id.to_owned()).map_err(|_| pair_not_found())?;
+    let authority = authority.clone();
+    let finalize_authority = authority.clone();
+    let finalize_pair = pair_record.clone();
+    let pair_owned = pair_id.to_owned();
+    let command_owned = command_id.to_owned();
+    let verify_now = now_millis();
+    let prepared = PgUnitOfWork::new(pool.clone())
+        .run::<PairVerifyPrepare, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let authority = authority.clone();
+                let pair_record = pair_record.clone();
+                let pair_owned = pair_owned.clone();
+                let command_owned = command_owned.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    let pair = repository
+                        .load_pair(&pair_owned)
+                        .await?
+                        .ok_or_else(pair_not_found)?;
+                    if pair.id != pair_record {
+                        return Err(pair_not_found().into());
+                    }
+                    let intent = repository
+                        .load_command_intent(&command_owned)
+                        .await?
+                        .ok_or_else(pair_not_found)?;
+                    if intent.pair_id != pair.id {
+                        return Err(pair_not_found().into());
+                    }
+                    let binding = repository
+                        .load_command_caller_binding(&command_owned)
+                        .await?
+                        .ok_or_else(pair_not_found)?;
+                    if !caller_binding_matches(&binding, &authority, &pair.id) {
+                        return Err(pair_not_found().into());
+                    }
+                    let prepared =
+                        prepare_verify_pair_command(&mut repository, &command_owned, verify_now)
+                            .await?;
+                    let scoped = match &prepared {
+                        PairVerifyPrepare::Ready(ready) => ready.intent.pair_id == pair.id,
+                        PairVerifyPrepare::Done(outcome) => outcome
+                            .receipt
+                            .as_ref()
+                            .is_some_and(|receipt| receipt.pair_id == pair.id),
+                    };
+                    if scoped {
+                        Ok(prepared)
+                    } else {
+                        Err(pair_not_found().into())
+                    }
+                })
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => destination_unavailable(),
+        })?;
+    let prepared = match prepared {
+        PairVerifyPrepare::Done(outcome) => return Ok(outcome),
+        PairVerifyPrepare::Ready(prepared) => prepared,
+    };
+    transport.remember_verified_intent(
+        &prepared.intent.command_id,
+        prepared.intent.pair_id.as_str(),
+    )?;
+    let lookup = lookup_prepared_pair_verify(transport, &prepared).await;
+    let finalize_now = now_millis();
+    PgUnitOfWork::new(pool.clone())
+        .run::<CommandTransportOutcome, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let authority = finalize_authority.clone();
+                let pair_record = finalize_pair.clone();
+                let prepared = prepared.clone();
+                let lookup = lookup.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    let pair = repository
+                        .load_pair(pair_record.as_str())
+                        .await?
+                        .ok_or_else(pair_not_found)?;
+                    if pair.id != pair_record {
+                        return Err(pair_not_found().into());
+                    }
+                    let intent = repository
+                        .load_command_intent(&prepared.intent.command_id)
+                        .await?
+                        .ok_or_else(pair_not_found)?;
+                    if intent.pair_id != pair.id {
+                        return Err(pair_not_found().into());
+                    }
+                    let binding = repository
+                        .load_command_caller_binding(&prepared.intent.command_id)
+                        .await?
+                        .ok_or_else(pair_not_found)?;
+                    if !caller_binding_matches(&binding, &authority, &pair.id) {
+                        return Err(pair_not_found().into());
+                    }
+                    finalize_verify_pair_command(&mut repository, prepared, lookup, finalize_now)
+                        .await
+                })
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => destination_unavailable(),
+        })
 }
 
 pub async fn submit_pos_room_charge(
@@ -230,7 +453,9 @@ pub async fn submit_pos_room_charge(
 ) -> Result<CommandTransportOutcome, BusinessError> {
     transport.set_charge_target(requested_target(request)?)?;
     let authority = authority.clone();
+    let verify_authority = authority.clone();
     let request = request.clone();
+    let pair_id = request.pair_id.clone();
     let now = now_millis();
     let prepared = PgUnitOfWork::new(pool.clone())
         .run::<PairCommandPrepare, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -247,13 +472,34 @@ pub async fn submit_pos_room_charge(
             PgTransactionError::Persistence(_) => destination_unavailable(),
         })?;
     let (intent, envelope) = match prepared {
-        PairCommandPrepare::Done(outcome) => return Ok(outcome),
+        PairCommandPrepare::Done(outcome) => {
+            if outcome.status == CommandStatus::AwaitingOutcome && outcome.receipt.is_none() {
+                let command_id = outcome.command_id.clone();
+                match verify_awaiting_pos_command(
+                    pool,
+                    transport,
+                    &verify_authority,
+                    &pair_id,
+                    &command_id,
+                )
+                .await
+                {
+                    Ok(verified) => return Ok(verified),
+                    Err(_) => return Ok(outcome),
+                }
+            }
+            return Ok(outcome);
+        }
         PairCommandPrepare::Ready { intent, envelope } => (intent, envelope),
     };
     let reply = match transport.send(&envelope).await {
-        Ok(reply) => reply,
-        Err(_) => TransportReply::Unknown,
+        Ok(TransportReply::Receipt(receipt)) => TransportReply::Receipt(receipt),
+        Ok(TransportReply::Unknown) => reconcile_lost_ack(transport, &intent).await,
+        Err(_) => reconcile_lost_ack(transport, &intent).await,
     };
+    if let Some(outcome) = receipt_conflict(&intent, &reply) {
+        return Ok(outcome);
+    }
     let recorded_intent = intent.clone();
     let recorded_reply = reply.clone();
     match PgUnitOfWork::new(pool.clone())
@@ -279,13 +525,14 @@ pub async fn submit_pos_room_charge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pair_command_transport::charge_payload_hash;
+    use crate::pair_command_transport::{PairInstallationIdentity, charge_payload_hash};
     use erpx_identity_access_server::public::field_sharing::{
         CentralCopyRetention, CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus,
         FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition, FieldRevocationTombstone,
-        FieldSharingPolicy, InstallationPair, PairAppGrant, PairAppGrantState, PairDirection,
-        PairFuture, PairState, ProjectedField, PublicationRegistry, PublishedField,
-        ReceiptOutcome, SharingDisposition, SnapshotFreshness, TransportReply,
+        FieldSharingError, FieldSharingPolicy, InstallationPair, PairAppGrant, PairAppGrantState,
+        PairCommandLookup, PairDirection, PairFuture, PairState, ProjectedField,
+        PublicationRegistry, PublishedField, ReceiptOutcome, SharingDisposition,
+        SnapshotFreshness, TransportReply,
     };
     use erpx_platform_shared_server::public::HoldingId;
 
@@ -408,6 +655,7 @@ mod tests {
             property_id: "property-1".to_owned(),
             stay_id: "stay-1".to_owned(),
             account_id: "account-1".to_owned(),
+            sale_operation_id: None,
         }
     }
 
@@ -641,18 +889,32 @@ mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum FakeMode {
         Confirm,
+        ConfirmWrongHash,
+        ConfirmWrongPair,
         Unknown,
         Fail,
+        Timeout,
     }
 
     struct FakeTransport {
         sends: usize,
+        lookups: usize,
+        last_lookup: Option<String>,
+        lookup: Option<CommandReceipt>,
+        lookup_fail: bool,
         mode: FakeMode,
     }
 
     impl FakeTransport {
         fn new(mode: FakeMode) -> Self {
-            Self { sends: 0, mode }
+            Self {
+                sends: 0,
+                lookups: 0,
+                last_lookup: None,
+                lookup: None,
+                lookup_fail: false,
+                mode,
+            }
         }
     }
 
@@ -677,8 +939,30 @@ mod tests {
                         recorded_at: envelope.prepared_at,
                         checked_at: envelope.prepared_at,
                     })),
+                    FakeMode::ConfirmWrongHash => Ok(TransportReply::Receipt(CommandReceipt {
+                        command_id: envelope.command_id.clone(),
+                        pair_id: envelope.pair_id.clone(),
+                        package_id: envelope.package_id.clone(),
+                        kind: envelope.kind.clone(),
+                        payload_hash: "f".repeat(64),
+                        outcome: ReceiptOutcome::Confirmed,
+                        reason: None,
+                        recorded_at: envelope.prepared_at,
+                        checked_at: envelope.prepared_at,
+                    })),
+                    FakeMode::ConfirmWrongPair => Ok(TransportReply::Receipt(CommandReceipt {
+                        command_id: envelope.command_id.clone(),
+                        pair_id: RecordId::new("pair-2").unwrap(),
+                        package_id: envelope.package_id.clone(),
+                        kind: envelope.kind.clone(),
+                        payload_hash: envelope.payload_hash.clone(),
+                        outcome: ReceiptOutcome::Confirmed,
+                        reason: None,
+                        recorded_at: envelope.prepared_at,
+                        checked_at: envelope.prepared_at,
+                    })),
                     FakeMode::Unknown => Ok(TransportReply::Unknown),
-                    FakeMode::Fail => Err(BusinessError::new(
+                    FakeMode::Fail | FakeMode::Timeout => Err(BusinessError::new(
                         FailureKind::Unavailable,
                         "PAIR_TRANSPORT_UNAVAILABLE",
                         "The peer installation did not answer.",
@@ -689,9 +973,20 @@ mod tests {
 
         fn lookup_receipt<'a>(
             &'a mut self,
-            _command_id: &'a str,
+            command_id: &'a str,
         ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
-            Box::pin(async move { Ok(None) })
+            Box::pin(async move {
+                self.lookups += 1;
+                self.last_lookup = Some(command_id.to_owned());
+                if self.lookup_fail {
+                    return Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "PAIR_TRANSPORT_UNAVAILABLE",
+                        "The peer installation did not answer.",
+                    ));
+                }
+                Ok(self.lookup.clone())
+            })
         }
     }
 
@@ -1036,6 +1331,8 @@ mod tests {
         .unwrap();
         assert_eq!(second.status, CommandStatus::AwaitingOutcome);
         assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 2);
+        assert_eq!(transport.last_lookup.as_deref(), Some("cmd-0001"));
         assert!(repo.receipts.is_empty());
     }
 
@@ -1389,6 +1686,227 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fresh_client_id_same_sale_operation_returns_stored_receipt_without_resend() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let mut first_request = request(1500);
+        first_request.sale_operation_id = Some("sale-op-1".to_owned());
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &first_request,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        assert!(first.command_id.starts_with("pos-room-charge-"));
+        let mut retry = request(1500);
+        retry.command_id = "cmd-0002".to_owned();
+        retry.sale_operation_id = Some("sale-op-1".to_owned());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &retry,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Confirmed);
+        assert_eq!(second.command_id, first.command_id);
+        assert_eq!(second.receipt, first.receipt);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(repo.intents.len(), 1);
+        assert_eq!(repo.bindings.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fresh_client_id_same_sale_operation_different_amount_conflicts_without_resend() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let mut first_request = request(1500);
+        first_request.sale_operation_id = Some("sale-op-1".to_owned());
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &first_request,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        let mut retry = request(1400);
+        retry.command_id = "cmd-0002".to_owned();
+        retry.sale_operation_id = Some("sale-op-1".to_owned());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &retry,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Conflicted);
+        assert_eq!(second.command_id, first.command_id);
+        assert_eq!(second.receipt, first.receipt);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(repo.intents.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn new_sale_operation_preserves_legitimate_repeat_and_partial_payment() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let mut first_request = request(1500);
+        first_request.sale_operation_id = Some("sale-op-1".to_owned());
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &first_request,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        let mut repeat = request(1500);
+        repeat.command_id = "cmd-0002".to_owned();
+        repeat.sale_operation_id = Some("sale-op-2".to_owned());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &repeat,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Confirmed);
+        assert_ne!(second.command_id, first.command_id);
+        assert_eq!(transport.sends, 2);
+        let mut partial = request(500);
+        partial.command_id = "cmd-0003".to_owned();
+        partial.sale_operation_id = Some("sale-op-3".to_owned());
+        let third = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &partial,
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(third.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sends, 3);
+        assert_eq!(repo.intents.len(), 3);
+        assert_eq!(repo.receipts.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn same_sale_operation_different_user_is_new_settlement_authority() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let mut first_request = request(1500);
+        first_request.sale_operation_id = Some("sale-op-1".to_owned());
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &first_request,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        let mut other = authority();
+        other.user_id = UserId::new("user-other").unwrap();
+        let mut retry = request(1500);
+        retry.command_id = "cmd-0002".to_owned();
+        retry.sale_operation_id = Some("sale-op-1".to_owned());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &other,
+            &retry,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Confirmed);
+        assert_ne!(second.command_id, first.command_id);
+        assert_eq!(transport.sends, 2);
+        assert_eq!(repo.intents.len(), 2);
+        assert_eq!(repo.bindings.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn same_sale_operation_different_branch_is_new_settlement_authority() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let mut first_request = request(1500);
+        first_request.sale_operation_id = Some("sale-op-1".to_owned());
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &first_request,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        let mut other = authority();
+        other.branch_id = RecordId::new("branch-2").unwrap();
+        let mut retry = request(1500);
+        retry.command_id = "cmd-0002".to_owned();
+        retry.sale_operation_id = Some("sale-op-1".to_owned());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &other,
+            &retry,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Confirmed);
+        assert_ne!(second.command_id, first.command_id);
+        assert_eq!(transport.sends, 2);
+        assert_eq!(repo.intents.len(), 2);
+        assert_eq!(repo.bindings.len(), 2);
+        assert_eq!(repo.bindings[1].branch_id.as_str(), "branch-2");
+    }
+
+    #[tokio::test]
+    async fn invalid_sale_operation_id_is_invalid_without_send() {
+        for operation in ["", "sale op 1"] {
+            let mut repo = cmd_repo();
+            let mut transport = FakeTransport::new(FakeMode::Confirm);
+            let mut bad = request(1500);
+            bad.sale_operation_id = Some(operation.to_owned());
+            let error = submit_pos_room_charge_first_send(
+                &mut repo,
+                &mut transport,
+                &authority(),
+                &bad,
+                NOW,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+            assert_eq!(transport.sends, 0);
+            assert!(repo.intents.is_empty());
+            assert!(repo.receipts.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn record_failure_propagates_instead_of_downgraded_awaiting() {
         let mut repo = cmd_repo();
         repo.fail_receipt_save = true;
@@ -1408,6 +1926,409 @@ mod tests {
         assert_eq!(repo.intents[0].sent_at, Some(NOW));
     }
 
+    fn peer_receipt(payload_hash: String) -> CommandReceipt {
+        CommandReceipt {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: CHARGE_TO_ROOM_PACKAGE.to_owned(),
+            kind: CHARGE_TO_ROOM_KIND.to_owned(),
+            payload_hash,
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: NOW,
+            checked_at: NOW,
+        }
+    }
+
+    #[tokio::test]
+    async fn lost_ack_unknown_recovers_matching_receipt_by_lookup_without_resend() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Unknown);
+        transport.lookup = Some(peer_receipt(cmd_intent(1500, Some(NOW)).payload_hash.clone()));
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(first.receipt, Some(repo.receipts[0].clone()));
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Confirmed);
+        assert_eq!(second.receipt, first.receipt);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn lost_ack_lookup_mismatch_never_confirms_or_resends() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Fail);
+        transport.lookup = Some(peer_receipt("f".repeat(64)));
+        let outcome = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert!(repo.receipts.is_empty());
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+    }
+
+    #[tokio::test]
+    async fn immediate_receipt_wrong_hash_never_confirms_or_persists() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::ConfirmWrongHash);
+        let outcome = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(outcome.receipt.as_ref().unwrap().payload_hash, "f".repeat(64));
+        assert_eq!(outcome.payload_hash, repo.intents[0].payload_hash);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 0);
+        assert!(repo.receipts.is_empty());
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+    }
+
+    #[tokio::test]
+    async fn immediate_receipt_wrong_pair_never_confirms_or_persists() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::ConfirmWrongPair);
+        let outcome = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(outcome.receipt.as_ref().unwrap().pair_id.as_str(), "pair-2");
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 0);
+        assert!(repo.receipts.is_empty());
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+    }
+
+    #[tokio::test]
+    async fn lost_ack_lookup_wrong_pair_never_confirms_or_resends() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Fail);
+        let mut receipt = peer_receipt(cmd_intent(1500, Some(NOW)).payload_hash.clone());
+        receipt.pair_id = RecordId::new("pair-2").unwrap();
+        transport.lookup = Some(receipt);
+        let outcome = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert!(repo.receipts.is_empty());
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+    }
+
+    #[tokio::test]
+    async fn inconsistent_stored_receipt_replay_returns_owner_conflicted_held_without_send() {
+        let mut repo = cmd_repo();
+        let stored = cmd_intent(1500, Some(200));
+        repo.intents.push(stored.clone());
+        repo.bindings.push(cmd_binding());
+        repo.receipts.push(CommandReceipt {
+            command_id: stored.command_id.clone(),
+            pair_id: stored.pair_id.clone(),
+            package_id: stored.package_id.clone(),
+            kind: stored.kind.clone(),
+            payload_hash: "f".repeat(64),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 250,
+            checked_at: 250,
+        });
+        let pair = repo.pair.as_mut().unwrap();
+        pair.state = PairState::Revoked;
+        pair.terminal_at = Some(400);
+        pair.version = 3;
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.command_id, stored.command_id);
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(outcome.held.as_deref(), Some("INSTALLATION_PAIR_REVOKED"));
+        assert_eq!(outcome.payload_hash, stored.payload_hash);
+        assert_eq!(outcome.receipt, None);
+        assert_eq!(transport.sends, 0);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].payload_hash, "f".repeat(64));
+        assert_eq!(repo.receipts[0].recorded_at, 250);
+        assert_eq!(repo.receipts[0].checked_at, 250);
+        let mut other = authority();
+        other.user_id = UserId::new("user-other").unwrap();
+        let error = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &other,
+            &request(1500),
+            500,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(transport.sends, 0);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].payload_hash, "f".repeat(64));
+    }
+
+    #[tokio::test]
+    async fn transport_timeout_after_peer_processed_recovers_receipt_and_resubmit_sends_once() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Timeout);
+        transport.lookup = Some(peer_receipt(cmd_intent(1500, Some(NOW)).payload_hash.clone()));
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(first.receipt, Some(repo.receipts[0].clone()));
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Confirmed);
+        assert_eq!(second.receipt, first.receipt);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn transport_timeout_without_receipt_stays_awaiting_and_resubmit_sends_once() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Timeout);
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(first.receipt, None);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+        assert!(repo.receipts.is_empty());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(second.receipt, None);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 2);
+        assert_eq!(transport.last_lookup.as_deref(), Some("cmd-0001"));
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn transport_timeout_with_lookup_failure_stays_awaiting_and_resubmit_sends_once() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Timeout);
+        transport.lookup_fail = true;
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(first.receipt, None);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+        assert!(repo.receipts.is_empty());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(second.receipt, None);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 2);
+        assert_eq!(transport.last_lookup.as_deref(), Some("cmd-0001"));
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ambiguous_replay_checks_original_command_status_without_resend() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Timeout);
+        let mut first_request = request(1500);
+        first_request.sale_operation_id = Some("sale-op-1".to_owned());
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &first_request,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(first.receipt, None);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(
+            transport.last_lookup.as_deref(),
+            Some(first.command_id.as_str())
+        );
+        let mut receipt = peer_receipt(cmd_intent(1500, Some(NOW)).payload_hash.clone());
+        receipt.command_id = first.command_id.clone();
+        transport.lookup = Some(receipt);
+        let mut retry = request(1500);
+        retry.command_id = "cmd-9999".to_owned();
+        retry.sale_operation_id = Some("sale-op-1".to_owned());
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &retry,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Confirmed);
+        assert_eq!(second.command_id, first.command_id);
+        assert_eq!(second.receipt, Some(repo.receipts[0].clone()));
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 2);
+        assert_eq!(
+            transport.last_lookup.as_deref(),
+            Some(first.command_id.as_str())
+        );
+        assert_eq!(repo.intents.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+        let third = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &retry,
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(third.status, CommandStatus::Confirmed);
+        assert_eq!(third.receipt, second.receipt);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 2);
+    }
+
+    #[tokio::test]
+    async fn ambiguous_replay_lookup_mismatch_never_confirms_or_resends() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Timeout);
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(first.command_id, "cmd-0001");
+        transport.lookup = Some(peer_receipt("f".repeat(64)));
+        let second = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, CommandStatus::Conflicted);
+        assert_eq!(second.command_id, first.command_id);
+        assert_eq!(transport.sends, 1);
+        assert_eq!(transport.lookups, 2);
+        assert_eq!(transport.last_lookup.as_deref(), Some("cmd-0001"));
+        assert!(repo
+            .receipts
+            .iter()
+            .all(|row| row.outcome != ReceiptOutcome::Confirmed));
+        assert_eq!(repo.intents[0].sent_at, Some(NOW));
+    }
+
     #[test]
     fn request_wire_rejects_trusted_fields_and_missing_target() {
         let plain: PosRoomChargeSubmitRequest = serde_json::from_str(
@@ -1415,6 +2336,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plain, request(1500));
+        let with_operation: PosRoomChargeSubmitRequest = serde_json::from_str(
+            r#"{"command_id":"cmd-0002","pair_id":"pair-1","amount_minor":1500,"property_id":"property-1","stay_id":"stay-1","account_id":"account-1","sale_operation_id":"sale-op-1"}"#,
+        )
+        .unwrap();
+        let mut expected = request(1500);
+        expected.command_id = "cmd-0002".to_owned();
+        expected.sale_operation_id = Some("sale-op-1".to_owned());
+        assert_eq!(with_operation, expected);
         for raw in [
             r#"{"command_id":"cmd-0001","pair_id":"pair-1","amount_minor":1500,"property_id":"property-1","stay_id":"stay-1","account_id":"account-1","company_id":"company-1"}"#,
             r#"{"command_id":"cmd-0001","pair_id":"pair-1","amount_minor":1500,"property_id":"property-1","stay_id":"stay-1","account_id":"account-1","grant_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
@@ -1429,6 +2358,138 @@ mod tests {
                 serde_json::from_str::<PosRoomChargeSubmitRequest>(raw).is_err(),
                 "{raw}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn awaiting_sent_intent_recovers_peer_receipt_by_lookup_without_resend() {
+        let mut repo = cmd_repo();
+        repo.intents.push(cmd_intent(1500, Some(200)));
+        repo.bindings.push(cmd_binding());
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup =
+            Some(peer_receipt(cmd_intent(1500, Some(200)).payload_hash.clone()));
+        let outcome = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sends, 0);
+        assert_eq!(transport.lookups, 1);
+        assert_eq!(transport.last_lookup.as_deref(), Some("cmd-0001"));
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(outcome.receipt, Some(repo.receipts[0].clone()));
+        assert_eq!(repo.receipts[0].checked_at, NOW);
+    }
+
+    #[tokio::test]
+    async fn awaiting_sent_intent_other_user_fails_closed_without_lookup_or_resend() {
+        let mut repo = cmd_repo();
+        repo.intents.push(cmd_intent(1500, Some(200)));
+        repo.bindings.push(cmd_binding());
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup =
+            Some(peer_receipt(cmd_intent(1500, Some(200)).payload_hash.clone()));
+        let mut other = authority();
+        other.user_id = UserId::new("user-other").unwrap();
+        let error = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &other,
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_NOT_FOUND");
+        assert_eq!(transport.sends, 0);
+        assert_eq!(transport.lookups, 0);
+        assert!(repo.receipts.is_empty());
+    }
+
+    fn fresh_http_transport() -> HttpPairCommandTransport {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        HttpPairCommandTransport::new(
+            std::collections::BTreeMap::from([(
+                "pair-1".to_owned(),
+                format!("http://127.0.0.1:{port}"),
+            )]),
+            Some(PairInstallationIdentity {
+                installation_id: "install-a".to_owned(),
+                fingerprint: "c".repeat(64),
+                public_key: "d".repeat(64),
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn fresh_http_transport_rehydrates_persisted_sent_intent_by_lookup_only() {
+        let mut repo = cmd_repo();
+        repo.intents.push(cmd_intent(1500, Some(200)));
+        repo.bindings.push(cmd_binding());
+        let mut transport = fresh_http_transport();
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", NOW)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => {
+                panic!("persisted sent intent without receipt must prepare verify")
+            }
+        };
+        assert_eq!(
+            lookup_prepared_pair_verify(&mut transport, &prepared).await,
+            PairCommandLookup::NotFound
+        );
+        transport
+            .remember_verified_intent(
+                &prepared.intent.command_id,
+                prepared.intent.pair_id.as_str(),
+            )
+            .unwrap();
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        assert_eq!(lookup, PairCommandLookup::Unavailable);
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, NOW)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(outcome.receipt, None);
+        assert_eq!(outcome.held, None);
+        assert!(repo.receipts.is_empty());
+        assert_eq!(repo.intents.len(), 1);
+        assert_eq!(repo.intents[0].sent_at, Some(200));
+    }
+
+    #[tokio::test]
+    async fn fresh_http_transport_seed_rejects_wrong_pair_and_keeps_persisted_routing() {
+        let mut transport = fresh_http_transport();
+        transport
+            .remember_verified_intent("cmd-0001", "pair-1")
+            .unwrap();
+        let error = transport
+            .remember_verified_intent("cmd-0001", "pair-2")
+            .unwrap_err();
+        assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+        assert!(transport
+            .lookup_receipt("cmd-other")
+            .await
+            .unwrap()
+            .is_none());
+        let error = transport.lookup_receipt("cmd-0001").await.unwrap_err();
+        match error {
+            FieldSharingError::Business(error) => {
+                assert_eq!(error.code, "PAIR_TRANSPORT_UNAVAILABLE")
+            }
+            FieldSharingError::Persistence(_) => {
+                panic!("peer lookup failure must stay business unavailable")
+            }
         }
     }
 }

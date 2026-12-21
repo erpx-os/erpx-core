@@ -31,7 +31,7 @@ use erpx_platform_runtime_server::public::{
     http_support::HeaderMap,
     postgres::{DatabasePool, PgWorkFuture},
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::{
@@ -96,27 +96,57 @@ fn now_millis() -> i64 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AttestationSpec {
+    index: usize,
     host: String,
     holding_slug: String,
     origin: String,
     company: String,
 }
 
-fn specs(config: &DevelopmentApiConfiguration) -> Vec<AttestationSpec> {
-    config
-        .holdings
+fn collect_specs(
+    entries: &[(&str, &HoldingId, &str)],
+    company_of: impl Fn(&HoldingId) -> Option<String>,
+) -> Vec<AttestationSpec> {
+    entries
         .iter()
-        .filter_map(|holding| {
-            config
-                .holding_company(&holding.registration.holding_id)
-                .map(|company| AttestationSpec {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                    origin: format!("https://{}", holding.host),
-                    company,
-                })
+        .enumerate()
+        .filter_map(|(index, &(host, holding_id, slug))| {
+            company_of(holding_id).map(|company| AttestationSpec {
+                index,
+                host: host.to_owned(),
+                holding_slug: slug.to_owned(),
+                origin: format!("https://{host}"),
+                company,
+            })
         })
         .collect()
+}
+
+fn specs(config: &DevelopmentApiConfiguration) -> Vec<AttestationSpec> {
+    let entries: Vec<(&str, &HoldingId, &str)> = config
+        .holdings
+        .iter()
+        .map(|holding| {
+            (
+                holding.host.as_str(),
+                &holding.registration.holding_id,
+                holding.registration.slug.as_str(),
+            )
+        })
+        .collect();
+    collect_specs(&entries, |holding_id| {
+        config.holding_company(holding_id)
+    })
+}
+
+fn pool_at<'a, T>(
+    spec: &AttestationSpec,
+    pools: &'a [T],
+) -> Result<&'a T, &'static str> {
+    spec.index
+        .checked_add(1)
+        .and_then(|index| pools.get(index))
+        .ok_or(POOL_ERROR)
 }
 
 /// Transport-only validation; the owner router repeats it on every request.
@@ -125,6 +155,7 @@ fn specs(config: &DevelopmentApiConfiguration) -> Vec<AttestationSpec> {
 fn validate_specs(specs: &[AttestationSpec]) -> Result<(), &'static str> {
     let mut targets = BTreeMap::new();
     let mut companies = BTreeMap::new();
+    let mut indexes = BTreeMap::new();
     for spec in specs {
         if spec.host.is_empty()
             || !valid_slug(&spec.holding_slug)
@@ -137,6 +168,7 @@ fn validate_specs(specs: &[AttestationSpec]) -> Result<(), &'static str> {
                 )
                 .is_some()
             || companies.insert(spec.company.clone(), spec.host.as_str()).is_some()
+            || indexes.insert(spec.index, spec.company.as_str()).is_some()
         {
             return Err(TARGET_ERROR);
         }
@@ -486,7 +518,8 @@ pub fn mount(
     let control_pool = pools.first().ok_or(POOL_ERROR)?.clone();
     let context: Arc<dyn AttestationContext> = Arc::new(GatewayAttestationContext::new(&specs));
     let mut executors = BTreeMap::new();
-    for (spec, pool) in specs.iter().zip(&pools[1..]) {
+    for spec in &specs {
+        let pool = pool_at(spec, pools)?;
         let authority: Arc<dyn AttestationAuthority> = Arc::new(HoldingAttestationAuthority {
             company: spec.company.clone(),
             control_pool: control_pool.clone(),
@@ -511,8 +544,9 @@ mod tests {
     use std::sync::Mutex;
     use tower::ServiceExt;
 
-    fn spec(host: &str, slug: &str, company: &str) -> AttestationSpec {
+    fn spec(index: usize, host: &str, slug: &str, company: &str) -> AttestationSpec {
         AttestationSpec {
+            index,
             host: host.to_owned(),
             holding_slug: slug.to_owned(),
             origin: format!("https://{host}"),
@@ -529,24 +563,27 @@ mod tests {
     #[test]
     fn targets_are_exact_distinct_and_company_bound() {
         let specs = [
-            spec("acme.jesadakorn.com", "acme", "acme-co"),
-            spec("northstar.jesadakorn.com", "northstar", "northstar-co"),
+            spec(0, "acme.jesadakorn.com", "acme", "acme-co"),
+            spec(1, "northstar.jesadakorn.com", "northstar", "northstar-co"),
         ];
         assert_eq!(validate_specs(&specs), Ok(()));
         let invalid = [
             vec![],
-            vec![spec("acme.jesadakorn.com", "acme", "acme-co"); 2],
-            vec![spec("", "acme", "acme-co")],
-            vec![spec("acme.jesadakorn.com", "ACME", "acme-co")],
-            vec![spec("acme.jesadakorn.com", "acme", "")],
-            vec![spec("acme.jesadakorn.com", "acme", "bad\nco")],
+            vec![
+                spec(0, "acme.jesadakorn.com", "acme", "acme-co"),
+                spec(1, "acme.jesadakorn.com", "acme", "acme-co"),
+            ],
+            vec![spec(0, "", "acme", "acme-co")],
+            vec![spec(0, "acme.jesadakorn.com", "ACME", "acme-co")],
+            vec![spec(0, "acme.jesadakorn.com", "acme", "")],
+            vec![spec(0, "acme.jesadakorn.com", "acme", "bad\nco")],
             vec![AttestationSpec {
                 origin: "https://evil.test".to_owned(),
-                ..spec("acme.jesadakorn.com", "acme", "acme-co")
+                ..spec(0, "acme.jesadakorn.com", "acme", "acme-co")
             }],
             vec![
-                spec("acme.jesadakorn.com", "acme", "shared-co"),
-                spec("northstar.jesadakorn.com", "northstar", "shared-co"),
+                spec(0, "acme.jesadakorn.com", "acme", "shared-co"),
+                spec(1, "northstar.jesadakorn.com", "northstar", "shared-co"),
             ],
         ];
         for case in invalid {
@@ -557,6 +594,7 @@ mod tests {
     #[test]
     fn gateway_context_accepts_only_the_registered_company_and_user() {
         let context = GatewayAttestationContext::new(&[spec(
+            0,
             "acme.jesadakorn.com",
             "acme",
             "acme-co",
@@ -708,7 +746,7 @@ mod tests {
 
     #[tokio::test]
     async fn composed_router_serves_only_the_registered_holding_path() {
-        let specs = [spec("acme.jesadakorn.com", "acme", "acme-co")];
+        let specs = [spec(0, "acme.jesadakorn.com", "acme", "acme-co")];
         let probe = Arc::new(Probe::default());
         let context: Arc<dyn AttestationContext> = probe.clone();
         let executor: Arc<dyn AttestationExecutor> = probe.clone();
@@ -753,5 +791,78 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unregistered.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn unmapped_holdings_do_not_shift_pool_selection() {
+        let h0 = HoldingId::new("h000").unwrap();
+        let h1 = HoldingId::new("h001").unwrap();
+        let h2 = HoldingId::new("h002").unwrap();
+        let h3 = HoldingId::new("h003").unwrap();
+        let entries: [(&str, &HoldingId, &str); 4] = [
+            ("unset.jesadakorn.com", &h0, "unset"),
+            ("acme.jesadakorn.com", &h1, "acme"),
+            ("other.jesadakorn.com", &h2, "other"),
+            ("northstar.jesadakorn.com", &h3, "northstar"),
+        ];
+        let specs = collect_specs(&entries, |holding_id| {
+            match holding_id.as_str() {
+                "h001" => Some("acme-co".to_owned()),
+                "h003" => Some("northstar-co".to_owned()),
+                _ => None,
+            }
+        });
+        assert_eq!(
+            specs
+                .iter()
+                .map(|spec| (spec.index, spec.company.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, "acme-co"), (3, "northstar-co")]
+        );
+        assert_eq!(validate_specs(&specs), Ok(()));
+        let pools = ["control", "h000", "acme", "h002", "northstar"];
+        assert_eq!(pool_at(&specs[0], &pools), Ok(&"acme"));
+        assert_eq!(pool_at(&specs[1], &pools), Ok(&"northstar"));
+        let out_of_range = spec(4, "other.jesadakorn.com", "other", "other-co");
+        assert_eq!(pool_at(&out_of_range, &pools), Err(POOL_ERROR));
+        let duplicate_index = [
+            spec(1, "acme.jesadakorn.com", "acme", "acme-co"),
+            spec(1, "northstar.jesadakorn.com", "northstar", "northstar-co"),
+        ];
+        assert_eq!(validate_specs(&duplicate_index), Err(TARGET_ERROR));
+    }
+
+    #[tokio::test]
+    async fn executor_dispatch_never_falls_back_across_companies() {
+        let acme = Arc::new(Probe::default());
+        let northstar = Arc::new(Probe::default());
+        let mut executors: BTreeMap<String, Arc<dyn AttestationExecutor>> = BTreeMap::new();
+        executors.insert("acme-co".to_owned(), acme.clone());
+        executors.insert("northstar-co".to_owned(), northstar.clone());
+        let dispatch = HoldingPoolExecutor { executors };
+        let command = |company_id: &'static str| AttestationCommand {
+            company_id,
+            user_id: "user-1",
+            assignment_id: "assignment-1",
+            branch_id: None,
+            department_id: None,
+            set_id: "set-1",
+            note: "reviewed all artifacts",
+            command_key: "key_2026-11-28:01",
+            now: 0,
+        };
+        assert!(dispatch.attest(command("acme-co")).await.is_ok());
+        assert_eq!(*acme.companies.lock().unwrap(), vec!["acme-co".to_owned()]);
+        assert!(northstar.companies.lock().unwrap().is_empty());
+        assert_eq!(
+            dispatch
+                .attest(command("unmapped-co"))
+                .await
+                .unwrap_err()
+                .code,
+            "FILES_ATTESTATION_BACKEND_UNAVAILABLE"
+        );
+        assert_eq!(*acme.companies.lock().unwrap(), vec!["acme-co".to_owned()]);
+        assert!(northstar.companies.lock().unwrap().is_empty());
     }
 }

@@ -24,6 +24,8 @@ pub enum GraphNodeKind {
     Approval,
     Condition,
     Loop,
+    Split,
+    Join,
 }
 
 impl GraphNodeKind {
@@ -35,6 +37,8 @@ impl GraphNodeKind {
             Self::Approval => "Approval",
             Self::Condition => "Condition",
             Self::Loop => "Loop",
+            Self::Split => "Split",
+            Self::Join => "Join",
         }
     }
 
@@ -46,6 +50,8 @@ impl GraphNodeKind {
             Self::Approval => "approval",
             Self::Condition => "condition",
             Self::Loop => "loop",
+            Self::Split => "split",
+            Self::Join => "join",
         }
     }
 
@@ -57,6 +63,8 @@ impl GraphNodeKind {
             "approval" => Some(Self::Approval),
             "condition" => Some(Self::Condition),
             "loop" => Some(Self::Loop),
+            "split" => Some(Self::Split),
+            "join" => Some(Self::Join),
             _ => None,
         }
     }
@@ -332,6 +340,18 @@ fn graph_config_ok(value: &str) -> bool {
         && !value.contains('\0')
 }
 
+pub(crate) fn split_join_of(node_id: &str, config: &str) -> Option<String> {
+    let value = erpx_client::wire::json_value(config).ok()?;
+    if value.as_object().is_none_or(|fields| fields.len() != 1) {
+        return None;
+    }
+    let join = erpx_client::wire::text_of(&value, "join")?;
+    if join == node_id || !graph_id_ok(join) {
+        return None;
+    }
+    Some(join.to_owned())
+}
+
 fn sorted_node_ids(nodes: &[GraphNodeView]) -> Vec<String> {
     let mut sorted: Vec<&GraphNodeView> = nodes.iter().collect();
     sorted.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
@@ -358,6 +378,121 @@ fn reachable_ids(edges: &[GraphEdgeView], roots: &[String], reverse: bool) -> Ha
     seen
 }
 
+fn check_parallel_scope(
+    document: &GraphDocumentView,
+    by_id: &HashMap<&str, &GraphNodeView>,
+    split_joins: &[(String, String)],
+    join_owner: &HashMap<&str, &str>,
+) -> Result<(), GraphValidationError> {
+    let mut next_out: HashMap<&str, Vec<&str>> =
+        by_id.keys().map(|id| (*id, Vec::new())).collect();
+    for edge in &document.edges {
+        if edge.kind == GraphEdgeKind::Next {
+            if let Some(targets) = next_out.get_mut(edge.from.as_str()) {
+                targets.push(edge.to.as_str());
+            }
+        }
+    }
+    let mut owner: HashMap<&str, (&str, &str)> = HashMap::new();
+    for (split, join) in split_joins {
+        let split = split.as_str();
+        let join = join.as_str();
+        let heads = next_out.get(split).ok_or_else(|| {
+            GraphValidationError::PortMismatch(split.to_owned())
+        })?;
+        let mut distinct: HashSet<&str> = HashSet::new();
+        if heads.len() < 2 || heads.iter().any(|head| !distinct.insert(*head)) {
+            return Err(GraphValidationError::PortMismatch(split.to_owned()));
+        }
+        for head in heads.clone() {
+            let mut visited: HashSet<&str> = HashSet::new();
+            let mut queue: VecDeque<&str> = VecDeque::new();
+            visited.insert(head);
+            queue.push_back(head);
+            let mut converged = false;
+            while let Some(current) = queue.pop_front() {
+                if current == join {
+                    converged = true;
+                    continue;
+                }
+                let node = by_id
+                    .get(current)
+                    .ok_or_else(|| GraphValidationError::PortMismatch(split.to_owned()))?;
+                match node.kind {
+                    GraphNodeKind::Task | GraphNodeKind::Approval | GraphNodeKind::Condition => {}
+                    _ => {
+                        return Err(GraphValidationError::PortMismatch(split.to_owned()));
+                    }
+                }
+                if let Some(targets) = next_out.get(current) {
+                    for target in targets.clone() {
+                        if visited.insert(target) {
+                            queue.push_back(target);
+                        }
+                    }
+                }
+            }
+            if !converged {
+                return Err(GraphValidationError::PortMismatch(split.to_owned()));
+            }
+            for member in &visited {
+                if *member == join {
+                    continue;
+                }
+                if owner.insert(*member, (split, head)).is_some() {
+                    return Err(GraphValidationError::PortMismatch(split.to_owned()));
+                }
+            }
+        }
+    }
+    let split_join: HashMap<&str, &str> = split_joins
+        .iter()
+        .map(|(split, join)| (split.as_str(), join.as_str()))
+        .collect();
+    for edge in &document.edges {
+        let from_owner = owner.get(edge.from.as_str()).copied();
+        let to_owner = owner.get(edge.to.as_str()).copied();
+        match edge.kind {
+            GraphEdgeKind::Back => {
+                if let Some((split, _)) = from_owner.or(to_owner) {
+                    return Err(GraphValidationError::PortMismatch(split.to_owned()));
+                }
+            }
+            GraphEdgeKind::Next => {
+                if let Some((split, head)) = to_owner {
+                    let allowed = from_owner == Some((split, head))
+                        || (edge.from.as_str() == split && edge.to.as_str() == head);
+                    if !allowed {
+                        return Err(GraphValidationError::PortMismatch(split.to_owned()));
+                    }
+                }
+                if let Some((split, head)) = from_owner {
+                    let join = split_join.get(split).ok_or_else(|| {
+                        GraphValidationError::PortMismatch(split.to_owned())
+                    })?;
+                    if edge.to.as_str() != *join && to_owner != Some((split, head)) {
+                        return Err(GraphValidationError::PortMismatch(split.to_owned()));
+                    }
+                }
+                if by_id
+                    .get(edge.to.as_str())
+                    .is_some_and(|node| node.kind == GraphNodeKind::Join)
+                {
+                    let split = join_owner.get(edge.to.as_str()).ok_or_else(|| {
+                        GraphValidationError::PortMismatch(edge.to.clone())
+                    })?;
+                    let allowed = edge.from.as_str() == *split
+                        || from_owner.map(|(owner_split, _)| owner_split) == Some(*split);
+                    if !allowed {
+                        return Err(GraphValidationError::PortMismatch(split.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidationError> {
     if document.schema_version != GRAPH_SCHEMA_VERSION {
         return Err(GraphValidationError::UnsupportedVersion(
@@ -376,6 +511,7 @@ pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidatio
     let mut by_id: HashMap<&str, &GraphNodeView> = HashMap::new();
     let mut starts = 0usize;
     let mut ends: Vec<String> = Vec::new();
+    let mut split_joins: Vec<(String, String)> = Vec::new();
     for node in &document.nodes {
         if !graph_id_ok(&node.id) {
             return Err(GraphValidationError::InvalidId(node.id.clone()));
@@ -392,7 +528,9 @@ pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidatio
             }
         }
         let config_ok = match node.kind {
-            GraphNodeKind::Start | GraphNodeKind::End => node.config.is_none(),
+            GraphNodeKind::Start | GraphNodeKind::End | GraphNodeKind::Join => {
+                node.config.is_none()
+            }
             GraphNodeKind::Condition | GraphNodeKind::Loop => node
                 .config
                 .as_ref()
@@ -401,9 +539,21 @@ pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidatio
                 .config
                 .as_ref()
                 .is_none_or(|config| graph_config_ok(config)),
+            GraphNodeKind::Split => node.config.as_ref().is_some_and(|config| {
+                graph_config_ok(config) && split_join_of(&node.id, config).is_some()
+            }),
         };
         if !config_ok {
             return Err(GraphValidationError::InvalidConfig(node.id.clone()));
+        }
+        if node.kind == GraphNodeKind::Split {
+            if let Some(join) = node
+                .config
+                .as_ref()
+                .and_then(|config| split_join_of(&node.id, config))
+            {
+                split_joins.push((node.id.clone(), join));
+            }
         }
         match node.kind {
             GraphNodeKind::Start => starts += 1,
@@ -416,6 +566,25 @@ pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidatio
     }
     if ends.is_empty() {
         return Err(GraphValidationError::MissingEnd);
+    }
+    let mut join_owner: HashMap<&str, &str> = HashMap::new();
+    for (split, join) in &split_joins {
+        let target_ok = by_id
+            .get(join.as_str())
+            .is_some_and(|target| target.kind == GraphNodeKind::Join);
+        if !target_ok {
+            return Err(GraphValidationError::InvalidConfig(split.clone()));
+        }
+        if join_owner.insert(join.as_str(), split.as_str()).is_some() {
+            return Err(GraphValidationError::InvalidConfig(split.clone()));
+        }
+    }
+    for node in &document.nodes {
+        if node.kind == GraphNodeKind::Join
+            && !join_owner.contains_key(node.id.as_str())
+        {
+            return Err(GraphValidationError::InvalidConfig(node.id.clone()));
+        }
     }
     let mut edge_ids: HashSet<&str> = HashSet::new();
     let mut links: HashSet<(&str, &str, GraphEdgeKind)> = HashSet::new();
@@ -509,6 +678,10 @@ pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidatio
             GraphNodeKind::End => out_next[id] == 0 && out_back[id] == 0,
             GraphNodeKind::Task | GraphNodeKind::Approval => out_next[id] + out_back[id] == 1,
             GraphNodeKind::Condition => out_next[id] >= 2 && out_back[id] == 0,
+            GraphNodeKind::Split => out_next[id] >= 2 && out_back[id] == 0,
+            GraphNodeKind::Join => {
+                in_next[id] >= 2 && in_back[id] == 0 && out_next[id] == 1 && out_back[id] == 0
+            }
             GraphNodeKind::Loop => {
                 in_next[id] == 1 && in_back[id] == 1 && out_next[id] == 1 && out_back[id] == 0
             }
@@ -539,6 +712,7 @@ pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidatio
     if visited != document.nodes.len() {
         return Err(GraphValidationError::NextCycle);
     }
+    check_parallel_scope(document, &by_id, &split_joins, &join_owner)?;
     Ok(())
 }
 
@@ -1027,6 +1201,114 @@ impl GraphEditorState {
         self.splice_node(edge_id, new_id, kind)
     }
 
+    pub fn insert_split_join_on_edge(
+        &mut self,
+        edge_id: &str,
+        split_id: &str,
+        first_id: &str,
+        second_id: &str,
+        join_id: &str,
+    ) -> Result<String, GraphEditError> {
+        self.guard_edge(edge_id)?;
+        let anchor = self
+            .document
+            .edge(edge_id)
+            .cloned()
+            .ok_or_else(|| GraphEditError::UnknownEdge(edge_id.to_owned()))?;
+        if anchor.kind != GraphEdgeKind::Next {
+            return Err(GraphEditError::NoAnchorEdge);
+        }
+        let (from_x, from_y) = self
+            .document
+            .node(&anchor.from)
+            .map(|node| (node.x, node.y))
+            .unwrap_or((500, 500));
+        let (to_x, to_y) = self
+            .document
+            .node(&anchor.to)
+            .map(|node| (node.x, node.y))
+            .unwrap_or((500, 500));
+        let split_x = from_x.saturating_add(to_x) / 2;
+        let split_y = from_y.saturating_add(to_y) / 2;
+        let join_x = from_x.saturating_mul(3).saturating_add(to_x) / 4;
+        let join_y = from_y.saturating_mul(3).saturating_add(to_y) / 4;
+        let branch_x = split_x.saturating_add(join_x) / 2;
+        let order = self
+            .document
+            .nodes
+            .iter()
+            .map(|node| node.order)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut candidate = self.document.clone();
+        candidate.edges.retain(|edge| edge.id != anchor.id);
+        candidate.nodes.push(GraphNodeView {
+            id: split_id.to_owned(),
+            kind: GraphNodeKind::Split,
+            label: None,
+            config: Some(format!("{{\"join\":{}}}", json_string(join_id))),
+            order,
+            x: split_x,
+            y: split_y,
+        });
+        candidate.nodes.push(GraphNodeView {
+            id: first_id.to_owned(),
+            kind: GraphNodeKind::Task,
+            label: None,
+            config: None,
+            order: order.saturating_add(1),
+            x: branch_x,
+            y: split_y.saturating_sub(100),
+        });
+        candidate.nodes.push(GraphNodeView {
+            id: second_id.to_owned(),
+            kind: GraphNodeKind::Task,
+            label: None,
+            config: None,
+            order: order.saturating_add(2),
+            x: branch_x,
+            y: split_y.saturating_add(100).min(GRAPH_CANVAS_MAX),
+        });
+        candidate.nodes.push(GraphNodeView {
+            id: join_id.to_owned(),
+            kind: GraphNodeKind::Join,
+            label: None,
+            config: None,
+            order: order.saturating_add(3),
+            x: join_x,
+            y: join_y,
+        });
+        let links = [
+            (anchor.from.clone(), split_id.to_owned()),
+            (split_id.to_owned(), first_id.to_owned()),
+            (split_id.to_owned(), second_id.to_owned()),
+            (first_id.to_owned(), join_id.to_owned()),
+            (second_id.to_owned(), join_id.to_owned()),
+            (join_id.to_owned(), anchor.to.clone()),
+        ];
+        for (from, to) in links {
+            let edge_id = free_edge_id(&candidate.edges);
+            candidate
+                .edges
+                .push(GraphEdgeView::new(edge_id, from, to, GraphEdgeKind::Next));
+        }
+        self.apply(candidate)?;
+        self.selected_node = Some(split_id.to_owned());
+        self.selected_edge = None;
+        Ok(split_id.to_owned())
+    }
+
+    pub fn insert_split_join_on_selected_edge(&mut self) -> Result<String, GraphEditError> {
+        self.guard_edit()?;
+        let edge_id = self
+            .selected_edge
+            .clone()
+            .ok_or(GraphEditError::NoAnchorEdge)?;
+        let ids = free_node_ids(&self.document.nodes, 4);
+        self.insert_split_join_on_edge(&edge_id, &ids[0], &ids[1], &ids[2], &ids[3])
+    }
+
     pub fn rename_node(&mut self, id: &str, label: Option<&str>) -> Result<bool, GraphEditError> {
         self.guard_node(id)?;
         let mut candidate = self.document.clone();
@@ -1296,9 +1578,46 @@ fn free_edge_id(edges: &[GraphEdgeView]) -> String {
     }
 }
 
+fn free_node_ids(nodes: &[GraphNodeView], count: usize) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut number = 1usize;
+    while found.len() < count {
+        let candidate = format!("node-{number}");
+        if nodes.iter().all(|node| node.id != candidate) && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+        number += 1;
+    }
+    found
+}
+
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            character if character.is_control() => {
+                out.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => out.push(character),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn default_config(kind: GraphNodeKind) -> Option<String> {
     match kind {
-        GraphNodeKind::Condition | GraphNodeKind::Loop => Some("{}".to_owned()),
+        GraphNodeKind::Condition | GraphNodeKind::Loop | GraphNodeKind::Split => {
+            Some("{}".to_owned())
+        }
         _ => None,
     }
 }
@@ -1348,7 +1667,7 @@ fn shortcut_action(key: &Key, modifiers: Modifiers) -> Option<GraphShortcut> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct GraphDrag {
     id: String,
     pointer_id: i32,
@@ -1374,6 +1693,27 @@ impl GraphDrag {
 
     fn point(&self) -> (u32, u32) {
         (canvas_unit(self.x), canvas_unit(self.y))
+    }
+}
+
+fn drag_button_ok(trigger: Option<MouseButton>, is_primary: bool) -> bool {
+    is_primary && matches!(trigger, None | Some(MouseButton::Primary))
+}
+
+fn move_drag_for_pointer(drag: &mut Option<GraphDrag>, pointer_id: i32, x: f64, y: f64) -> bool {
+    match drag.as_mut() {
+        Some(session) if session.pointer_id == pointer_id => {
+            session.apply_move(x, y);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn take_drag_for_pointer(drag: &mut Option<GraphDrag>, pointer_id: i32) -> Option<GraphDrag> {
+    match drag.as_ref() {
+        Some(session) if session.pointer_id == pointer_id => drag.take(),
+        _ => None,
     }
 }
 
@@ -1515,9 +1855,6 @@ fn node_tile(
         format!("{name}, {}", node.kind.label())
     };
     let down_id = wid.clone();
-    let move_id = wid.clone();
-    let up_id = wid.clone();
-    let cancel_id = wid.clone();
     let click_id = wid.clone();
     let key_id = wid.clone();
     let link_id = wid.clone();
@@ -1543,7 +1880,10 @@ fn node_tile(
             tabindex: "0",
             aria_label: "{aria}",
             onpointerdown: move |evt| {
-                if !on_canvas || evt.trigger_button() != Some(MouseButton::Primary) || !evt.is_primary() {
+                if !on_canvas || !drag_button_ok(evt.trigger_button(), evt.is_primary()) {
+                    return;
+                }
+                if xy_drag.peek().is_some() {
                     return;
                 }
                 let (editable_now, busy_now, armed) = {
@@ -1581,38 +1921,37 @@ fn node_tile(
                 }));
             },
             onpointermove: move |evt| {
-                let session = { xy_drag.read().clone() };
-                if let Some(mut session) = session {
-                    if session.id == move_id && session.pointer_id == evt.pointer_id() {
-                        let client = evt.client_coordinates();
-                        session.apply_move(client.x, client.y);
-                        xy_drag.set(Some(session));
-                    }
+                let client = evt.client_coordinates();
+                let mut session = { xy_drag.read().clone() };
+                if move_drag_for_pointer(&mut session, evt.pointer_id(), client.x, client.y) {
+                    xy_drag.set(session);
                 }
             },
             onpointerup: move |evt| {
-                let session = { xy_drag.read().clone() };
-                if let Some(session) = session {
-                    if session.id == up_id && session.pointer_id == evt.pointer_id() {
-                        xy_drag.set(None);
-                        let (target_x, target_y) = session.point();
-                        let changed = {
-                            let mut editor = state.write();
-                            matches!(editor.move_node_xy(&up_id, target_x, target_y), Ok(true))
-                        };
-                        if changed {
-                            emit(&up_change, state);
-                        }
-                        focus_id(&format!("graph-node-{up_id}"));
+                let mut session = { xy_drag.read().clone() };
+                if let Some(finished) = take_drag_for_pointer(&mut session, evt.pointer_id()) {
+                    xy_drag.set(None);
+                    let (target_x, target_y) = finished.point();
+                    let changed = {
+                        let mut editor = state.write();
+                        matches!(editor.move_node_xy(&finished.id, target_x, target_y), Ok(true))
+                    };
+                    if changed {
+                        emit(&up_change, state);
                     }
+                    focus_id(&format!("graph-node-{}", finished.id));
                 }
             },
             onpointercancel: move |evt| {
-                let session = { xy_drag.read().clone() };
-                if let Some(session) = session {
-                    if session.id == cancel_id && session.pointer_id == evt.pointer_id() {
-                        xy_drag.set(None);
-                    }
+                let mut session = { xy_drag.read().clone() };
+                if take_drag_for_pointer(&mut session, evt.pointer_id()).is_some() {
+                    xy_drag.set(None);
+                }
+            },
+            onlostpointercapture: move |evt| {
+                let mut session = { xy_drag.read().clone() };
+                if take_drag_for_pointer(&mut session, evt.pointer_id()).is_some() {
+                    xy_drag.set(None);
                 }
             },
             onclick: move |_| {
@@ -1681,6 +2020,7 @@ fn node_tile(
                     }
                 } else if evt.key() == Key::Named(NamedKey::Escape) {
                     evt.prevent_default();
+                    xy_drag.set(None);
                     let mut editor = state.write();
                     if !editor.cancel_link() {
                         editor.deselect();
@@ -2014,6 +2354,11 @@ pub fn GraphEditor(
     let mut nodes = snapshot.document().nodes.clone();
     let edges = snapshot.document().edges.clone();
     drop(snapshot);
+    let pair_ready = selected_edge.as_deref().is_some_and(|id| {
+        edges
+            .iter()
+            .any(|edge| edge.id == id && edge.kind == GraphEdgeKind::Next)
+    });
     nodes.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
     let last = nodes.len().saturating_sub(1);
     let mut positions: HashMap<String, (u32, u32)> = HashMap::new();
@@ -2030,6 +2375,7 @@ pub fn GraphEditor(
     let discard_change = on_change.clone();
     let add_change = on_change.clone();
     let add_approval_change = on_change.clone();
+    let add_pair_change = on_change.clone();
     let rename_change = on_change.clone();
     let rename_clear_change = on_change.clone();
     let root_undo_change = on_change.clone();
@@ -2038,6 +2384,7 @@ pub fn GraphEditor(
     let rename_commit_id = selected_node_id.clone();
     let rename_clear_id = selected_node_id.clone();
     let rename_input_id = selected_node_id.clone();
+    let canvas_change = on_change.clone();
     rsx! {
         div {
             class: "graph-editor",
@@ -2180,6 +2527,19 @@ pub fn GraphEditor(
                         },
                         "Add approval"
                     }
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        r#type: "button",
+                        disabled: pending || !pair_ready,
+                        onclick: move |_| {
+                            let added = state.write().insert_split_join_on_selected_edge();
+                            if let Ok(created_id) = added {
+                                emit(&add_pair_change, state);
+                                focus_id(&format!("graph-node-{created_id}"));
+                            }
+                        },
+                        "Add parallel branches"
+                    }
                     if pending {
                         button {
                             class: "fx-btn fx-btn-ghost",
@@ -2310,6 +2670,40 @@ pub fn GraphEditor(
                     id: "graph-editor-canvas",
                     class: "graph-editor-canvas-wrap",
                     style: "position:relative;",
+                    onpointermove: move |evt| {
+                        let client = evt.client_coordinates();
+                        let mut session = { xy_drag.read().clone() };
+                        if move_drag_for_pointer(&mut session, evt.pointer_id(), client.x, client.y) {
+                            xy_drag.set(session);
+                        }
+                    },
+                    onpointerup: move |evt| {
+                        let mut session = { xy_drag.read().clone() };
+                        if let Some(finished) = take_drag_for_pointer(&mut session, evt.pointer_id()) {
+                            xy_drag.set(None);
+                            let (target_x, target_y) = finished.point();
+                            let changed = {
+                                let mut editor = state.write();
+                                matches!(editor.move_node_xy(&finished.id, target_x, target_y), Ok(true))
+                            };
+                            if changed {
+                                emit(&canvas_change, state);
+                            }
+                            focus_id(&format!("graph-node-{}", finished.id));
+                        }
+                    },
+                    onpointercancel: move |evt| {
+                        let mut session = { xy_drag.read().clone() };
+                        if take_drag_for_pointer(&mut session, evt.pointer_id()).is_some() {
+                            xy_drag.set(None);
+                        }
+                    },
+                    onlostpointercapture: move |evt| {
+                        let mut session = { xy_drag.read().clone() };
+                        if take_drag_for_pointer(&mut session, evt.pointer_id()).is_some() {
+                            xy_drag.set(None);
+                        }
+                    },
                     div {
                         aria_hidden: "true",
                     svg {
@@ -2642,7 +3036,7 @@ pub(crate) mod render_harness {
         }
     }
 
-    struct ClickData;
+    pub(crate) struct ClickData;
 
     impl dioxus::html::InteractionLocation for ClickData {
         fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
@@ -2686,6 +3080,37 @@ pub(crate) mod render_harness {
         }
     }
 
+    pub(crate) struct FormText {
+        pub(crate) value: String,
+    }
+
+    impl dioxus::html::HasFileData for FormText {
+        fn files(&self) -> Vec<dioxus::html::FileData> {
+            Vec::new()
+        }
+    }
+
+    impl dioxus::html::HasFormData for FormText {
+        fn value(&self) -> String {
+            self.value.clone()
+        }
+
+        fn valid(&self) -> bool {
+            true
+        }
+
+        fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+            vec![(
+                "value".to_owned(),
+                dioxus::html::FormValue::Text(self.value.clone()),
+            )]
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
     struct Conv;
 
     impl dioxus::html::HtmlEventConverter for Conv {
@@ -2696,7 +3121,14 @@ pub(crate) mod render_harness {
         fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
         fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
         fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
-        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+        fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+            let data = e
+                .downcast::<FormText>()
+                .expect("form text events carry text");
+            dioxus::html::FormData::new(FormText {
+                value: data.value.clone(),
+            })
+        }
         fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
         fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
         fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
@@ -2716,7 +3148,7 @@ pub(crate) mod render_harness {
         fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
     }
 
-    fn install() {
+    pub(crate) fn install() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
     }
@@ -2871,6 +3303,29 @@ mod tests {
         )
     }
 
+    fn split_joined() -> GraphDocumentView {
+        let mut fork = n("sp", GraphNodeKind::Split, 1);
+        fork.config = cfg("{\"join\":\"j\"}");
+        GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                fork,
+                n("a", GraphNodeKind::Task, 2),
+                n("b", GraphNodeKind::Task, 3),
+                n("j", GraphNodeKind::Join, 4),
+                n("e", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("e1", "s", "sp"),
+                e("e2", "sp", "a"),
+                e("e3", "sp", "b"),
+                e("e4", "a", "j"),
+                e("e5", "b", "j"),
+                e("e6", "j", "e"),
+            ],
+        )
+    }
+
     fn state(document: GraphDocumentView) -> GraphEditorState {
         GraphEditorState::new(document, true, 1600)
     }
@@ -2940,6 +3395,494 @@ mod tests {
         assert_eq!(wire.schema_version, GRAPH_SCHEMA_VERSION);
         assert_eq!(wire.nodes[3].kind, GraphNodeKind::Loop);
         assert_eq!(wire.edges[2].kind, GraphEdgeKind::Back);
+    }
+
+    #[test]
+    fn split_join_kinds_round_trip_through_wire() {
+        assert_eq!(GraphNodeKind::Split.label(), "Split");
+        assert_eq!(GraphNodeKind::Join.label(), "Join");
+        assert_eq!(GraphNodeKind::Split.wire(), "split");
+        assert_eq!(GraphNodeKind::Join.wire(), "join");
+        assert_eq!(GraphNodeKind::from_wire("split"), Some(GraphNodeKind::Split));
+        assert_eq!(GraphNodeKind::from_wire("join"), Some(GraphNodeKind::Join));
+        let document = split_joined();
+        assert_eq!(document.validate(), Ok(()));
+        let wire = document.wire();
+        assert_eq!(wire.nodes[1].kind, GraphNodeKind::Split);
+        assert_eq!(
+            wire.nodes[1].config.as_deref(),
+            Some("{\"join\":\"j\"}")
+        );
+        assert_eq!(wire.nodes[4].kind, GraphNodeKind::Join);
+        assert_eq!(wire.nodes[4].config, None);
+        let restored = GraphDocumentView::from_wire(wire.clone()).expect("valid wire");
+        assert_eq!(restored.validate(), Ok(()));
+        assert_eq!(restored.wire(), wire);
+        assert_eq!(restored.node("sp").unwrap().kind, GraphNodeKind::Split);
+        assert_eq!(restored.node("j").unwrap().kind, GraphNodeKind::Join);
+        let mut fork = n("sp", GraphNodeKind::Split, 1);
+        fork.config = cfg("{ \"join\" : \"j\" }");
+        let empty_branch = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                fork,
+                n("a", GraphNodeKind::Task, 2),
+                n("j", GraphNodeKind::Join, 4),
+                n("e", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("e1", "s", "sp"),
+                e("e2", "sp", "a"),
+                e("e3", "sp", "j"),
+                e("e4", "a", "j"),
+                e("e6", "j", "e"),
+            ],
+        );
+        assert_eq!(empty_branch.validate(), Ok(()));
+    }
+
+    #[test]
+    fn split_join_malformed_shapes_are_rejected() {
+        let mut missing = split_joined();
+        missing.nodes[1].config = None;
+        assert_eq!(
+            missing.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut empty = split_joined();
+        empty.nodes[1].config = cfg("{}");
+        assert_eq!(
+            empty.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut extra = split_joined();
+        extra.nodes[1].config = cfg("{\"join\":\"j\",\"mode\":\"all\"}");
+        assert_eq!(
+            extra.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut trailing_member = split_joined();
+        trailing_member.nodes[1].config = cfg("{\"join\":\"j\"},\"mode\":\"all\"");
+        assert_eq!(
+            trailing_member.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut shadowed_data = split_joined();
+        shadowed_data.nodes[1].config = cfg("\"x\",\"data\":{\"join\":\"j\"}");
+        assert_eq!(
+            shadowed_data.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut trailing_data = split_joined();
+        trailing_data.nodes[1].config = cfg("{\"join\":\"j\"},\"data\":{\"join\":\"ghost\"}");
+        assert_eq!(
+            trailing_data.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut duplicate_data = split_joined();
+        duplicate_data.nodes[1].config = cfg("{\"join\":\"ghost\"},\"data\":{\"join\":\"j\"}");
+        assert_eq!(
+            duplicate_data.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut escaped_data = split_joined();
+        escaped_data.nodes[1].config = cfg("{\"join\":\"j\"},\"\\u0064ata\":{\"join\":\"ghost\"}");
+        assert_eq!(
+            escaped_data.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut trailing_value = split_joined();
+        trailing_value.nodes[1].config = cfg("{\"join\":\"j\"} {\"join\":\"ghost\"}");
+        assert_eq!(
+            trailing_value.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut envelope_shape = split_joined();
+        envelope_shape.nodes[1].config = cfg("{\"data\":{\"join\":\"j\"}}");
+        assert_eq!(
+            envelope_shape.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut numeric = split_joined();
+        numeric.nodes[1].config = cfg("{\"join\":7}");
+        assert_eq!(
+            numeric.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut ghost = split_joined();
+        ghost.nodes[1].config = cfg("{\"join\":\"ghost\"}");
+        assert_eq!(
+            ghost.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut wrong_target = split_joined();
+        wrong_target.nodes[1].config = cfg("{\"join\":\"a\"}");
+        assert_eq!(
+            wrong_target.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut self_target = split_joined();
+        self_target.nodes[1].config = cfg("{\"join\":\"sp\"}");
+        assert_eq!(
+            self_target.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut join_config = split_joined();
+        join_config.nodes[4].config = cfg("{}");
+        assert_eq!(
+            join_config.validate(),
+            Err(GraphValidationError::InvalidConfig("j".to_owned()))
+        );
+        let mut gate = n("c", GraphNodeKind::Condition, 1);
+        gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        let orphan = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                gate,
+                n("a", GraphNodeKind::Task, 2),
+                n("b", GraphNodeKind::Task, 3),
+                n("j", GraphNodeKind::Join, 4),
+                n("e", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("e1", "s", "c"),
+                e("e2", "c", "a"),
+                e("e3", "c", "b"),
+                e("e4", "a", "j"),
+                e("e5", "b", "j"),
+                e("e6", "j", "e"),
+            ],
+        );
+        assert_eq!(
+            orphan.validate(),
+            Err(GraphValidationError::InvalidConfig("j".to_owned()))
+        );
+        let mut second_fork = n("sp2", GraphNodeKind::Split, 9);
+        second_fork.config = cfg("{\"join\":\"j\"}");
+        let mut duplicate_claim = split_joined();
+        duplicate_claim.nodes.push(second_fork);
+        assert_eq!(
+            duplicate_claim.validate(),
+            Err(GraphValidationError::InvalidConfig("sp2".to_owned()))
+        );
+        let mut fork = n("sp", GraphNodeKind::Split, 1);
+        fork.config = cfg("{\"join\":\"j\"}");
+        let single_out = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                fork,
+                n("a", GraphNodeKind::Task, 2),
+                n("j", GraphNodeKind::Join, 4),
+                n("e", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("e1", "s", "sp"),
+                e("e2", "sp", "a"),
+                e("e4", "a", "j"),
+                e("e6", "j", "e"),
+            ],
+        );
+        assert_eq!(
+            single_out.validate(),
+            Err(GraphValidationError::PortMismatch("sp".to_owned()))
+        );
+        let mut duplicate_head = split_joined();
+        duplicate_head.edges.push(e("e9", "sp", "a"));
+        assert_eq!(
+            duplicate_head.validate(),
+            Err(GraphValidationError::DuplicateLink(
+                "sp".to_owned(),
+                "a".to_owned(),
+                GraphEdgeKind::Next,
+            ))
+        );
+        let mut wide_join = split_joined();
+        wide_join.nodes.push(n("z", GraphNodeKind::Task, 9));
+        wide_join.edges.push(e("e9", "j", "z"));
+        wide_join.edges.push(e("e10", "z", "e"));
+        assert_eq!(
+            wide_join.validate(),
+            Err(GraphValidationError::PortMismatch("j".to_owned()))
+        );
+        let mut branch_gate = n("c", GraphNodeKind::Condition, 2);
+        branch_gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        let mut fork = n("sp", GraphNodeKind::Split, 1);
+        fork.config = cfg("{\"join\":\"j\"}");
+        let escape = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                fork,
+                branch_gate,
+                n("b", GraphNodeKind::Task, 3),
+                n("j", GraphNodeKind::Join, 4),
+                n("e", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("e1", "s", "sp"),
+                e("e2", "sp", "c"),
+                e("e3", "sp", "b"),
+                e("e4", "c", "j"),
+                e("e5", "c", "e"),
+                e("e6", "b", "j"),
+                e("e7", "j", "e"),
+            ],
+        );
+        assert_eq!(
+            escape.validate(),
+            Err(GraphValidationError::PortMismatch("sp".to_owned()))
+        );
+        let mut gate = n("c", GraphNodeKind::Condition, 1);
+        gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        let mut fork = n("sp", GraphNodeKind::Split, 2);
+        fork.config = cfg("{\"join\":\"j\"}");
+        let external_feed = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                gate,
+                fork,
+                n("x", GraphNodeKind::Task, 3),
+                n("a", GraphNodeKind::Task, 4),
+                n("b", GraphNodeKind::Task, 5),
+                n("j", GraphNodeKind::Join, 6),
+                n("e", GraphNodeKind::End, 7),
+            ],
+            vec![
+                e("e1", "s", "c"),
+                e("e2", "c", "sp"),
+                e("e3", "c", "x"),
+                e("e4", "x", "j"),
+                e("e5", "sp", "a"),
+                e("e6", "sp", "b"),
+                e("e7", "a", "j"),
+                e("e8", "b", "j"),
+                e("e9", "j", "e"),
+            ],
+        );
+        assert_eq!(
+            external_feed.validate(),
+            Err(GraphValidationError::PortMismatch("sp".to_owned()))
+        );
+        let mut bad_wire = split_joined().wire();
+        bad_wire.nodes[1].config = cfg("{}");
+        assert_eq!(
+            GraphDocumentView::from_wire(bad_wire),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::InvalidConfig("sp".to_owned())
+            ))
+        );
+    }
+
+    #[test]
+    fn split_join_config_decodes_json_escapes() {
+        let mut escaped_value = split_joined();
+        escaped_value.nodes[1].config = cfg("{\"join\":\"\\u006a\"}");
+        assert_eq!(escaped_value.validate(), Ok(()));
+        let mut escaped_key = split_joined();
+        escaped_key.nodes[1].config = cfg("{\"j\\u006fin\":\"j\"}");
+        assert_eq!(escaped_key.validate(), Ok(()));
+        let mut duplicate_key = split_joined();
+        duplicate_key.nodes[1].config = cfg("{\"join\":\"ghost\",\"join\":\"j\"}");
+        assert_eq!(duplicate_key.validate(), Ok(()));
+        let mut quoted_fork = n("sp", GraphNodeKind::Split, 1);
+        quoted_fork.config = cfg("{\"join\":\"j\\\"1\"}");
+        let quoted_join = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                quoted_fork,
+                n("a", GraphNodeKind::Task, 2),
+                n("b", GraphNodeKind::Task, 3),
+                n("j\"1", GraphNodeKind::Join, 4),
+                n("e", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("e1", "s", "sp"),
+                e("e2", "sp", "a"),
+                e("e3", "sp", "b"),
+                e("e4", "a", "j\"1"),
+                e("e5", "b", "j\"1"),
+                e("e6", "j\"1", "e"),
+            ],
+        );
+        assert_eq!(quoted_join.validate(), Ok(()));
+        let mut bad_escape = split_joined();
+        bad_escape.nodes[1].config = cfg("{\"join\":\"\\x\"}");
+        assert_eq!(
+            bad_escape.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut trailing = split_joined();
+        trailing.nodes[1].config = cfg("{\"join\":\"j\"}tail");
+        assert_eq!(
+            trailing.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+        let mut decoded_space = split_joined();
+        decoded_space.nodes[1].config = cfg("{\"join\":\"a\\u0020b\"}");
+        assert_eq!(
+            decoded_space.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
+    }
+
+    #[test]
+    fn split_join_editor_edits_validate_atomically() {
+        let mut editor = state(split_joined());
+        assert_eq!(
+            editor.connect("sp", "e", GraphEdgeKind::Next),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::PortMismatch("sp".to_owned())
+            ))
+        );
+        assert_eq!(editor.document().edges.len(), 6);
+        assert!(!editor.has_pending());
+        assert_eq!(
+            editor.remove_node("j"),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::InvalidConfig("sp".to_owned())
+            ))
+        );
+        assert!(editor.document().node("j").is_some());
+        assert!(!editor.has_pending());
+        assert_eq!(editor.remove_node("a"), Ok(true));
+        assert!(editor.has_pending());
+        assert!(editor.accept());
+        assert_eq!(editor.document().validate(), Ok(()));
+        let mut chain_editor = state(chain());
+        assert_eq!(
+            chain_editor.add_node("node-1", GraphNodeKind::Split),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::InvalidConfig("node-1".to_owned())
+            ))
+        );
+        assert!(chain_editor.document().node("node-1").is_none());
+        let mut join_editor = state(chain());
+        assert_eq!(
+            join_editor.add_node("node-1", GraphNodeKind::Join),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::InvalidConfig("node-1".to_owned())
+            ))
+        );
+        assert!(join_editor.document().node("node-1").is_none());
+        assert!(!join_editor.has_pending());
+    }
+
+    #[test]
+    fn split_join_pair_inserts_on_selected_next_edge() {
+        let mut editor = state(chain());
+        assert!(editor.select_edge("e2"));
+        assert_eq!(
+            editor.insert_split_join_on_selected_edge(),
+            Ok("node-1".to_owned())
+        );
+        assert!(editor.has_pending());
+        assert_eq!(editor.selected_node(), Some("node-1"));
+        assert_eq!(editor.selected_edge(), None);
+        let document = editor.document();
+        assert_eq!(document.validate(), Ok(()));
+        assert!(document.edge("e2").is_none());
+        let split = document.node("node-1").unwrap();
+        assert_eq!(split.kind, GraphNodeKind::Split);
+        assert_eq!(split.config.as_deref(), Some("{\"join\":\"node-4\"}"));
+        for branch_id in ["node-2", "node-3"] {
+            let branch = document.node(branch_id).unwrap();
+            assert_eq!(branch.kind, GraphNodeKind::Task);
+            assert_eq!(branch.config, None);
+            assert_eq!(branch.label, None);
+        }
+        let join = document.node("node-4").unwrap();
+        assert_eq!(join.kind, GraphNodeKind::Join);
+        assert_eq!(join.config, None);
+        let mut links: Vec<(&str, &str)> = document
+            .edges
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+            .collect();
+        links.sort();
+        assert_eq!(
+            links,
+            vec![
+                ("a", "node-1"),
+                ("b", "e"),
+                ("node-1", "node-2"),
+                ("node-1", "node-3"),
+                ("node-2", "node-4"),
+                ("node-3", "node-4"),
+                ("node-4", "b"),
+                ("s", "a"),
+            ]
+        );
+        let wire = document.wire();
+        let restored = GraphDocumentView::from_wire(wire.clone()).expect("valid wire");
+        assert_eq!(restored.validate(), Ok(()));
+        assert_eq!(restored.wire(), wire);
+        assert!(editor.accept());
+        assert!(editor.undo());
+        assert_eq!(*editor.document(), chain());
+        assert!(editor.redo());
+        assert!(editor.document().node("node-4").is_some());
+        assert_eq!(editor.document().validate(), Ok(()));
+    }
+
+    #[test]
+    fn split_join_pair_rejects_invalid_locked_and_pending_edits_atomically() {
+        let mut scoped = state(split_joined());
+        let scoped_before = scoped.document().clone();
+        assert!(matches!(
+            scoped.insert_split_join_on_edge("e4", "sp2", "ta", "tb", "j2"),
+            Err(GraphEditError::Rejected(_))
+        ));
+        assert_eq!(scoped.document(), &scoped_before);
+        assert!(!scoped.has_pending());
+        assert!(scoped.document().node("sp2").is_none());
+        let mut duplicate = state(chain());
+        let duplicate_before = duplicate.document().clone();
+        assert_eq!(
+            duplicate.insert_split_join_on_edge("e2", "sp", "a", "tb", "j"),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::DuplicateNode("a".to_owned())
+            ))
+        );
+        assert_eq!(duplicate.document(), &duplicate_before);
+        assert!(!duplicate.has_pending());
+        let mut looped_editor = state(looped());
+        let looped_before = looped_editor.document().clone();
+        assert_eq!(
+            looped_editor.insert_split_join_on_edge("e3", "sp", "ta", "tb", "j"),
+            Err(GraphEditError::NoAnchorEdge)
+        );
+        assert_eq!(looped_editor.document(), &looped_before);
+        assert!(!looped_editor.has_pending());
+        let mut unselected = state(chain());
+        assert_eq!(
+            unselected.insert_split_join_on_selected_edge(),
+            Err(GraphEditError::NoAnchorEdge)
+        );
+        let mut locked = GraphEditorState::new(chain(), false, 1600);
+        assert!(locked.select_edge("e2"));
+        assert_eq!(
+            locked.insert_split_join_on_edge("e2", "sp", "ta", "tb", "j"),
+            Err(GraphEditError::Locked)
+        );
+        assert_eq!(
+            locked.insert_split_join_on_selected_edge(),
+            Err(GraphEditError::Locked)
+        );
+        assert_eq!(*locked.document(), chain());
+        assert!(!locked.has_pending());
+        let mut pending = state(chain());
+        assert_eq!(
+            pending.insert_split_join_on_edge("e1", "sp", "ta", "tb", "j"),
+            Ok("sp".to_owned())
+        );
+        assert!(pending.has_pending());
+        assert_eq!(pending.document().validate(), Ok(()));
+        assert_eq!(
+            pending.insert_split_join_on_edge("e3", "sp2", "ua", "ub", "j2"),
+            Err(GraphEditError::Pending)
+        );
+        assert!(pending.rollback());
+        assert_eq!(*pending.document(), chain());
+        assert!(!pending.has_pending());
     }
 
     #[test]
@@ -3705,6 +4648,46 @@ mod tests {
     }
 
     #[test]
+    fn parameter_only_edits_after_accept_require_new_confirmation() {
+        let mut editor = state(chain());
+        assert_eq!(editor.rename_node("a", Some("Review")), Ok(true));
+        assert!(editor.accept());
+        assert!(!editor.has_pending());
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.rename_node("a", Some("Approved")), Ok(true));
+        assert!(editor.has_pending());
+        assert!(editor.is_dirty());
+        assert_eq!(editor.document().nodes.len(), 4);
+        assert_eq!(editor.document().edges.len(), 3);
+        assert_eq!(
+            editor.document().node("a").unwrap().label.as_deref(),
+            Some("Approved")
+        );
+        assert!(editor.accept());
+        assert!(!editor.has_pending());
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.move_node_by("b", MoveDir::Earlier), Ok(true));
+        assert!(editor.has_pending());
+        assert!(editor.is_dirty());
+        assert_eq!(editor.order(), vec!["s", "b", "a", "e"]);
+        assert!(editor.accept());
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.move_node_xy("a", 900, 900), Ok(true));
+        assert!(editor.has_pending());
+        assert!(editor.is_dirty());
+        let node = editor.document().node("a").unwrap();
+        assert_eq!((node.x, node.y), (900, 900));
+        assert!(editor.rollback());
+        assert!(!editor.has_pending());
+        assert!(!editor.is_dirty());
+        assert_eq!(
+            editor.document().node("a").unwrap().label.as_deref(),
+            Some("Approved")
+        );
+        assert_eq!(editor.order(), vec!["s", "b", "a", "e"]);
+    }
+
+    #[test]
     fn remove_node_shortcuts_chain_and_moves_focus_to_predecessor() {
         let mut editor = state(chain());
         assert!(editor.select_node("a"));
@@ -3825,6 +4808,54 @@ mod tests {
         );
         let node = editor.document().node("a").unwrap();
         assert_eq!((node.x, node.y), (700, 400));
+    }
+
+    #[test]
+    fn pointer_cancel_and_lost_capture_clear_drag_without_commit() {
+        assert!(drag_button_ok(Some(MouseButton::Primary), true));
+        assert!(drag_button_ok(None, true));
+        assert!(!drag_button_ok(Some(MouseButton::Secondary), true));
+        assert!(!drag_button_ok(Some(MouseButton::Primary), false));
+        assert!(!drag_button_ok(None, false));
+        let mut editor = state(chain());
+        let start = editor.document().node("a").unwrap();
+        let start_xy = (start.x, start.y);
+        let mut drag = Some(GraphDrag {
+            id: "a".to_owned(),
+            pointer_id: 7,
+            last_x: 100.0,
+            last_y: 100.0,
+            x: 500.0,
+            y: 500.0,
+            canvas_px: 1000.0,
+        });
+        assert!(!move_drag_for_pointer(&mut drag, 9, 200.0, 100.0));
+        assert!(move_drag_for_pointer(&mut drag, 7, 150.0, 90.0));
+        assert_eq!(drag.as_ref().unwrap().point(), (550, 490));
+        assert_eq!(take_drag_for_pointer(&mut drag, 9), None);
+        assert!(drag.is_some());
+        let cancelled = take_drag_for_pointer(&mut drag, 7).unwrap();
+        assert_eq!(cancelled.point(), (550, 490));
+        assert!(drag.is_none());
+        let node = editor.document().node("a").unwrap();
+        assert_eq!((node.x, node.y), start_xy);
+        assert!(!move_drag_for_pointer(&mut drag, 7, 300.0, 90.0));
+        assert_eq!(take_drag_for_pointer(&mut drag, 7), None);
+        drag = Some(GraphDrag {
+            id: "a".to_owned(),
+            pointer_id: 7,
+            last_x: 300.0,
+            last_y: 90.0,
+            x: 550.0,
+            y: 490.0,
+            canvas_px: 1000.0,
+        });
+        let finished = take_drag_for_pointer(&mut drag, 7).unwrap();
+        let (target_x, target_y) = finished.point();
+        assert_eq!(editor.move_node_xy("a", target_x, target_y), Ok(true));
+        let node = editor.document().node("a").unwrap();
+        assert_eq!((node.x, node.y), (550, 490));
+        assert_eq!(take_drag_for_pointer(&mut drag, 7), None);
     }
 
     #[test]
@@ -3965,5 +4996,34 @@ mod tests {
         assert!(text.contains("Read-only"), "{text}");
         assert!(!text.contains("Charlie stage"), "{text}");
         assert!(!text.contains("Delta stage"), "{text}");
+    }
+
+    #[test]
+    fn editor_adds_parallel_branches_from_selected_connection() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Add parallel branches"), "{text}");
+        assert!(!text.contains("Add split"), "{text}");
+        assert!(!text.contains("Add join"), "{text}");
+        assert!(live.button_disabled("Add parallel branches"));
+        live.click("a to b · Next");
+        assert!(!live.button_disabled("Add parallel branches"));
+        live.click("Add parallel branches");
+        let text = live.text();
+        assert!(text.contains("node-1"), "{text}");
+        assert!(text.contains("Label for node-1"), "{text}");
+        assert!(text.contains("Accept"), "{text}");
     }
 }

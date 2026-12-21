@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -44,7 +46,116 @@ pub fn text_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
 }
 
+fn hex4(b: &[u8], at: usize) -> u32 {
+    let mut value = 0;
+    for k in 0..4 {
+        value = value * 16
+            + b.get(at + k)
+                .and_then(|c| (*c as char).to_digit(16))
+                .unwrap_or(0);
+    }
+    value
+}
+
+fn raw_str(b: &[u8], mut i: usize) -> (String, usize) {
+    let mut out: Vec<u8> = Vec::new();
+    while i < b.len() {
+        match b[i] {
+            b'"' => return (String::from_utf8_lossy(&out).into_owned(), i + 1),
+            b'\\' => {
+                i += 1;
+                if i >= b.len() {
+                    break;
+                }
+                match b[i] {
+                    b'u' => {
+                        let code = hex4(b, i + 1);
+                        i += 4;
+                        let mut ch = char::from_u32(code).unwrap_or('\u{fffd}');
+                        if (0xd800..0xdc00).contains(&code)
+                            && b.get(i + 1) == Some(&b'\\')
+                            && b.get(i + 2) == Some(&b'u')
+                        {
+                            let lo = hex4(b, i + 3);
+                            if (0xdc00..0xe000).contains(&lo) {
+                                ch = char::from_u32(
+                                    0x10000 + ((code - 0xd800) << 10) + (lo - 0xdc00),
+                                )
+                                .unwrap_or('\u{fffd}');
+                                i += 6;
+                            }
+                        }
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    b'b' => out.push(8),
+                    b'f' => out.push(12),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    c => out.push(c),
+                }
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    (String::from_utf8_lossy(&out).into_owned(), i)
+}
+
+fn dup(body: &str) -> bool {
+    enum Frame {
+        Obj(HashSet<String>, bool),
+        Arr,
+    }
+    let b = body.as_bytes();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let (text, next) = raw_str(b, i + 1);
+                if let Some(Frame::Obj(keys, want)) = stack.last_mut() {
+                    if *want {
+                        *want = false;
+                        if !keys.insert(text) {
+                            return true;
+                        }
+                    }
+                }
+                i = next;
+            }
+            b'{' => {
+                stack.push(Frame::Obj(HashSet::new(), true));
+                i += 1;
+            }
+            b'}' | b']' => {
+                stack.pop();
+                i += 1;
+            }
+            b'[' => {
+                stack.push(Frame::Arr);
+                i += 1;
+            }
+            b',' => {
+                if let Some(Frame::Obj(_, want)) = stack.last_mut() {
+                    *want = true;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 pub fn json_value(body: &str) -> Result<serde_json::Value, String> {
+    if dup(body) {
+        return Err("duplicate key".to_owned());
+    }
     serde_json::from_str(body).map_err(|error| error.to_string())
 }
 
@@ -302,6 +413,55 @@ mod tests {
         assert_eq!(json_value(r#"{"\u0061bc":1}"#), Ok(json!({"abc": 1})));
         assert_eq!(json_value(r#"{"a\"b":1}"#), Ok(json!({"a\"b": 1})));
         assert_eq!(json_value(r#"{"a\\b":1}"#), Ok(json!({"a\\b": 1})));
+    }
+
+    #[test]
+    fn json_value_rejects_duplicate_keys() {
+        for body in [
+            r#"{"data":{"role":"employee"},"data":{"role":"payroll_approver"}}"#,
+            r#"{"role":"employee","role":"payroll_approver"}"#,
+            r#"{"role":"employee","\u0072ole":"payroll_approver"}"#,
+            r#"{"data":{"id":1},"dat\u0061":{"id":2}}"#,
+            r#"{"data":{"options":[{"id":"as-1","role":"employee","role":"payroll_approver"}]}}"#,
+            r#"{"data":{"context":{"iam":{"permissions":["a.read"],"permissions":["admin.write"]}}}}"#,
+            r#"{"error":{"code":"OK","code":"WORK_CONTEXT_CHANGED"}}"#,
+            r#"{"a":1,"a":2}"#,
+        ] {
+            assert!(json_value(body).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn data_envelope_rejects_duplicate_data_binding() {
+        let body = r#"{"data":{"options":[{"role":"employee"}]},"data":{"options":[{"role":"payroll_approver"}]}}"#;
+        assert!(data_envelope(body).is_err());
+        assert_eq!(
+            error_code(r#"{"error":{"code":"OK","code":"WORK_CONTEXT_CHANGED","message":"x"}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn json_value_allows_same_key_in_sibling_objects() {
+        assert!(json_value(r#"{"a":{"role":"employee"},"b":{"role":"reviewer"}}"#).is_ok());
+        assert_eq!(data_envelope(r#"{"data":{"data":1}}"#), Ok(json!({"data": 1})));
+        assert_eq!(
+            json_value(r#"{"\u0061bc":1,"def":2}"#),
+            Ok(json!({"abc": 1, "def": 2}))
+        );
+    }
+
+    #[test]
+    fn json_value_ignores_structure_inside_string_values() {
+        let body = r#"{"note":"{\"role\":\"employee\",\"role\":\"payroll_approver\"} ] } , {","role":"employee","other":2}"#;
+        assert_eq!(
+            json_value(body),
+            Ok(json!({
+                "note": "{\"role\":\"employee\",\"role\":\"payroll_approver\"} ] } , {",
+                "role": "employee",
+                "other": 2
+            }))
+        );
     }
 
     #[test]

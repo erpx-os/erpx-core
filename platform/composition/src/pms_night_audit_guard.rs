@@ -8,6 +8,7 @@
 //! reads), renumbered from `?` to `$n` in textual order because production
 //! runs on `sqlx::PgConnection`. No SQL is built from caller input.
 
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_pms_server::public::night_audit::{
     PmsBoardFuture, PmsNightAuditCommand, PmsNightAuditGuardPort, PmsNightAuditOperation,
@@ -15,6 +16,8 @@ use erpx_pms_server::public::night_audit::{
 };
 use erpx_pms_server::public::room_board::{PmsBoardActor, PmsPropertyRow};
 use sqlx::{PgConnection, Row};
+
+use crate::pms_workspace_facts::{PmsWorkspacePosReads, split_night_day_controls};
 
 /// Same closed shape as the composition `unavailable()` helper (`pms.rs`).
 fn unavailable() -> BusinessError {
@@ -384,10 +387,60 @@ impl PmsNightAuditGuardPort for PmsNightAuditGuardImpl {
 /// Infallible by construction: any failure returns the all-`None` guard, so
 /// a missing property still 404s in the repository `load` and a replay hit
 /// still returns its retained result without touching the guard.
+async fn acquire_pos(
+    pool: &DatabasePool,
+) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, BusinessError> {
+    pool.raw().acquire().await.map_err(|_| unavailable())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NightControlsSource {
+    Split,
+    LegacyHolding,
+}
+
+fn night_controls_source(pos_reads: &PmsWorkspacePosReads) -> Option<NightControlsSource> {
+    match pos_reads {
+        PmsWorkspacePosReads::Split(_) => Some(NightControlsSource::Split),
+        PmsWorkspacePosReads::LegacyHolding => Some(NightControlsSource::LegacyHolding),
+        PmsWorkspacePosReads::Unconfigured => None,
+    }
+}
+
+async fn start_controls(
+    c: &mut PgConnection,
+    scope: &PmsNightControlScope,
+    tz: &str,
+    pos_reads: &PmsWorkspacePosReads,
+) -> Result<PmsNightDayControlFacts, BusinessError> {
+    match (night_controls_source(pos_reads), pos_reads) {
+        (Some(NightControlsSource::Split), PmsWorkspacePosReads::Split(pool)) => {
+            let mut pos = acquire_pos(pool).await?;
+            split_night_day_controls(&mut *pos, c, scope, tz).await
+        }
+        (Some(NightControlsSource::LegacyHolding), _) => night_day_controls(c, scope, tz).await,
+        _ => Err(unavailable()),
+    }
+}
+
 pub async fn precompute_night_guard(
     c: &mut PgConnection,
     board: &PmsBoardActor,
     command: &PmsNightAuditCommand,
+    pos_pool: Option<&DatabasePool>,
+) -> PmsNightAuditGuardImpl {
+    let pos_reads = match pos_pool {
+        Some(pool) => PmsWorkspacePosReads::Split(pool.clone()),
+        None => PmsWorkspacePosReads::LegacyHolding,
+    };
+    precompute_night_guard_with_pos_reads(c, board, command, &pos_reads).await
+}
+
+pub async fn precompute_night_guard_with_pos_reads(
+    c: &mut PgConnection,
+    board: &PmsBoardActor,
+    command: &PmsNightAuditCommand,
+    pos_reads: &PmsWorkspacePosReads,
 ) -> PmsNightAuditGuardImpl {
     let row = match property_row(c, board, &command.property_id).await {
         Ok(Some(row)) => row,
@@ -409,7 +462,7 @@ pub async fn precompute_night_guard(
             Ok(tz) => tz,
             Err(_) => return PmsNightAuditGuardImpl::default(),
         };
-        match night_day_controls(c, &controls_scope, &tz).await {
+        match start_controls(c, &controls_scope, &tz, pos_reads).await {
             Ok(controls) => Some(controls),
             Err(_) => return PmsNightAuditGuardImpl::default(),
         }
@@ -547,6 +600,62 @@ mod tests {
         for (kind, category) in expected {
             assert_eq!(expected_category(kind), category, "{kind}");
         }
+    }
+
+    #[tokio::test]
+    async fn split_pos_pool_unreachable_fails_closed() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://user@127.0.0.1:1/owner_pos").unwrap();
+        let pool = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        closed(&acquire_pos(&pool).await.unwrap_err());
+    }
+
+    fn lazy_pos_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://user@127.0.0.1:1/owner_pos").unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn missing_separate_pos_owner_dispatch_refused() {
+        assert_eq!(
+            night_controls_source(&PmsWorkspacePosReads::Unconfigured),
+            None
+        );
+        assert_eq!(
+            night_controls_source(&PmsWorkspacePosReads::Split(lazy_pos_pool())),
+            Some(NightControlsSource::Split)
+        );
+        assert_eq!(
+            night_controls_source(&PmsWorkspacePosReads::LegacyHolding),
+            Some(NightControlsSource::LegacyHolding)
+        );
+    }
+
+    #[tokio::test]
+    async fn split_result_refused_when_pos_owner_unreachable() {
+        closed(&acquire_pos(&lazy_pos_pool()).await.unwrap_err());
+    }
+
+    #[test]
+    fn controls_scope_requires_every_field() {
+        let base = control_scope();
+        let fields: [fn(&mut PmsNightControlScope); 4] = [
+            |s| s.company_id = "company-2".into(),
+            |s| s.branch_id = "branch-2".into(),
+            |s| s.property_id = "property-2".into(),
+            |s| s.business_date = "2026-09-03".into(),
+        ];
+        for field in fields {
+            let mut other = base.clone();
+            field(&mut other);
+            assert!(!same_scope(&base, &other));
+        }
+        assert!(same_scope(&base, &control_scope()));
     }
 
     #[test]

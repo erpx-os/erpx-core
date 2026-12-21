@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 pub const MAX_TRIES: u32 = 6;
 
-const TAG: &str = "erpx-client-outbox/v1";
+const TAG: &str = "erpx-client-outbox/v2";
 const MAX_TEXT: usize = 256;
 const MAX_BODY: usize = 65_536;
 
@@ -64,6 +64,7 @@ impl State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
+    pub company: String,
     pub key: String,
     pub op: String,
     pub target: String,
@@ -73,6 +74,7 @@ pub struct Draft {
 
 impl Draft {
     pub fn new(
+        company: impl Into<String>,
         key: impl Into<String>,
         op: impl Into<String>,
         target: impl Into<String>,
@@ -80,6 +82,7 @@ impl Draft {
         body: impl Into<String>,
     ) -> Option<Self> {
         let draft = Self {
+            company: company.into(),
             key: key.into(),
             op: op.into(),
             target: target.into(),
@@ -90,7 +93,8 @@ impl Draft {
     }
 
     fn valid(&self) -> bool {
-        ok_text(&self.key)
+        ok_text(&self.company)
+            && ok_text(&self.key)
             && ok_text(&self.op)
             && ok_text(&self.target)
             && self.base >= 0
@@ -107,6 +111,7 @@ impl Draft {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub seq: u64,
+    pub company: String,
     pub key: String,
     pub op: String,
     pub target: String,
@@ -132,6 +137,14 @@ pub struct Fact {
     pub live: bool,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Lease {
+    pub exp: Option<i64>,
+    pub now: Option<i64>,
+    pub checked: Option<i64>,
+    pub company: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Plan {
     Replay,
@@ -140,6 +153,10 @@ pub enum Plan {
 }
 
 pub fn classify(entry: &Entry, fact: &Fact) -> Result<Plan, Error> {
+    classify_leased(entry, fact, &Lease::default())
+}
+
+pub fn classify_leased(entry: &Entry, fact: &Fact, lease: &Lease) -> Result<Plan, Error> {
     if fact.ver < 0 {
         return Err(Error::Bad);
     }
@@ -147,7 +164,13 @@ pub fn classify(entry: &Entry, fact: &Fact) -> Result<Plan, Error> {
         State::Pending | State::Claimed => {}
         _ => return Err(Error::State),
     }
-    if !fact.live {
+    if !fact.live
+        || crate::lease_expired_at(lease.exp, lease.now, lease.checked)
+        || lease
+            .company
+            .as_deref()
+            .is_some_and(|company| company != entry.company)
+    {
         return Ok(Plan::Manual);
     }
     if fact.ver <= entry.base {
@@ -197,6 +220,7 @@ impl Store for MemStore {
 pub struct Outbox {
     items: Vec<Entry>,
     next: u64,
+    mark: Option<i64>,
 }
 
 impl Outbox {
@@ -236,6 +260,7 @@ impl Outbox {
         self.next = seq + 1;
         self.items.push(Entry {
             seq,
+            company: draft.company,
             key: draft.key,
             op: draft.op,
             target: draft.target,
@@ -290,7 +315,7 @@ impl Outbox {
             entry.state = State::Dead;
         } else {
             entry.state = State::Pending;
-            entry.next = now.saturating_add(delay(entry.tries));
+            entry.next = now.max(entry.next).saturating_add(delay(entry.tries));
         }
         Ok(())
     }
@@ -307,6 +332,22 @@ impl Outbox {
             Plan::Manual => State::Manual,
         };
         Ok(())
+    }
+
+    pub fn settle(&mut self, seq: u64, fact: &Fact, lease: &Lease) -> Result<Plan, Error> {
+        self.mark = crate::trusted_max(self.mark, lease.checked);
+        let effective = Lease {
+            exp: lease.exp,
+            now: lease.now,
+            checked: self.mark,
+            company: lease.company.clone(),
+        };
+        let plan = {
+            let entry = self.get(seq).ok_or(Error::Missing)?;
+            classify_leased(entry, fact, &effective)?
+        };
+        self.apply(seq, plan)?;
+        Ok(plan)
     }
 
     pub fn purge(&mut self) -> usize {
@@ -340,6 +381,7 @@ impl Outbox {
             .map(|entry| {
                 serde_json::json!({
                     "seq": entry.seq,
+                    "company": entry.company,
                     "key": entry.key,
                     "op": entry.op,
                     "target": entry.target,
@@ -352,7 +394,8 @@ impl Outbox {
                 })
             })
             .collect();
-        serde_json::json!({"tag": TAG, "next": self.next, "items": items}).to_string()
+        serde_json::json!({"tag": TAG, "next": self.next, "mark": self.mark, "items": items})
+            .to_string()
     }
 
     pub fn parse(text: &str) -> Result<Self, Error> {
@@ -364,6 +407,15 @@ impl Outbox {
             .get("next")
             .and_then(serde_json::Value::as_u64)
             .ok_or(Error::Bad)?;
+        let mark = match root.get("mark") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .filter(|mark| *mark >= 0)
+                    .ok_or(Error::Bad)?,
+            ),
+        };
         let rows = root
             .get("items")
             .and_then(serde_json::Value::as_array)
@@ -387,7 +439,7 @@ impl Outbox {
                 entry.state = State::Pending;
             }
         }
-        Ok(Self { items, next })
+        Ok(Self { items, next, mark })
     }
 }
 
@@ -401,6 +453,7 @@ fn parse_entry(row: &serde_json::Value) -> Result<Entry, Error> {
     };
     let body = text("body")?;
     let draft = Draft {
+        company: text("company")?,
         key: text("key")?,
         op: text("op")?,
         target: text("target")?,
@@ -414,9 +467,14 @@ fn parse_entry(row: &serde_json::Value) -> Result<Entry, Error> {
     if tries > u64::from(MAX_TRIES) {
         return Err(Error::Bad);
     }
+    let next = field("next")?.as_i64().ok_or(Error::Bad)?;
+    if next < 0 {
+        return Err(Error::Bad);
+    }
     let hash = draft.hash();
     Ok(Entry {
         seq: field("seq")?.as_u64().ok_or(Error::Bad)?,
+        company: draft.company,
         key: draft.key,
         op: draft.op,
         target: draft.target,
@@ -425,7 +483,7 @@ fn parse_entry(row: &serde_json::Value) -> Result<Entry, Error> {
         hash,
         state: State::from_name(&text("state")?).ok_or(Error::Bad)?,
         tries: tries as u32,
-        next: field("next")?.as_i64().ok_or(Error::Bad)?,
+        next,
     })
 }
 
@@ -450,7 +508,7 @@ mod tests {
     use super::*;
 
     fn draft(key: &str, base: i64, body: &str) -> Draft {
-        Draft::new(key, "sale.upsert", "sale-1", base, body).unwrap()
+        Draft::new("co-acme", key, "sale.upsert", "sale-1", base, body).unwrap()
     }
 
     fn fact(ver: i64, sealed: bool, money: bool, live: bool) -> Fact {
@@ -459,6 +517,15 @@ mod tests {
             sealed,
             money,
             live,
+        }
+    }
+
+    fn lease(exp: Option<i64>, now: Option<i64>, checked: Option<i64>) -> Lease {
+        Lease {
+            exp,
+            now,
+            checked,
+            company: None,
         }
     }
 
@@ -512,17 +579,19 @@ mod tests {
 
     #[test]
     fn invalid_drafts_are_rejected_at_construction() {
-        assert!(Draft::new("", "op", "t", 0, "{}").is_none());
-        assert!(Draft::new("k", "", "t", 0, "{}").is_none());
-        assert!(Draft::new("k", "op", "", 0, "{}").is_none());
-        assert!(Draft::new("k", "op", "t", -1, "{}").is_none());
-        assert!(Draft::new("k", "op", "t", 0, "").is_none());
-        assert!(Draft::new("k", "op", "t", 0, "not json").is_none());
-        assert!(Draft::new("k\n", "op", "t", 0, "{}").is_none());
-        assert!(Draft::new("é".repeat(257), "op", "t", 0, "{}").is_none());
-        assert!(Draft::new("é".repeat(256), "op", "t", 0, "{}").is_some());
+        assert!(Draft::new("", "k", "op", "t", 0, "{}").is_none());
+        assert!(Draft::new("co-acme", "", "op", "t", 0, "{}").is_none());
+        assert!(Draft::new("co-acme", "k", "", "t", 0, "{}").is_none());
+        assert!(Draft::new("co-acme", "k", "op", "", 0, "{}").is_none());
+        assert!(Draft::new("co-acme", "k", "op", "t", -1, "{}").is_none());
+        assert!(Draft::new("co-acme", "k", "op", "t", 0, "").is_none());
+        assert!(Draft::new("co-acme", "k", "op", "t", 0, "not json").is_none());
+        assert!(Draft::new("co-acme", "k\n", "op", "t", 0, "{}").is_none());
+        assert!(Draft::new("co-acme", "é".repeat(257), "op", "t", 0, "{}").is_none());
+        assert!(Draft::new("co-acme", "é".repeat(256), "op", "t", 0, "{}").is_some());
         let mut outbox = Outbox::new();
         let raw = Draft {
+            company: "co-acme".to_owned(),
             key: "k".to_owned(),
             op: "op".to_owned(),
             target: "t".to_owned(),
@@ -578,6 +647,21 @@ mod tests {
     }
 
     #[test]
+    fn fail_clock_rollback_preserves_pending_without_early_resend() {
+        let mut outbox = seeded();
+        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(outbox.fail(1, 50), Ok(()));
+        let entry = outbox.get(1).unwrap();
+        assert_eq!(entry.state, State::Pending);
+        assert_eq!(entry.tries, 1);
+        assert_eq!(entry.next, 2_100);
+        assert_eq!(entry.body, r#"{"a":1}"#);
+        assert!(outbox.due(50, 10).is_empty());
+        assert_eq!(outbox.due(2_099, 10), vec![2]);
+        assert_eq!(outbox.due(2_100, 10), vec![1, 2]);
+    }
+
+    #[test]
     fn classify_covers_replay_sealed_and_financial_rules() {
         let outbox = seeded();
         let entry = outbox.get(1).unwrap();
@@ -590,6 +674,168 @@ mod tests {
         assert_eq!(classify(entry, &fact(3, false, false, false)), Ok(Plan::Manual));
         assert_eq!(classify(entry, &fact(9, true, true, false)), Ok(Plan::Manual));
         assert_eq!(classify(entry, &fact(-1, false, false, true)), Err(Error::Bad));
+    }
+
+    #[test]
+    fn replay_requires_unexpired_lease() {
+        let outbox = seeded();
+        let entry = outbox.get(1).unwrap();
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &lease(Some(100), Some(99), None)),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &lease(Some(100), Some(100), None)),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &Lease::default()),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(
+            classify_leased(entry, &fact(4, true, false, true), &lease(Some(100), Some(100), None)),
+            Ok(Plan::Manual)
+        );
+    }
+
+    #[test]
+    fn expired_lease_stays_expired_after_clock_rollback() {
+        let outbox = seeded();
+        let entry = outbox.get(1).unwrap();
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &lease(Some(100), Some(50), Some(150))),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &lease(Some(100), Some(50), Some(99))),
+            Ok(Plan::Replay)
+        );
+    }
+
+    #[test]
+    fn lease_expiry_without_current_time_fails_closed() {
+        let outbox = seeded();
+        let entry = outbox.get(1).unwrap();
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &lease(Some(100), None, None)),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &lease(Some(100), None, Some(99))),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(
+            classify_leased(entry, &fact(3, false, false, true), &lease(Some(100), None, Some(100))),
+            Ok(Plan::Manual)
+        );
+    }
+
+    #[test]
+    fn expired_lease_sends_no_queued_writes() {
+        let mut outbox = seeded();
+        let entry = outbox.get(1).unwrap().clone();
+        let plan = classify_leased(&entry, &fact(3, false, false, true), &lease(Some(100), Some(200), None)).unwrap();
+        assert_eq!(plan, Plan::Manual);
+        assert_eq!(outbox.apply(1, plan), Ok(()));
+        assert_eq!(outbox.get(1).unwrap().state, State::Manual);
+        assert_eq!(outbox.due(i64::MAX, 10), vec![2]);
+        assert_eq!(outbox.claim(1), Err(Error::State));
+    }
+
+    #[test]
+    fn legacy_fact_literal_still_compiles_and_classifies() {
+        let outbox = seeded();
+        let entry = outbox.get(1).unwrap();
+        let legacy = Fact {
+            ver: 3,
+            sealed: false,
+            money: false,
+            live: true,
+        };
+        assert_eq!(classify(entry, &legacy), Ok(Plan::Replay));
+        assert_eq!(
+            classify_leased(entry, &legacy, &lease(Some(100), Some(100), None)),
+            Ok(Plan::Manual)
+        );
+    }
+
+    #[test]
+    fn settle_applies_lease_aware_plan_without_weakening_live_gate() {
+        let mut outbox = seeded();
+        let legacy = Fact {
+            ver: 3,
+            sealed: false,
+            money: false,
+            live: true,
+        };
+        assert_eq!(outbox.settle(99, &legacy, &Lease::default()), Err(Error::Missing));
+        assert_eq!(outbox.settle(1, &legacy, &Lease::default()), Ok(Plan::Replay));
+        assert_eq!(outbox.get(1).unwrap().state, State::Pending);
+        assert_eq!(outbox.due(i64::MAX, 10), vec![1, 2]);
+        assert_eq!(
+            outbox.settle(1, &legacy, &lease(Some(100), Some(200), None)),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(outbox.get(1).unwrap().state, State::Manual);
+        assert_eq!(outbox.due(i64::MAX, 10), vec![2]);
+        let dead_live = Fact {
+            ver: 3,
+            sealed: false,
+            money: false,
+            live: false,
+        };
+        assert_eq!(
+            outbox.settle(2, &dead_live, &lease(Some(100), Some(99), None)),
+            Ok(Plan::Manual)
+        );
+        assert_eq!(outbox.get(2).unwrap().state, State::Manual);
+    }
+
+    #[test]
+    fn replay_rejects_other_company_and_stale_lease_after_watermark_across_windows() {
+        let store = MemStore::new();
+        let mut win_a = Outbox::new();
+        for key in ["k1", "k2", "k3"] {
+            win_a.add(draft(key, 3, "{}"), 100).unwrap();
+        }
+        win_a.save(&store).unwrap();
+        let live_fact = fact(3, false, false, true);
+        let mut win_b = Outbox::load(&store).unwrap();
+        let other = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-other".to_owned()),
+        };
+        assert_eq!(win_b.settle(1, &live_fact, &other), Ok(Plan::Manual));
+        assert_eq!(win_b.get(1).unwrap().state, State::Manual);
+        let mut win_a2 = Outbox::load(&store).unwrap();
+        let advanced = Lease {
+            exp: Some(100),
+            now: Some(50),
+            checked: Some(150),
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(win_a2.settle(2, &live_fact, &advanced), Ok(Plan::Manual));
+        win_a2.save(&store).unwrap();
+        let mut win_b2 = Outbox::load(&store).unwrap();
+        let stale = Lease {
+            exp: Some(100),
+            now: Some(50),
+            checked: None,
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(win_b2.settle(3, &live_fact, &stale), Ok(Plan::Manual));
+        assert_eq!(win_b2.get(3).unwrap().state, State::Manual);
+        let mut win_b3 = Outbox::load(&store).unwrap();
+        let valid = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(win_b3.settle(3, &live_fact, &valid), Ok(Plan::Replay));
+        assert_eq!(win_b3.get(3).unwrap().state, State::Pending);
     }
 
     #[test]
@@ -643,6 +889,9 @@ mod tests {
         assert_eq!(Outbox::parse(&shrunk), Err(Error::Bad));
         let unknown = text.replace("\"pending\"", "\"?w\"");
         assert_eq!(Outbox::parse(&unknown), Err(Error::Bad));
+        let negative = text.replace("\"next\":100", "\"next\":-1");
+        assert_ne!(negative, text);
+        assert_eq!(Outbox::parse(&negative), Err(Error::Bad));
     }
 
     #[test]

@@ -57,6 +57,14 @@ use erpx_platform_runtime_server::public::{
     EnvHealthSource, HEALTH_FRESH_MILLIS, HealthSource, PreviewRaw, ScannerRaw,
 };
 use erpx_platform_shared_server::public::Clock;
+#[cfg(feature = "existing-business")]
+use erpx_billing_server::public::jobs::{
+    BillingJobProcessor, PgBillingJobRepository, drain_billing_jobs,
+};
+#[cfg(feature = "existing-business")]
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+#[cfg(feature = "existing-business")]
+use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -66,6 +74,11 @@ use tokio::sync::watch;
 
 const CYCLE: Duration = Duration::from_secs(10);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(20);
+const GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE: &str = "GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE";
+#[cfg(feature = "existing-business")]
+const BILLING_JOB_PROCESSOR_UNAVAILABLE: &str = "BILLING_JOB_PROCESSOR_UNAVAILABLE";
+#[cfg(feature = "existing-business")]
+const BILLING_DRAIN_LIMIT: u32 = 10;
 
 struct Configuration {
     control: DatabasePool,
@@ -204,6 +217,54 @@ fn worker_report<E: std::fmt::Display>(
             })
         }
     }
+}
+
+fn graph_dispatch_report(holding_id: &str) -> Value {
+    worker_report(
+        "graph-dispatch",
+        Some(holding_id),
+        Err(GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE),
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn billing_error_code(error: PgTransactionError<BusinessError>) -> String {
+    match error {
+        PgTransactionError::Business(error) => error.code.to_owned(),
+        PgTransactionError::Persistence(error) => error.code.to_owned(),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn require_billing_processor<'a>(
+    processor: Option<&'a dyn BillingJobProcessor>,
+) -> Result<&'a dyn BillingJobProcessor, String> {
+    processor.ok_or_else(|| BILLING_JOB_PROCESSOR_UNAVAILABLE.to_owned())
+}
+
+#[cfg(feature = "existing-business")]
+async fn run_billing_drain(
+    pool: &DatabasePool,
+    holding_id: &str,
+    now: TimestampMillis,
+    processor: Option<&dyn BillingJobProcessor>,
+) -> Result<String, String> {
+    let processor = require_billing_processor(processor)?;
+    let mut repository = PgBillingJobRepository::new(pool.clone());
+    let outcome = drain_billing_jobs(
+        &mut repository,
+        processor,
+        holding_id,
+        now,
+        BILLING_DRAIN_LIMIT,
+    )
+    .await
+    .map_err(billing_error_code)?;
+    Ok(format!(
+        "claimed={} completed={} rescheduled={} attention={} skippedLocked={}",
+        outcome.claimed, outcome.completed, outcome.rescheduled, outcome.attention,
+        outcome.skipped_locked
+    ))
 }
 
 fn wrap_scanner(raw: ScannerRaw, expected: &str) -> Value {
@@ -353,6 +414,13 @@ async fn run_worker_cycle(
             Some(holding_id),
             pos_stripe_worker::run_once_file(path, holding_id).await,
         ));
+        #[cfg(feature = "existing-business")]
+        reports.push(worker_report(
+            "billing",
+            Some(holding_id),
+            run_billing_drain(&config.control, holding_id, clock.now(), None).await,
+        ));
+        reports.push(graph_dispatch_report(holding_id));
         if request_ai {
             reports.push(worker_report(
                 "request-ai",
@@ -498,7 +566,8 @@ pub async fn run_loop_file(
 #[cfg(test)]
 mod tests {
     use super::{
-        HEALTH_FRESH_MILLIS, HEARTBEAT_TIMEOUT, PreviewRaw, ScannerRaw, attachment_details,
+        GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE, HEALTH_FRESH_MILLIS, HEARTBEAT_TIMEOUT,
+        PreviewRaw, ScannerRaw, attachment_details, graph_dispatch_report,
     };
 
     fn scanner(ready: bool, engine: Option<&str>, error: Option<&str>) -> ScannerRaw {
@@ -614,6 +683,66 @@ mod tests {
         assert_eq!(
             details["preview"]["error"],
             "ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn graph_dispatch_sender_unavailable_is_named_not_success() {
+        let report = graph_dispatch_report("holding-1");
+        assert_eq!(report["worker"], "graph-dispatch");
+        assert_eq!(report["holdingId"], "holding-1");
+        assert_eq!(report["ok"], false);
+        assert_eq!(
+            report["code"],
+            GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE
+        );
+        assert_eq!(
+            GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE,
+            "GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE"
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn billing_processor_absent_fails_closed() {
+        use super::require_billing_processor;
+        use erpx_billing_server::public::jobs::BillingJobProcessor;
+        let absent: Option<&dyn BillingJobProcessor> = None;
+        let error = require_billing_processor(absent)
+            .err()
+            .expect("absent processor fails closed");
+        assert_eq!(error, "BILLING_JOB_PROCESSOR_UNAVAILABLE");
+        assert_eq!(
+            super::BILLING_JOB_PROCESSOR_UNAVAILABLE,
+            "BILLING_JOB_PROCESSOR_UNAVAILABLE"
+        );
+        assert_eq!(super::BILLING_DRAIN_LIMIT, 10);
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn billing_repository_sql_matches_owner_binds() {
+        use erpx_billing_server::public::jobs::{BillingJobRepository, PgBillingJobRepository};
+        use erpx_platform_runtime_server::public::postgres::{
+            PersistenceError, PgTransactionError,
+        };
+        use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+
+        fn assert_repository<R: BillingJobRepository<Error = PgTransactionError<BusinessError>>>() {}
+        assert_repository::<PgBillingJobRepository>();
+        assert_eq!(
+            super::billing_error_code(PgTransactionError::Business(BusinessError::new(
+                FailureKind::Conflict,
+                "BILLING_JOB_LEASE_STALE",
+                "Billing job lease is stale.",
+            ))),
+            "BILLING_JOB_LEASE_STALE"
+        );
+        assert_eq!(
+            super::billing_error_code(PgTransactionError::Persistence(
+                PersistenceError::new("BILLING_JOB_TENANT_LOCK_REQUIRED")
+            )),
+            "BILLING_JOB_TENANT_LOCK_REQUIRED"
         );
     }
 

@@ -1,6 +1,9 @@
 //! Explicit private development assembly. No environment discovery, migrations,
 //! public listener, installed service, business readiness or legacy backend proxy.
-use crate::runtime_database::{IsolatedDatabaseBinding, RuntimeDatabase};
+use crate::runtime_database::{
+    IsolatedDatabaseBinding, ProductDatabaseScope, RuntimeDatabase, ScopedProductDatabaseBinding,
+    require_scoped_product_database,
+};
 #[cfg(feature = "files-scan-worker")]
 use crate::support_files::{SupportFilesBackend, SupportFilesService};
 use crate::work_expense_probe::CommercialExpenseProbe;
@@ -85,6 +88,15 @@ use crate::{
         finance_journal_read_router_with_unregistered_fallback,
     },
     finance_journal_environment::FinanceJournalEnvironment,
+};
+#[cfg(feature = "existing-business")]
+use crate::graph_publication_http::{
+    GraphPublicationConfiguration, GraphPublicationService, GraphPublicationTarget,
+    graph_publication_router,
+};
+#[cfg(feature = "existing-business")]
+use erpx_workflow_server::public::{
+    action_eligibility::InstalledActions, graph_action::owner_catalogue,
 };
 use axum::{
     Json, Router,
@@ -221,6 +233,14 @@ struct HoldingDocument {
     /// reads stay on `read_database` with the read-only role.
     #[serde(default)]
     projection_database: Option<DatabaseDocument>,
+    #[serde(default)]
+    product_databases: Vec<ProductDatabaseDocument>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProductDatabaseDocument {
+    product: String,
+    database: DatabaseDocument,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -241,6 +261,43 @@ struct SupplementaryExtensionFieldsDocument {
     holding_id: String,
     company_id: String,
     extension_fields: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    not(feature = "existing-business"),
+    allow(
+        dead_code,
+        reason = "Decoded only to reject unavailable workspace query wiring in this build"
+    )
+)]
+struct WorkspaceQueryBindingDocument {
+    holding_id: String,
+    company_id: String,
+    workspace_id: String,
+    bindings: Vec<WorkspaceQueryTargetBindingDocument>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    not(feature = "existing-business"),
+    allow(
+        dead_code,
+        reason = "Decoded only to reject unavailable workspace query wiring in this build"
+    )
+)]
+struct WorkspaceQueryTargetBindingDocument {
+    app: String,
+    module: String,
+    record_type: String,
+    menu_id: String,
+}
+#[cfg(feature = "existing-business")]
+fn workspace_query_key_valid(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 180
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1121,6 +1178,8 @@ struct ConfigurationDocument {
     #[serde(default)]
     maintenance_companies: Vec<FinanceReadDocument>,
     #[serde(default)]
+    graph_publication_companies: Vec<FinanceReadDocument>,
+    #[serde(default)]
     finance_field_service_invoice_reads: Vec<String>,
     #[serde(default)]
     finance_field_service_invoice_posts: Vec<String>,
@@ -1218,6 +1277,10 @@ struct ConfigurationDocument {
     #[serde(default)]
     supplementary_menu_extension_fields: Vec<SupplementaryExtensionFieldsDocument>,
     #[serde(default)]
+    workspace_query_bindings: Vec<WorkspaceQueryBindingDocument>,
+    #[serde(default)]
+    workspace_submission_targets: Vec<FinanceReadDocument>,
+    #[serde(default)]
     web_bundle_dir: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1235,6 +1298,7 @@ pub(crate) struct HoldingConfiguration {
     database: RuntimeDatabase,
     read_database: Option<RuntimeDatabase>,
     projection_database: Option<RuntimeDatabase>,
+    product_databases: Vec<ScopedProductDatabaseBinding>,
 }
 /// Only a bounded explicit parser can construct this configuration. Debug never
 /// exposes database credentials, key material, cookies or private file contents.
@@ -1262,6 +1326,8 @@ pub struct DevelopmentApiConfiguration {
     platform_administration_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     platform_billing_forecast_holdings: Option<Vec<HoldingId>>,
     maintenance_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+    #[cfg(feature = "existing-business")]
+    graph_publication_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     finance_field_service_invoice_reads: BTreeSet<HoldingId>,
     finance_field_service_invoice_posts: BTreeSet<HoldingId>,
     finance_field_service_receipt_writes: BTreeSet<HoldingId>,
@@ -1320,6 +1386,13 @@ pub struct DevelopmentApiConfiguration {
     directory: Option<DirectoryConfiguration>,
     installation: Option<LocalInstallationIdentity>,
     supplementary_menu_extension_fields: BTreeMap<(HoldingId, CompanyId), BTreeSet<String>>,
+    #[cfg(feature = "existing-business")]
+    workspace_query_bindings: BTreeMap<
+        (HoldingId, CompanyId),
+        BTreeMap<crate::workspace_query::Target, crate::workspace_query::WorkspaceBindingKey>,
+    >,
+    #[cfg(feature = "existing-business")]
+    workspace_submission_targets: BTreeSet<(HoldingId, CompanyId)>,
     web_bundle_dir: Option<std::path::PathBuf>,
 }
 
@@ -1349,6 +1422,27 @@ impl DevelopmentApiConfiguration {
 
     pub(crate) fn configured_holdings(&self) -> Arc<ConfiguredHoldingRegistry> {
         self.holdings_registry.clone()
+    }
+
+    pub(crate) fn scoped_product_database(
+        &self,
+        holding: &HoldingId,
+        product: &str,
+    ) -> Result<&ScopedProductDatabaseBinding, PersistenceError> {
+        let tenant = holding.as_str();
+        let database = format!("erpx_dev_{tenant}_{product}");
+        let role = format!("{database}_app");
+        let selection = self
+            .holdings
+            .iter()
+            .find(|configured| &configured.registration.holding_id == holding)
+            .and_then(|configured| {
+                configured
+                    .product_databases
+                    .iter()
+                    .find(|binding| binding.scope().product() == product)
+            });
+        require_scoped_product_database(selection, tenant, product, &database, &role)
     }
 
     pub(crate) fn holding_company(&self, holding: &HoldingId) -> Option<String> {
@@ -1593,6 +1687,23 @@ fn direct_development_database(url: &str) -> Result<RuntimeDatabase, &'static st
         configuration,
         identity: (database.to_owned(), role.to_owned()),
     })
+}
+
+fn scoped_product_binding(
+    holding_id: &str,
+    entry: &ProductDatabaseDocument,
+) -> Result<ScopedProductDatabaseBinding, &'static str> {
+    const INVALID: &str = "SCOPED_PRODUCT_DATABASE_INVALID";
+    if !entry.database.direct || entry.database.browser || entry.database.lease_token.is_some() {
+        return Err(INVALID);
+    }
+    let database = format!("erpx_dev_{holding_id}_{}", entry.product);
+    let role = format!("{database}_app");
+    let scope =
+        ProductDatabaseScope::configured(holding_id, &entry.product, &database, &role)
+            .map_err(|_| INVALID)?;
+    ScopedProductDatabaseBinding::from_exact_url(&entry.database.url, scope)
+        .map_err(|_| INVALID)
 }
 const OASIS_DEMO_ACCOUNT_HOST: &str = "account-oasisdreamhouse-demo.jesadakorn.com";
 const OASIS_DEMO_HOLDING_HOST: &str = "oasisdreamhouse-demo.jesadakorn.com";
@@ -1946,6 +2057,14 @@ impl DevelopmentApiConfiguration {
         }
         let doc: ConfigurationDocument =
             serde_json::from_str(json).map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID")?;
+        if profile != Profile::Development
+            && doc
+                .holdings
+                .iter()
+                .any(|holding| !holding.product_databases.is_empty())
+        {
+            return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+        }
         #[cfg(not(feature = "finance-field-write"))]
         if !doc.finance_journal_posts.is_empty()
             || !doc.finance_field_service_journal_posts.is_empty()
@@ -2135,6 +2254,18 @@ impl DevelopmentApiConfiguration {
         let mut hosts = BTreeSet::from([doc.account_host.clone()]);
         let mut writes = BTreeSet::new();
         let mut holdings = Vec::new();
+        let mut scoped_names: BTreeSet<String> = BTreeSet::new();
+        for name in [
+            control.database_name(),
+            control_read
+                .as_ref()
+                .and_then(|database| database.database_name()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            scoped_names.insert(name.to_owned());
+        }
         let origin_scheme = if browser_loopback { "http" } else { "https" };
         let mut origins = Vec::new();
         for h in doc.holdings {
@@ -2316,6 +2447,68 @@ impl DevelopmentApiConfiguration {
                 }
                 None => None,
             };
+            for name in [
+                database.database_name(),
+                read_database
+                    .as_ref()
+                    .and_then(|selected| selected.database_name()),
+                projection_database
+                    .as_ref()
+                    .and_then(|selected| selected.database_name()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                scoped_names.insert(name.to_owned());
+            }
+            let product_databases = if h.product_databases.is_empty() {
+                Vec::new()
+            } else {
+                if profile != Profile::Development || !h.database.direct {
+                    return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+                }
+                let mut selected = Vec::new();
+                for entry in &h.product_databases {
+                    if selected
+                        .iter()
+                        .any(|binding: &ScopedProductDatabaseBinding| {
+                            binding.scope().product() == entry.product
+                        })
+                    {
+                        return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+                    }
+                    let binding = scoped_product_binding(&h.holding_id, entry)?;
+                    let name = binding
+                        .database_name()
+                        .ok_or("SCOPED_PRODUCT_DATABASE_INVALID")?
+                        .to_owned();
+                    if !scoped_names.insert(name) {
+                        return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+                    }
+                    for other in [&database, &control] {
+                        binding
+                            .require_distinct_from(other)
+                            .map_err(|_| "SCOPED_PRODUCT_DATABASE_INVALID")?;
+                    }
+                    if let Some(other) = &read_database {
+                        binding
+                            .require_distinct_from(other)
+                            .map_err(|_| "SCOPED_PRODUCT_DATABASE_INVALID")?;
+                    }
+                    if let Some(other) = &projection_database {
+                        binding
+                            .require_distinct_from(other)
+                            .map_err(|_| "SCOPED_PRODUCT_DATABASE_INVALID")?;
+                    }
+                    if let Some(other) = &control_read {
+                        binding
+                            .require_distinct_from(other)
+                            .map_err(|_| "SCOPED_PRODUCT_DATABASE_INVALID")?;
+                    }
+                    selected.push(binding);
+                }
+                selected
+            };
             origins.push(HoldingOrigin {
                 origin: format!("{origin_scheme}://{}", h.host),
                 host: h.host.clone(),
@@ -2333,6 +2526,7 @@ impl DevelopmentApiConfiguration {
                 database,
                 read_database,
                 projection_database,
+                product_databases,
             });
         }
         let two_ids = BTreeSet::from(["h001".to_owned(), "h002".to_owned()]);
@@ -2540,6 +2734,24 @@ impl DevelopmentApiConfiguration {
                     .insert(company)
             {
                 return Err("PRIVATE_API_MAINTENANCE_CONFIGURATION_INVALID");
+            }
+        }
+        #[cfg(feature = "existing-business")]
+        let mut graph_publication_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> =
+            BTreeMap::new();
+        #[cfg(feature = "existing-business")]
+        for read in doc.graph_publication_companies {
+            let holding = HoldingId::new(&read.holding_id)
+                .map_err(|_| "PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID")?;
+            let company = CompanyId::new(&read.company_id)
+                .map_err(|_| "PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID")?;
+            if !ids.contains(&read.holding_id)
+                || !graph_publication_companies
+                    .entry(holding)
+                    .or_default()
+                    .insert(company)
+            {
+                return Err("PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID");
             }
         }
         let mut finance_field_service_invoice_reads = BTreeSet::new();
@@ -3297,6 +3509,103 @@ impl DevelopmentApiConfiguration {
                 return Err("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID");
             }
         }
+        #[cfg(not(feature = "existing-business"))]
+        if !doc.workspace_query_bindings.is_empty() {
+            return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+        }
+        #[cfg(feature = "existing-business")]
+        let mut workspace_query_bindings: BTreeMap<
+            (HoldingId, CompanyId),
+            BTreeMap<crate::workspace_query::Target, crate::workspace_query::WorkspaceBindingKey>,
+        > = BTreeMap::new();
+        #[cfg(feature = "existing-business")]
+        if doc.workspace_query_bindings.len() > 64 {
+            return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+        }
+        #[cfg(feature = "existing-business")]
+        for entry in doc.workspace_query_bindings {
+            let holding = HoldingId::new(&entry.holding_id)
+                .map_err(|_| "PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID")?;
+            let company = CompanyId::new(&entry.company_id)
+                .map_err(|_| "PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID")?;
+            if !ids.contains(&entry.holding_id)
+                || entry.bindings.is_empty()
+                || !workspace_query_key_valid(&entry.workspace_id)
+                || !supplementary_menu_extension_fields
+                    .get(&(holding.clone(), company.clone()))
+                    .is_some_and(|fields| !fields.is_empty())
+            {
+                return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+            }
+            let supported = [
+                crate::workspace_query::pms::PmsOwnerQuery::target(),
+                crate::workspace_query::people::PeopleOwnerQuery::target(),
+                crate::workspace_query::projects::ProjectsOwnerQuery::target(),
+                crate::workspace_query::crm::CrmOwnerQuery::target(),
+                crate::workspace_query::procurement::ProcurementOwnerQuery::target(),
+                crate::workspace_query::sales::SalesOwnerQuery::target(
+                    erpx_sales_server::public::sales_documents::SalesDocumentKind::Quote,
+                ),
+                crate::workspace_query::sales::SalesOwnerQuery::target(
+                    erpx_sales_server::public::sales_documents::SalesDocumentKind::Sales,
+                ),
+            ];
+            let mut bindings = BTreeMap::new();
+            let mut menus = BTreeSet::new();
+            for binding in entry.bindings {
+                let target = crate::workspace_query::Target {
+                    app: binding.app,
+                    module: binding.module,
+                    record_type: binding.record_type,
+                };
+                if !supported.iter().any(|known| known == &target)
+                    || !workspace_query_key_valid(&binding.menu_id)
+                    || !menus.insert(binding.menu_id.clone())
+                    || bindings
+                        .insert(
+                            target,
+                            crate::workspace_query::WorkspaceBindingKey {
+                                workspace_id: entry.workspace_id.clone(),
+                                menu_id: binding.menu_id,
+                            },
+                        )
+                        .is_some()
+                {
+                    return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+                }
+            }
+            if workspace_query_bindings
+                .insert((holding, company), bindings)
+                .is_some()
+            {
+                return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+            }
+        }
+        #[cfg(not(feature = "existing-business"))]
+        if !doc.workspace_submission_targets.is_empty() {
+            return Err("PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID");
+        }
+        #[cfg(feature = "existing-business")]
+        let mut workspace_submission_targets: BTreeSet<(HoldingId, CompanyId)> = BTreeSet::new();
+        #[cfg(feature = "existing-business")]
+        if doc.workspace_submission_targets.len() > 64 {
+            return Err("PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID");
+        }
+        #[cfg(feature = "existing-business")]
+        for entry in doc.workspace_submission_targets {
+            let holding = HoldingId::new(&entry.holding_id)
+                .map_err(|_| "PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID")?;
+            let company = CompanyId::new(&entry.company_id)
+                .map_err(|_| "PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID")?;
+            if !ids.contains(&entry.holding_id)
+                || !supplementary_menu_extension_fields
+                    .get(&(holding.clone(), company.clone()))
+                    .is_some_and(|fields| !fields.is_empty())
+                || !workspace_submission_targets.insert((holding, company))
+            {
+                return Err("PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID");
+            }
+        }
         let products = policy.products.clone();
         let field_service_parts_posting_reads: BTreeSet<HoldingId> =
             field_service_reads.keys().cloned().collect();
@@ -3351,6 +3660,8 @@ impl DevelopmentApiConfiguration {
             platform_administration_companies,
             platform_billing_forecast_holdings,
             maintenance_companies,
+            #[cfg(feature = "existing-business")]
+            graph_publication_companies,
             finance_field_service_invoice_reads,
             finance_field_service_invoice_posts,
             finance_field_service_receipt_writes,
@@ -3398,6 +3709,10 @@ impl DevelopmentApiConfiguration {
             local_health: false,
             installation: None,
             supplementary_menu_extension_fields,
+            #[cfg(feature = "existing-business")]
+            workspace_query_bindings,
+            #[cfg(feature = "existing-business")]
+            workspace_submission_targets,
             web_bundle_dir,
         })
     }
@@ -3478,6 +3793,8 @@ struct LocalConfigurationDocument {
     #[serde(default)]
     lan_expires_at: Option<u64>,
     #[serde(default)]
+    lan_revoked_at: Option<u64>,
+    #[serde(default)]
     web_bundle_dir: Option<String>,
     #[serde(default)]
     finance_journal_reads: Option<Vec<FinanceReadDocument>>,
@@ -3495,17 +3812,70 @@ pub struct LocalLanConfiguration {
     tls_cert: std::path::PathBuf,
     tls_key: std::path::PathBuf,
     expires_at: Option<u64>,
+    revoked_at: Option<u64>,
 }
 
 fn lan_request_allowed(expires_at: Option<u64>, now_unix: u64) -> bool {
     expires_at.is_none_or(|expiry| now_unix < expiry)
 }
 
-fn local_unix_now() -> u64 {
+fn lan_live_request_allowed(
+    startup: &LocalLanConfiguration,
+    live: Option<&LocalLanConfiguration>,
+    now_unix: Option<u64>,
+) -> bool {
+    let Some(now_unix) = now_unix else {
+        return false;
+    };
+    let Some(live) = live else {
+        return false;
+    };
+    startup.revoked_at.is_none()
+        && live.revoked_at.is_none()
+        && live.listen == startup.listen
+        && live.tls_cert == startup.tls_cert
+        && live.tls_key == startup.tls_key
+        && lan_request_allowed(live.expires_at, now_unix)
+}
+
+fn lan_startup_allowed(lan: &LocalLanConfiguration, now_unix: Option<u64>) -> bool {
+    lan.revoked_at.is_none() && lan_live_request_allowed(lan, Some(lan), now_unix)
+}
+
+fn live_lan_configuration(path: &Path) -> Option<LocalLanConfiguration> {
+    LocalApiConfiguration::from_file(path)
+        .ok()
+        .and_then(|configuration| configuration.lan)
+}
+
+fn local_unix_now() -> Option<u64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
+        .ok()
         .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+}
+
+struct LanGateState {
+    startup: Arc<LocalLanConfiguration>,
+    config_path: std::path::PathBuf,
+}
+
+async fn lan_gate(
+    State(state): State<Arc<LanGateState>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    edge_identity::strip_public_identity(&mut request);
+    let startup = state.startup.clone();
+    let config_path = state.config_path.clone();
+    let live_lan = tokio::task::spawn_blocking(move || live_lan_configuration(&config_path))
+        .await
+        .unwrap_or(None);
+    if lan_live_request_allowed(&startup, live_lan.as_ref(), local_unix_now()) {
+        next.run(request).await
+    } else {
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
+    }
 }
 
 pub struct LocalApiConfiguration {
@@ -3647,7 +4017,16 @@ impl LocalApiConfiguration {
                 validate_lan_address(lan_listen).map_err(|_| "LOCAL_LAN_CONFIGURATION_INVALID")?;
             let tls_cert = std::path::PathBuf::from(lan_tls_cert);
             let tls_key = std::path::PathBuf::from(lan_tls_key);
-            if !tls_cert.is_absolute() || !tls_key.is_absolute() {
+            if !tls_cert.is_absolute()
+                || !tls_key.is_absolute()
+                || tls_cert == tls_key
+                || [lan_tls_cert.as_str(), lan_tls_key.as_str()]
+                    .iter()
+                    .any(|value| {
+                        value.trim().is_empty()
+                            || value.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+                    })
+            {
                 return Err("LOCAL_LAN_CONFIGURATION_INVALID");
             }
             Some(LocalLanConfiguration {
@@ -3655,11 +4034,13 @@ impl LocalApiConfiguration {
                 tls_cert,
                 tls_key,
                 expires_at: doc.lan_expires_at,
+                revoked_at: doc.lan_revoked_at,
             })
         } else if doc.lan_listen.is_some()
             || doc.lan_tls_cert.is_some()
             || doc.lan_tls_key.is_some()
             || doc.lan_expires_at.is_some()
+            || doc.lan_revoked_at.is_some()
         {
             return Err("LOCAL_LAN_CONFIGURATION_INVALID");
         } else {
@@ -3793,6 +4174,14 @@ fn check_local_web_bundle_dir(path: &Path) -> Result<(), &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| "LOCAL_WEB_BUNDLE_UNAVAILABLE")?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err("LOCAL_WEB_BUNDLE_UNAVAILABLE");
+    }
+    for prefix in LOCAL_WEB_BUNDLE_PREFIXES {
+        match fs::symlink_metadata(path.join(prefix)) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(_) => return Err("LOCAL_WEB_BUNDLE_UNAVAILABLE"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("LOCAL_WEB_BUNDLE_UNAVAILABLE"),
+        }
     }
     Ok(())
 }
@@ -3977,7 +4366,21 @@ async fn local_web_bundle_serve(dir: &Path, raw_path: &str) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static(local_web_bundle_content_type(&file)),
     );
+    if local_web_bundle_no_cache(&file) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
     response
+}
+
+fn local_web_bundle_no_cache(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(extension.as_str(), "html" | "htm" | "js" | "mjs" | "wasm")
 }
 
 fn local_web_bundle_content_type(path: &Path) -> &'static str {
@@ -4554,6 +4957,7 @@ impl LocalApiConfiguration {
                 database: self.holding_database,
                 read_database: self.holding_read_database,
                 projection_database: None,
+                product_databases: Vec::new(),
             }],
             products: Vec::new(),
             finance_journal_reads: BTreeMap::from([(
@@ -4595,6 +4999,8 @@ impl LocalApiConfiguration {
                 BTreeSet::from([CompanyId::new("local-co")
                     .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
             )]),
+            #[cfg(feature = "existing-business")]
+            graph_publication_companies: BTreeMap::new(),
             finance_field_service_invoice_reads: BTreeSet::new(),
             finance_field_service_invoice_posts: BTreeSet::new(),
             finance_field_service_receipt_writes: BTreeSet::new(),
@@ -4667,6 +5073,10 @@ impl LocalApiConfiguration {
             directory: None,
             installation: self.installation,
             supplementary_menu_extension_fields: BTreeMap::new(),
+            #[cfg(feature = "existing-business")]
+            workspace_query_bindings: BTreeMap::new(),
+            #[cfg(feature = "existing-business")]
+            workspace_submission_targets: BTreeSet::new(),
             web_bundle_dir: None,
         })
     }
@@ -4895,7 +5305,9 @@ async fn local_lan_listener(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if key_meta.permissions().mode() & 0o077 != 0 {
+        if key_meta.permissions().mode() & 0o400 == 0
+            || key_meta.permissions().mode() & 0o077 != 0
+        {
             return Err("LOCAL_LAN_TLS_UNAVAILABLE");
         }
     }
@@ -4980,37 +5392,28 @@ pub async fn run_local_api_file(
         .with_graceful_shutdown(async move {
             let _ = shutdown_rx_loopback.wait_for(|value| *value).await;
         });
-    let lan_expired = lan
+    let lan_denied = lan
         .as_ref()
-        .is_some_and(|lan| !lan_request_allowed(lan.expires_at, local_unix_now()));
-    if lan_expired {
-        eprintln!("Local API LAN sharing expired; LAN listener not started.");
+        .is_some_and(|lan| !lan_startup_allowed(lan, local_unix_now()));
+    if lan_denied {
+        eprintln!("Local API LAN sharing denied by expiry or revocation; LAN listener not started.");
     }
     let lan_serve = match &lan {
-        Some(lan) if !lan_expired => match local_lan_listener(lan).await {
+        Some(lan) if !lan_denied => match local_lan_listener(lan).await {
             Ok((lan_listener, fingerprint)) => {
                 eprintln!(
                     "Local API LAN listening on {} with certificate fingerprint {fingerprint}.",
                     lan.listen
                 );
                 let mut shutdown_rx_lan = shutdown_rx.clone();
-                let expires_at = lan.expires_at;
-                let lan_router = router.layer(axum::middleware::from_fn(
-                    move |mut request: axum::extract::Request, next: axum::middleware::Next| {
-                        let expires_at = expires_at;
-                        async move {
-                            edge_identity::strip_public_identity(&mut request);
-                            if lan_request_allowed(expires_at, local_unix_now()) {
-                                next.run(request).await
-                            } else {
-                                (
-                                    axum::http::StatusCode::NOT_FOUND,
-                                    "Not Found",
-                                )
-                                    .into_response()
-                            }
-                        }
-                    },
+                let startup_lan = Arc::new(lan.clone());
+                let live_config_path = path.to_path_buf();
+                let lan_router = router.layer(axum::middleware::from_fn_with_state(
+                    Arc::new(LanGateState {
+                        startup: startup_lan,
+                        config_path: live_config_path,
+                    }),
+                    lan_gate,
                 ));
                 Some(Box::pin(std::future::IntoFuture::into_future(
                     axum::serve(lan_listener, lan_router)
@@ -6083,6 +6486,8 @@ pub async fn assemble_development_api(
     };
     let mut holding_reads = std::collections::BTreeMap::new();
     let mut holding_projections = std::collections::BTreeMap::new();
+    let mut holding_product_pools: BTreeMap<(HoldingId, String), DatabasePool> =
+        BTreeMap::new();
     for holding in &config.holdings {
         if let Some(database) = &holding.read_database {
             match database.connect(limits).await {
@@ -6097,6 +6502,9 @@ pub async fn assemble_development_api(
                         read.close().await;
                     }
                     for pool in holding_reads.values() {
+                        pool.close().await;
+                    }
+                    for pool in holding_product_pools.values() {
                         pool.close().await;
                     }
                     return Err("PRIVATE_API_DATABASE_UNAVAILABLE");
@@ -6121,6 +6529,56 @@ pub async fn assemble_development_api(
                     for pool in holding_projections.values() {
                         pool.close().await;
                     }
+                    for pool in holding_product_pools.values() {
+                        pool.close().await;
+                    }
+                    return Err("PRIVATE_API_DATABASE_UNAVAILABLE");
+                }
+            }
+        }
+        for binding in &holding.product_databases {
+            match binding.connect(limits).await {
+                Ok(pool) => {
+                    let key = (
+                        holding.registration.holding_id.clone(),
+                        binding.scope().product().to_owned(),
+                    );
+                    if let Some(duplicate) = holding_product_pools.insert(key, pool) {
+                        duplicate.close().await;
+                        for p in &pools {
+                            p.close().await;
+                        }
+                        if let Some(read) = &control_read {
+                            read.close().await;
+                        }
+                        for pool in holding_reads.values() {
+                            pool.close().await;
+                        }
+                        for pool in holding_projections.values() {
+                            pool.close().await;
+                        }
+                        for pool in holding_product_pools.values() {
+                            pool.close().await;
+                        }
+                        return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+                    }
+                }
+                Err(_) => {
+                    for p in &pools {
+                        p.close().await;
+                    }
+                    if let Some(read) = &control_read {
+                        read.close().await;
+                    }
+                    for pool in holding_reads.values() {
+                        pool.close().await;
+                    }
+                    for pool in holding_projections.values() {
+                        pool.close().await;
+                    }
+                    for pool in holding_product_pools.values() {
+                        pool.close().await;
+                    }
                     return Err("PRIVATE_API_DATABASE_UNAVAILABLE");
                 }
             }
@@ -6132,6 +6590,7 @@ pub async fn assemble_development_api(
         control_read.as_ref(),
         &holding_reads,
         &holding_projections,
+        &holding_product_pools,
         clock,
         secrets,
     )
@@ -6143,6 +6602,7 @@ pub async fn assemble_development_api(
             }
             pools.extend(holding_reads.into_values());
             pools.extend(holding_projections.into_values());
+            pools.extend(holding_product_pools.into_values());
             Ok(DevelopmentApiRuntime {
                 router: assembly.router,
                 pair_worker: assembly.pair_worker,
@@ -6164,6 +6624,9 @@ pub async fn assemble_development_api(
                 pool.close().await;
             }
             for pool in holding_projections.values() {
+                pool.close().await;
+            }
+            for pool in holding_product_pools.values() {
                 pool.close().await;
             }
             Err(error)
@@ -7983,6 +8446,103 @@ async fn load_pos_pair_source_registry(
 }
 
 #[cfg(feature = "existing-business")]
+fn pos_room_charge_canonical(value: &str) -> bool {
+    value
+        .strip_prefix("pos-room-charge-")
+        .is_some_and(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_room_charge_bound(
+    request: &crate::pair_pos_submit::PosRoomChargeSubmitRequest,
+    outcome: &erpx_identity_access_server::public::field_sharing::CommandTransportOutcome,
+) -> Result<Option<String>, BusinessError> {
+    let operation = request.sale_operation_id.as_deref();
+    if let Some(operation) = operation {
+        if operation.is_empty()
+            || operation.chars().count() > 200
+            || operation
+                .chars()
+                .any(|value| value.is_control() || value.is_whitespace())
+        {
+            return Err(
+                erpx_identity_access_server::public::field_sharing::transport_invalid(),
+            );
+        }
+        if !pos_room_charge_canonical(&outcome.command_id) {
+            return Err(pos_pair_unavailable());
+        }
+    } else if outcome.command_id != request.command_id {
+        return Err(pos_pair_unavailable());
+    }
+    if let Some(receipt) = &outcome.receipt {
+        if receipt.command_id != outcome.command_id
+            || receipt.pair_id.as_str() != request.pair_id
+            || receipt.package_id != crate::pair_command_transport::CHARGE_TO_ROOM_PACKAGE
+            || receipt.kind != crate::pair_command_transport::CHARGE_TO_ROOM_KIND
+            || receipt.payload_hash != outcome.payload_hash
+            || receipt.outcome.status() != outcome.status
+        {
+            return Err(pos_pair_unavailable());
+        }
+    }
+    Ok(operation.map(str::to_owned))
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_room_charge_reply(
+    request: &crate::pair_pos_submit::PosRoomChargeSubmitRequest,
+    outcome: &erpx_identity_access_server::public::field_sharing::CommandTransportOutcome,
+    inbox_outcome: &str,
+    inbox_code: &str,
+    inbox_case_opened: bool,
+    inbox_command_id: &str,
+) -> Result<Value, BusinessError> {
+    let operation = pos_room_charge_bound(request, outcome)?;
+    let mut receipt: Option<Value> = outcome
+        .receipt
+        .as_ref()
+        .map(|receipt| {
+            serde_json::to_value(crate::pair_command_transport::receipt_wire(receipt))
+        })
+        .transpose()
+        .map_err(|_| pos_pair_unavailable())?;
+    if let (Some(receipt), Some(operation)) = (&mut receipt, &operation) {
+        if let Some(object) = receipt.as_object_mut() {
+            object.insert(
+                "sale_operation_id".to_owned(),
+                Value::String(operation.clone()),
+            );
+        }
+    }
+    let mut reply = serde_json::json!({
+        "command_id": outcome.command_id,
+        "status": outcome.status.as_str(),
+        "payload_hash": outcome.payload_hash,
+        "held": outcome.held,
+        "inboxSync": serde_json::json!({
+            "outcome": inbox_outcome,
+            "code": inbox_code,
+            "caseOpened": inbox_case_opened,
+            "commandId": inbox_command_id,
+        }),
+        "receipt": receipt,
+    });
+    if let (Some(operation), Some(object)) = (&operation, reply.as_object_mut()) {
+        object.insert(
+            "sale_operation_id".to_owned(),
+            Value::String(operation.clone()),
+        );
+    }
+    Ok(reply)
+}
+
+#[cfg(feature = "existing-business")]
 async fn pos_room_charge_submit(
     State(state): State<PosPairSubmitState>,
     headers: axum::http::HeaderMap,
@@ -8126,6 +8686,9 @@ async fn pos_room_charge_submit(
     .await
     {
         Ok(outcome) => {
+            if let Err(error) = pos_room_charge_bound(&request, &outcome) {
+                return pos_pair_submit_error(&error);
+            }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_millis() as i64)
@@ -8138,23 +8701,18 @@ async fn pos_room_charge_submit(
                 now,
             )
             .await;
-            Json(serde_json::json!({
-                "command_id": outcome.command_id,
-                "status": outcome.status.as_str(),
-                "payload_hash": outcome.payload_hash,
-                "held": outcome.held,
-                "inboxSync": serde_json::json!({
-                    "outcome": inbox.outcome_str(),
-                    "code": inbox.code(),
-                    "caseOpened": inbox.case_opened(),
-                    "commandId": inbox.command_id(),
-                }),
-                "receipt": outcome
-                    .receipt
-                    .as_ref()
-                    .map(crate::pair_command_transport::receipt_wire),
-            }))
-            .into_response()
+            let inbox_code = inbox.code();
+            match pos_room_charge_reply(
+                &request,
+                &outcome,
+                inbox.outcome_str(),
+                &inbox_code,
+                inbox.case_opened(),
+                inbox.command_id(),
+            ) {
+                Ok(reply) => Json(reply).into_response(),
+                Err(error) => pos_pair_submit_error(&error),
+            }
         }
         Err(error) => pos_pair_submit_error(&error),
     }
@@ -8317,6 +8875,224 @@ mod pos_pair_source_registry_tests {
         malformed.freshness.captured_at = 0;
         let error = denied(&authority(), &pair(), Some(malformed));
         assert_eq!(error.code, "SNAPSHOT_FRESHNESS_INVALID");
+    }
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod pos_room_charge_reply_tests {
+    use super::*;
+    use erpx_identity_access_server::public::field_sharing::{
+        CommandReceipt, CommandStatus, CommandTransportOutcome, ReceiptOutcome,
+    };
+    use erpx_platform_shared_server::public::RecordId;
+
+    fn hash() -> String {
+        "a".repeat(64)
+    }
+
+    fn canonical() -> String {
+        format!("pos-room-charge-{}", "b".repeat(64))
+    }
+
+    fn submit_request(
+        command_id: &str,
+        operation: Option<&str>,
+    ) -> crate::pair_pos_submit::PosRoomChargeSubmitRequest {
+        crate::pair_pos_submit::PosRoomChargeSubmitRequest {
+            command_id: command_id.to_owned(),
+            pair_id: "pair-1".to_owned(),
+            amount_minor: 1500,
+            property_id: "property-1".to_owned(),
+            stay_id: "stay-1".to_owned(),
+            account_id: "account-1".to_owned(),
+            sale_operation_id: operation.map(str::to_owned),
+        }
+    }
+
+    fn submit_receipt(command_id: &str) -> CommandReceipt {
+        CommandReceipt {
+            command_id: command_id.to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: hash(),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 100,
+            checked_at: 100,
+        }
+    }
+
+    fn submit_outcome(
+        command_id: &str,
+        status: CommandStatus,
+        receipt: Option<CommandReceipt>,
+    ) -> CommandTransportOutcome {
+        CommandTransportOutcome {
+            command_id: command_id.to_owned(),
+            status,
+            payload_hash: hash(),
+            receipt,
+            held: None,
+        }
+    }
+
+    fn build_reply(
+        request: &crate::pair_pos_submit::PosRoomChargeSubmitRequest,
+        outcome: &CommandTransportOutcome,
+    ) -> Result<Value, BusinessError> {
+        pos_room_charge_reply(
+            request,
+            outcome,
+            "synced",
+            "PAIR_INBOX_SYNCED",
+            false,
+            &outcome.command_id,
+        )
+    }
+
+    #[test]
+    fn operation_reply_echoes_validated_id_and_canonical_command() {
+        let canonical = canonical();
+        let request = submit_request("cmd-0001", Some("sale-op-1"));
+        let outcome = submit_outcome(
+            &canonical,
+            CommandStatus::Confirmed,
+            Some(submit_receipt(&canonical)),
+        );
+        let reply = build_reply(&request, &outcome).unwrap();
+        assert_eq!(
+            reply.get("sale_operation_id").and_then(Value::as_str),
+            Some("sale-op-1")
+        );
+        assert_eq!(
+            reply.get("command_id").and_then(Value::as_str),
+            Some(canonical.as_str())
+        );
+        assert_eq!(
+            reply
+                .pointer("/inboxSync/commandId")
+                .and_then(Value::as_str),
+            Some(canonical.as_str())
+        );
+        let row = reply.get("receipt").unwrap();
+        assert_eq!(
+            row.get("sale_operation_id").and_then(Value::as_str),
+            Some("sale-op-1")
+        );
+        assert_eq!(
+            row.get("command_id").and_then(Value::as_str),
+            Some(canonical.as_str())
+        );
+    }
+
+    #[test]
+    fn operation_replay_with_new_client_command_keeps_canonical_reply() {
+        let canonical = canonical();
+        let first_request = submit_request("cmd-0001", Some("sale-op-1"));
+        let first_outcome = submit_outcome(
+            &canonical,
+            CommandStatus::Confirmed,
+            Some(submit_receipt(&canonical)),
+        );
+        let first = build_reply(&first_request, &first_outcome).unwrap();
+        let retry_request = submit_request("cmd-0002", Some("sale-op-1"));
+        let retry_outcome = submit_outcome(
+            &canonical,
+            CommandStatus::Confirmed,
+            Some(submit_receipt(&canonical)),
+        );
+        let retry = build_reply(&retry_request, &retry_outcome).unwrap();
+        assert_eq!(retry, first);
+        assert_eq!(
+            retry.get("command_id").and_then(Value::as_str),
+            Some(canonical.as_str())
+        );
+        assert_eq!(
+            retry.get("sale_operation_id").and_then(Value::as_str),
+            Some("sale-op-1")
+        );
+    }
+
+    #[test]
+    fn legacy_reply_keeps_legacy_shape() {
+        let request = submit_request("cmd-0001", None);
+        let outcome = submit_outcome(
+            "cmd-0001",
+            CommandStatus::Confirmed,
+            Some(submit_receipt("cmd-0001")),
+        );
+        let reply = build_reply(&request, &outcome).unwrap();
+        let object = reply.as_object().unwrap();
+        assert_eq!(object.len(), 6);
+        assert!(!object.contains_key("sale_operation_id"));
+        let row = reply.get("receipt").unwrap().as_object().unwrap();
+        assert_eq!(row.len(), 9);
+        assert!(!row.contains_key("sale_operation_id"));
+    }
+
+    #[test]
+    fn operation_awaiting_reply_echoes_without_receipt() {
+        let canonical = canonical();
+        let request = submit_request("cmd-0001", Some("sale-op-1"));
+        let outcome = submit_outcome(&canonical, CommandStatus::AwaitingOutcome, None);
+        let reply = build_reply(&request, &outcome).unwrap();
+        assert_eq!(
+            reply.get("sale_operation_id").and_then(Value::as_str),
+            Some("sale-op-1")
+        );
+        assert_eq!(reply.get("receipt"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn mismatched_ids_fail_closed_without_echo() {
+        let canonical = canonical();
+        let error = build_reply(
+            &submit_request("cmd-0001", Some("sale-op-1")),
+            &submit_outcome(
+                "cmd-0001",
+                CommandStatus::Confirmed,
+                Some(submit_receipt("cmd-0001")),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_DESTINATION_UNAVAILABLE");
+        let error = build_reply(
+            &submit_request("cmd-0001", Some("sale-op-1")),
+            &submit_outcome(
+                &canonical,
+                CommandStatus::Confirmed,
+                Some(submit_receipt("cmd-9999")),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_DESTINATION_UNAVAILABLE");
+        let mut foreign = submit_receipt(&canonical);
+        foreign.payload_hash = "c".repeat(64);
+        let error = build_reply(
+            &submit_request("cmd-0001", Some("sale-op-1")),
+            &submit_outcome(&canonical, CommandStatus::Confirmed, Some(foreign)),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_DESTINATION_UNAVAILABLE");
+        for operation in ["", "sale op 1"] {
+            let error = build_reply(
+                &submit_request("cmd-0001", Some(operation)),
+                &submit_outcome(&canonical, CommandStatus::AwaitingOutcome, None),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+        }
+        let error = build_reply(
+            &submit_request("cmd-0001", None),
+            &submit_outcome(
+                "cmd-0002",
+                CommandStatus::Confirmed,
+                Some(submit_receipt("cmd-0002")),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PAIR_DESTINATION_UNAVAILABLE");
     }
 }
 
@@ -9139,11 +9915,17 @@ fn supplementary_menu_gate_slug(path: &str) -> Option<String> {
         || match tail.as_slice() {
             [menu_id, "pending-review"] | [menu_id, "published"]
             | [menu_id, "assessments"] | [menu_id, "submissions"]
-            | [menu_id, "disable"] | [menu_id, "uninstall"]
-            | [menu_id, "submissions", "export"] => {
+            | [menu_id, "permission-impact"] | [menu_id, "disable"]
+            | [menu_id, "uninstall"] | [menu_id, "submissions", "export"] => {
                 !menu_id.is_empty()
             }
             [menu_id, "pending-review", "decisions"] => !menu_id.is_empty(),
+            [menu_id, "submissions", submission_id] => {
+                !menu_id.is_empty()
+                    && menu_id.chars().count() <= 180
+                    && !menu_id.chars().any(char::is_control)
+                    && matches!(submission_id.parse::<i64>(), Ok(value) if value >= 1)
+            }
             _ => false,
         };
     gated.then_some(slug)
@@ -10759,12 +11541,90 @@ impl erpx_procurement_server::public::native_r3_rfq::RfqHttpBackend for RfqSessi
     }
 }
 
+fn holding_read_schema_pools<T>(
+    local_health: bool,
+    reads: impl Iterator<Item = T>,
+    projections: impl Iterator<Item = T>,
+) -> Vec<T> {
+    let mut pools = Vec::new();
+    if local_health {
+        pools.extend(reads);
+    }
+    pools.extend(projections);
+    pools
+}
+
+#[cfg(test)]
+mod holding_read_schema_pools_tests {
+    use super::*;
+
+    #[test]
+    fn projection_writers_require_holding_read_schema_without_local_health() {
+        assert_eq!(
+            holding_read_schema_pools(false, [1, 2].into_iter(), [3].into_iter()),
+            vec![3]
+        );
+        assert_eq!(
+            holding_read_schema_pools(false, [1, 2].into_iter(), [].into_iter()),
+            Vec::<i32>::new()
+        );
+        assert_eq!(
+            holding_read_schema_pools(true, [1].into_iter(), [2, 3].into_iter()),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            holding_read_schema_pools::<i32>(true, [].into_iter(), [].into_iter()),
+            Vec::<i32>::new()
+        );
+    }
+}
+
+fn resolve_product_pool<T: Clone>(
+    selection: Result<&ScopedProductDatabaseBinding, PersistenceError>,
+    product_pool: impl FnOnce(&str) -> Option<T>,
+    legacy: T,
+) -> Result<T, &'static str> {
+    match selection {
+        Ok(binding) => product_pool(binding.scope().product())
+            .ok_or("SCOPED_PRODUCT_DATABASE_REQUIRED"),
+        Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => Ok(legacy),
+        Err(_) => Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
+    }
+}
+
+fn selected_product_pool(
+    config: &DevelopmentApiConfiguration,
+    holding_product_pools: &BTreeMap<(HoldingId, String), DatabasePool>,
+    holding: &HoldingId,
+    product: &str,
+    legacy: DatabasePool,
+) -> Result<DatabasePool, &'static str> {
+    resolve_product_pool(
+        config.scoped_product_database(holding, product),
+        |scoped| {
+            holding_product_pools
+                .get(&(holding.clone(), scoped.to_owned()))
+                .cloned()
+        },
+        legacy,
+    )
+}
+
+fn crm_fallback_pool<T: Clone>(holding_pools: &BTreeMap<HoldingId, T>, control: T) -> T {
+    if holding_pools.len() == 1 {
+        holding_pools.values().next().cloned().unwrap_or(control)
+    } else {
+        control
+    }
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
     control_read: Option<&DatabasePool>,
     holding_reads: &std::collections::BTreeMap<String, DatabasePool>,
     holding_projections: &std::collections::BTreeMap<String, DatabasePool>,
+    holding_product_pools: &BTreeMap<(HoldingId, String), DatabasePool>,
     clock: Arc<dyn Clock + Send + Sync>,
     secrets: Arc<dyn AuthenticationSecrets>,
 ) -> Result<CheckedAssembly, &'static str> {
@@ -10786,24 +11646,32 @@ async fn assemble_checked(
             .await
             .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
     }
-    if config.local_health {
-        if let Some(pool) = control_read {
-            let files = load_migrations(&root, MigrationTrack::ControlRead)
-                .await
-                .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
-            verify_current_migration_inventory(pool, MigrationTrack::ControlRead, &files)
+    for pool in holding_product_pools.values() {
+        verify_current_migration_inventory(pool, MigrationTrack::HoldingWrite, &holding_files)
+            .await
+            .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
+    }
+    if let Some(pool) = control_read {
+        let files = load_migrations(&root, MigrationTrack::ControlRead)
+            .await
+            .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
+        verify_current_migration_inventory(pool, MigrationTrack::ControlRead, &files)
+            .await
+            .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
+    }
+    let read_pools = holding_read_schema_pools(
+        config.local_health,
+        holding_reads.values(),
+        holding_projections.values(),
+    );
+    if !read_pools.is_empty() {
+        let files = load_migrations(&root, MigrationTrack::HoldingRead)
+            .await
+            .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
+        for pool in read_pools {
+            verify_current_migration_inventory(pool, MigrationTrack::HoldingRead, &files)
                 .await
                 .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
-        }
-        if !holding_reads.is_empty() {
-            let files = load_migrations(&root, MigrationTrack::HoldingRead)
-                .await
-                .map_err(|_| "PRIVATE_API_REVIEWED_SCHEMA_UNAVAILABLE")?;
-            for pool in holding_reads.values() {
-                verify_current_migration_inventory(pool, MigrationTrack::HoldingRead, &files)
-                    .await
-                    .map_err(|_| "PRIVATE_API_SCHEMA_MISMATCH")?;
-            }
         }
     }
     let registry = config.holdings_registry.clone();
@@ -12303,6 +13171,129 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID")?,
         );
     }
+    #[cfg(feature = "existing-business")]
+    {
+        let mut workspace_query_targets = Vec::new();
+        for (index, holding) in config.holdings.iter().enumerate() {
+            for (company, bindings) in config
+                .workspace_query_bindings
+                .iter()
+                .filter_map(|((holding_id, company), bindings)| {
+                    (holding_id == &holding.registration.holding_id)
+                        .then_some((company, bindings))
+                })
+            {
+                let Some(approved_fields) = config
+                    .supplementary_menu_extension_fields
+                    .get(&(holding.registration.holding_id.clone(), company.clone()))
+                else {
+                    return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+                };
+                if approved_fields.is_empty() || bindings.is_empty() {
+                    return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+                }
+                let authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[index + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID")?,
+                );
+                workspace_query_targets.push(
+                    crate::workspace_query_http::WorkspaceQueryHttpRequestRegistration::new(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        holding.registration.holding_id.clone(),
+                        company.clone(),
+                        authorizer,
+                        pools[index + 1].clone(),
+                        bindings.clone(),
+                        Some(Arc::new(crate::workspace_query::PgPublishedBindingPort::new(
+                            pools[index + 1].clone(),
+                            approved_fields.clone(),
+                        ))),
+                        clock.clone(),
+                    )
+                    .into_target()
+                    .map_err(|_| "PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID")?,
+                );
+            }
+        }
+        if workspace_query_targets.len() != config.workspace_query_bindings.len() {
+            return Err("PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID");
+        }
+        if !workspace_query_targets.is_empty() {
+            router = router.merge(
+                crate::workspace_query_http::workspace_query_http_router(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    workspace_query_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID")?,
+            );
+        }
+    }
+    #[cfg(feature = "existing-business")]
+    {
+        let mut workspace_submission_targets = Vec::new();
+        for (index, holding) in config.holdings.iter().enumerate() {
+            for company in config
+                .workspace_submission_targets
+                .iter()
+                .filter_map(|(holding_id, company)| {
+                    (holding_id == &holding.registration.holding_id).then_some(company)
+                })
+            {
+                if !config
+                    .supplementary_menu_extension_fields
+                    .get(&(holding.registration.holding_id.clone(), company.clone()))
+                    .is_some_and(|fields| !fields.is_empty())
+                {
+                    return Err("PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID");
+                }
+                let authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[index + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID")?,
+                );
+                workspace_submission_targets.push(
+                    crate::workspace_submission_http::WorkspaceSubmissionRegistration::new(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        holding.registration.holding_id.clone(),
+                        company.clone(),
+                        authorizer,
+                        pools[index + 1].clone(),
+                    )
+                    .into_target()
+                    .map_err(|_| "PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID")?,
+                );
+            }
+        }
+        if workspace_submission_targets.len() != config.workspace_submission_targets.len() {
+            return Err("PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID");
+        }
+        if !workspace_submission_targets.is_empty() {
+            router = router.merge(
+                crate::workspace_submission_http::workspace_submission_http_router(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    workspace_submission_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID")?,
+            );
+        }
+    }
     // Workflow wf3a13 planner (Company reads/writes, Holding reads and the
     // executing route) mounts independently of the business catalogue,
     // mirroring the Customer Authority wave3 mount below. The planner is
@@ -12659,6 +13650,10 @@ async fn assemble_checked(
             String,
             erpx_platform_runtime_server::public::postgres::DatabasePool,
         > = std::collections::BTreeMap::new();
+        let mut crm_holding_pools: std::collections::BTreeMap<
+            HoldingId,
+            erpx_platform_runtime_server::public::postgres::DatabasePool,
+        > = std::collections::BTreeMap::new();
         let mut inventory_native_targets = Vec::new();
         let mut inventory_company_pools: std::collections::BTreeMap<
             String,
@@ -12822,6 +13817,8 @@ async fn assemble_checked(
         let mut ecommerce_route_command_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut ecommerce_route_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut ecommerce_cart_detail_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut crm_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -13547,7 +14544,26 @@ async fn assemble_checked(
             let Some(companies) = config.pos_companies.get(&holding.registration.holding_id) else {
                 continue;
             };
-            let authorizer = Arc::new(
+            let pos_pool = selected_product_pool(
+                config,
+                holding_product_pools,
+                &holding.registration.holding_id,
+                "pos",
+                pools[i + 1].clone(),
+            )?;
+            let pos_authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pos_pool.clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.policy).clone(),
+                    clock.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_POS_CONFIGURATION_INVALID")?,
+            );
+            #[cfg(feature = "existing-business")]
+            let holding_authorizer = Arc::new(
                 HoldingWorkAuthorizer::new(
                     pools[0].clone(),
                     pools[i + 1].clone(),
@@ -13556,7 +14572,7 @@ async fn assemble_checked(
                     clock.clone(),
                     config.holdings_registry.clone(),
                 )
-                .map_err(|_| "PRIVATE_API_POS_CONFIGURATION_INVALID")?,
+                .map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID")?,
             );
             for company in companies {
                 let pos_service_clock = Arc::new(SharedClock(clock.clone()));
@@ -13577,7 +14593,7 @@ async fn assemble_checked(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
                     Arc::new(crate::pos::PosService::new(
-                        authorizer.clone(),
+                        pos_authorizer.clone(),
                         pos_configuration,
                         pos_service_clock.clone(),
                     )),
@@ -13611,7 +14627,7 @@ async fn assemble_checked(
                                 pos_backend.clone(),
                                 holding.registration.slug.clone(),
                                 format!("https://{}", holding.host),
-                                pools[i + 1].clone(),
+                                pos_pool.clone(),
                                 pools[0].clone(),
                                 stripe_target.and_then(|s| s.test_secret_key.clone()),
                                 stripe_target.and_then(|s| s.live_secret_key.clone()),
@@ -13637,7 +14653,7 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(ReleaseAcceptanceBackend {
-                            authorizer: authorizer.clone(),
+                            authorizer: holding_authorizer.clone(),
                             policy: config.policy.clone(),
                             pool: pools[i + 1].clone(),
                         }),
@@ -13650,7 +14666,7 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(FeatureCatalogueBackend {
-                            authorizer: authorizer.clone(),
+                            authorizer: holding_authorizer.clone(),
                             policy: config.policy.clone(),
                             pool: pools[i + 1].clone(),
                         }),
@@ -13668,7 +14684,7 @@ async fn assemble_checked(
                             secret: Arc::new(secret),
                             clock: pos_service_clock.clone(),
                             backend: Arc::new(crate::pos_stripe::PosStripeWebhookService {
-                                pool: pools[i + 1].clone(),
+                                pool: pos_pool.clone(),
                                 company: company.clone(),
                                 clock: pos_service_clock.clone(),
                             }),
@@ -14426,12 +15442,30 @@ async fn assemble_checked(
                         backend: Arc::new(crate::commercial_owner_read::CommercialOwnerReadBackend),
                     },
                 );
+                let pos_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "pos",
+                    pools[i + 1].clone(),
+                )?;
+                let pos_authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pos_pool.clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_POS_CONFIGURATION_INVALID")?,
+                );
                 pos_startup_facts_targets.push((
                     erpx_pos_server::public::startup_facts::FactsTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                     },
-                    pools[i + 1].clone(),
+                    pos_pool.clone(),
                 ));
                 {
                     let pos_startup_session: Arc<
@@ -14444,7 +15478,7 @@ async fn assemble_checked(
                                 holding.registration.slug.clone(),
                             ),
                             (
-                                authorizer.clone(),
+                                pos_authorizer.clone(),
                                 holding.registration.holding_id.clone(),
                             ),
                         )]),
@@ -14458,17 +15492,17 @@ async fn assemble_checked(
                                 backend: Arc::new(
                                     erpx_pos_server::public::startup_http::PgPosStartupHttpBackend::new(
                                         company.as_str().to_owned(),
-                                        pools[i + 1].clone(),
+                                        pos_pool.clone(),
                                         pos_startup_session.clone(),
                                         Arc::new(
                                             erpx_pos_server::public::startup_reads_pg::PgStartupPrerequisitesPort::new(
-                                                pools[i + 1].clone(),
+                                                pos_pool.clone(),
                                                 holding.registration.holding_id.as_str().to_owned(),
                                             ),
                                         ),
                                         Arc::new(
                                             erpx_pos_server::public::startup_reads_pg::PgStartupMappingPort::new(
-                                                pools[i + 1].clone(),
+                                                pos_pool.clone(),
                                                 holding.registration.holding_id.as_str().to_owned(),
                                             ),
                                         ),
@@ -14491,7 +15525,7 @@ async fn assemble_checked(
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::pos_owner_writes::PosOwnerWriteBackendImpl::new(
                             Arc::new(crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
-                                pools[i + 1].clone(),
+                                pos_pool.clone(),
                             )),
                         )),
                     },
@@ -14607,13 +15641,20 @@ async fn assemble_checked(
                         )),
                     },
                 );
+                let crm_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "crm",
+                    pools[i + 1].clone(),
+                )?;
                 crm_native_targets.push(
                     erpx_crm_server::public::native_command_http::NativeCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::crm_wave2_native::CrmNativeBackend::new(
-                            pools[i + 1].clone(),
+                            crm_pool.clone(),
                             pools[0].clone(),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -14624,7 +15665,7 @@ async fn assemble_checked(
                         holding.host.clone(),
                         holding.registration.slug.clone(),
                     ),
-                    pools[i + 1].clone(),
+                    crm_pool.clone(),
                 );
                 for company in config
                     .crm_companies
@@ -14638,7 +15679,7 @@ async fn assemble_checked(
                             holding.registration.slug.clone(),
                             company.as_str().to_owned(),
                         ),
-                        pools[i + 1].clone(),
+                        crm_pool.clone(),
                     );
                 }
                 runtime_native_targets.push(
@@ -14660,6 +15701,24 @@ async fn assemble_checked(
                     .finance_journal_reads
                     .contains_key(&holding.registration.holding_id)
                 {
+                    let people_pool = selected_product_pool(
+                        config,
+                        holding_product_pools,
+                        &holding.registration.holding_id,
+                        "people",
+                        pools[i + 1].clone(),
+                    )?;
+                    let people_authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            people_pool,
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_PEOPLE_CONFIGURATION_INVALID")?,
+                    );
                     people_payroll_targets.push(
                         erpx_people_payroll_server::public::payroll_summary_http::PayrollReadHttpTarget {
                             host: holding.host.clone(),
@@ -14669,7 +15728,7 @@ async fn assemble_checked(
                                 config.policy.clone(),
                                 Arc::new(FinanceJournalReadScopeHeaders),
                                 Arc::new(crate::people_payroll::PeoplePayrollService::new(
-                                    authorizer.clone(),
+                                    people_authorizer,
                                     crate::people_payroll::PeoplePayrollConfiguration::new(
                                         holding.registration.holding_id.clone(),
                                         company.clone(),
@@ -14848,8 +15907,26 @@ async fn assemble_checked(
                     format!("https://{}", holding.host),
                     pools[i + 1].clone(),
                 ));
+                let pms_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "pms",
+                    pools[i + 1].clone(),
+                )?;
+                let pms_authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pms_pool.clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_PMS_CONFIGURATION_INVALID")?,
+                );
                 let mut pms_service = crate::pms::PmsService::new(
-                    authorizer.clone(),
+                    pms_authorizer.clone(),
                     crate::pms::PmsConfiguration::new(
                         holding.registration.holding_id.clone(),
                         company.clone(),
@@ -14864,7 +15941,21 @@ async fn assemble_checked(
                 {
                     pms_service = pms_service.with_booking_mail_config(booking_mail);
                 }
-                pms_service = pms_service.with_pool(pools[i + 1].clone());
+                pms_service = pms_service.with_pool(pms_pool.clone());
+                match config.scoped_product_database(&holding.registration.holding_id, "pos") {
+                    Ok(_) => {
+                        let pos_pool = selected_product_pool(
+                            config,
+                            holding_product_pools,
+                            &holding.registration.holding_id,
+                            "pos",
+                            pms_pool.clone(),
+                        )?;
+                        pms_service = pms_service.with_pos_pool(pos_pool);
+                    }
+                    Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
+                    Err(_) => return Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
+                }
                 let pms_service = Arc::new(pms_service);
                 if let Some(target) = pms_night_jobs::Target::installed(
                     Arc::clone(&pms_service),
@@ -15004,14 +16095,39 @@ async fn assemble_checked(
                     notification_statement_companies.push(company.clone());
                     wf1a7_company_pools.insert(company.as_str().to_owned(), pools[i + 1].clone());
                     runtime_company_pools.insert(company.as_str().to_owned(), pools[i + 1].clone());
-                    crm_company_pools.insert(company.as_str().to_owned(), pools[i + 1].clone());
+                    let crm_pool = selected_product_pool(
+                        config,
+                        holding_product_pools,
+                        &holding.registration.holding_id,
+                        "crm",
+                        pools[i + 1].clone(),
+                    )?;
+                    crm_company_pools.insert(company.as_str().to_owned(), crm_pool.clone());
+                    crm_holding_pools
+                        .insert(holding.registration.holding_id.clone(), crm_pool);
                     inventory_company_pools
                         .insert(company.as_str().to_owned(), pools[i + 1].clone());
                     company_money_pools.insert(company.as_str().to_owned(), pools[i + 1].clone());
-                    finance_owner_write_pools
-                        .insert(company.as_str().to_owned(), pools[i + 1].clone());
-                    pos_owner_write_company_pools
-                        .insert(company.as_str().to_owned(), pools[i + 1].clone());
+                    finance_owner_write_pools.insert(
+                        company.as_str().to_owned(),
+                        selected_product_pool(
+                            config,
+                            holding_product_pools,
+                            &holding.registration.holding_id,
+                            "finance",
+                            pools[i + 1].clone(),
+                        )?,
+                    );
+                    pos_owner_write_company_pools.insert(
+                        company.as_str().to_owned(),
+                        selected_product_pool(
+                            config,
+                            holding_product_pools,
+                            &holding.registration.holding_id,
+                            "pos",
+                            pools[i + 1].clone(),
+                        )?,
+                    );
                     organization_owner_write_company_pools
                         .insert(company.as_str().to_owned(), pools[i + 1].clone());
                     records_company_pools.insert(company.as_str().to_owned(), pools[i + 1].clone());
@@ -15568,6 +16684,20 @@ async fn assemble_checked(
                                 Arc::new(
                                     erpx_ecommerce_server::public::native_checkout_detail::HeaderCheckoutDetailSession,
                                 ),
+                            ),
+                        ),
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                ecommerce_cart_detail_targets.push(
+                    erpx_ecommerce_server::public::ecommerce_http::EcommerceCartHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_ecommerce_server::public::cart::EcommerceCartPostgresBackend::new(
+                                pools[i + 1].clone(),
+                                Arc::new(SharedClock(clock.clone())),
                             ),
                         ),
                     },
@@ -17191,10 +18321,17 @@ async fn assemble_checked(
                 return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
             }
             for company in companies {
+                let finance_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "finance",
+                    pools[i + 1].clone(),
+                )?;
                 let authorizer = Arc::new(
                     HoldingWorkAuthorizer::new(
                         pools[0].clone(),
-                        pools[i + 1].clone(),
+                        finance_pool.clone(),
                         holding.registration.holding_id.clone(),
                         (*config.policy).clone(),
                         clock.clone(),
@@ -18078,12 +19215,30 @@ async fn assemble_checked(
                         },
                     );
                 }
+                let people_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "people",
+                    pools[i + 1].clone(),
+                )?;
+                let people_authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        people_pool.clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_PEOPLE_CONFIGURATION_INVALID")?,
+                );
                 let people_payroll_backend =
                     Arc::new(crate::people_payroll::PeoplePayrollBackend::new(
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
                         Arc::new(crate::people_payroll::PeoplePayrollService::new(
-                            authorizer.clone(),
+                            people_authorizer,
                             crate::people_payroll::PeoplePayrollConfiguration::new(
                                 holding.registration.holding_id.clone(),
                                 company.clone(),
@@ -18137,7 +19292,7 @@ async fn assemble_checked(
                     )),
                 ));
                 people_payroll_native_companies
-                    .insert(company.as_str().to_owned(), pools[i + 1].clone());
+                    .insert(company.as_str().to_owned(), people_pool);
                 #[cfg(feature = "existing-business")]
                 workforce_targets.push(
                     erpx_people_payroll_server::public::workforce_http::WorkforceHttpTarget {
@@ -18450,7 +19605,7 @@ async fn assemble_checked(
                 let receipt_entry_inspector = Arc::new(
                     erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
                         pools[0].clone(),
-                        pools[i + 1].clone(),
+                        finance_pool.clone(),
                         holding.registration.holding_id.clone(),
                         (*config.policy).clone(),
                         clock.clone(),
@@ -18998,7 +20153,7 @@ finance_periods_list_targets.push(
 let finance_read_inspector = Arc::new(
     erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
         pools[0].clone(),
-        pools[i + 1].clone(),
+        finance_pool.clone(),
         holding.registration.holding_id.clone(),
         (*config.policy).clone(),
         clock.clone(),
@@ -19017,7 +20172,7 @@ finance_charts_list_targets.push(
             inspector: finance_read_inspector.clone(),
             holding: holding.registration.holding_id.clone(),
             reader: Arc::new(
-                erpx_finance_server::public::native_lane_6::PgChartListRead::new(pools[i + 1].clone()),
+                erpx_finance_server::public::native_lane_6::PgChartListRead::new(finance_pool.clone()),
             ),
         }),
     },
@@ -19033,7 +20188,7 @@ finance_today_targets.push(
             authorizer: authorizer.clone(),
             holding: holding.registration.holding_id.clone(),
             reader: Arc::new(
-                erpx_finance_server::public::finance_today_http::PgFinanceTodayRead::new(pools[i + 1].clone()),
+                erpx_finance_server::public::finance_today_http::PgFinanceTodayRead::new(finance_pool.clone()),
             ),
         }),
     },
@@ -19049,7 +20204,7 @@ finance_aging_targets.push(
             inspector: finance_read_inspector.clone(),
             holding: holding.registration.holding_id.clone(),
             reader: Arc::new(
-                erpx_finance_server::public::native_lane_2::PgInvoiceReadQuery::new(pools[i + 1].clone()),
+                erpx_finance_server::public::native_lane_2::PgInvoiceReadQuery::new(finance_pool.clone()),
             ),
             clock: Arc::new(SystemAccountClock),
         }),
@@ -19885,6 +21040,65 @@ finance_payment_export_stub_targets.push(
                     ),
                 ),
             });
+        }
+        #[cfg(feature = "existing-business")]
+        {
+            let mut graph_publication_targets = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let Some(companies) = graph_publication_companies(
+                    &config.graph_publication_companies,
+                    &holding.registration.holding_id,
+                ) else {
+                    continue;
+                };
+                let installed = owner_catalogue()
+                    .map(|catalogue| {
+                        Arc::new(InstalledActions::new(
+                            catalogue
+                                .actions()
+                                .iter()
+                                .map(|action| (action.owner(), action.name().to_owned())),
+                        ))
+                    })
+                    .ok();
+                for company in companies {
+                    let authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            pools[i + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID")?,
+                    );
+                    graph_publication_targets.push(GraphPublicationTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        service: Arc::new(GraphPublicationService::new(
+                            authorizer,
+                            GraphPublicationConfiguration::new(
+                                holding.registration.holding_id.clone(),
+                                company.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                            installed.clone(),
+                        )),
+                    });
+                }
+            }
+            if !graph_publication_targets.is_empty() {
+                router = router.merge(
+                    graph_publication_router(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        graph_publication_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID")?,
+                );
+            }
         }
         #[cfg(feature = "finance-field-write")]
         if !invoice_post_targets.is_empty() {
@@ -21792,7 +23006,13 @@ if !finance_payment_export_stub_targets.is_empty() {
             for (i, h) in config.holdings.iter().enumerate() {
                 pools_by_holding.insert(
                     h.registration.holding_id.as_str().to_owned(),
-                    pools[i + 1].clone(),
+                    selected_product_pool(
+                        config,
+                        holding_product_pools,
+                        &h.registration.holding_id,
+                        "pos",
+                        pools[i + 1].clone(),
+                    )?,
                 );
             }
             router = router.merge(
@@ -22410,6 +23630,15 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
         }
         #[cfg(feature = "existing-business")]
+        if !ecommerce_cart_detail_targets.is_empty() {
+            router = router.merge(
+                erpx_ecommerce_server::public::ecommerce_http::ecommerce_cart_detail_router(
+                    ecommerce_cart_detail_targets,
+                )
+                .map_err(|_| "PRIVATE_API_ECOMMERCE_CART_DETAIL_ROUTER_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
         if !crm_targets.is_empty() {
             router = router.merge(
                 erpx_crm_server::public::pipeline_http::crm_pipeline_http_router(crm_targets)
@@ -22991,9 +24220,22 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
             );
+            let mut pos_pools: BTreeMap<String, DatabasePool> = BTreeMap::new();
+            for (index, holding) in config.holdings.iter().enumerate() {
+                pos_pools.insert(
+                    holding.registration.slug.clone(),
+                    selected_product_pool(
+                        config,
+                        holding_product_pools,
+                        &holding.registration.holding_id,
+                        "pos",
+                        pools[index + 1].clone(),
+                    )?,
+                );
+            }
             let pair_backend_builder =
                 crate::pair_command_transport::PairCommandBackend::try_new(
-                    agent_pools.clone(),
+                    pos_pools.clone(),
                     pair_owner,
                     config
                         .installation
@@ -23023,15 +24265,22 @@ if !finance_payment_export_stub_targets.is_empty() {
                 Some(restore_gate.clone()),
             )?;
             let pair_verify_backend = Arc::new(crate::pair_pos_verify::PosPairVerifyBackend::new(
-                agent_pools.clone(),
+                pos_pools,
                 pair_backend.clone(),
             ));
             let mut pair_verify_targets = Vec::new();
             for (index, holding) in config.holdings.iter().enumerate() {
+                let pos_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "pos",
+                    pools[index + 1].clone(),
+                )?;
                 let authorizer = Arc::new(
                     HoldingWorkAuthorizer::new(
                         pools[0].clone(),
-                        pools[index + 1].clone(),
+                        pos_pool.clone(),
                         holding.registration.holding_id.clone(),
                         (*config.policy).clone(),
                         clock.clone(),
@@ -23076,10 +24325,17 @@ if !finance_payment_export_stub_targets.is_empty() {
                     let holding_id = config.holdings[0].registration.holding_id.clone();
                     let holding_pool =
                         pools.get(1).cloned().ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
+                    let pos_pool = selected_product_pool(
+                        config,
+                        holding_product_pools,
+                        &holding_id,
+                        "pos",
+                        holding_pool.clone(),
+                    )?;
                     let authorizer = Arc::new(
                         HoldingWorkAuthorizer::new(
                             pools[0].clone(),
-                            holding_pool.clone(),
+                            pos_pool.clone(),
                             holding_id.clone(),
                             (*config.policy).clone(),
                             clock.clone(),
@@ -23092,7 +24348,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                             authorizer: authorizer.clone(),
                             policy: config.policy.clone(),
                             backend: pair_backend.clone(),
-                            pool: holding_pool.clone(),
+                            pool: pos_pool.clone(),
                             holding_id: holding_id.clone(),
                             local_installation_id,
                         })
@@ -23108,7 +24364,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                                 authorizer: authorizer.clone(),
                                 policy: config.policy.clone(),
                                 backend: pair_backend.clone(),
-                                pool: holding_pool.clone(),
+                                pool: pos_pool.clone(),
                                 holding_id: holding_id.clone(),
                                 signer,
                             })
@@ -23392,6 +24648,13 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
             let mut pos_actor_authorities = std::collections::BTreeMap::new();
             for (i, holding) in config.holdings.iter().enumerate() {
+                let pos_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "pos",
+                    pools[i + 1].clone(),
+                )?;
                 pos_actor_authorities.insert(
                     (
                         holding.host.clone(),
@@ -23401,7 +24664,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                         Arc::new(
                             HoldingWorkAuthorizer::new(
                                 pools[0].clone(),
-                                pools[i + 1].clone(),
+                                pos_pool,
                                 holding.registration.holding_id.clone(),
                                 (*config.policy).clone(),
                                 clock.clone(),
@@ -23420,11 +24683,21 @@ if !finance_payment_export_stub_targets.is_empty() {
                 pos_actor_authorities,
             ));
             if !pos_owner_write_company_pools.is_empty() {
+                let pos_default_pool = match config.holdings.first() {
+                    Some(holding) => selected_product_pool(
+                        config,
+                        holding_product_pools,
+                        &holding.registration.holding_id,
+                        "pos",
+                        pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
+                    )?,
+                    None => pools[0].clone(),
+                };
                 router = router.merge(
                     crate::pos_owner_writes::pos_owner_write_company_backend_router_with_default(
                         Arc::new(
                             crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
-                                pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
+                                pos_default_pool,
                             )
                             .with_companies(pos_owner_write_company_pools.clone()),
                         ),
@@ -23545,7 +24818,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             let crm_companies: Vec<String> = crm_company_pools.keys().cloned().collect();
             let crm_backend = Arc::new(
                 crate::crm_wave2_native::CrmNativeBackend::new(
-                    pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
+                    crm_fallback_pool(&crm_holding_pools, pools[0].clone()),
                     pools[0].clone(),
                     Arc::new(SharedClock(clock.clone())),
                 )
@@ -28288,6 +29561,26 @@ if !finance_payment_export_stub_targets.is_empty() {
                 BTreeSet::new()
             }
         },
+        workspace_submission_targets: {
+            #[cfg(feature = "existing-business")]
+            {
+                config
+                    .workspace_submission_targets
+                    .iter()
+                    .filter_map(|(holding_id, _company)| {
+                        config
+                            .holdings
+                            .iter()
+                            .find(|h| &h.registration.holding_id == holding_id)
+                            .map(|h| (h.host.clone(), h.registration.slug.clone()))
+                    })
+                    .collect()
+            }
+            #[cfg(not(feature = "existing-business"))]
+            {
+                BTreeSet::new()
+            }
+        },
         inventory_availability_targets: config
             .inventory_availability_reads
             .keys()
@@ -28411,7 +29704,8 @@ if !finance_payment_export_stub_targets.is_empty() {
             FinanceExpansionReads(expansion_pools),
         )),
     );
-    let router = crate::native_lane_mounts::mount(router, config, pools)?;
+    let router =
+        crate::native_lane_mounts::mount(router, config, pools, holding_product_pools)?;
     let pms_night_worker = pms_night_jobs::register(pms_night_targets);
     Ok(CheckedAssembly {
         router: router.layer(middleware::from_fn_with_state(state, boundary)),
@@ -28463,6 +29757,16 @@ impl erpx_finance_server::public::expansion_close_http::ExpansionCloseHttpBacken
                 })
         })
     }
+}
+
+#[cfg(feature = "existing-business")]
+fn graph_publication_companies<'a>(
+    configured: &'a BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+    holding_id: &HoldingId,
+) -> Option<&'a BTreeSet<CompanyId>> {
+    configured
+        .get(holding_id)
+        .filter(|companies| !companies.is_empty())
 }
 
 #[derive(Clone)]
@@ -28541,6 +29845,7 @@ struct Boundary {
     support_sla_targets: BTreeSet<(String, String)>,
     support_evidence_targets: BTreeSet<(String, String)>,
     support_ticket_portal_targets: BTreeSet<(String, String)>,
+    workspace_submission_targets: BTreeSet<(String, String)>,
     inventory_availability_targets: BTreeSet<(String, String)>,
     inventory_stock_targets: BTreeSet<(String, String)>,
     stock_count_targets: BTreeSet<(String, String)>,
@@ -28616,6 +29921,37 @@ fn procurement_admits(method: &str, path: &str, audience: bool) -> bool {
             "GET" | "POST",
             ["", "api", "v1", "holdings", _, "procurement-rfqs"],
         ) => true,
+        _ => false,
+    }
+}
+fn workspace_submission_admits(
+    method: &str,
+    path: &str,
+    host: &str,
+    targets: &BTreeSet<(String, String)>,
+) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    match (method, segments.as_slice()) {
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "workspaces",
+                workspace,
+                "forms",
+                form,
+                "submissions",
+            ],
+        ) => {
+            !slug.is_empty()
+                && !workspace.is_empty()
+                && !form.is_empty()
+                && targets.contains(&(host.to_owned(), (*slug).to_owned()))
+        }
         _ => false,
     }
 }
@@ -28698,6 +30034,27 @@ fn supplementary_menu_admits(method: &str, path: &str, audience: bool) -> bool {
             ],
         ) => !slug.is_empty() && !menu_id.is_empty(),
         (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "submissions",
+                submission_id,
+            ],
+        ) => {
+            !slug.is_empty()
+                && !menu_id.is_empty()
+                && menu_id.chars().count() <= 180
+                && !menu_id.chars().any(char::is_control)
+                && matches!(submission_id.parse::<i64>(), Ok(value) if value >= 1)
+        }
+        (
             "GET",
             [
                 "",
@@ -28723,6 +30080,20 @@ fn supplementary_menu_admits(method: &str, path: &str, audience: bool) -> bool {
                 "supplementary-menus",
                 menu_id,
                 "assessments",
+            ],
+        ) => !slug.is_empty() && !menu_id.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "permission-impact",
             ],
         ) => !slug.is_empty() && !menu_id.is_empty(),
         (
@@ -33111,6 +34482,12 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         request.uri().path(),
         state.policy.audience(host).is_some(),
     );
+    let workspace_submission = workspace_submission_admits(
+        request.method().as_str(),
+        request.uri().path(),
+        host,
+        &state.workspace_submission_targets,
+    );
     let manufacturing = match (
         request.method(),
         request
@@ -33719,6 +35096,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || manufacturing
         || procurement
         || supplementary_menu
+        || workspace_submission
         || ecommerce
         || identity_access
         || inbox
@@ -35826,6 +37204,395 @@ mod development_binding_tests {
     }
 
     #[test]
+    fn scoped_product_databases_require_direct_development_bindings() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("finance", "erpx_dev_h001_finance")]);
+        valid["holdings"][1]["productDatabases"] =
+            serde_json::json!([binding("crm", "erpx_dev_h002_crm")]);
+        let parsed = parse(&valid).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let finance = parsed.scoped_product_database(&holding, "finance").unwrap();
+        assert_eq!(finance.scope().tenant(), "h001");
+        assert_eq!(finance.scope().product(), "finance");
+        assert_eq!(finance.scope().database(), "erpx_dev_h001_finance");
+        assert_eq!(finance.scope().role(), "erpx_dev_h001_finance_app");
+        assert_eq!(
+            parsed
+                .scoped_product_database(&holding, "crm")
+                .unwrap_err()
+                .code,
+            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        );
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_profile_with_browser_run(
+                &valid.to_string(),
+                Profile::Production,
+                None,
+            )
+            .err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut duplicate = valid.clone();
+        duplicate["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("finance", "erpx_dev_h001_finance"),
+            binding("finance", "erpx_dev_h001_finance"),
+        ]);
+        assert_eq!(
+            parse(&duplicate).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut wrong_tenant = direct_document();
+        wrong_tenant["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("finance", "erpx_dev_h002_finance")]);
+        assert_eq!(
+            parse(&wrong_tenant).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut wrong_role = direct_document();
+        wrong_role["holdings"][0]["productDatabases"] = serde_json::json!([{
+            "product": "finance",
+            "database": direct("erpx_dev_h001_finance", "jobs"),
+        }]);
+        assert_eq!(
+            parse(&wrong_role).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut unknown = direct_document();
+        unknown["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("bogus", "erpx_dev_h001_bogus")]);
+        assert_eq!(parse(&unknown).err(), Some("SCOPED_PRODUCT_DATABASE_INVALID"));
+        let mut not_direct_entry = direct_document();
+        not_direct_entry["holdings"][0]["productDatabases"] = serde_json::json!([{
+            "product": "finance",
+            "database": {"url": "postgres://erpx_dev_h001_finance_app:synthetic@127.0.0.1:5432/erpx_dev_h001_finance"},
+        }]);
+        assert_eq!(
+            parse(&not_direct_entry).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut leased = document();
+        leased["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("finance", "erpx_dev_h001_finance")]);
+        assert_eq!(parse(&leased).err(), Some("SCOPED_PRODUCT_DATABASE_INVALID"));
+    }
+
+    #[test]
+    fn scoped_pos_pms_databases_require_direct_development_bindings() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("pos", "erpx_dev_h001_pos"),
+            binding("pms", "erpx_dev_h001_pms"),
+        ]);
+        let parsed = parse(&valid).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let pos = parsed.scoped_product_database(&holding, "pos").unwrap();
+        assert_eq!(pos.scope().tenant(), "h001");
+        assert_eq!(pos.scope().product(), "pos");
+        assert_eq!(pos.scope().database(), "erpx_dev_h001_pos");
+        assert_eq!(pos.scope().role(), "erpx_dev_h001_pos_app");
+        let pms = parsed.scoped_product_database(&holding, "pms").unwrap();
+        assert_eq!(pms.scope().tenant(), "h001");
+        assert_eq!(pms.scope().product(), "pms");
+        assert_eq!(pms.scope().database(), "erpx_dev_h001_pms");
+        assert_eq!(pms.scope().role(), "erpx_dev_h001_pms_app");
+        let other = parsed.holdings[1].registration.holding_id.clone();
+        assert_eq!(
+            parsed.scoped_product_database(&other, "pos").unwrap_err().code,
+            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        );
+        assert_eq!(
+            parsed.scoped_product_database(&other, "pms").unwrap_err().code,
+            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        );
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_profile_with_browser_run(
+                &valid.to_string(),
+                Profile::Production,
+                None,
+            )
+            .err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut duplicate = valid.clone();
+        duplicate["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("pos", "erpx_dev_h001_pos"),
+            binding("pms", "erpx_dev_h001_pms"),
+            binding("pms", "erpx_dev_h001_pms"),
+        ]);
+        assert_eq!(
+            parse(&duplicate).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut wrong_tenant = direct_document();
+        wrong_tenant["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pms", "erpx_dev_h002_pms")]);
+        assert_eq!(
+            parse(&wrong_tenant).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut wrong_role = direct_document();
+        wrong_role["holdings"][0]["productDatabases"] = serde_json::json!([{
+            "product": "pos",
+            "database": direct("erpx_dev_h001_pos", "jobs"),
+        }]);
+        assert_eq!(
+            parse(&wrong_role).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut not_direct_entry = direct_document();
+        not_direct_entry["holdings"][0]["productDatabases"] = serde_json::json!([{
+            "product": "pms",
+            "database": {"url": "postgres://erpx_dev_h001_pms_app:synthetic@127.0.0.1:5432/erpx_dev_h001_pms"},
+        }]);
+        assert_eq!(
+            parse(&not_direct_entry).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut leased = document();
+        leased["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pos", "erpx_dev_h001_pos")]);
+        assert_eq!(parse(&leased).err(), Some("SCOPED_PRODUCT_DATABASE_INVALID"));
+    }
+
+    #[test]
+    fn selected_product_pool_never_falls_back_when_configured() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pos", "erpx_dev_h001_pos")]);
+        let parsed = parse(&valid).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let other = parsed.holdings[1].registration.holding_id.clone();
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([(
+            (holding.clone(), "pos".to_owned()),
+            "pos-pool".to_owned(),
+        )]);
+        let lookup = |pools: &BTreeMap<(HoldingId, String), String>,
+                      holding: &HoldingId,
+                      product: &str| {
+            pools
+                .get(&(holding.clone(), product.to_owned()))
+                .cloned()
+        };
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "pos"),
+                |product| lookup(&pools, &holding, product),
+                "legacy".to_owned(),
+            ),
+            Ok("pos-pool".to_owned())
+        );
+        let empty: BTreeMap<(HoldingId, String), String> = BTreeMap::new();
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "pos"),
+                |product| lookup(&empty, &holding, product),
+                "legacy".to_owned(),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "pms"),
+                |product| lookup(&pools, &holding, product),
+                "legacy".to_owned(),
+            ),
+            Ok("legacy".to_owned())
+        );
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&other, "pos"),
+                |product| lookup(&pools, &other, product),
+                "legacy".to_owned(),
+            ),
+            Ok("legacy".to_owned())
+        );
+    }
+
+    #[test]
+    fn people_payroll_pool_selects_people_not_finance() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut both = direct_document();
+        both["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("finance", "erpx_dev_h001_finance"),
+            binding("people", "erpx_dev_h001_people"),
+        ]);
+        let parsed = parse(&both).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([
+            ((holding.clone(), "finance".to_owned()), "finance-pool".to_owned()),
+            ((holding.clone(), "people".to_owned()), "people-pool".to_owned()),
+        ]);
+        let lookup = |holding: &HoldingId, product: &str| {
+            pools.get(&(holding.clone(), product.to_owned())).cloned()
+        };
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "people"),
+                |product| lookup(&holding, product),
+                "legacy".to_owned(),
+            ),
+            Ok("people-pool".to_owned())
+        );
+        let mut finance_only = direct_document();
+        finance_only["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("finance", "erpx_dev_h001_finance")]);
+        let parsed = parse(&finance_only).unwrap();
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "people"),
+                |product| lookup(&holding, product),
+                "legacy".to_owned(),
+            ),
+            Ok("legacy".to_owned())
+        );
+    }
+
+    #[test]
+    fn crm_finance_pos_pools_select_product_databases() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("finance", "erpx_dev_h001_finance"),
+            binding("crm", "erpx_dev_h001_crm"),
+            binding("pos", "erpx_dev_h001_pos"),
+        ]);
+        let parsed = parse(&valid).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let other = parsed.holdings[1].registration.holding_id.clone();
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([
+            (
+                (holding.clone(), "finance".to_owned()),
+                "finance-pool".to_owned(),
+            ),
+            ((holding.clone(), "crm".to_owned()), "crm-pool".to_owned()),
+            ((holding.clone(), "pos".to_owned()), "pos-pool".to_owned()),
+        ]);
+        let lookup = |holding: &HoldingId, product: &str| {
+            pools.get(&(holding.clone(), product.to_owned())).cloned()
+        };
+        for (product, expected) in [
+            ("finance", "finance-pool"),
+            ("crm", "crm-pool"),
+            ("pos", "pos-pool"),
+        ] {
+            assert_eq!(
+                resolve_product_pool(
+                    parsed.scoped_product_database(&holding, product),
+                    |scoped| lookup(&holding, scoped),
+                    "legacy".to_owned(),
+                ),
+                Ok(expected.to_owned())
+            );
+        }
+        let empty: BTreeMap<(HoldingId, String), String> = BTreeMap::new();
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "crm"),
+                |scoped| empty.get(&(holding.clone(), scoped.to_owned())).cloned(),
+                "legacy".to_owned(),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&other, "pos"),
+                |scoped| lookup(&other, scoped),
+                "legacy".to_owned(),
+            ),
+            Ok("legacy".to_owned())
+        );
+        let single: BTreeMap<HoldingId, String> =
+            BTreeMap::from([(holding.clone(), "crm-pool".to_owned())]);
+        assert_eq!(
+            crm_fallback_pool(&single, "control".to_owned()),
+            "crm-pool".to_owned()
+        );
+        let shared: BTreeMap<HoldingId, String> = BTreeMap::from([
+            (holding.clone(), "crm-pool".to_owned()),
+            (other.clone(), "other-crm-pool".to_owned()),
+        ]);
+        assert_eq!(
+            crm_fallback_pool(&shared, "control".to_owned()),
+            "control".to_owned()
+        );
+        assert_eq!(
+            crm_fallback_pool(&BTreeMap::<HoldingId, String>::new(), "control".to_owned()),
+            "control".to_owned()
+        );
+    }
+
+    #[test]
+    fn finance_owner_write_pool_selects_finance_database() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("finance", "erpx_dev_h001_finance"),
+            binding("crm", "erpx_dev_h001_crm"),
+            binding("pos", "erpx_dev_h001_pos"),
+        ]);
+        let parsed = parse(&valid).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let other = parsed.holdings[1].registration.holding_id.clone();
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([
+            (
+                (holding.clone(), "finance".to_owned()),
+                "finance-pool".to_owned(),
+            ),
+            ((holding.clone(), "crm".to_owned()), "crm-pool".to_owned()),
+            ((holding.clone(), "pos".to_owned()), "pos-pool".to_owned()),
+        ]);
+        let lookup = |holding: &HoldingId, product: &str| {
+            pools.get(&(holding.clone(), product.to_owned())).cloned()
+        };
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "finance"),
+                |scoped| lookup(&holding, scoped),
+                "legacy-pool".to_owned(),
+            ),
+            Ok("finance-pool".to_owned())
+        );
+        let without_finance: BTreeMap<(HoldingId, String), String> = BTreeMap::from([
+            ((holding.clone(), "crm".to_owned()), "crm-pool".to_owned()),
+            ((holding.clone(), "pos".to_owned()), "pos-pool".to_owned()),
+        ]);
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&holding, "finance"),
+                |scoped| without_finance
+                    .get(&(holding.clone(), scoped.to_owned()))
+                    .cloned(),
+                "legacy-pool".to_owned(),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            resolve_product_pool(
+                parsed.scoped_product_database(&other, "finance"),
+                |scoped| lookup(&other, scoped),
+                "legacy-pool".to_owned(),
+            ),
+            Ok("legacy-pool".to_owned())
+        );
+    }
+
+    #[test]
     fn leased_swaps_bind_by_position_for_server_proof() {
         let mut cross = document();
         swap_holdings(&mut cross, "database");
@@ -36690,6 +38457,22 @@ mod local_configuration_tests {
         let parsed = LocalApiConfiguration::parse(&with_expiry.to_string()).expect("valid LAN");
         assert_eq!(parsed.lan.expect("LAN configured").expires_at, Some(4102444800));
 
+        for (field, value) in [
+            ("lanTlsKey", serde_json::json!("/tmp/erpx-local-data/lan.crt")),
+            ("lanTlsKey", serde_json::json!("/tmp/erpx-local-data//lan.crt")),
+            ("lanTlsCert", serde_json::json!("/tmp/erpx-local-data/lan.crt\n")),
+            ("lanTlsKey", serde_json::json!("  ")),
+            ("lanTlsKey", serde_json::json!("/tmp/erpx-local-data/la\u{0}n.key")),
+        ] {
+            let mut doc = base.clone();
+            doc[field] = value;
+            assert_eq!(
+                LocalApiConfiguration::parse(&doc.to_string()).err(),
+                Some("LOCAL_LAN_CONFIGURATION_INVALID"),
+                "{field}"
+            );
+        }
+
         let mut doc = base.clone();
         doc["lanSharing"] = false.into();
         assert_eq!(
@@ -36699,11 +38482,339 @@ mod local_configuration_tests {
     }
 
     #[test]
+    fn lan_revocation_parses_separately_from_expiry() {
+        let mut base = document();
+        base["lanSharing"] = true.into();
+        base["lanListen"] = "192.168.1.50:3443".into();
+        base["lanTlsCert"] = "/tmp/erpx-local-data/lan.crt".into();
+        base["lanTlsKey"] = "/tmp/erpx-local-data/lan.key".into();
+        let parsed = LocalApiConfiguration::parse(&base.to_string()).expect("valid LAN");
+        let lan = parsed.lan.expect("LAN configured");
+        assert_eq!(lan.expires_at, None);
+        assert_eq!(lan.revoked_at, None);
+
+        let mut revoked = base.clone();
+        revoked["lanExpiresAt"] = 4_102_444_800u64.into();
+        revoked["lanRevokedAt"] = 1_700_000_000u64.into();
+        let parsed = LocalApiConfiguration::parse(&revoked.to_string()).expect("valid LAN");
+        let lan = parsed.lan.expect("LAN configured");
+        assert_eq!(lan.expires_at, Some(4_102_444_800));
+        assert_eq!(lan.revoked_at, Some(1_700_000_000));
+
+        let mut revoked_zero = base.clone();
+        revoked_zero["lanRevokedAt"] = 0u64.into();
+        let parsed = LocalApiConfiguration::parse(&revoked_zero.to_string()).expect("valid LAN");
+        assert_eq!(parsed.lan.expect("LAN configured").revoked_at, Some(0));
+
+        let mut orphan = document();
+        orphan["lanRevokedAt"] = 1_700_000_000u64.into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&orphan.to_string()).err(),
+            Some("LOCAL_LAN_CONFIGURATION_INVALID")
+        );
+
+        let mut missing_key = revoked.clone();
+        missing_key
+            .as_object_mut()
+            .expect("document object")
+            .remove("lanTlsKey");
+        assert_eq!(
+            LocalApiConfiguration::parse(&missing_key.to_string()).err(),
+            Some("LOCAL_LAN_CONFIGURATION_INVALID")
+        );
+
+        for value in [
+            serde_json::json!(-1),
+            serde_json::json!("1700000000"),
+            serde_json::json!(1.5),
+        ] {
+            let mut invalid = base.clone();
+            invalid["lanRevokedAt"] = value;
+            assert_eq!(
+                LocalApiConfiguration::parse(&invalid.to_string()).err(),
+                Some("PRIVATE_LOCAL_API_CONFIGURATION_INVALID")
+            );
+        }
+    }
+
+    #[test]
+    fn lan_startup_gate_denies_revoked_regardless_of_expiry() {
+        let mut revoked_future_expiry = lan_configuration(Some(4_102_444_800));
+        revoked_future_expiry.revoked_at = Some(1_700_000_000);
+        assert!(!lan_startup_allowed(
+            &revoked_future_expiry,
+            Some(1_700_000_000)
+        ));
+        let mut revoked_open = lan_configuration(None);
+        revoked_open.revoked_at = Some(1_700_000_000);
+        assert!(!lan_startup_allowed(&revoked_open, Some(1_700_000_000)));
+        let mut revoked_zero = lan_configuration(Some(4_102_444_800));
+        revoked_zero.revoked_at = Some(0);
+        assert!(!lan_startup_allowed(&revoked_zero, Some(0)));
+        assert!(lan_startup_allowed(
+            &lan_configuration(Some(4_102_444_800)),
+            Some(1_700_000_000)
+        ));
+        assert!(lan_startup_allowed(
+            &lan_configuration(None),
+            Some(1_700_000_000)
+        ));
+        assert!(!lan_startup_allowed(
+            &lan_configuration(Some(1_600_000_000)),
+            Some(1_700_000_000)
+        ));
+        assert!(!lan_startup_allowed(&lan_configuration(None), None));
+    }
+
+    #[test]
+    fn lan_live_gate_denies_revoked_regardless_of_expiry() {
+        let startup = lan_configuration(Some(4_102_444_800));
+        let mut live_revoked = lan_configuration(Some(4_102_444_800));
+        live_revoked.revoked_at = Some(4_102_444_800);
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&live_revoked),
+            Some(1_700_000_000)
+        ));
+        let mut live_revoked_open = lan_configuration(None);
+        live_revoked_open.revoked_at = Some(1_600_000_000);
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&live_revoked_open),
+            Some(1_700_000_000)
+        ));
+        let mut startup_revoked = lan_configuration(Some(4_102_444_800));
+        startup_revoked.revoked_at = Some(1_600_000_000);
+        let live = lan_configuration(Some(4_102_444_800));
+        assert!(!lan_live_request_allowed(
+            &startup_revoked,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+        assert!(lan_live_request_allowed(
+            &startup,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+    }
+
+    #[test]
+    fn lan_live_configuration_rereads_revocation_and_rejects_invalid_live_config() {
+        let mut doc = document();
+        doc["lanSharing"] = true.into();
+        doc["lanListen"] = "192.168.1.50:3443".into();
+        doc["lanTlsCert"] = "/tmp/erpx-local-data/lan.crt".into();
+        doc["lanTlsKey"] = "/tmp/erpx-local-data/lan.key".into();
+        doc["lanExpiresAt"] = 4_102_444_800u64.into();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "erpx-lan-revoked-live-{}-{nanos}.json",
+            std::process::id()
+        ));
+        let write = |doc: &serde_json::Value| {
+            fs::write(&path, doc.to_string()).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
+        write(&doc);
+        let startup = lan_configuration(Some(4_102_444_800));
+        let live = live_lan_configuration(&path).expect("live LAN");
+        assert_eq!(live.revoked_at, None);
+        assert!(lan_live_request_allowed(
+            &startup,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+        let mut revoked = doc.clone();
+        revoked["lanRevokedAt"] = 4_102_444_800u64.into();
+        write(&revoked);
+        let live = live_lan_configuration(&path).expect("live LAN");
+        assert_eq!(live.revoked_at, Some(4_102_444_800));
+        assert_eq!(live.expires_at, Some(4_102_444_800));
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+        let mut invalid = revoked.clone();
+        invalid
+            .as_object_mut()
+            .expect("document object")
+            .remove("lanTlsKey");
+        write(&invalid);
+        assert!(live_lan_configuration(&path).is_none());
+        assert!(!lan_live_request_allowed(
+            &startup,
+            live_lan_configuration(&path).as_ref(),
+            Some(1_700_000_000)
+        ));
+        let mut orphan = document();
+        orphan["lanRevokedAt"] = 1_700_000_000u64.into();
+        write(&orphan);
+        assert!(live_lan_configuration(&path).is_none());
+        assert!(!lan_live_request_allowed(
+            &startup,
+            live_lan_configuration(&path).as_ref(),
+            Some(1_700_000_000)
+        ));
+        let _ = fs::remove_file(&path);
+        assert!(live_lan_configuration(&path).is_none());
+        assert!(!lan_live_request_allowed(
+            &startup,
+            live_lan_configuration(&path).as_ref(),
+            Some(1_700_000_000)
+        ));
+    }
+
+    #[test]
     fn lan_expiry_gate_denies_at_and_after_the_deadline() {
         assert!(lan_request_allowed(None, u64::MAX));
         assert!(lan_request_allowed(Some(2000), 1999));
         assert!(!lan_request_allowed(Some(2000), 2000));
         assert!(!lan_request_allowed(Some(2000), 2001));
+        assert!(lan_request_allowed(Some(4_102_444_800), 1_700_000_000));
+        assert!(lan_request_allowed(Some(u64::MAX), u64::MAX - 1));
+        assert!(!lan_request_allowed(Some(u64::MAX), u64::MAX));
+    }
+
+    fn lan_configuration(expires_at: Option<u64>) -> LocalLanConfiguration {
+        LocalLanConfiguration {
+            listen: "192.168.1.50:3443".parse().unwrap(),
+            tls_cert: std::path::PathBuf::from("/tmp/erpx-local-data/lan.crt"),
+            tls_key: std::path::PathBuf::from("/tmp/erpx-local-data/lan.key"),
+            expires_at,
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn lan_live_gate_denies_on_clock_failure() {
+        let startup = lan_configuration(Some(4_102_444_800));
+        let live = lan_configuration(Some(4_102_444_800));
+        assert!(!lan_live_request_allowed(&startup, Some(&live), None));
+        let open_startup = lan_configuration(None);
+        let open_live = lan_configuration(None);
+        assert!(!lan_live_request_allowed(&open_startup, Some(&open_live), None));
+        assert!(lan_live_request_allowed(
+            &startup,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+    }
+
+    #[test]
+    fn lan_live_gate_denies_when_share_off_or_revoked() {
+        let startup = lan_configuration(Some(4_102_444_800));
+        assert!(!lan_live_request_allowed(&startup, None, Some(1_700_000_000)));
+        let revoked = lan_configuration(Some(1_600_000_000));
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&revoked),
+            Some(1_700_000_000)
+        ));
+        let at_deadline = lan_configuration(Some(1_700_000_000));
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&at_deadline),
+            Some(1_700_000_000)
+        ));
+        let live = lan_configuration(Some(4_102_444_800));
+        assert!(lan_live_request_allowed(
+            &startup,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+        let open = lan_configuration(None);
+        assert!(lan_live_request_allowed(
+            &startup,
+            Some(&open),
+            Some(1_700_000_000)
+        ));
+    }
+
+    #[test]
+    fn lan_live_gate_denies_on_listen_or_tls_change() {
+        let startup = lan_configuration(None);
+        let mut other_listen = lan_configuration(None);
+        other_listen.listen = "192.168.1.51:3443".parse().unwrap();
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&other_listen),
+            Some(1_700_000_000)
+        ));
+        let mut other_cert = lan_configuration(None);
+        other_cert.tls_cert = std::path::PathBuf::from("/tmp/erpx-local-data/other.crt");
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&other_cert),
+            Some(1_700_000_000)
+        ));
+        let mut other_key = lan_configuration(None);
+        other_key.tls_key = std::path::PathBuf::from("/tmp/erpx-local-data/other.key");
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&other_key),
+            Some(1_700_000_000)
+        ));
+    }
+
+    #[test]
+    fn lan_live_configuration_rereads_file_on_each_call() {
+        let mut doc = document();
+        doc["lanSharing"] = true.into();
+        doc["lanListen"] = "192.168.1.50:3443".into();
+        doc["lanTlsCert"] = "/tmp/erpx-local-data/lan.crt".into();
+        doc["lanTlsKey"] = "/tmp/erpx-local-data/lan.key".into();
+        doc["lanExpiresAt"] = 4_102_444_800u64.into();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "erpx-lan-live-{}-{nanos}.json",
+            std::process::id()
+        ));
+        let write = |doc: &serde_json::Value| {
+            fs::write(&path, doc.to_string()).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
+        write(&doc);
+        let startup = lan_configuration(Some(4_102_444_800));
+        let live = live_lan_configuration(&path).expect("live LAN");
+        assert!(lan_live_request_allowed(
+            &startup,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+        let mut revoked = doc.clone();
+        revoked["lanExpiresAt"] = 1_600_000_000u64.into();
+        write(&revoked);
+        let live = live_lan_configuration(&path).expect("live LAN");
+        assert!(!lan_live_request_allowed(
+            &startup,
+            Some(&live),
+            Some(1_700_000_000)
+        ));
+        let mut off = document();
+        off["lanSharing"] = false.into();
+        write(&off);
+        assert!(live_lan_configuration(&path).is_none());
+        assert!(!lan_live_request_allowed(
+            &startup,
+            live_lan_configuration(&path).as_ref(),
+            Some(1_700_000_000)
+        ));
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
@@ -37922,6 +40033,7 @@ mod supplementary_menu_gate_tests {
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions", true));
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions", true));
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/export", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/7", true));
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review", true));
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/assessments", true));
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/publish-initial", true));
@@ -37930,6 +40042,7 @@ mod supplementary_menu_gate_tests {
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/published", true));
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable", true));
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact", true));
     }
 
     #[test]
@@ -37950,6 +40063,17 @@ mod supplementary_menu_gate_tests {
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/export/extra", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus//submissions", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/extra", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/7", false));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/7", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/0", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/-1", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/99999999999999999999999999", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/7/extra", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus//submissions/7", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/submissions/7", true));
+        let long_menu = "m".repeat(181);
+        assert!(!supplementary_menu_admits("POST", &format!("/api/v1/holdings/acme/agent/supplementary-menus/{long_menu}/submissions/7"), true));
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/publish", true));
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/generate", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/publish", false));
@@ -37976,6 +40100,13 @@ mod supplementary_menu_gate_tests {
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/uninstall", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable/extra", true));
         assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall/extra", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact", false));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact", true));
+        assert!(!supplementary_menu_admits("PUT", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact", true));
+        assert!(!supplementary_menu_admits("DELETE", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/permission-impact", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus//permission-impact", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact/extra", true));
     }
 
     #[cfg(feature = "existing-business")]
@@ -37991,8 +40122,10 @@ mod supplementary_menu_gate_tests {
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/export",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/7",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact",
             "/api/v1/holdings/acme/agent/supplementary-menus/published",
         ] {
             assert_eq!(supplementary_menu_gate_slug(path).as_deref(), Some("acme"), "{path}");
@@ -38007,6 +40140,14 @@ mod supplementary_menu_gate_tests {
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//uninstall"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable/extra"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings//agent/supplementary-menus/menu-1/permission-impact"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//permission-impact"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/permission-impact/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/0"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/7/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//submissions/7"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/other/menu-1/published"), None);
     }
 
@@ -38243,6 +40384,435 @@ mod supplementary_extension_fields_tests {
             .err(),
             Some("PRIVATE_API_SUPPLEMENTARY_MENU_CONFIGURATION_INVALID")
         );
+    }
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod workspace_query_configuration_tests {
+    use super::*;
+    const INVALID: &str = "PRIVATE_API_WORKSPACE_QUERY_CONFIGURATION_INVALID";
+
+    fn document() -> serde_json::Value {
+        let database = |name: &str| serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true});
+        serde_json::json!({
+            "version":1,"mode":"development","transport":"direct-loopback",
+            "listen":"127.0.0.1:43117","accountHost":"account.example.test",
+            "requireEmailVerification":true,"passwordWorkers":1,
+            "maximumRequests":8,"requestTimeoutMs":5000,
+            "control":database("erpx_dev_control"),
+            "holdings":[
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}
+            ]
+        })
+    }
+
+    fn binding(app: &str, module: &str, record_type: &str, menu_id: &str) -> serde_json::Value {
+        serde_json::json!({"app":app,"module":module,"recordType":record_type,"menuId":menu_id})
+    }
+
+    fn entry(
+        holding_id: &str,
+        company_id: &str,
+        bindings: serde_json::Value,
+    ) -> serde_json::Value {
+        serde_json::json!({"holdingId":holding_id,"companyId":company_id,"workspaceId":"workspace-1","bindings":bindings})
+    }
+
+    fn configured(supplementary: serde_json::Value, bindings: serde_json::Value) -> String {
+        let mut document = document();
+        document["supplementaryMenuExtensionFields"] = supplementary;
+        document["workspaceQueryBindings"] = bindings;
+        document.to_string()
+    }
+
+    fn matched(bindings: serde_json::Value) -> String {
+        configured(
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note"]}]),
+            bindings,
+        )
+    }
+
+    fn parse(document: String) -> Result<DevelopmentApiConfiguration, &'static str> {
+        DevelopmentApiConfiguration::parse(&document)
+    }
+
+    #[test]
+    fn absent_bindings_leave_every_holding_unconfigured() {
+        let parsed = parse(document().to_string()).unwrap();
+        assert!(parsed.workspace_query_bindings.is_empty());
+        let parsed = parse(configured(
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note"]}]),
+            serde_json::json!([]),
+        ))
+        .unwrap();
+        assert!(parsed.workspace_query_bindings.is_empty());
+    }
+
+    #[test]
+    fn exact_approved_targets_are_parsed_for_the_exact_tenant_only() {
+        let parsed = parse(matched(serde_json::json!([entry(
+            "h001",
+            "co-1",
+            serde_json::json!([
+                binding("pms", "pms", "booking", "menu-pms"),
+                binding("ops", "people", "person", "menu-people"),
+                binding("projects", "projects", "project", "menu-projects"),
+                binding("crm", "crm", "lead", "menu-crm"),
+                binding("supply", "procurement", "purchase_order", "menu-procurement"),
+                binding("sales", "sales", "quote", "menu-quote"),
+                binding("sales", "sales", "sales", "menu-sales"),
+            ]),
+        )])))
+        .unwrap();
+        assert_eq!(parsed.workspace_query_bindings.len(), 1);
+        let scoped = parsed
+            .workspace_query_bindings
+            .get(&(
+                HoldingId::new("h001").unwrap(),
+                CompanyId::new("co-1").unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(scoped.len(), 7);
+        for (app, module, record_type, menu_id) in [
+            ("pms", "pms", "booking", "menu-pms"),
+            ("ops", "people", "person", "menu-people"),
+            ("projects", "projects", "project", "menu-projects"),
+            ("crm", "crm", "lead", "menu-crm"),
+            ("supply", "procurement", "purchase_order", "menu-procurement"),
+            ("sales", "sales", "quote", "menu-quote"),
+            ("sales", "sales", "sales", "menu-sales"),
+        ] {
+            let target = crate::workspace_query::Target {
+                app: app.to_owned(),
+                module: module.to_owned(),
+                record_type: record_type.to_owned(),
+            };
+            assert_eq!(
+                scoped.get(&target),
+                Some(&crate::workspace_query::WorkspaceBindingKey {
+                    workspace_id: "workspace-1".to_owned(),
+                    menu_id: menu_id.to_owned(),
+                })
+            );
+        }
+        assert!(!parsed.workspace_query_bindings.contains_key(&(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("co-2").unwrap(),
+        )));
+        assert!(!parsed.workspace_query_bindings.contains_key(&(
+            HoldingId::new("h002").unwrap(),
+            CompanyId::new("co-1").unwrap(),
+        )));
+    }
+
+    #[test]
+    fn unapproved_and_near_miss_targets_are_denied() {
+        for (app, module, record_type) in [
+            ("finance", "invoices", "invoice"),
+            ("pos", "pos", "sale"),
+            ("support", "support", "ticket"),
+            ("assets", "assets", "asset"),
+            ("pms", "pms", "customer"),
+            ("sales", "sales", "order"),
+            ("people", "people", "person"),
+            ("PMS", "pms", "booking"),
+        ] {
+            let document = matched(serde_json::json!([entry(
+                "h001",
+                "co-1",
+                serde_json::json!([binding(app, module, record_type, "menu-1")]),
+            )]));
+            assert_eq!(
+                parse(document).err(),
+                Some(INVALID),
+                "{app}/{module}/{record_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_target_menu_and_tenant_entries_are_denied() {
+        for document in [
+            matched(serde_json::json!([entry(
+                "h001",
+                "co-1",
+                serde_json::json!([
+                    binding("pms", "pms", "booking", "menu-a"),
+                    binding("pms", "pms", "booking", "menu-b"),
+                ]),
+            )])),
+            matched(serde_json::json!([entry(
+                "h001",
+                "co-1",
+                serde_json::json!([
+                    binding("pms", "pms", "booking", "menu-a"),
+                    binding("ops", "people", "person", "menu-a"),
+                ]),
+            )])),
+            matched(serde_json::json!([
+                entry(
+                    "h001",
+                    "co-1",
+                    serde_json::json!([binding("pms", "pms", "booking", "menu-a")]),
+                ),
+                entry(
+                    "h001",
+                    "co-1",
+                    serde_json::json!([binding("ops", "people", "person", "menu-b")]),
+                ),
+            ])),
+        ] {
+            assert_eq!(parse(document).err(), Some(INVALID));
+        }
+    }
+
+    #[test]
+    fn tenant_mismatch_is_denied_without_fallback() {
+        let one = serde_json::json!([binding("pms", "pms", "booking", "menu-pms")]);
+        for document in [
+            matched(serde_json::json!([entry("h001", "co-2", one.clone())])),
+            matched(serde_json::json!([entry("h002", "co-1", one.clone())])),
+            matched(serde_json::json!([entry("h003", "co-1", one.clone())])),
+            configured(
+                serde_json::json!([]),
+                serde_json::json!([entry("h001", "co-1", one)]),
+            ),
+        ] {
+            assert_eq!(parse(document).err(), Some(INVALID));
+        }
+    }
+
+    #[test]
+    fn configured_target_without_matching_tenant_fields_is_denied() {
+        let one = serde_json::json!([binding("pms", "pms", "booking", "menu-pms")]);
+        for document in [
+            configured(
+                serde_json::json!([{"holdingId":"h001","companyId":"co-2","extensionFields":["shift.note"]}]),
+                serde_json::json!([entry("h001", "co-1", one.clone())]),
+            ),
+            configured(
+                serde_json::json!([{"holdingId":"h002","companyId":"co-1","extensionFields":["shift.note"]}]),
+                serde_json::json!([entry("h001", "co-1", one.clone())]),
+            ),
+            configured(
+                serde_json::json!([
+                    {"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note"]},
+                    {"holdingId":"h002","companyId":"co-1","extensionFields":["shift.extra"]}
+                ]),
+                serde_json::json!([entry("h001", "co-1", serde_json::json!([
+                    binding("pms", "pms", "booking", "menu-a"),
+                    binding("pms", "pms", "booking", "menu-b"),
+                ]))]),
+            ),
+        ] {
+            assert_eq!(parse(document).err(), Some(INVALID));
+        }
+        let parsed = parse(configured(
+            serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note"]}]),
+            serde_json::json!([]),
+        ))
+        .unwrap();
+        assert!(parsed.workspace_query_bindings.is_empty());
+    }
+
+    #[test]
+    fn empty_bindings_and_invalid_keys_are_denied() {
+        for document in [
+            matched(serde_json::json!([entry("h001", "co-1", serde_json::json!([]))])),
+            matched(serde_json::json!([{
+                "holdingId":"h001","companyId":"co-1","workspaceId":"workspace 1",
+                "bindings":[binding("pms", "pms", "booking", "menu-pms")]
+            }])),
+            matched(serde_json::json!([entry(
+                "h001",
+                "co-1",
+                serde_json::json!([binding("pms", "pms", "booking", "")]),
+            )])),
+        ] {
+            assert_eq!(parse(document).err(), Some(INVALID));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod workspace_submission_configuration_tests {
+    use super::*;
+    const INVALID: &str = "PRIVATE_API_WORKSPACE_SUBMISSION_CONFIGURATION_INVALID";
+
+    fn document() -> serde_json::Value {
+        let database = |name: &str| serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true});
+        serde_json::json!({
+            "version":1,"mode":"development","transport":"direct-loopback",
+            "listen":"127.0.0.1:43117","accountHost":"account.example.test",
+            "requireEmailVerification":true,"passwordWorkers":1,
+            "maximumRequests":8,"requestTimeoutMs":5000,
+            "control":database("erpx_dev_control"),
+            "holdings":[
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}
+            ]
+        })
+    }
+
+    fn target(holding_id: &str, company_id: &str) -> serde_json::Value {
+        serde_json::json!({"holdingId":holding_id,"companyId":company_id})
+    }
+
+    fn fields() -> serde_json::Value {
+        serde_json::json!([{"holdingId":"h001","companyId":"co-1","extensionFields":["shift.note"]}])
+    }
+
+    fn configured(supplementary: serde_json::Value, targets: serde_json::Value) -> String {
+        let mut document = document();
+        document["supplementaryMenuExtensionFields"] = supplementary;
+        document["workspaceSubmissionTargets"] = targets;
+        document.to_string()
+    }
+
+    fn matched(targets: serde_json::Value) -> String {
+        configured(fields(), targets)
+    }
+
+    fn parse(document: String) -> Result<DevelopmentApiConfiguration, &'static str> {
+        DevelopmentApiConfiguration::parse(&document)
+    }
+
+    #[test]
+    fn absent_targets_leave_every_holding_unconfigured() {
+        let parsed = parse(document().to_string()).unwrap();
+        assert!(parsed.workspace_submission_targets.is_empty());
+        let parsed = parse(matched(serde_json::json!([]))).unwrap();
+        assert!(parsed.workspace_submission_targets.is_empty());
+    }
+
+    #[test]
+    fn query_bindings_do_not_grant_submission_targets() {
+        let mut document = document();
+        document["supplementaryMenuExtensionFields"] = fields();
+        document["workspaceQueryBindings"] = serde_json::json!([{
+            "holdingId":"h001","companyId":"co-1","workspaceId":"workspace-1",
+            "bindings":[{"app":"pms","module":"pms","recordType":"booking","menuId":"menu-pms"}]
+        }]);
+        let parsed = parse(document.to_string()).unwrap();
+        assert_eq!(parsed.workspace_query_bindings.len(), 1);
+        assert!(parsed.workspace_submission_targets.is_empty());
+    }
+
+    #[test]
+    fn exact_opt_in_target_is_parsed_for_the_exact_tenant_only() {
+        let parsed = parse(matched(serde_json::json!([target("h001", "co-1")]))).unwrap();
+        assert_eq!(
+            parsed.workspace_submission_targets,
+            BTreeSet::from([(
+                HoldingId::new("h001").unwrap(),
+                CompanyId::new("co-1").unwrap(),
+            )])
+        );
+        assert!(!parsed.workspace_submission_targets.contains(&(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("co-2").unwrap(),
+        )));
+        assert!(!parsed.workspace_submission_targets.contains(&(
+            HoldingId::new("h002").unwrap(),
+            CompanyId::new("co-1").unwrap(),
+        )));
+    }
+
+    #[test]
+    fn duplicate_and_unregistered_targets_are_denied() {
+        for document in [
+            matched(serde_json::json!([
+                target("h001", "co-1"),
+                target("h001", "co-1"),
+            ])),
+            matched(serde_json::json!([target("h003", "co-1")])),
+            matched(serde_json::json!([target("h001", "co-2")])),
+            matched(serde_json::json!([target("h002", "co-1")])),
+        ] {
+            assert_eq!(parse(document).err(), Some(INVALID));
+        }
+    }
+
+    #[test]
+    fn target_without_matching_tenant_fields_is_denied() {
+        for document in [
+            configured(
+                serde_json::json!([{"holdingId":"h001","companyId":"co-2","extensionFields":["shift.note"]}]),
+                serde_json::json!([target("h001", "co-1")]),
+            ),
+            configured(
+                serde_json::json!([{"holdingId":"h002","companyId":"co-1","extensionFields":["shift.note"]}]),
+                serde_json::json!([target("h001", "co-1")]),
+            ),
+            configured(
+                serde_json::json!([]),
+                serde_json::json!([target("h001", "co-1")]),
+            ),
+        ] {
+            assert_eq!(parse(document).err(), Some(INVALID));
+        }
+    }
+
+    #[test]
+    fn configured_target_admits_exact_submission_post() {
+        let targets = BTreeSet::from([("acme.example.test".to_owned(), "acme".to_owned())]);
+        assert!(workspace_submission_admits(
+            "POST",
+            "/api/v1/holdings/acme/workspaces/workspace-1/forms/form-1/submissions",
+            "acme.example.test",
+            &targets,
+        ));
+    }
+
+    #[test]
+    fn missing_target_and_malformed_paths_are_denied() {
+        let targets = BTreeSet::from([("acme.example.test".to_owned(), "acme".to_owned())]);
+        let path = "/api/v1/holdings/acme/workspaces/workspace-1/forms/form-1/submissions";
+        let trailing = format!("{path}/");
+        let nested = format!("{path}/7");
+        for (method, denied_path, host) in [
+            ("POST", path, "northstar.example.test"),
+            (
+                "POST",
+                "/api/v1/holdings/northstar/workspaces/workspace-1/forms/form-1/submissions",
+                "acme.example.test",
+            ),
+            ("GET", path, "acme.example.test"),
+            (
+                "POST",
+                "/api/v1/holdings/acme/workspaces//forms/form-1/submissions",
+                "acme.example.test",
+            ),
+            (
+                "POST",
+                "/api/v1/holdings/acme/workspaces/workspace-1/forms//submissions",
+                "acme.example.test",
+            ),
+            (
+                "POST",
+                "/api/v1/holdings//workspaces/workspace-1/forms/form-1/submissions",
+                "acme.example.test",
+            ),
+            ("POST", &trailing, "acme.example.test"),
+            ("POST", &nested, "acme.example.test"),
+            (
+                "POST",
+                "/api/v1/holdings/acme/workspaces/workspace-1/forms/form-1",
+                "acme.example.test",
+            ),
+        ] {
+            assert!(
+                !workspace_submission_admits(method, denied_path, host, &targets),
+                "{method} {denied_path} {host}"
+            );
+        }
+        assert!(!workspace_submission_admits(
+            "POST",
+            path,
+            "acme.example.test",
+            &BTreeSet::new(),
+        ));
     }
 }
 
@@ -39110,10 +41680,12 @@ mod local_web_bundle_tests {
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(root.join("blitz/assets")).unwrap();
-        fs::create_dir_all(root.join("dom")).unwrap();
+        fs::create_dir_all(root.join("dom/assets")).unwrap();
         fs::write(root.join("blitz/index.html"), "<html>blitz index</html>").unwrap();
         fs::write(root.join("blitz/assets/app.js"), "console.log(1)").unwrap();
         fs::write(root.join("dom/index.html"), "<html>dom index</html>").unwrap();
+        fs::write(root.join("dom/assets/app.js"), "console.log(2)").unwrap();
+        fs::write(root.join("dom/assets/app.wasm"), b"\0asm").unwrap();
         fs::write(root.join("secret.txt"), "secret").unwrap();
         root
     }
@@ -39210,6 +41782,34 @@ mod local_web_bundle_tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_web_bundle_rejects_symlinked_subdirectories_and_files() {
+        let root = bundle_root();
+        let outside = bundle_root();
+        fs::remove_dir_all(root.join("dom")).unwrap();
+        std::os::unix::fs::symlink(outside.join("dom"), root.join("dom")).unwrap();
+        assert_eq!(
+            check_local_web_bundle_dir(&root),
+            Err("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        assert_eq!(
+            local_web_bundle_router(root.clone()).err(),
+            Some("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        let _ = fs::remove_dir_all(&root);
+        let linked = bundle_root();
+        fs::remove_file(linked.join("dom/index.html")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), linked.join("dom/index.html"))
+            .unwrap();
+        let router = local_web_bundle_router(linked.clone()).unwrap();
+        let (status, _, body) = get(&router, "/dom/").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(!body.contains("secret"), "{body}");
+        let _ = fs::remove_dir_all(&linked);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
     async fn get(router: &Router, uri: &str) -> (StatusCode, String, String) {
         let response = router
             .clone()
@@ -39234,6 +41834,26 @@ mod local_web_bundle_tests {
         (status, content_type, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    async fn cache_control(router: &Router, uri: &str) -> (StatusCode, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let value = response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        (response.status(), value)
+    }
+
     #[tokio::test]
     async fn local_web_bundle_serves_blitz_and_dom_indexes_and_assets() {
         let root = bundle_root();
@@ -39252,6 +41872,19 @@ mod local_web_bundle_tests {
         let (status, _, body) = get(&router, "/dom").await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("dom index"), "{body}");
+        let (status, content_type, body) = get(&router, "/dom/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"), "{content_type}");
+        assert!(body.contains("dom index"), "{body}");
+        let (status, value) = cache_control(&router, "/dom/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value, "no-cache");
+        let (status, content_type, _) = get(&router, "/dom/assets/app.wasm").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type, "application/wasm");
+        let (status, value) = cache_control(&router, "/dom/assets/app.js").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value, "no-cache");
         let (status, content_type, body) =
             get(&router, "/dom/customer-portal/local/tickets").await;
         assert_eq!(status, StatusCode::OK);
@@ -39470,5 +42103,526 @@ mod files_database_tests {
                 "{url}"
             );
         }
+    }
+}
+#[cfg(all(test, feature = "existing-business"))]
+mod graph_publication_assembly_tests {
+    use super::*;
+
+    fn document() -> serde_json::Value {
+        let database = |name: &str| serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true});
+        serde_json::json!({
+            "version":1,"mode":"development","transport":"direct-loopback",
+            "listen":"127.0.0.1:43117","accountHost":"account.example.test",
+            "requireEmailVerification":true,"passwordWorkers":1,
+            "maximumRequests":8,"requestTimeoutMs":5000,
+            "control":database("erpx_dev_control"),
+            "holdings":[
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}
+            ]
+        })
+    }
+
+    fn scopes(
+        companies: &BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+    ) -> Vec<(String, String)> {
+        companies
+            .iter()
+            .flat_map(|(holding, companies)| {
+                companies.iter().map(|company| {
+                    (holding.as_str().to_owned(), company.as_str().to_owned())
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn graph_publication_denies_holdings_without_configured_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let company = CompanyId::new("acme-co").unwrap();
+        let reads = BTreeMap::from([(other.clone(), BTreeSet::from([company.clone()]))]);
+        assert!(graph_publication_companies(&reads, &holding).is_none());
+        let empty = BTreeMap::from([(holding.clone(), BTreeSet::new())]);
+        assert!(graph_publication_companies(&empty, &holding).is_none());
+        assert_eq!(
+            graph_publication_companies(&reads, &other),
+            Some(&BTreeSet::from([company]))
+        );
+    }
+
+    #[test]
+    fn graph_publication_companies_come_from_graph_configuration_not_finance() {
+        let mut document = document();
+        document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "fin-co"}
+        ]);
+        document["graphPublicationCompanies"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "wf-co"},
+            {"holdingId": "h002", "companyId": "wf-co"},
+            {"holdingId": "h002", "companyId": "wf-two-co"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        assert_eq!(
+            scopes(&parsed.graph_publication_companies),
+            vec![
+                ("h001".to_owned(), "wf-co".to_owned()),
+                ("h002".to_owned(), "wf-co".to_owned()),
+                ("h002".to_owned(), "wf-two-co".to_owned()),
+            ]
+        );
+        assert_eq!(
+            scopes(&parsed.finance_journal_reads),
+            vec![("h001".to_owned(), "fin-co".to_owned())]
+        );
+        let holding = HoldingId::new("h001").unwrap();
+        assert_eq!(
+            graph_publication_companies(&parsed.graph_publication_companies, &holding),
+            Some(&BTreeSet::from([CompanyId::new("wf-co").unwrap()]))
+        );
+    }
+
+    #[test]
+    fn finance_configuration_alone_never_mounts_graph_publication() {
+        let mut finance_document = document();
+        finance_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "fin-co"},
+            {"holdingId": "h002", "companyId": "fin-co"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&finance_document.to_string()).unwrap();
+        assert!(parsed.graph_publication_companies.is_empty());
+        let mut empty_document = document();
+        empty_document["graphPublicationCompanies"] = serde_json::json!([]);
+        let parsed = DevelopmentApiConfiguration::parse(&empty_document.to_string()).unwrap();
+        assert!(parsed.graph_publication_companies.is_empty());
+    }
+
+    #[test]
+    fn invalid_graph_publication_companies_are_rejected() {
+        for companies in [
+            serde_json::json!([
+                {"holdingId": "h001", "companyId": "wf-co"},
+                {"holdingId": "h001", "companyId": "wf-co"}
+            ]),
+            serde_json::json!([{"holdingId": "h003", "companyId": "wf-co"}]),
+            serde_json::json!([{"holdingId": "h001", "companyId": ""}]),
+        ] {
+            let mut document = document();
+            document["graphPublicationCompanies"] = companies.clone();
+            assert_eq!(
+                DevelopmentApiConfiguration::parse(&document.to_string()).err(),
+                Some("PRIVATE_API_GRAPH_PUBLICATION_CONFIGURATION_INVALID"),
+                "{companies}"
+            );
+        }
+    }
+}
+#[cfg(all(test, feature = "existing-business"))]
+mod ecommerce_cart_detail_route_tests {
+    use super::*;
+    use erpx_ecommerce_server::public::ecommerce_http::{
+        EcommerceCartAbandonHttpRequest, EcommerceCartCreateHttpRequest,
+        EcommerceCartDetailHttpRequest, EcommerceCartHttpBackend, EcommerceCartHttpTarget,
+        EcommerceCartLineHttpRequest, EcommerceCheckoutActionHttpRequest,
+        EcommerceCheckoutCreateHttpRequest, EcommerceHttpFuture, EcommerceHttpResponse,
+        ecommerce_cart_detail_router,
+    };
+    use std::sync::Mutex;
+    use tower::ServiceExt;
+
+    #[derive(Default)]
+    struct Probe {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn record(
+        seen: &Arc<Mutex<Vec<String>>>,
+        label: &'static str,
+    ) -> EcommerceHttpFuture<'static, EcommerceHttpResponse> {
+        let seen = seen.clone();
+        Box::pin(async move {
+            seen.lock().unwrap().push(label.to_owned());
+            Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "PROBE_FORBIDDEN",
+                "probe",
+            ))
+        })
+    }
+
+    impl EcommerceCartHttpBackend for Probe {
+        fn create_cart<'a>(
+            &'a self,
+            _request: EcommerceCartCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            record(&self.seen, "create_cart")
+        }
+
+        fn add_cart_line<'a>(
+            &'a self,
+            _request: EcommerceCartLineHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            record(&self.seen, "add_cart_line")
+        }
+
+        fn abandon_cart<'a>(
+            &'a self,
+            _request: EcommerceCartAbandonHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            record(&self.seen, "abandon_cart")
+        }
+
+        fn create_checkout<'a>(
+            &'a self,
+            _request: EcommerceCheckoutCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            record(&self.seen, "create_checkout")
+        }
+
+        fn checkout_action<'a>(
+            &'a self,
+            _request: EcommerceCheckoutActionHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            record(&self.seen, "checkout_action")
+        }
+
+        fn cart_detail<'a>(
+            &'a self,
+            _request: EcommerceCartDetailHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            record(&self.seen, "detail")
+        }
+    }
+
+    async fn send(router: &Router, method: &str, uri: &str, origin: bool) -> StatusCode {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "acme.example.test");
+        if origin {
+            builder = builder.header("origin", "https://acme.example.test");
+        }
+        router
+            .clone()
+            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn cart_detail_router_exposes_guarded_get_only() {
+        let probe = Arc::new(Probe::default());
+        let backend: Arc<dyn EcommerceCartHttpBackend> = probe.clone();
+        let router = ecommerce_cart_detail_router(vec![EcommerceCartHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend,
+        }])
+        .expect("cart detail router");
+        let detail = "/api/v1/holdings/acme/ecommerce/carts/cart-1";
+        assert_eq!(
+            send(&router, "GET", detail, true).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            *probe.seen.lock().unwrap(),
+            vec!["detail".to_owned()]
+        );
+        assert_eq!(
+            send(&router, "GET", detail, false).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            *probe.seen.lock().unwrap(),
+            vec!["detail".to_owned()]
+        );
+        for (method, uri, expected) in [
+            (
+                "POST",
+                "/api/v1/holdings/acme/ecommerce/carts",
+                StatusCode::NOT_FOUND,
+            ),
+            ("POST", detail, StatusCode::METHOD_NOT_ALLOWED),
+            (
+                "POST",
+                "/api/v1/holdings/acme/ecommerce/carts/cart-1/lines",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "POST",
+                "/api/v1/holdings/acme/ecommerce/carts/cart-1/abandon",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "POST",
+                "/api/v1/holdings/acme/ecommerce/checkouts",
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            assert_eq!(
+                send(&router, method, uri, true).await,
+                expected,
+                "{method} {uri}"
+            );
+        }
+        assert_eq!(
+            *probe.seen.lock().unwrap(),
+            vec!["detail".to_owned()]
+        );
+    }
+}
+#[cfg(test)]
+mod local_lan_router_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    const PROBE_URI: &str = "/api/public/booking/acme/availability";
+    const SESSION: &str = "Bearer synthetic-session";
+
+    fn now_unix() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn lan_document(expires_at: Option<u64>, revoked_at: Option<u64>) -> serde_json::Value {
+        let mut document = serde_json::json!({
+            "version": 1,
+            "mode": "local",
+            "transport": "direct-loopback",
+            "listen": "127.0.0.1:3320",
+            "dataHome": "/tmp/erpx-local-lan-router-data",
+            "database": {"url": "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main"},
+            "holdingDatabase": {"url": "postgres://erpx_local_holding_app:synthetic@127.0.0.1:5432/erpx_local_holding"},
+            "lanSharing": true,
+            "lanListen": "192.168.1.50:3443",
+            "lanTlsCert": "/tmp/erpx-local-data/lan.crt",
+            "lanTlsKey": "/tmp/erpx-local-data/lan.key"
+        });
+        if let Some(expires_at) = expires_at {
+            document["lanExpiresAt"] = expires_at.into();
+        }
+        if let Some(revoked_at) = revoked_at {
+            document["lanRevokedAt"] = revoked_at.into();
+        }
+        document
+    }
+
+    fn startup_lan(document: &serde_json::Value) -> LocalLanConfiguration {
+        LocalApiConfiguration::parse(&document.to_string())
+            .expect("valid LAN document")
+            .lan
+            .expect("LAN configured")
+    }
+
+    fn temp_config_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "erpx-lan-router-{tag}-{}-{}.json",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ))
+    }
+
+    fn write_config(path: &Path, contents: &str) {
+        fs::write(path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    async fn probe(State(hits): State<Arc<AtomicUsize>>, request: Request) -> Response {
+        hits.fetch_add(1, Ordering::SeqCst);
+        let read = |name: &str| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("-")
+                .to_owned()
+        };
+        let identity = format!(
+            "{}|{}|{}",
+            read("cf-connecting-ip"),
+            read("x-erpx-public-ip"),
+            read("x-erpx-edge-proof")
+        );
+        if request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            == Some(SESSION)
+        {
+            (StatusCode::OK, format!("ok:{identity}")).into_response()
+        } else {
+            (
+                StatusCode::UNAUTHORIZED,
+                format!("unauthenticated:{identity}"),
+            )
+                .into_response()
+        }
+    }
+
+    fn downstream(hits: Arc<AtomicUsize>) -> Router {
+        Router::new()
+            .route("/api/public/booking/{slug}/{action}", post(probe))
+            .with_state(hits)
+    }
+
+    fn lan_router(
+        startup: LocalLanConfiguration,
+        config_path: &Path,
+        hits: Arc<AtomicUsize>,
+    ) -> Router {
+        downstream(hits).layer(middleware::from_fn_with_state(
+            Arc::new(LanGateState {
+                startup: Arc::new(startup),
+                config_path: config_path.to_path_buf(),
+            }),
+            lan_gate,
+        ))
+    }
+
+    async fn send(router: &Router, authenticated: bool) -> (StatusCode, String) {
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(PROBE_URI)
+            .header("cf-connecting-ip", "203.0.113.7")
+            .header("x-erpx-public-ip", "198.51.100.9")
+            .header("x-erpx-edge-proof", "forged-proof");
+        if authenticated {
+            request = request.header(header::AUTHORIZATION, SESSION);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn lan_gate_valid_sharing_dispatches_to_authenticated_downstream() {
+        let now = now_unix();
+        let document = lan_document(Some(now + 3600), None);
+        let path = temp_config_path("valid");
+        write_config(&path, &document.to_string());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let router = lan_router(startup_lan(&document), &path, hits.clone());
+
+        let (status, body) = send(&router, false).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, "unauthenticated:-|-|-");
+
+        let (status, body) = send(&router, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "ok:-|-|-");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn lan_gate_blocks_revoked_expired_and_invalid_config_before_dispatch() {
+        let now = now_unix();
+        let valid = lan_document(Some(now + 3600), None);
+        let path = temp_config_path("blocked");
+        write_config(&path, &valid.to_string());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let router = lan_router(startup_lan(&valid), &path, hits.clone());
+
+        let (status, _) = send(&router, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let revoked = lan_document(Some(now + 3600), Some(now));
+        write_config(&path, &revoked.to_string());
+        let (status, body) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Not Found");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let expired = lan_document(Some(now.saturating_sub(60)), None);
+        write_config(&path, &expired.to_string());
+        let (status, body) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Not Found");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let mut invalid = valid.clone();
+        invalid
+            .as_object_mut()
+            .expect("document object")
+            .remove("lanTlsKey");
+        write_config(&path, &invalid.to_string());
+        let (status, _) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let mut sharing_off = valid.clone();
+        sharing_off["lanSharing"] = false.into();
+        for field in ["lanListen", "lanTlsCert", "lanTlsKey", "lanExpiresAt"] {
+            sharing_off
+                .as_object_mut()
+                .expect("document object")
+                .remove(field);
+        }
+        write_config(&path, &sharing_off.to_string());
+        let (status, _) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let _ = fs::remove_file(&path);
+        let (status, _) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let revoked_startup_hits = Arc::new(AtomicUsize::new(0));
+        let revoked_router = lan_router(startup_lan(&revoked), &path, revoked_startup_hits.clone());
+        write_config(&path, &valid.to_string());
+        let (status, _) = send(&revoked_router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(revoked_startup_hits.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn loopback_router_ignores_lan_gate_and_keeps_downstream_auth() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let router = downstream(hits.clone());
+
+        let (status, _) = send(&router, false).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = send(&router, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn lan_gate_state_missing_config_path_blocks_before_dispatch() {
+        let now = now_unix();
+        let document = lan_document(Some(now + 3600), None);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let state = Arc::new(LanGateState {
+            startup: Arc::new(startup_lan(&document)),
+            config_path: std::path::PathBuf::from(temp_config_path("state-missing")),
+        });
+        assert!(state.config_path.is_absolute());
+        let router = downstream(hits.clone()).layer(middleware::from_fn_with_state(state, lan_gate));
+
+        let (status, body) = send(&router, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Not Found");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 }

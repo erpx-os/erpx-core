@@ -51,8 +51,8 @@ use erpx_crm_server::public::pipeline::{
     PgCrmPipelineRead, crm_pipeline,
 };
 use erpx_crm_server::public::pipeline_http::{
-    CrmPipelineHttpBackend, CrmPipelineHttpFuture, CrmPipelineHttpReadRequest,
-    CrmPipelineHttpResponse,
+    CrmPipelineHttpBackend, CrmPipelineHttpCloseRequest, CrmPipelineHttpFuture,
+    CrmPipelineHttpReadRequest, CrmPipelineHttpResponse,
 };
 use erpx_finance_server::public::field_service_customer::{
     lock_field_service_customer_sources, read_current_field_service_customer,
@@ -767,6 +767,7 @@ pub struct CrmBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     service: Arc<CrmService<C>>,
+    commands: Arc<CrmCommandService<C>>,
 }
 
 impl<C: Clock + Send + Sync + 'static> CrmBackend<C> {
@@ -775,10 +776,16 @@ impl<C: Clock + Send + Sync + 'static> CrmBackend<C> {
         scopes: Arc<dyn BusinessScopeSlugs>,
         service: Arc<CrmService<C>>,
     ) -> Self {
+        let commands = Arc::new(CrmCommandService::new(
+            service.authorizer.clone(),
+            service.configuration.clone(),
+            service.clock.clone(),
+        ));
         Self {
             policy,
             scopes,
             service,
+            commands,
         }
     }
 
@@ -804,6 +811,51 @@ impl<C: Clock + Send + Sync + 'static> CrmBackend<C> {
     }
 }
 
+fn require_pipeline_close(
+    lead_id: &str,
+    command: &OpportunityChangeInput,
+) -> Result<(), BusinessError> {
+    if lead_id.is_empty() || command.expected_version < 1 || command.lead_version < 1 {
+        return Err(command_request_invalid());
+    }
+    let extra_free = command.quote_id.is_none()
+        && command.quote_version.is_none()
+        && command.reservation_id.is_none()
+        && command.property_id.is_none();
+    match command.action.as_str() {
+        "win" => {
+            let sales_id = command.sales_id.as_deref().filter(|value| {
+                !value.is_empty()
+                    && value.chars().count() <= 200
+                    && !value.chars().any(char::is_control)
+            });
+            if !extra_free
+                || command.loss_reason.is_some()
+                || sales_id.is_none()
+                || command.sales_version.is_none_or(|value| value < 1)
+            {
+                return Err(command_request_invalid());
+            }
+        }
+        "lose" => {
+            if !extra_free
+                || command.sales_id.is_some()
+                || command.sales_version.is_some()
+                || !command.loss_reason.as_deref().is_some_and(|value| {
+                    matches!(
+                        value,
+                        "price" | "availability" | "competitor" | "timing" | "no_response" | "other"
+                    )
+                })
+            {
+                return Err(command_request_invalid());
+            }
+        }
+        _ => return Err(command_request_invalid()),
+    }
+    Ok(())
+}
+
 impl<C: Clock + Send + Sync + 'static> CrmPipelineHttpBackend for CrmBackend<C> {
     fn read<'a>(
         &'a self,
@@ -816,6 +868,59 @@ impl<C: Clock + Send + Sync + 'static> CrmPipelineHttpBackend for CrmBackend<C> 
                 .read(request.host, proof, move || Ok(selection), query)
                 .await
                 .map_err(business)
+        })
+    }
+
+    fn close<'a>(
+        &'a self,
+        request: CrmPipelineHttpCloseRequest<'a>,
+    ) -> CrmPipelineHttpFuture<'a, CrmPipelineHttpResponse> {
+        Box::pin(async move {
+            let (proof, mut selection) = command_context(
+                self.policy.as_ref(),
+                self.scopes.as_ref(),
+                self.service.company(),
+                request.headers,
+            )?;
+            selection.mutation = true;
+            require_pipeline_close(request.lead_id, request.command)?;
+            let expected_stage = match request.command.action.as_str() {
+                "win" => "won",
+                _ => "lost",
+            };
+            let version = request
+                .command
+                .expected_version
+                .checked_add(1)
+                .ok_or_else(command_changed)?;
+            let lead_version = request
+                .command
+                .lead_version
+                .checked_add(1)
+                .ok_or_else(command_changed)?;
+            let data = self
+                .commands
+                .change_opportunity(
+                    request.host,
+                    proof,
+                    selection,
+                    request.key.clone(),
+                    request.lead_id.to_owned(),
+                    request.command.clone(),
+                )
+                .await
+                .map_err(business)?;
+            if data.get("id").and_then(Value::as_str) != Some(request.lead_id)
+                || data.get("version").and_then(Value::as_i64) != Some(version)
+                || data.get("leadVersion").and_then(Value::as_i64) != Some(lead_version)
+                || data.get("stage").and_then(Value::as_str) != Some(expected_stage)
+            {
+                return Err(command_changed());
+            }
+            Ok(CrmPipelineHttpResponse {
+                data,
+                context: serde_json::json!({"companyId": self.service.company().as_str()}),
+            })
         })
     }
 }
@@ -2093,6 +2198,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
                         {
                             return Err(scope().into());
                         }
+                        current.require_permission("commerce.sales")?;
                         current.require_permission("commerce.read")?;
                         let command = CrmLeadCommand::Opportunity {
                             key,

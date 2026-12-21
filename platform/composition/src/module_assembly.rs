@@ -98,6 +98,7 @@ const PRODUCTS: &[(&str, &[&str])] = &[
     ("pms", &["erpx-server-pms"]),
     ("finance", &["erpx-server-finance"]),
     ("people", &["erpx-server-people-payroll", "erpx-server-benefits"]),
+    ("crm", &["erpx-server-crm"]),
     (
         "sales",
         &[
@@ -459,6 +460,36 @@ mod tests {
             assert!(!selected.contains(peer), "{peer}");
         }
     }
+    #[cfg(any(feature = "field-service", feature = "existing-business"))]
+    #[test]
+    fn crm_selection_excludes_sales_and_unrelated_peers() {
+        let modules = canonical_product_modules("crm").expect("crm canonical product");
+        assert_eq!(modules.len(), 1);
+        assert!(modules.contains(&"erpx-server-crm"));
+        let sales_modules = canonical_product_modules("sales").expect("sales canonical product");
+        assert!(sales_modules.contains(&"erpx-server-crm"));
+        assert!(sales_modules.contains(&"erpx-server-sales"));
+        let selected = ids("crm", &["crm"]).expect("crm selection");
+        assert!(selected.contains("erpx-server-shared"));
+        assert!(selected.contains("erpx-server-runtime"));
+        assert!(selected.contains("erpx-server-crm"));
+        let by_id = ids("crm", &["erpx-server-crm"]).expect("crm full id selection");
+        assert!(by_id.contains("erpx-server-crm"));
+        for peer in [
+            "erpx-server-sales",
+            "erpx-server-marketing",
+            "erpx-server-ecommerce",
+            "erpx-server-customer-360",
+            "erpx-server-customer-authority",
+            "erpx-server-finance",
+            "erpx-server-legal",
+            "erpx-server-pos",
+            "erpx-example",
+        ] {
+            assert!(!selected.contains(peer), "{peer}");
+        }
+        assert_eq!(ids("crm", &["sales"]), Err("PRODUCT_MODULE_MISMATCH"));
+    }
     #[cfg(feature = "existing-business")]
     #[test]
     fn people_and_sales_select_every_canonical_root() {
@@ -602,6 +633,11 @@ mod tests {
         );
         assert_eq!(
             ids("sales", &["crm", "sales"]),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+        assert_eq!(ids("crm", &[]), Err("PRODUCT_MODULE_MISMATCH"));
+        assert_eq!(
+            ids("crm", &["crm", "sales"]),
             Err("PRODUCT_MODULE_MISMATCH")
         );
         assert_eq!(

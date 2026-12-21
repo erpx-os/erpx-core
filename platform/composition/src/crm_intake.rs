@@ -59,9 +59,13 @@ use erpx_identity_access_server::public::{
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, Router};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_identity_access_server::public::sales_recipient::{
+    SalesRecipientLockPreparation, SalesRecipientSourceLocks,
+};
+#[cfg(feature = "existing-business")]
 use erpx_sales_server::public::sales_recipient::{
-    CurrentSalesRecipient, SalesRecipientRequest, SalesRecipientSourceLocks,
-    inspect_sales_recipient, prepare_sales_recipient_sources,
+    SalesRecipientRequest as SalesServerRecipientRequest, inspect_sales_recipient,
+    prepare_sales_recipient_sources,
 };
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
@@ -73,6 +77,8 @@ use erpx_workflow_server::public::commands::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -149,6 +155,124 @@ fn recipient_required() -> BusinessError {
         "CRM_RECIPIENT_REQUIRED",
         "The selected salesperson is not an eligible Sales recipient.",
     )
+}
+
+pub struct CrmSalesRecipientRequest {
+    pub company_id: CompanyId,
+    pub user_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+}
+
+pub trait CrmSalesRecipientPort: Send + Sync {
+    fn available(&self) -> bool {
+        true
+    }
+    fn prepare<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<SalesRecipientLockPreparation<'a>, Error>> + Send + 'a>>;
+    fn inspect<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        locks: &'a SalesRecipientSourceLocks,
+        request: CrmSalesRecipientRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>>;
+}
+
+pub struct UnavailableCrmSalesRecipientPort;
+
+impl CrmSalesRecipientPort for UnavailableCrmSalesRecipientPort {
+    fn available(&self) -> bool {
+        false
+    }
+    fn prepare<'a>(
+        &self,
+        _: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<SalesRecipientLockPreparation<'a>, Error>> + Send + 'a>>
+    {
+        Box::pin(async { Err(unavailable().into()) })
+    }
+    fn inspect<'a>(
+        &self,
+        _: &'a mut PgConnection,
+        _: &'a SalesRecipientSourceLocks,
+        _: CrmSalesRecipientRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
+        Box::pin(async { Err(unavailable().into()) })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct SalesServerCrmRecipientPort;
+
+#[cfg(feature = "existing-business")]
+impl CrmSalesRecipientPort for SalesServerCrmRecipientPort {
+    fn prepare<'a>(
+        &self,
+        c: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<SalesRecipientLockPreparation<'a>, Error>> + Send + 'a>>
+    {
+        Box::pin(async move { prepare_sales_recipient_sources(c).await })
+    }
+    fn inspect<'a>(
+        &self,
+        c: &'a mut PgConnection,
+        locks: &'a SalesRecipientSourceLocks,
+        request: CrmSalesRecipientRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
+        Box::pin(async move {
+            let recipient = inspect_sales_recipient(
+                c,
+                locks,
+                SalesServerRecipientRequest {
+                    company_id: request.company_id,
+                    user_id: request.user_id,
+                    branch_id: request.branch_id,
+                    department_id: request.department_id,
+                },
+            )
+            .await?;
+            Ok(recipient.is_eligible())
+        })
+    }
+}
+
+fn default_recipient_port() -> Arc<dyn CrmSalesRecipientPort> {
+    #[cfg(feature = "existing-business")]
+    {
+        Arc::new(SalesServerCrmRecipientPort)
+    }
+    #[cfg(not(feature = "existing-business"))]
+    {
+        Arc::new(UnavailableCrmSalesRecipientPort)
+    }
+}
+
+fn requires_recipient(command: &CrmIntakeCommand) -> bool {
+    matches!(command, CrmIntakeCommand::QualifyLead { .. })
+}
+
+fn recipient_gate(command: &CrmIntakeCommand, available: bool) -> Result<(), BusinessError> {
+    if requires_recipient(command) && !available {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+async fn lock_intake_sources(c: &mut PgConnection) -> Result<(), Error> {
+    lock_field_service_customer_sources(&mut *c).await?;
+    sqlx::query("LOCK TABLE public.commerce_settings IN SHARE MODE")
+        .execute(&mut *c)
+        .await?;
+    sqlx::query("LOCK TABLE public.pms_properties,public.pms_records IN SHARE MODE")
+        .execute(&mut *c)
+        .await?;
+    lock_crm_activity_sources(&mut *c).await?;
+    lock_crm_activity_notifications(&mut *c).await?;
+    lock_crm_reviewed_account_link_sources(&mut *c).await?;
+    sqlx::query(INTAKE_LOCK_SQL).execute(&mut *c).await?;
+    Ok(())
 }
 
 const CRM_LEAD_NOTICE: &str = "CRM handoff changed: review the source and next action";
@@ -586,8 +710,8 @@ struct Effects<'a, W> {
     current: &'a AuthorizedWorkContext,
     command: &'a CrmIntakeCommand,
     write_clock: &'a W,
+    recipient_port: Arc<dyn CrmSalesRecipientPort>,
     recipient_locks: Option<SalesRecipientSourceLocks>,
-    recipient: Option<CurrentSalesRecipient>,
     prepared: Option<Prepared>,
     written: Option<Written>,
 }
@@ -600,25 +724,27 @@ impl<W: Clock + Sync> Effects<'_, W> {
         branch_id: &str,
         department_id: Option<&str>,
     ) -> Result<(), Error> {
+        recipient_gate(self.command, self.recipient_port.available())?;
         let locks = self
             .recipient_locks
             .as_ref()
             .ok_or_else(command_changed)?;
-        let recipient = inspect_sales_recipient(
-            c,
-            locks,
-            SalesRecipientRequest {
-                company_id: self.current.selection().workspace().company_id.clone(),
-                user_id: user_id.to_owned(),
-                branch_id: branch_id.to_owned(),
-                department_id: department_id.map(str::to_owned),
-            },
-        )
-        .await?;
-        if !recipient.is_eligible() {
+        let eligible = self
+            .recipient_port
+            .inspect(
+                c,
+                locks,
+                CrmSalesRecipientRequest {
+                    company_id: self.current.selection().workspace().company_id.clone(),
+                    user_id: user_id.to_owned(),
+                    branch_id: branch_id.to_owned(),
+                    department_id: department_id.map(str::to_owned),
+                },
+            )
+            .await?;
+        if !eligible {
             return Err(recipient_required().into());
         }
-        self.recipient = Some(recipient);
         Ok(())
     }
 }
@@ -630,20 +756,12 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
         lock_commercial_authority_sources(c).await?;
-        let mut preparation = prepare_sales_recipient_sources(c).await?;
-        lock_field_service_customer_sources(preparation.connection()).await?;
-        sqlx::query("LOCK TABLE public.commerce_settings IN SHARE MODE")
-            .execute(&mut *preparation.connection())
-            .await?;
-        sqlx::query("LOCK TABLE public.pms_properties,public.pms_records IN SHARE MODE")
-            .execute(&mut *preparation.connection())
-            .await?;
-        lock_crm_activity_sources(preparation.connection()).await?;
-        lock_crm_activity_notifications(preparation.connection()).await?;
-        lock_crm_reviewed_account_link_sources(preparation.connection()).await?;
-        sqlx::query(INTAKE_LOCK_SQL)
-            .execute(&mut *preparation.connection())
-            .await?;
+        if !requires_recipient(self.command) {
+            return lock_intake_sources(c).await;
+        }
+        recipient_gate(self.command, self.recipient_port.available())?;
+        let mut preparation = self.recipient_port.prepare(c).await?;
+        lock_intake_sources(preparation.connection()).await?;
         self.recipient_locks = Some(preparation.bind().await?);
         Ok(())
     }
@@ -1073,6 +1191,33 @@ pub async fn execute_crm_intake_command<W: Clock + Sync, G: Clock + Sync, I: Ide
     guard_clock: &G,
     identifiers: &mut I,
 ) -> Result<CommandOutcome, Error> {
+    execute_crm_intake_command_with_recipient_port(
+        c,
+        current,
+        command,
+        mode,
+        write_clock,
+        guard_clock,
+        identifiers,
+        default_recipient_port(),
+    )
+    .await
+}
+
+pub async fn execute_crm_intake_command_with_recipient_port<
+    W: Clock + Sync,
+    G: Clock + Sync,
+    I: IdentifierSource,
+>(
+    c: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    command: &CrmIntakeCommand,
+    mode: PackageEnforcementMode,
+    write_clock: &W,
+    guard_clock: &G,
+    identifiers: &mut I,
+    recipient_port: Arc<dyn CrmSalesRecipientPort>,
+) -> Result<CommandOutcome, Error> {
     let request = command.request(current)?;
     let mut authority = Authority {
         current,
@@ -1086,8 +1231,8 @@ pub async fn execute_crm_intake_command<W: Clock + Sync, G: Clock + Sync, I: Ide
         current,
         command,
         write_clock,
+        recipient_port,
         recipient_locks: None,
-        recipient: None,
         prepared: None,
         written: None,
     };
@@ -1114,6 +1259,7 @@ pub struct CrmIntakeService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: CrmIntakeConfiguration,
     clock: Arc<C>,
+    recipient_port: Arc<dyn CrmSalesRecipientPort>,
 }
 
 impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
@@ -1126,7 +1272,27 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
             authorizer,
             configuration,
             clock,
+            recipient_port: default_recipient_port(),
         }
+    }
+
+    pub fn new_with_recipient_port(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: CrmIntakeConfiguration,
+        clock: Arc<C>,
+        recipient_port: Arc<dyn CrmSalesRecipientPort>,
+    ) -> Self {
+        Self {
+            authorizer,
+            configuration,
+            clock,
+            recipient_port,
+        }
+    }
+
+    pub fn with_recipient_port(mut self, recipient_port: Arc<dyn CrmSalesRecipientPort>) -> Self {
+        self.recipient_port = recipient_port;
+        self
     }
 
     pub fn company(&self) -> &CompanyId {
@@ -1161,6 +1327,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let recipient_port = self.recipient_port.clone();
         self.authorizer
             .execute_with_sources(
                 host,
@@ -1172,6 +1339,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let recipient_port = recipient_port.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -1181,7 +1349,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
                         }
                         current.require_permission("commerce.read")?;
                         let mut identifiers = CrmIntakeIds;
-                        let outcome = execute_crm_intake_command(
+                        let outcome = execute_crm_intake_command_with_recipient_port(
                             connection,
                             current,
                             &command,
@@ -1189,6 +1357,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
                             clock.as_ref(),
                             clock.as_ref(),
                             &mut identifiers,
+                            recipient_port,
                         )
                         .await?;
                         let data: Value =
@@ -1681,5 +1850,51 @@ mod tests {
         );
         assert_eq!(configuration.holding.as_str(), "holding-1");
         assert_eq!(configuration.company().as_str(), "company-1");
+    }
+
+    #[test]
+    fn recipient_gate_blocks_qualify_without_port_but_not_other_commands() {
+        let qualify = CrmIntakeCommand::QualifyLead {
+            key: CommandKey::new("key-0001").unwrap(),
+            lead_id: "lead-1".into(),
+            input: LeadChangeInput {
+                action: "qualify".into(),
+                expected_version: 1,
+                owner_id: None,
+                due_date: None,
+                reason: "Confirmed customer".into(),
+                customer_id: Some("customer".into()),
+                expected_value: Some("100.00".into()),
+                close_date: Some("2026-12-01".into()),
+            },
+        };
+        let create = CrmIntakeCommand::CreateAccount {
+            key: CommandKey::new("key-0002").unwrap(),
+            input: AccountCreateInput {
+                action: "create-account".into(),
+                kind: "business".into(),
+                name: "Acme Pty Ltd".into(),
+            },
+        };
+        assert!(requires_recipient(&qualify));
+        assert!(!requires_recipient(&create));
+        let blocked = recipient_gate(&qualify, false).unwrap_err();
+        assert_eq!(blocked.code, "CRM_UNAVAILABLE");
+        assert!(recipient_gate(&qualify, true).is_ok());
+        assert!(recipient_gate(&create, false).is_ok());
+        assert!(recipient_gate(&create, true).is_ok());
+        assert!(!UnavailableCrmSalesRecipientPort.available());
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn default_recipient_port_is_available_when_sales_server_wired() {
+        assert!(default_recipient_port().available());
+    }
+
+    #[cfg(not(feature = "existing-business"))]
+    #[test]
+    fn default_recipient_port_is_unavailable_without_sales_server() {
+        assert!(!default_recipient_port().available());
     }
 }
