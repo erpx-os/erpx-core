@@ -272,6 +272,7 @@ struct Confirmed {
     role: Option<String>,
     branch_slug: Option<String>,
     department_slug: Option<String>,
+    user: Option<String>,
     expires_at: i64,
 }
 
@@ -337,6 +338,7 @@ fn selector_next(
         role: work.role().map(str::to_owned),
         branch_slug: work.branch_slug().map(str::to_owned),
         department_slug: work.department_slug().map(str::to_owned),
+        user: work.user_id().map(str::to_owned),
         expires_at,
     })
 }
@@ -349,12 +351,13 @@ fn confirmed_live(confirmed: &Confirmed, now_ms: i64) -> Option<String> {
 fn selector_stamp(confirmed: Option<&Confirmed>) -> String {
     confirmed.map_or_else(String::new, |confirmed| {
         format!(
-            "{}/{}/{}/{}/{}",
+            "{}/{}/{}/{}/{}/{}",
             confirmed.company,
             confirmed.company_slug.as_deref().unwrap_or_default(),
             confirmed.role.as_deref().unwrap_or_default(),
             confirmed.branch_slug.as_deref().unwrap_or_default(),
-            confirmed.department_slug.as_deref().unwrap_or_default()
+            confirmed.department_slug.as_deref().unwrap_or_default(),
+            confirmed.user.as_deref().unwrap_or_default()
         )
     })
 }
@@ -1263,6 +1266,7 @@ type LinkStamp = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 fn stamp_of(work: Option<&erpx_client::WorkContext>) -> Option<LinkStamp> {
@@ -1273,6 +1277,7 @@ fn stamp_of(work: Option<&erpx_client::WorkContext>) -> Option<LinkStamp> {
         work.role().map(str::to_owned),
         work.branch_slug().map(str::to_owned),
         work.department_slug().map(str::to_owned),
+        work.user_id().map(str::to_owned),
     ))
 }
 
@@ -1326,6 +1331,10 @@ fn people_key(held: &Option<erpx_client::Context>) -> String {
             c.department().unwrap_or_default()
         )
     })
+}
+
+fn identity_stamp(held: &Option<erpx_client::Context>, user: Option<&str>) -> String {
+    format!("{}|{}", people_key(held), user.unwrap_or_default())
 }
 
 fn link_exhausted(pages: usize) -> bool {
@@ -5284,7 +5293,10 @@ impl PartialEq for PosPort {
     }
 }
 
-fn live_pos_port(held: Option<erpx_client::Context>) -> PosPort {
+fn live_pos_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> PosPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -5318,6 +5330,9 @@ fn live_pos_port(held: Option<erpx_client::Context>) -> PosPort {
     let mut http = erpx_pos_product_ui::HttpPosPort::new(base, slug, headers, transport);
     if let Some(context) = context {
         http = http.with_context(pos_context(context));
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
     }
     PosPort(Arc::new(http))
 }
@@ -19925,7 +19940,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 .and_then(|work| work.user_id().map(str::to_owned)),
         )
     });
-    let mut pos_port = use_signal(|| live_pos_port(state.read().3.clone()));
+    let mut pos_port = use_signal(|| {
+        live_pos_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut projects_port = use_signal(|| live_projects_port(state.read().3.clone()));
     let mut support_port = use_signal(|| {
         live_support_port(
@@ -19990,6 +20014,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
     let mut agent_port = use_signal(|| live_agent_port(state.read().3.clone()));
     let mut ports_bound = use_signal(|| None::<String>);
+    let mut user_bound = use_signal(|| {
+        state
+            .read()
+            .0
+            .work_context()
+            .and_then(|work| work.user_id().map(str::to_owned))
+    });
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -20269,22 +20300,19 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             state.read().0.context().cloned(),
             snapshot_now.as_ref(),
         );
-        let legal_user_now = work_now
+        let user_now = work_now
             .as_ref()
             .and_then(|work| work.user_id().map(str::to_owned));
-        let quality_user_now = work_now
-            .as_ref()
-            .and_then(|work| work.user_id().map(str::to_owned));
-        let assets_user_now = work_now
-            .as_ref()
-            .and_then(|work| work.user_id().map(str::to_owned));
-        let support_user_now = work_now
-            .as_ref()
-            .and_then(|work| work.user_id().map(str::to_owned));
+        let legal_user_now = user_now.clone();
+        let quality_user_now = user_now.clone();
+        let assets_user_now = user_now.clone();
+        let support_user_now = user_now.clone();
+        let pos_user_now = user_now.clone();
         let ports_key = format!(
-            "{}|{}",
+            "{}|{}|{}",
             people_key(&held_now),
-            selector_stamp(snapshot_now.as_ref())
+            selector_stamp(snapshot_now.as_ref()),
+            user_now.as_deref().unwrap_or_default()
         );
         let bound_now = ports_bound.read().clone();
         if ports_stale(bound_now.as_deref(), Some(&ports_key)) {
@@ -20292,7 +20320,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             finance_port.set(live_finance_port(held_now.clone()));
             sales_port.set(live_sales_port(held_now.clone()));
             assets_port.set(live_assets_port(held_now.clone(), assets_user_now));
-            pos_port.set(live_pos_port(held_now.clone()));
+            pos_port.set(live_pos_port(held_now.clone(), pos_user_now));
             projects_port.set(live_projects_port(held_now.clone()));
             support_port.set(live_support_port(held_now.clone(), support_user_now));
             manufacturing_port.set(live_manufacturing_port(held_now.clone()));
@@ -20313,23 +20341,27 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             booking_port.set(live_booking_port(held_now.clone()));
             agent_port.set(live_agent_port(held_now));
         }
+        let user_stale = user_bound.read().as_ref() != user_now.as_ref();
+        if user_stale {
+            user_bound.set(user_now.clone());
+        }
         let bound_people = people_bound.read().clone();
-        if people_context_stale(bound_people.as_ref(), people_now.as_ref()) {
+        if people_context_stale(bound_people.as_ref(), people_now.as_ref()) || user_stale {
             people_bound.set(people_now.clone());
             people_port.set(live_people_port(people_now.clone()));
         }
         let bound_crm = crm_bound.read().clone();
-        if people_context_stale(bound_crm.as_ref(), people_now.as_ref()) {
+        if people_context_stale(bound_crm.as_ref(), people_now.as_ref()) || user_stale {
             crm_bound.set(people_now.clone());
             crm_port.set(live_crm_port(people_now.clone()));
         }
         let bound_projects = projects_bound.read().clone();
-        if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) {
+        if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) || user_stale {
             projects_bound.set(people_now.clone());
             projects_port.set(live_projects_port(people_now));
         }
         let bound_learn = learn_bound.read().clone();
-        if people_context_stale(bound_learn.as_ref(), learn_now.as_ref()) {
+        if people_context_stale(bound_learn.as_ref(), learn_now.as_ref()) || user_stale {
             learn_bound.set(learn_now.clone());
             learn_port.set(live_learn_port(learn_now));
         }
@@ -20364,57 +20396,69 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             )
         })
         .collect();
-    let fin_on = finance_active(area_now.as_deref(), &sections, &tiles);
+    let snap_now = company_snapshot();
+    let held_now = held_for_snapshot(state.read().3.clone(), snap_now.as_ref());
+    let user_now = work
+        .as_ref()
+        .and_then(|work| work.user_id().map(str::to_owned));
+    let ports_now = format!(
+        "{}|{}|{}",
+        people_key(&held_now),
+        selector_stamp(snap_now.as_ref()),
+        user_now.as_deref().unwrap_or_default()
+    );
+    let ports_fresh = !ports_stale(ports_bound.read().as_deref(), Some(&ports_now));
+    let fin_on = finance_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let finance = finance_port.read().clone();
-    let sales_on = sales_active(area_now.as_deref(), &sections, &tiles);
+    let sales_on = sales_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let sales = sales_port.read().clone();
-    let assets_on = assets_active(area_now.as_deref(), &sections, &tiles);
+    let assets_on = assets_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let assets = assets_port.read().clone();
-    let pos_on = pos_active(area_now.as_deref(), &sections, &tiles);
+    let pos_on = pos_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let pos = pos_port.read().clone();
-    let projects_on = projects_active(area_now.as_deref(), &sections, &tiles);
+    let projects_on = projects_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let projects = projects_port.read().clone();
-    let support_on = support_active(area_now.as_deref(), &sections, &tiles);
+    let support_on = support_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let support = support_port.read().clone();
-    let mfg_on = manufacturing_active(area_now.as_deref(), &sections, &tiles);
+    let mfg_on = manufacturing_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let manufacturing = manufacturing_port.read().clone();
-    let pms_on = pms_active(area_now.as_deref(), &sections, &tiles);
+    let pms_on = pms_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let pms = pms_port.read().clone();
-    let crm_on = crm_active(area_now.as_deref(), &sections, &tiles);
+    let crm_on = crm_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let crm = crm_port.read().clone();
-    let customer_on = customer_active(area_now.as_deref(), &sections, &tiles);
+    let customer_on = customer_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let customer = customer_port.read().clone();
-    let legal_on = legal_active(area_now.as_deref(), &sections, &tiles);
+    let legal_on = legal_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let legal = legal_port.read().clone();
-    let portal_on = portal_active(area_now.as_deref(), &sections, &tiles);
+    let portal_on = portal_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let portal = portal_port.read().clone();
-    let legal_portal_on = legal_portal_active(area_now.as_deref(), &sections, &tiles);
+    let legal_portal_on = legal_portal_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let legal_portal = legal_portal_port.read().clone();
-    let quality_on = quality_active(area_now.as_deref(), &sections, &tiles);
+    let quality_on = quality_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let quality = quality_port.read().clone();
-    let it_on = it_active(area_now.as_deref(), &sections, &tiles);
+    let it_on = it_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let it = it_port.read().clone();
-    let people_on = people_active(area_now.as_deref(), &sections, &tiles);
+    let people_on = people_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let people = people_port.read().clone();
-    let people_stamp = people_key(&people_bound.read().clone());
-    let supply_on = supply_active(area_now.as_deref(), &sections, &tiles);
+    let people_stamp = identity_stamp(&people_bound.read().clone(), user_bound.read().as_deref());
+    let supply_on = supply_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let supply = supply_port.read().clone();
-    let learn_on = learn_active(area_now.as_deref(), &sections, &tiles);
+    let learn_on = learn_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let learn = learn_port.read().clone();
-    let learn_stamp = people_key(&learn_bound.read().clone());
-    let recruit_on = recruit_active(area_now.as_deref(), &sections, &tiles);
+    let learn_stamp = identity_stamp(&learn_bound.read().clone(), user_bound.read().as_deref());
+    let recruit_on = recruit_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let recruit = recruit_port.read().clone();
-    let service_on = service_active(area_now.as_deref(), &sections, &tiles);
+    let service_on = service_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let service = service_port.read().clone();
-    let apps_on = apps_active(area_now.as_deref(), &sections, &tiles);
+    let apps_on = apps_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let apps = apps_port.read().clone();
     let role = role_port.read().clone();
     let choice = choice_port.read().clone();
-    let booking_on = booking_active(area_now.as_deref(), &sections, &tiles);
+    let booking_on = booking_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let booking = booking_port.read().clone();
-    let agent_on = agent_active(area_now.as_deref(), &sections, &tiles);
+    let agent_on = agent_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let agent = agent_port.read().clone();
-    let catalog_on = catalog_active(area_now.as_deref(), &sections, &tiles);
+    let catalog_on = catalog_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let draft_choice = if rows_ok {
         visible_draft(
             draft.read().as_deref(),
@@ -22585,6 +22629,28 @@ mod tests {
         let init_rest = &source[init_start..];
         let init_end = init_rest
             .find("let mut manufacturing_port")
+            .expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn pos_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn live_pos_port(").expect("pos port");
+        let rest = &source[start..];
+        let end = rest.find("fn pos_context(").expect("pos context");
+        let body = &rest[..end];
+        assert!(body.contains("if let Some(user_id) = user_id"));
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(source.contains("live_pos_port(held_now.clone(), pos_user_now)"));
+        let init_start = source
+            .find("let mut pos_port = use_signal")
+            .expect("pos init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest
+            .find("let mut projects_port")
             .expect("next port init");
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
@@ -26004,6 +26070,136 @@ mod tests {
     }
 
     #[test]
+    fn stamp_of_tracks_the_signed_in_user() {
+        let first = work_context(true, &[])
+            .with_company(
+                Some("co-acme".to_owned()),
+                Some("acme".to_owned()),
+                None,
+            )
+            .with_user_id(Some("us-1".to_owned()));
+        let second = work_context(true, &[])
+            .with_company(
+                Some("co-acme".to_owned()),
+                Some("acme".to_owned()),
+                None,
+            )
+            .with_user_id(Some("us-2".to_owned()));
+        let anonymous = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let bound = stamp_of(Some(&first));
+        let switched = stamp_of(Some(&second));
+
+        assert!(bound.is_some() && switched.is_some() && bound != switched);
+        assert!(rows_visible(bound.as_ref(), bound.as_ref()));
+        assert!(!rows_visible(bound.as_ref(), switched.as_ref()));
+        assert!(link_stale(bound.as_ref(), switched.as_ref()));
+        assert!(!rows_visible(
+            bound.as_ref(),
+            stamp_of(Some(&anonymous)).as_ref()
+        ));
+        assert_eq!(
+            visible_rows(sample_rows(), bound.as_ref(), switched.as_ref()).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn selector_stamp_tracks_the_signed_in_user() {
+        let first_work = work_context(true, &[])
+            .with_company(
+                Some("co-acme".to_owned()),
+                Some("acme".to_owned()),
+                None,
+            )
+            .with_user_id(Some("us-1".to_owned()));
+        let second_work = work_context(true, &[])
+            .with_company(
+                Some("co-acme".to_owned()),
+                Some("acme".to_owned()),
+                None,
+            )
+            .with_user_id(Some("us-2".to_owned()));
+        let first = selector_next(Some(&first_work), false, false, 1700000000000)
+            .expect("first user must confirm");
+        let second = selector_next(Some(&second_work), false, false, 1700000000000)
+            .expect("second user must confirm");
+
+        assert_eq!(first.user.as_deref(), Some("us-1"));
+        assert_eq!(second.user.as_deref(), Some("us-2"));
+        assert_eq!(first.company, second.company);
+        assert_ne!(first, second);
+        assert_ne!(selector_stamp(Some(&first)), selector_stamp(Some(&second)));
+    }
+
+    #[test]
+    fn identity_stamp_tracks_the_signed_in_user() {
+        let held =
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("held");
+
+        assert_eq!(
+            identity_stamp(&Some(held.clone()), Some("us-1")),
+            identity_stamp(&Some(held.clone()), Some("us-1"))
+        );
+        assert_ne!(
+            identity_stamp(&Some(held.clone()), Some("us-1")),
+            identity_stamp(&Some(held.clone()), Some("us-2"))
+        );
+        assert_ne!(
+            identity_stamp(&Some(held.clone()), Some("us-1")),
+            identity_stamp(&Some(held.clone()), None)
+        );
+        assert_ne!(
+            identity_stamp(&Some(held.clone()), Some("us-1")),
+            identity_stamp(&None, Some("us-1"))
+        );
+        assert_eq!(identity_stamp(&None, None), "|");
+    }
+
+    #[test]
+    fn shell_rebuilds_and_gates_panels_on_signed_in_user_change() {
+        let source = include_str!("foundation.rs");
+        let production = &source[..source.find("mod tests {").expect("tests")];
+        let key_at = production.find("let ports_key = format!(").expect("ports key");
+        let key_tail = &production[key_at..key_at + 400];
+        assert!(key_tail.contains("user_now.as_deref().unwrap_or_default()"));
+        let stale_at = production
+            .find("ports_stale(bound_now.as_deref(), Some(&ports_key))")
+            .expect("ports stale");
+        assert!(key_at < stale_at);
+        assert!(production
+            .contains("let user_stale = user_bound.read().as_ref() != user_now.as_ref();"));
+        assert!(production.contains("user_bound.set(user_now.clone());"));
+        for stale in [
+            "people_context_stale(bound_people.as_ref(), people_now.as_ref()) || user_stale",
+            "people_context_stale(bound_crm.as_ref(), people_now.as_ref()) || user_stale",
+            "people_context_stale(bound_projects.as_ref(), people_now.as_ref()) || user_stale",
+            "people_context_stale(bound_learn.as_ref(), learn_now.as_ref()) || user_stale",
+        ] {
+            assert!(production.contains(stale));
+        }
+        assert!(production.contains(
+            "identity_stamp(&people_bound.read().clone(), user_bound.read().as_deref())"
+        ));
+        assert!(production.contains(
+            "identity_stamp(&learn_bound.read().clone(), user_bound.read().as_deref())"
+        ));
+        assert!(production.contains(
+            "let ports_fresh = !ports_stale(ports_bound.read().as_deref(), Some(&ports_now));"
+        ));
+        assert_eq!(production.matches("&& ports_fresh").count(), 24);
+        let render_at = production
+            .find("let ports_now = format!(")
+            .expect("render ports key");
+        let render_tail = &production[render_at..render_at + 400];
+        assert!(render_tail.contains("user_now.as_deref().unwrap_or_default()"));
+        assert!(render_at > stale_at);
+    }
+
+    #[test]
     fn context_switch_clears_shell_selection_draft_and_link() {
         let source = include_str!("foundation.rs");
         let bind = source
@@ -26351,7 +26547,7 @@ mod tests {
             .find("learn_port.set(live_learn_port(learn_now))")
             .expect("learn rebind");
         let stamp = source
-            .find("people_key(&learn_bound.read().clone())")
+            .find("identity_stamp(&learn_bound.read().clone(), user_bound.read().as_deref())")
             .expect("learn stamp");
         let key = source
             .find("key: \"learn-{learn_stamp}\"")

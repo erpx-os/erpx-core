@@ -2336,8 +2336,8 @@ fn room_charge_receipt_of(
 ) -> Option<RoomChargeReceipt> {
     let command_id = req_text(row, "command_id")?;
     let pair_id = req_text(row, "pair_id")?;
-    let package_id = req_text(row, "package_id").filter(|value| !value.is_empty())?;
-    let kind = req_text(row, "kind").filter(|value| !value.is_empty())?;
+    let package_id = req_text(row, "package_id").filter(|value| *value == "pos")?;
+    let kind = req_text(row, "kind").filter(|value| *value == "charge_to_room")?;
     let payload_hash = req_text(row, "payload_hash")?;
     let outcome_text = text_of(row, &["outcome"]);
     let outcome = PairReceiptOutcome::parse(&outcome_text)?;
@@ -2425,7 +2425,13 @@ fn pair_status_receipt_of(row: &Value) -> Option<PairStatusReceipt> {
     })
 }
 
-fn pair_status_of(body: &str, pair_id: &str, command_id: &str) -> Result<PairStatus, PosError> {
+fn pair_status_of(
+    body: &str,
+    pair_id: &str,
+    command_id: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<PairStatus, PosError> {
     let bad = || PosError::Unavailable("malformed pair status".to_owned());
     let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
     if !root.is_object() {
@@ -2461,6 +2467,21 @@ fn pair_status_of(body: &str, pair_id: &str, command_id: &str) -> Result<PairSta
         .ok_or_else(bad)?;
     if found_command != command_id || found_pair != pair_id {
         return Err(bad());
+    }
+    let (Some(company_want), Some(user_want)) = (company, user) else {
+        return Err(PosError::Unavailable(
+            "pair status context required".to_owned(),
+        ));
+    };
+    if company_id != company_want {
+        return Err(PosError::Unavailable(
+            "pair status company mismatch".to_owned(),
+        ));
+    }
+    if user_id != user_want {
+        return Err(PosError::Unavailable(
+            "pair status user mismatch".to_owned(),
+        ));
     }
     let held = pair_held_of(&root).ok_or_else(bad)?;
     let inbox_sync = pair_inbox_sync_of(&root, command_id).ok_or_else(bad)?;
@@ -6620,7 +6641,17 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 ));
             }
             let reply = self.get_pair_status(pair_id, command_id)?;
-            pair_status_of(&reply.body, pair_id, command_id)
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            pair_status_of(
+                &reply.body,
+                pair_id,
+                command_id,
+                company.as_deref(),
+                self.context_user.as_deref(),
+            )
         })
     }
 
@@ -7310,7 +7341,9 @@ mod tests {
         let context =
             erpx_client::Context::new("company-1", "assign-1", 1, 1, Some("main".to_owned()), None)
                 .expect("test context");
-        HttpPosPort::new("http://pos.test", "acme", Vec::new(), rec).with_context(context)
+        HttpPosPort::new("http://pos.test", "acme", Vec::new(), rec)
+            .with_context(context)
+            .with_context_user("user-1")
     }
 
     fn head_count(headers: &[(String, String)], name: &str) -> usize {
@@ -7739,6 +7772,12 @@ mod tests {
                 r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":{{"command_id":"cmd-1","pair_id":"pair-9","package_id":"pos","kind":"charge_to_room","payload_hash":"{hash}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
             ),
             format!(
+                r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pms","kind":"charge_to_room","payload_hash":"{hash}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"room_charge_reversal","payload_hash":"{hash}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+            format!(
                 r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{hash}","outcome":"denied","reason":null,"recorded_at":100,"checked_at":100}}}}"#
             ),
             format!(
@@ -7861,6 +7900,9 @@ mod tests {
                 r#"{{"commandId":"cmd-1","pairId":"pair-9","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
             ),
             format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-9","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
+            ),
+            format!(
                 r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"settled","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
             ),
             r#"{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"short","checkedAt":90,"receipt":null}"#
@@ -7894,6 +7936,106 @@ mod tests {
             assert_eq!(port.transport.gets().len(), 1);
             assert!(port.transport.posts().is_empty());
         }
+    }
+
+    #[test]
+    fn status_wrong_signed_in_context_is_unavailable() {
+        let wrong_company = pair_port(PairRec::new(
+            200,
+            &status_ok_body().replace("company-1", "company-9"),
+            200,
+            "",
+        ));
+        assert_eq!(
+            run(wrong_company.pair_status("pair-1", "cmd-1")),
+            Err(PosError::Unavailable(
+                "pair status company mismatch".to_owned()
+            ))
+        );
+        assert_eq!(wrong_company.transport.gets().len(), 1);
+        assert!(wrong_company.transport.posts().is_empty());
+        let signed =
+            pair_port(PairRec::new(200, &status_ok_body(), 200, "")).with_context_user("user-1");
+        let checked = run(signed.pair_status("pair-1", "cmd-1")).expect("own status");
+        assert_eq!(checked.user_id, "user-1");
+        assert_eq!(checked.company_id, "company-1");
+        let wrong_user = pair_port(PairRec::new(
+            200,
+            &status_ok_body().replace("\"userId\":\"user-1\"", "\"userId\":\"user-9\""),
+            200,
+            "",
+        ))
+        .with_context_user("user-1");
+        assert_eq!(
+            run(wrong_user.pair_status("pair-1", "cmd-1")),
+            Err(PosError::Unavailable(
+                "pair status user mismatch".to_owned()
+            ))
+        );
+        assert_eq!(wrong_user.transport.gets().len(), 1);
+        assert!(wrong_user.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn status_without_trusted_context_is_unavailable() {
+        let context =
+            erpx_client::Context::new("company-1", "assign-1", 1, 1, Some("main".to_owned()), None)
+                .expect("test context");
+        let bare = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &status_ok_body(), 200, ""),
+        );
+        assert_eq!(
+            run(bare.pair_status("pair-1", "cmd-1")),
+            Err(PosError::Unavailable(
+                "pair status context required".to_owned()
+            ))
+        );
+        assert_eq!(bare.transport.gets().len(), 1);
+        assert!(bare.transport.posts().is_empty());
+        let company_only = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &status_ok_body(), 200, ""),
+        )
+        .with_context(context.clone());
+        assert_eq!(
+            run(company_only.pair_status("pair-1", "cmd-1")),
+            Err(PosError::Unavailable(
+                "pair status context required".to_owned()
+            ))
+        );
+        assert_eq!(company_only.transport.gets().len(), 1);
+        assert!(company_only.transport.posts().is_empty());
+        let user_only = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &status_ok_body(), 200, ""),
+        )
+        .with_context_user("user-1");
+        assert_eq!(
+            run(user_only.pair_status("pair-1", "cmd-1")),
+            Err(PosError::Unavailable(
+                "pair status context required".to_owned()
+            ))
+        );
+        assert_eq!(user_only.transport.gets().len(), 1);
+        assert!(user_only.transport.posts().is_empty());
+        let trusted = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &status_ok_body(), 200, ""),
+        )
+        .with_context(context)
+        .with_context_user("user-1");
+        let checked = run(trusted.pair_status("pair-1", "cmd-1")).expect("trusted status");
+        assert_eq!(checked.company_id, "company-1");
+        assert_eq!(checked.user_id, "user-1");
     }
 
     #[test]

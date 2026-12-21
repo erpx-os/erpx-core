@@ -8,7 +8,7 @@ use erpx_pos_product_ui::port::{
     CashMovement, CatalogEdit, CatalogItem, DayBlocker, DayClose, DayClosePage, DayReport,
     DayTotals, Fut, HttpPosPort, KitchenItem, KitchenPage, Line, OpsPage, PairCommandStatus,
     PairInboxSync, PairReceiptOutcome, PairStatus, PairStatusReceipt, Pay, PosError, PosPort,
-    Refund, Register,
+    Refund, Register, RoomChargeSubmitReply,
     Sale, SalePage, ServicePolicy, SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage,
     Ticket, SETTINGS_ACCOUNT_KEYS,
 };
@@ -33,7 +33,10 @@ use erpx_pos_product_ui::screens::{
     shift_can_review, shift_done_text, shift_movements, shift_reason_ok, shift_rows,
     bps_from_text, ops_landed, ops_ready, policy_landed, policy_ready, same_profiles,
     schedules_landed, schedules_ok, schedules_ready,
-    room_charge_unknown, room_status_consistent, room_submit_can_send, room_submit_request,
+    room_charge_done, room_charge_done_text, room_charge_held, room_charge_held_text,
+    room_charge_sync_pending, room_charge_sync_text, room_charge_unknown,
+    room_charge_unresolved, room_charge_waiting, room_status_consistent, room_submit_can_check,
+    room_submit_can_send, room_submit_can_start_new, room_submit_request,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -4990,4 +4993,306 @@ fn room_charge_generic_status_404_keeps_unknown_and_same_id_lookup() {
         Some(&uncertain_send),
         Some(&confirmed)
     ));
+}
+
+#[test]
+fn room_charge_restart_recovery_blocks_new_charge_until_sender_receipt_settles() {
+    let make_status = |state: PairCommandStatus, outcome: Option<PairReceiptOutcome>| PairStatus {
+        command_id: "cmd-1".to_owned(),
+        pair_id: "pair-1".to_owned(),
+        company_id: "co-1".to_owned(),
+        branch_id: None,
+        holding_id: "hold-1".to_owned(),
+        user_id: "user-1".to_owned(),
+        status: state,
+        payload_hash: "hash-1".to_owned(),
+        checked_at: 7,
+        held: None,
+        inbox_sync: PairInboxSync::synced("cmd-1", false),
+        receipt: outcome.map(|outcome| PairStatusReceipt {
+            outcome,
+            reason: None,
+            recorded_at: 7,
+            checked_at: 7,
+        }),
+    };
+    let confirmed = make_status(
+        PairCommandStatus::Confirmed,
+        Some(PairReceiptOutcome::Confirmed),
+    );
+    assert!(confirmed.fully_confirmed());
+    assert!(!room_charge_unresolved(None, Some(&confirmed)));
+    assert!(room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(None, Some(&confirmed))
+    ));
+    let mut held = confirmed.clone();
+    held.held = Some("FIELD_SHARING_POLICY_EXPIRED".to_owned());
+    assert!(room_charge_unresolved(None, Some(&held)));
+    assert!(!room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(None, Some(&held))
+    ));
+    let conflicted = make_status(
+        PairCommandStatus::Conflicted,
+        Some(PairReceiptOutcome::Conflicted),
+    );
+    assert!(!room_charge_unresolved(None, Some(&conflicted)));
+    assert!(room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(None, Some(&conflicted))
+    ));
+    let mut conflicted_pending = conflicted.clone();
+    conflicted_pending.inbox_sync = PairInboxSync::not_attempted("cmd-1");
+    assert!(room_charge_unresolved(None, Some(&conflicted_pending)));
+    assert!(!room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(None, Some(&conflicted_pending))
+    ));
+    let mut conflicted_held = conflicted.clone();
+    conflicted_held.held = Some("FIELD_SHARING_POLICY_EXPIRED".to_owned());
+    assert!(room_charge_unresolved(None, Some(&conflicted_held)));
+    let partial = make_status(PairCommandStatus::Partial, Some(PairReceiptOutcome::Partial));
+    assert!(!room_charge_unresolved(None, Some(&partial)));
+    assert!(room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(None, Some(&partial))
+    ));
+    let mut partial_pending = partial.clone();
+    partial_pending.inbox_sync = PairInboxSync::not_attempted("cmd-1");
+    assert!(room_charge_unresolved(None, Some(&partial_pending)));
+    let awaiting = make_status(PairCommandStatus::AwaitingOutcome, None);
+    assert!(room_charge_unresolved(None, Some(&awaiting)));
+    let mut syncing = confirmed.clone();
+    syncing.inbox_sync = PairInboxSync::not_attempted("cmd-1");
+    assert!(room_charge_unresolved(None, Some(&syncing)));
+    let denied = make_status(PairCommandStatus::Denied, Some(PairReceiptOutcome::Denied));
+    assert!(!room_charge_unresolved(None, Some(&denied)));
+    assert!(room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(None, Some(&denied))
+    ));
+    let not_sent = make_status(PairCommandStatus::NotYetSent, None);
+    assert!(!room_charge_unresolved(None, Some(&not_sent)));
+    assert!(!room_submit_can_start_new(true, false, false));
+    assert!(!room_submit_can_start_new(false, true, false));
+}
+
+#[test]
+fn room_charge_followed_status_supersedes_stale_reply() {
+    let make_status = |command_id: &str, state: PairCommandStatus, outcome: Option<PairReceiptOutcome>| PairStatus {
+        command_id: command_id.to_owned(),
+        pair_id: "pair-1".to_owned(),
+        company_id: "co-1".to_owned(),
+        branch_id: None,
+        holding_id: "hold-1".to_owned(),
+        user_id: "user-1".to_owned(),
+        status: state,
+        payload_hash: "hash-1".to_owned(),
+        checked_at: 7,
+        held: None,
+        inbox_sync: PairInboxSync::synced(command_id, false),
+        receipt: outcome.map(|outcome| PairStatusReceipt {
+            outcome,
+            reason: None,
+            recorded_at: 7,
+            checked_at: 7,
+        }),
+    };
+    let awaiting_reply = RoomChargeSubmitReply {
+        command_id: "cmd-1".to_owned(),
+        status: PairCommandStatus::AwaitingOutcome,
+        payload_hash: "hash-1".to_owned(),
+        held: None,
+        inbox_sync: PairInboxSync::not_attempted("cmd-1"),
+        receipt: None,
+    };
+    let confirmed = make_status(
+        "cmd-1",
+        PairCommandStatus::Confirmed,
+        Some(PairReceiptOutcome::Confirmed),
+    );
+    assert!(room_charge_unresolved(Some(&awaiting_reply), None));
+    assert!(room_charge_waiting(Some(&awaiting_reply), None));
+    assert!(!room_charge_unresolved(Some(&awaiting_reply), Some(&confirmed)));
+    assert!(!room_charge_waiting(Some(&awaiting_reply), Some(&confirmed)));
+    assert!(room_charge_done(Some(&awaiting_reply), Some(&confirmed)));
+    assert!(!room_charge_held(Some(&awaiting_reply), Some(&confirmed)));
+    assert!(!room_charge_sync_pending(
+        Some(&awaiting_reply),
+        Some(&confirmed)
+    ));
+    assert!(room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(Some(&awaiting_reply), Some(&confirmed))
+    ));
+    assert!(!room_submit_can_check(
+        false,
+        room_charge_done(Some(&awaiting_reply), Some(&confirmed))
+            && !room_charge_held(Some(&awaiting_reply), Some(&confirmed))
+            && !room_charge_sync_pending(Some(&awaiting_reply), Some(&confirmed)),
+        "pair-1",
+        "cmd-1"
+    ));
+    let mut held_reply = awaiting_reply.clone();
+    held_reply.status = PairCommandStatus::Confirmed;
+    held_reply.held = Some("PAIR_APP_GRANT_REVOKED".to_owned());
+    held_reply.inbox_sync = PairInboxSync::synced("cmd-1", true);
+    assert!(room_charge_unresolved(Some(&held_reply), None));
+    assert!(!room_charge_unresolved(Some(&held_reply), Some(&confirmed)));
+    assert!(!room_charge_held(Some(&held_reply), Some(&confirmed)));
+    let plain_reply = RoomChargeSubmitReply {
+        held: None,
+        ..held_reply.clone()
+    };
+    let mut held_status = confirmed.clone();
+    held_status.held = Some("FIELD_SHARING_POLICY_EXPIRED".to_owned());
+    assert!(room_charge_unresolved(Some(&plain_reply), Some(&held_status)));
+    assert!(room_charge_held(Some(&plain_reply), Some(&held_status)));
+    let awaiting_status = make_status("cmd-1", PairCommandStatus::AwaitingOutcome, None);
+    assert!(room_charge_unresolved(Some(&plain_reply), Some(&awaiting_status)));
+    assert!(room_charge_waiting(Some(&plain_reply), Some(&awaiting_status)));
+    let other_confirmed = make_status(
+        "cmd-9",
+        PairCommandStatus::Confirmed,
+        Some(PairReceiptOutcome::Confirmed),
+    );
+    assert!(room_charge_unresolved(
+        Some(&awaiting_reply),
+        Some(&other_confirmed)
+    ));
+    assert!(room_charge_waiting(
+        Some(&awaiting_reply),
+        Some(&other_confirmed)
+    ));
+    assert!(!room_charge_done(Some(&awaiting_reply), Some(&other_confirmed)));
+    assert!(room_charge_unresolved(None, Some(&awaiting_status)));
+    assert!(room_charge_waiting(None, Some(&awaiting_status)));
+    assert!(!room_charge_unresolved(None, Some(&confirmed)));
+    assert!(room_charge_done(None, Some(&confirmed)));
+}
+
+#[test]
+fn room_charge_status_text_supersedes_stale_reply_text() {
+    let make_status = |command_id: &str, state: PairCommandStatus, outcome: Option<PairReceiptOutcome>| PairStatus {
+        command_id: command_id.to_owned(),
+        pair_id: "pair-1".to_owned(),
+        company_id: "co-1".to_owned(),
+        branch_id: None,
+        holding_id: "hold-1".to_owned(),
+        user_id: "user-1".to_owned(),
+        status: state,
+        payload_hash: "hash-1".to_owned(),
+        checked_at: 7,
+        held: None,
+        inbox_sync: PairInboxSync::synced(command_id, false),
+        receipt: outcome.map(|outcome| PairStatusReceipt {
+            outcome,
+            reason: None,
+            recorded_at: 7,
+            checked_at: 7,
+        }),
+    };
+    let awaiting_reply = RoomChargeSubmitReply {
+        command_id: "cmd-1".to_owned(),
+        status: PairCommandStatus::AwaitingOutcome,
+        payload_hash: "hash-1".to_owned(),
+        held: None,
+        inbox_sync: PairInboxSync::not_attempted("cmd-1"),
+        receipt: None,
+    };
+    let confirmed = make_status(
+        "cmd-1",
+        PairCommandStatus::Confirmed,
+        Some(PairReceiptOutcome::Confirmed),
+    );
+    assert_eq!(room_charge_done_text(Some(&awaiting_reply), None), None);
+    assert_eq!(
+        room_charge_done_text(Some(&awaiting_reply), Some(&confirmed)),
+        Some("Room charge confirmed by the property system.")
+    );
+    assert_eq!(
+        room_charge_held_text(Some(&awaiting_reply), Some(&confirmed)),
+        None
+    );
+    assert_eq!(
+        room_charge_sync_text(Some(&awaiting_reply), Some(&confirmed)),
+        None
+    );
+    assert!(!room_submit_can_check(
+        false,
+        room_charge_done(Some(&awaiting_reply), Some(&confirmed))
+            && !room_charge_held(Some(&awaiting_reply), Some(&confirmed))
+            && !room_charge_sync_pending(Some(&awaiting_reply), Some(&confirmed)),
+        "pair-1",
+        "cmd-1"
+    ));
+    let mut held_reply = awaiting_reply.clone();
+    held_reply.status = PairCommandStatus::Confirmed;
+    held_reply.held = Some("PAIR_APP_GRANT_REVOKED".to_owned());
+    held_reply.inbox_sync = PairInboxSync::synced("cmd-1", true);
+    assert_eq!(
+        room_charge_held_text(Some(&held_reply), None),
+        Some("This room charge is held. Do not treat it as posted. Check the pair status before posting anything else.")
+    );
+    assert_eq!(
+        room_charge_held_text(Some(&held_reply), Some(&confirmed)),
+        None
+    );
+    assert_eq!(
+        room_charge_done_text(Some(&held_reply), Some(&confirmed)),
+        Some("Room charge confirmed by the property system.")
+    );
+    let plain_reply = RoomChargeSubmitReply {
+        held: None,
+        ..held_reply.clone()
+    };
+    let mut held_status = confirmed.clone();
+    held_status.held = Some("FIELD_SHARING_POLICY_EXPIRED".to_owned());
+    assert_eq!(
+        room_charge_done_text(Some(&plain_reply), Some(&held_status)),
+        None
+    );
+    assert_eq!(
+        room_charge_held_text(Some(&plain_reply), Some(&held_status)),
+        Some("This room charge is held. Do not treat it as posted. Check the pair status before posting anything else.")
+    );
+    assert!(!room_submit_can_start_new(
+        false,
+        false,
+        room_charge_unresolved(Some(&plain_reply), Some(&held_status))
+    ));
+    let mut pending_reply = plain_reply.clone();
+    pending_reply.inbox_sync = PairInboxSync::not_attempted("cmd-1");
+    assert_eq!(
+        room_charge_sync_text(Some(&pending_reply), None),
+        Some("The property system outcome is recorded, but the local record is still syncing. Do not submit this charge again; check the pair status.")
+    );
+    assert_eq!(
+        room_charge_sync_text(Some(&pending_reply), Some(&confirmed)),
+        None
+    );
+    let other_confirmed = make_status(
+        "cmd-9",
+        PairCommandStatus::Confirmed,
+        Some(PairReceiptOutcome::Confirmed),
+    );
+    assert_eq!(
+        room_charge_done_text(Some(&awaiting_reply), Some(&other_confirmed)),
+        None
+    );
+    assert_eq!(
+        room_charge_done_text(None, Some(&confirmed)),
+        Some("Room charge confirmed by the property system.")
+    );
+    assert_eq!(room_charge_done_text(None, None), None);
+    assert_eq!(room_charge_held_text(None, None), None);
+    assert_eq!(room_charge_sync_text(None, None), None);
 }
