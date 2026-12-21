@@ -5618,26 +5618,8 @@ fn WorkListView(port: AssetPort, slug: String) -> Element {
 }
 
 #[component]
-fn WorkRecordView(port: AssetPort, slug: String, id: String) -> Element {
-    let title = format!("Work {id}");
-    rsx! {
-        h2 { class: "fx-h2", "{title}" }
-        {erpx_assets_product_ui::WorkRecord(port.0, slug, id)}
-    }
-}
-
-#[component]
 fn PlanListView(port: AssetPort, slug: String) -> Element {
     erpx_assets_product_ui::PlanList(port.0, slug)
-}
-
-#[component]
-fn PlanRecordView(port: AssetPort, slug: String, id: String) -> Element {
-    let title = format!("Plan {id}");
-    rsx! {
-        h2 { class: "fx-h2", "{title}" }
-        {erpx_assets_product_ui::PlanRecord(port.0, slug, id)}
-    }
 }
 
 #[component]
@@ -5872,7 +5854,7 @@ fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
                     }
                     if let Some(id) = &work {
                         div { key: "{id}",
-                            WorkRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                            {erpx_assets_product_ui::WorkRecord(port.0.clone(), slug.clone(), id.clone())}
                         }
                     } else {
                         p { class: "fx-muted", "Enter a work ID to open the work order." }
@@ -5901,7 +5883,7 @@ fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
                     }
                     if let Some(id) = &plan {
                         div { key: "{id}",
-                            PlanRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                            {erpx_assets_product_ui::PlanRecord(port.0.clone(), slug.clone(), id.clone())}
                         }
                     } else {
                         p { class: "fx-muted", "Enter a plan ID to open the preventive plan." }

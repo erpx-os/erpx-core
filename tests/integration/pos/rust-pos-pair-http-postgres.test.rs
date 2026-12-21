@@ -23,7 +23,7 @@ use erpx_platform_composition::pair_command_transport::{
     PairCommandDestination, PairEnvelopeSealant, PairHandshakeProposeWire,
     PairInstallationIdentity, PairPeerDestination,
 };
-use erpx_platform_composition::pair_pms_owner::{PmsPairChargeTarget, PmsPairCommandOwner};
+use erpx_platform_composition::pair_pms_owner::{PmsPairCommandOwner, PmsPairTenant};
 use erpx_platform_composition::pair_pos_verify::{
     pos_pair_status_router, PosPairVerifyBackend, PosPairVerifyTarget,
 };
@@ -258,7 +258,11 @@ fn pms_actor() -> PmsGuestAccountActor {
             company_id: "company".into(),
             branch_id: Some("north".into()),
             department_id: None,
-            permissions: vec!["pms.read".into(), "pms.cashier".into()],
+            permissions: vec![
+                "pms.read".into(),
+                "pms.cashier".into(),
+                "pms.charge.import_pos".into(),
+            ],
             modules: vec!["pms".into()],
             expires_at: 9_007_199_254_740_991,
         },
@@ -270,17 +274,13 @@ fn pms_actor() -> PmsGuestAccountActor {
 }
 
 fn owner(pool: &DatabasePool) -> Arc<PmsPairCommandOwner> {
-    Arc::new(PmsPairCommandOwner::new(
-        pool.clone(),
-        CompanyId::new("company").unwrap(),
-        pms_actor(),
-        PmsPairChargeTarget {
-            property_id: "property-1".into(),
-            account_id: "account-1".into(),
-            stay_id: "stay-1".into(),
-            description: "POS room charge".into(),
-        },
-    ))
+    Arc::new(
+        PmsPairCommandOwner::try_new(BTreeMap::from([(
+            CompanyId::new("company").unwrap(),
+            PmsPairTenant::new(pool.clone(), pms_actor(), "POS room charge".into()),
+        )]))
+        .unwrap(),
+    )
 }
 
 fn source_identity() -> PairInstallationIdentity {
@@ -867,8 +867,11 @@ async fn run_cases(system: account::System, pms: DatabasePool, checks: Arc<Mutex
     .await;
     ck(
         "b",
-        "dropped-reply-submit-awaiting",
-        status == 200 && value["status"] == "awaiting_outcome" && value["receipt"].is_null(),
+        "dropped-reply-submit-confirms-by-lookup",
+        status == 200
+            && value["command_id"] == "cmd-b"
+            && value["status"] == "confirmed"
+            && !value["receipt"].is_null(),
         format!("http={status} body={value}"),
     );
     ck(
@@ -876,12 +879,13 @@ async fn run_cases(system: account::System, pms: DatabasePool, checks: Arc<Mutex
         "destination-applied-once-despite-drop",
         count(&pms, ENTRIES, "cmd-b").await == 1
             && count(&pms, RECEIPTS, "cmd-b").await == 1
-            && count(&pos, RECEIPTS, "cmd-b").await == 0
+            && count(&pos, RECEIPTS, "cmd-b").await == 1
             && due(&pms).await == 4000
             && seen_log(&seen)
                 == vec![
                     POST_PATH.to_owned(),
                     POST_PATH.to_owned(),
+                    "GET /internal/installation-pairs/pair-1/commands/cmd-b".to_owned(),
                 ],
         format!(
             "entries={} pms_receipts={} pos_receipts={} due={} log={:?}",
