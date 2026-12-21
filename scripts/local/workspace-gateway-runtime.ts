@@ -487,7 +487,13 @@ const server = createServer(async (req, res) => {
     return;
   }
   const read = directHoldingResourceRoute(transport?.[2] ?? requestUrl, req.method);
-  if (read) {
+  const assetsNativeRead = !!read && read.resource === "assets" && !!nativeBase
+    && req.headers.host !== new URL(accountDevelopmentOrigin(profile)).host
+    && !!holdingHostForProfile(req.headers.host, profile)
+    && holding?.holdingSlug === read.holdingSlug
+    && (transport?.[2] ?? requestUrl).split('?')[0] === `/api/v1/holdings/${read.holdingSlug}/assets`
+    && nativeApiPath(environment, transport?.[2] ?? requestUrl, req.headers.host, req.method);
+  if (read && !assetsNativeRead) {
     if (holding?.holdingSlug !== read.holdingSlug ||
         (transport && !directHoldingResourceAppAllowed(read.resource, transport[1]!))) {
       res.writeHead(404, { 'Cache-Control': 'private, no-store', 'Content-Type': 'text/plain; charset=utf-8' });

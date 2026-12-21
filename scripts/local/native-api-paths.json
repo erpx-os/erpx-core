@@ -500,6 +500,10 @@
       "path": "attachment-links/{linkId}/status"
     },
     {
+      "method": "POST",
+      "path": "attachment-links/{linkId}/withdraw"
+    },
+    {
       "method": "GET",
       "path": "posts/{id}/revisions"
     },
@@ -2614,6 +2618,26 @@
     {
       "method": "POST",
       "path": "billing/jobs/retry"
+    },
+    {
+      "method": "GET",
+      "path": "assets"
+    },
+    {
+      "method": "POST",
+      "path": "assets"
+    },
+    {
+      "method": "GET",
+      "path": "maintenance"
+    },
+    {
+      "method": "GET",
+      "path": "maintenance/downtime-evidence"
+    },
+    {
+      "method": "GET",
+      "path": "maintenance/plans"
     },
     {
       "method": "GET",
