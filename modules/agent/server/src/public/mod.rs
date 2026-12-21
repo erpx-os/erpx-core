@@ -25,3 +25,4 @@ pub mod supplementary_menu_http;
 pub mod menu_generation;
 pub mod menu_generation_http;
 pub mod plan_execute;
+pub mod workspace_revision;

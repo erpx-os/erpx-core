@@ -36,7 +36,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         menu_id: &str,
     ) -> Result<(), SupplementaryMenuError> {
         let key = format!("supplementary-menu:{company_id}:{menu_id}");
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))")
             .bind(key)
             .execute(&mut *connection)
             .await?;
@@ -66,7 +66,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             .into());
         }
         let rows = sqlx::query(
-            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND ($5 OR actor_id=$6 OR ($7::text IS NOT NULL AND $8::text IS NOT NULL AND branch_id=$7 AND department_id=$8)) ORDER BY id LIMIT $4",
+            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND ($5 OR actor_id=$6 OR ($7::text IS NOT NULL AND $8::text IS NOT NULL AND branch_id=$7 AND department_id=$8)) ORDER BY id LIMIT $4",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -136,7 +136,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             .into());
         }
         let row = sqlx::query(
-            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6 OR ($7::text IS NOT NULL AND $8::text IS NOT NULL AND branch_id=$7 AND department_id=$8))",
+            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6 OR ($7::text IS NOT NULL AND $8::text IS NOT NULL AND branch_id=$7 AND department_id=$8))",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -173,7 +173,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             .collect::<Vec<_>>()
             .join(",");
         sqlx::query(
-            "INSERT INTO supplementary_menu_assessments(company_id,menu_id,published_version,draft_version,impact_level,reason_codes,decision,actor_id,version_in_use,gate_json,created_at) \
+            "INSERT INTO public.supplementary_menu_assessments(company_id,menu_id,published_version,draft_version,impact_level,reason_codes,decision,actor_id,version_in_use,gate_json,created_at) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,floor(extract(epoch from clock_timestamp())*1000)::bigint)",
         )
         .bind(&gate.assessment.company_id)
@@ -215,7 +215,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         submission: &ValidatedMenuSubmission,
     ) -> Result<(Value, Value), SupplementaryMenuError> {
         let row = sqlx::query(
-            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+            "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
@@ -348,7 +348,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         let values_text = serde_json::to_string(&values_json).map_err(|_| invalid())?;
         let ext_text = serde_json::to_string(&ext_json).map_err(|_| invalid())?;
         let inserted: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,branch_id,department_id,collection,values_json,extension_values_json,created_at)              VALUES ($1,$2,$3,$4,$5,$9,$10,$6,$7::jsonb,$8::jsonb,floor(extract(epoch from clock_timestamp())*1000)::bigint)              ON CONFLICT(company_id,menu_id,idempotency_key) DO NOTHING RETURNING id",
+            "INSERT INTO public.erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,branch_id,department_id,collection,values_json,extension_values_json,created_at)              VALUES ($1,$2,$3,$4,$5,$9,$10,$6,$7::jsonb,$8::jsonb,floor(extract(epoch from clock_timestamp())*1000)::bigint)              ON CONFLICT(company_id,menu_id,idempotency_key) DO NOTHING RETURNING id",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
@@ -366,7 +366,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             return Ok(id);
         }
         let row = sqlx::query(
-            "SELECT id,menu_version,actor_id,branch_id,department_id,collection,values_json,extension_values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND idempotency_key=$3",
+            "SELECT id,menu_version,actor_id,branch_id,department_id,collection,values_json,extension_values_json FROM public.erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND idempotency_key=$3",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
@@ -425,7 +425,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         let values_text = serde_json::to_string(&values_json).map_err(|_| invalid())?;
         let ext_text = serde_json::to_string(&ext_json).map_err(|_| invalid())?;
         let updated: Option<i64> = sqlx::query_scalar(
-            "UPDATE erpx_menu_form_submissions SET values_json=$7::jsonb,extension_values_json=$8::jsonb WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6) AND ($5 OR actor_id=$6 OR ($9::text IS NOT NULL AND $10::text IS NOT NULL AND branch_id=$9 AND department_id=$10)) RETURNING id",
+            "UPDATE public.erpx_menu_form_submissions SET values_json=$7::jsonb,extension_values_json=$8::jsonb WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6) AND ($5 OR actor_id=$6 OR ($9::text IS NOT NULL AND $10::text IS NOT NULL AND branch_id=$9 AND department_id=$10)) RETURNING id",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
@@ -476,7 +476,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         Self::require_transaction(&mut *self.connection).await?;
         Self::lock(&mut *self.connection, company_id, menu_id).await?;
         let row = sqlx::query(
-            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+            "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -509,7 +509,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             .into());
         }
         let rows = sqlx::query(
-            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND state='published' AND definition_json->>'state'='published' AND ($2::text IS NULL OR menu_id > $2) ORDER BY menu_id LIMIT $3",
+            "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND state='published' AND definition_json->>'state'='published' AND ($2::text IS NULL OR menu_id > $2) ORDER BY menu_id LIMIT $3",
         )
         .bind(company_id)
         .bind(after_id)
@@ -531,7 +531,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         Self::require_transaction(&mut *self.connection).await?;
         Self::lock(&mut *self.connection, company_id, menu_id).await?;
         let row = sqlx::query(
-            "SELECT definition_json,gate_json FROM supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
+            "SELECT definition_json,gate_json FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -567,7 +567,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             )
         })?;
         sqlx::query(
-            "INSERT INTO supplementary_menu_pending_review(company_id,menu_id,draft_version,definition_json,gate_json,actor_id,decision,created_at,updated_at) \
+            "INSERT INTO public.supplementary_menu_pending_review(company_id,menu_id,draft_version,definition_json,gate_json,actor_id,decision,created_at,updated_at) \
              VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,floor(extract(epoch from clock_timestamp())*1000)::bigint,floor(extract(epoch from clock_timestamp())*1000)::bigint) \
              ON CONFLICT(company_id,menu_id) DO UPDATE SET draft_version=EXCLUDED.draft_version,definition_json=EXCLUDED.definition_json,gate_json=EXCLUDED.gate_json,actor_id=EXCLUDED.actor_id,decision=EXCLUDED.decision,updated_at=EXCLUDED.updated_at",
         )
@@ -603,7 +603,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             )
         })?;
         sqlx::query(
-            "INSERT INTO supplementary_menu_published(company_id,menu_id,version,state,definition_json,created_at,updated_at) \
+            "INSERT INTO public.supplementary_menu_published(company_id,menu_id,version,state,definition_json,created_at,updated_at) \
              VALUES ($1,$2,$3,'published',$4::jsonb,floor(extract(epoch from clock_timestamp())*1000)::bigint,floor(extract(epoch from clock_timestamp())*1000)::bigint) \
              ON CONFLICT(company_id,menu_id) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state,definition_json=EXCLUDED.definition_json,updated_at=EXCLUDED.updated_at",
         )
@@ -614,7 +614,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         .execute(&mut *self.connection)
         .await?;
         sqlx::query(
-            "DELETE FROM supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
+            "DELETE FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(&definition.company_id)
         .bind(&definition.id)
@@ -632,7 +632,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         Self::require_transaction(&mut *self.connection).await?;
         Self::lock(&mut *self.connection, company_id, menu_id).await?;
         let row = sqlx::query(
-            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+            "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -656,7 +656,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             )
         })?;
         sqlx::query(
-            "UPDATE supplementary_menu_published SET definition_json=$3::jsonb,updated_at=floor(extract(epoch from clock_timestamp())*1000)::bigint WHERE company_id=$1 AND menu_id=$2",
+            "UPDATE public.supplementary_menu_published SET definition_json=$3::jsonb,updated_at=floor(extract(epoch from clock_timestamp())*1000)::bigint WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -674,21 +674,21 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         Self::require_transaction(&mut *self.connection).await?;
         Self::lock(&mut *self.connection, company_id, menu_id).await?;
         let removed = sqlx::query(
-            "DELETE FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+            "DELETE FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(company_id)
         .bind(menu_id)
         .execute(&mut *self.connection)
         .await?;
         sqlx::query(
-            "DELETE FROM supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
+            "DELETE FROM public.supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(company_id)
         .bind(menu_id)
         .execute(&mut *self.connection)
         .await?;
         sqlx::query(
-            "DELETE FROM supplementary_menu_generation_drafts WHERE company_id=$1 AND menu_id=$2",
+            "DELETE FROM public.supplementary_menu_generation_drafts WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -731,7 +731,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             .into());
         }
         let rows = sqlx::query(
-            "SELECT gate_json FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT $3",
+            "SELECT gate_json FROM public.supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT $3",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -769,7 +769,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             )
         })?;
         sqlx::query(
-            "INSERT INTO supplementary_menu_generation_drafts(company_id,menu_id,draft_version,definition_json,provenance_json,snapshot_id,funding,provider,model,feature,created_at) \
+            "INSERT INTO public.supplementary_menu_generation_drafts(company_id,menu_id,draft_version,definition_json,provenance_json,snapshot_id,funding,provider,model,feature,created_at) \
              VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9,$10,floor(extract(epoch from clock_timestamp())*1000)::bigint)",
         )
         .bind(&draft.definition.company_id)
@@ -794,7 +794,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
     ) -> Result<Option<MenuDraftRecord>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
         let row = sqlx::query(
-            "SELECT definition_json,provenance_json FROM supplementary_menu_generation_drafts WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
+            "SELECT definition_json,provenance_json FROM public.supplementary_menu_generation_drafts WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
         )
         .bind(company_id)
         .bind(menu_id)
