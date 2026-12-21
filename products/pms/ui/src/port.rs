@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
@@ -1316,6 +1318,10 @@ pub fn can_audit(permissions: &[String]) -> bool {
     has_perm(permissions, "pms.audit")
 }
 
+pub fn can_audit_write(permissions: &[String]) -> bool {
+    can_audit(permissions) && has_perm(permissions, "pms.read")
+}
+
 pub fn can_cashier(permissions: &[String]) -> bool {
     has_perm(permissions, "pms.cashier")
 }
@@ -1369,7 +1375,7 @@ pub fn can_maintenance_close(kind: &str, state: &str) -> bool {
 }
 
 pub fn can_night_resume(state: &str) -> bool {
-    state == "blocked"
+    matches!(state, "pending" | "blocked")
 }
 
 pub fn can_reservation_cancel(state: &str, has_booking_policy: bool) -> bool {
@@ -4839,6 +4845,15 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
+#[derive(Clone, PartialEq)]
+struct SectionPin {
+    action: SectionAction,
+    target_id: String,
+    property_id: String,
+    property_version: i64,
+    record_version: Option<i64>,
+}
+
 pub struct HttpPmsPort<T: Transport> {
     base: String,
     slug: String,
@@ -4846,6 +4861,7 @@ pub struct HttpPmsPort<T: Transport> {
     context: Option<Context>,
     context_user: Option<String>,
     transport: T,
+    pins: Mutex<HashMap<String, SectionPin>>,
 }
 
 impl<T: Transport> HttpPmsPort<T> {
@@ -4862,6 +4878,7 @@ impl<T: Transport> HttpPmsPort<T> {
             context: None,
             context_user: None,
             transport,
+            pins: Mutex::new(HashMap::new()),
         }
     }
 
@@ -5068,6 +5085,62 @@ impl<T: Transport> HttpPmsPort<T> {
         };
         property_id_version(snapshot)
     }
+
+    fn pinned_facts(
+        &self,
+        intent: &SectionIntent,
+    ) -> Option<(String, i64, Option<i64>)> {
+        if !pin_applies(&intent.action) {
+            return None;
+        }
+        let pins = self.pins.lock().expect("section pins lock");
+        let pin = pins.get(&intent.key)?;
+        if pin.action == intent.action && pin.target_id == intent.target_id {
+            Some((
+                pin.property_id.clone(),
+                pin.property_version,
+                pin.record_version,
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn store_pin(
+        &self,
+        intent: &SectionIntent,
+        property_id: &str,
+        property_version: i64,
+        record_version: Option<i64>,
+    ) {
+        if !pin_applies(&intent.action) {
+            return;
+        }
+        let pin = SectionPin {
+            action: intent.action.clone(),
+            target_id: intent.target_id.clone(),
+            property_id: property_id.to_owned(),
+            property_version,
+            record_version,
+        };
+        self.pins
+            .lock()
+            .expect("section pins lock")
+            .insert(intent.key.clone(), pin);
+    }
+
+    fn drop_pin(&self, key: &str) {
+        if let Ok(mut pins) = self.pins.lock() {
+            pins.remove(key);
+        }
+    }
+}
+
+fn pin_applies(action: &SectionAction) -> bool {
+    matches!(
+        action,
+        SectionAction::NightStart | SectionAction::NightResume { .. }
+    )
 }
 
 enum FetchError {
@@ -7444,6 +7517,37 @@ fn charge_receipt(
     Ok(())
 }
 
+fn night_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    night_id: Option<&str>,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed night audit receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed night audit receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed night audit receipt in PMS response"))?;
+    if receipt_property != property_id || version != property_version + 1 {
+        return Err(bad("malformed night audit receipt in PMS response"));
+    }
+    if let Some(want) = night_id {
+        if id != want {
+            return Err(bad("malformed night audit receipt in PMS response"));
+        }
+    }
+    Ok(())
+}
+
 fn req_bool_of(data: &Value, key: &str, what: &str) -> Result<bool, PmsError> {
     data.get(key)
         .and_then(Value::as_bool)
@@ -8210,7 +8314,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 return Ok(data);
             }
             let (property_id, property_version, record_version) =
-                match intent.action.target_kind() {
+                match self.pinned_facts(intent) {
+                    Some(facts) => facts,
+                    None => match intent.action.target_kind() {
                     Some(kind) => {
                         let target = intent.action.target_id().unwrap_or_default();
                         self.record_facts(target, kind)?
@@ -8264,6 +8370,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             self.property_facts(&suffix)?;
                         (property_id, property_version, None)
                     }
+                    },
                 };
             let command = build_section_command(
                 &property_id,
@@ -8271,7 +8378,16 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 record_version,
                 intent,
             )?;
-            let reply = self.post("", &command.to_string(), &intent.key)?;
+            self.store_pin(intent, &property_id, property_version, record_version);
+            let reply = match self.post("", &command.to_string(), &intent.key) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    if !matches!(error, PmsError::Unavailable(_)) {
+                        self.drop_pin(&intent.key);
+                    }
+                    return Err(error);
+                }
+            };
             let data = data_of(&reply.body)?;
             if matches!(
                 intent.action,
@@ -8332,6 +8448,12 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 SectionAction::ChargeAdd { account_id, .. } => {
                     charge_receipt(&data, &property_id, property_version, account_id)?;
                 }
+                SectionAction::NightStart => {
+                    night_receipt(&data, &property_id, property_version, None)?;
+                }
+                SectionAction::NightResume { night_id } => {
+                    night_receipt(&data, &property_id, property_version, Some(night_id))?;
+                }
                 SectionAction::ChargeCorrectionRequest { .. } => {
                     correction_request_receipt(&data, &property_id, property_version)?;
                 }
@@ -8381,6 +8503,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 }
                 _ => {}
             }
+            self.drop_pin(&intent.key);
             Ok(data)
         })
     }

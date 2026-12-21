@@ -4,7 +4,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pms_product_ui::port::{
-    ACCOUNT_KEYS, AccountFilter, BookingReadiness, CashierPage, ChannelReport, Document, Folio,
+    ACCOUNT_KEYS, AccountFilter, BookingReadiness, CashierPage, ChannelReport, DayControls, Document, Folio,
     Fut, Guest, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestOption,
     GuestPage, HousekeepingPage, HttpPmsPort, InventoryFilter, InventoryPage, Item, LostItem,
     MaintenanceBlock, Movement, Night, NightAuditPage, PacePoint, PmsError, PmsPort,
@@ -15,7 +15,7 @@ use erpx_pms_product_ui::port::{
     StayAction, StayFilter, StayIntent, StayPage, Task, TodayView, TransferPage,
     build_section_command,
     build_stay_command, can_accounting_approve, can_accounting_prepare, can_approve,
-    can_assign_room, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
+    can_assign_room, can_audit, can_audit_write, can_block, can_booking_fees_approve, can_booking_fees_prepare,
     can_cancel,
     can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest, can_configure,
     can_document_view, can_edit_request, can_financial, can_frontdesk, can_guest_save,
@@ -30,7 +30,8 @@ use erpx_pms_product_ui::port::{
     parse_signed_minor, prev_cursor,
 };
 use erpx_pms_product_ui::screens::{
-    Pick, account_due_line, active_maintenance, block_row, can_open_shift, can_start_night,
+    Pick, account_due_line, active_maintenance, block_row, can_open_shift, can_resume_night,
+    can_start_night, night_controls_ready,
     channel_row, error_line, filter_tasks, find_guest, find_item, find_room, find_shift, find_stay,
     folio_due_line, group_blocks, guest_rows, item_counts_line, item_rows, linked_stays, lost_rows,
     money,
@@ -1030,6 +1031,92 @@ impl Transport for RouteRec {
 }
 
 fn route_http(transport: RouteRec) -> HttpPmsPort<RouteRec> {
+    HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+#[derive(Clone)]
+struct SeqRec {
+    log: Arc<Mutex<Calls>>,
+    gets: Gets,
+    posts: Arc<Mutex<std::collections::VecDeque<Reply>>>,
+}
+
+impl SeqRec {
+    fn new(gets: Gets, posts: Vec<Reply>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            gets,
+            posts: Arc::new(Mutex::new(posts.into_iter().collect())),
+        }
+    }
+
+    fn calls(&self) -> Calls {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for SeqRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        for (needle, reply) in &self.gets {
+            if url.contains(needle.as_str()) {
+                return match reply {
+                    Ok((status, body)) => Ok(TransportResponse {
+                        status: *status,
+                        body: body.clone(),
+                    }),
+                    Err(message) => Err(message.clone()),
+                };
+            }
+        }
+        Err(format!("no route for {url}"))
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.posts
+            .lock()
+            .expect("posts lock")
+            .pop_front()
+            .unwrap_or_else(|| Err("no sequenced reply".to_owned()))
+            .map(|(status, body)| TransportResponse { status, body })
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by night actions".to_owned())
+    }
+}
+
+fn seq_http(transport: SeqRec) -> HttpPmsPort<SeqRec> {
     HttpPmsPort::new(
         "http://127.0.0.1:4100",
         "acme",
@@ -2296,6 +2383,8 @@ fn section_gates_match_server() {
     assert!(can_maintenance_close("maintenance", "active"));
     assert!(!can_maintenance_close("group", "active"));
     assert!(can_night_resume("blocked"));
+    assert!(can_night_resume("pending"));
+    assert!(!can_night_resume("completed"));
     assert!(can_reservation_cancel("confirmed", false));
     assert!(!can_reservation_cancel("confirmed", true));
     assert!(can_reservation_no_show("confirmed"));
@@ -2307,6 +2396,16 @@ fn section_gates_match_server() {
     assert!(can_inspect(&["pms.inspect".to_owned()]));
     assert!(can_maintenance(&["pms.maintenance".to_owned()]));
     assert!(can_audit(&["pms.audit".to_owned()]));
+    assert!(can_audit_write(&[
+        "pms.audit".to_owned(),
+        "pms.read".to_owned()
+    ]));
+    assert!(!can_audit_write(&["pms.audit".to_owned()]));
+    assert!(!can_audit_write(&["pms.read".to_owned()]));
+    assert!(!can_audit_write(&[
+        "pms.audit".to_owned(),
+        "pms.reports".to_owned()
+    ]));
     assert!(can_cashier(&["pms.cashier".to_owned()]));
     assert!(can_reservations(&["pms.reservations".to_owned()]));
     assert!(can_financial(&["pms.reports".to_owned()]));
@@ -2851,12 +2950,16 @@ fn http_section_action_night_start_uses_list_facts() {
     );
     let rec = RouteRec::new(
         vec![("section=night-audit".to_owned(), ok(200, &list_body))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"n2","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let intent = section_intent("", SectionAction::NightStart);
     let data = run(port.section_action(&intent)).expect("action");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(data.get("id").and_then(|value| value.as_str()), Some("n2"));
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert!(calls[0].1.contains("section=night-audit"), "{}", calls[0].1);
@@ -4441,7 +4544,10 @@ fn http_section_action_night_resume_uses_detail_facts() {
     let detail = detail_body(&format!("[{}]", night_json("n1")), "[]");
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"n1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let want = section_intent(
@@ -4451,7 +4557,8 @@ fn http_section_action_night_resume_uses_detail_facts() {
         },
     );
     let data = run(port.section_action(&want)).expect("night resume");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(data.get("id").and_then(|value| value.as_str()), Some("n1"));
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(
@@ -4465,6 +4572,247 @@ fn http_section_action_night_resume_uses_detail_facts() {
     );
     assert!(calls[1].0.contains(r#""input":{"id":"n1"}"#), "{}", calls[1].0);
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_night_start_rejects_bad_receipts() {
+    let list_body = section_body(
+        &format!("[{}]", night_json("n1")),
+        &meta(r#"["n1"]"#, false),
+        r#","permissions":["pms.audit"],"userId":"u1""#,
+    );
+    let bad_replies = [
+        r#"{"data":{"ok":true},"context":{}}"#,
+        r#"{"data":{"id":"n2","propertyId":"prop2","version":2},"context":{}}"#,
+        r#"{"data":{"id":"n2","propertyId":"prop1","version":1},"context":{}}"#,
+        r#"{"data":{"id":"n2","propertyId":"prop1","version":3},"context":{}}"#,
+        r#"{"data":{"propertyId":"prop1","version":2},"context":{}}"#,
+        r#"{"data":{"id":"","propertyId":"prop1","version":2},"context":{}}"#,
+        r#"{"data":{"id":"n2","version":2},"context":{}}"#,
+        r#"{"data":{"id":"n2","propertyId":"prop1"},"context":{}}"#,
+    ];
+    for reply in bad_replies {
+        let rec = RouteRec::new(
+            vec![("section=night-audit".to_owned(), ok(200, &list_body))],
+            ok(200, reply),
+        );
+        let port = route_http(rec.clone());
+        let intent = section_intent("", SectionAction::NightStart);
+        let err = run(port.section_action(&intent)).expect_err("bad night start receipt must fail");
+        assert!(
+            matches!(err, PmsError::Unavailable(_)),
+            "must be unavailable: {reply}"
+        );
+        assert_eq!(rec.calls().len(), 2, "{reply}");
+    }
+}
+
+#[test]
+fn http_section_action_night_resume_rejects_bad_receipts() {
+    let detail = detail_body(&format!("[{}]", night_json("n1")), "[]");
+    let bad_replies = [
+        r#"{"data":{"ok":true},"context":{}}"#,
+        r#"{"data":{"id":"n2","propertyId":"prop1","version":2},"context":{}}"#,
+        r#"{"data":{"id":"n1","propertyId":"prop2","version":2},"context":{}}"#,
+        r#"{"data":{"id":"n1","propertyId":"prop1","version":1},"context":{}}"#,
+        r#"{"data":{"id":"n1","propertyId":"prop1","version":3},"context":{}}"#,
+        r#"{"data":{"propertyId":"prop1","version":2},"context":{}}"#,
+    ];
+    for reply in bad_replies {
+        let rec = RouteRec::new(
+            vec![("view=detail".to_owned(), ok(200, &detail))],
+            ok(200, reply),
+        );
+        let port = route_http(rec.clone());
+        let want = section_intent(
+            "n1",
+            SectionAction::NightResume {
+                night_id: "n1".to_owned(),
+            },
+        );
+        let err = run(port.section_action(&want)).expect_err("bad night resume receipt must fail");
+        assert!(
+            matches!(err, PmsError::Unavailable(_)),
+            "must be unavailable: {reply}"
+        );
+        assert_eq!(rec.calls().len(), 2, "{reply}");
+    }
+}
+
+#[test]
+fn http_section_action_night_start_uncertain_retry_reuses_version_and_key() {
+    let list_body = section_body(
+        &format!("[{}]", night_json("n1")),
+        &meta(r#"["n1"]"#, false),
+        r#","permissions":["pms.audit"],"userId":"u1""#,
+    );
+    let rec = SeqRec::new(
+        vec![("section=night-audit".to_owned(), ok(200, &list_body))],
+        vec![
+            Err("response lost".to_owned()),
+            ok(
+                200,
+                r#"{"data":{"id":"n2","propertyId":"prop1","version":2},"context":{}}"#,
+            ),
+        ],
+    );
+    let port = seq_http(rec.clone());
+    let intent = section_intent("", SectionAction::NightStart);
+    let err = run(port.section_action(&intent)).expect_err("lost response must fail");
+    assert!(
+        matches!(err, PmsError::Unavailable(_)),
+        "must be unavailable: {err}"
+    );
+    let data = run(port.section_action(&intent)).expect("retry");
+    assert_eq!(data.get("id").and_then(|value| value.as_str()), Some("n2"));
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(calls[0].1.contains("section=night-audit"), "{}", calls[0].1);
+    assert_eq!(calls[1].0, calls[2].0);
+    assert!(
+        calls[1].0.contains(r#""expectedVersion":1"#),
+        "{}",
+        calls[1].0
+    );
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(header(&calls[2].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_night_resume_uncertain_retry_reuses_version_and_key() {
+    let detail = detail_body(&format!("[{}]", night_json("n1")), "[]");
+    let rec = SeqRec::new(
+        vec![("view=detail".to_owned(), ok(200, &detail))],
+        vec![
+            Err("response lost".to_owned()),
+            ok(
+                200,
+                r#"{"data":{"id":"n1","propertyId":"prop1","version":2},"context":{}}"#,
+            ),
+        ],
+    );
+    let port = seq_http(rec.clone());
+    let want = section_intent(
+        "n1",
+        SectionAction::NightResume {
+            night_id: "n1".to_owned(),
+        },
+    );
+    let err = run(port.section_action(&want)).expect_err("lost response must fail");
+    assert!(
+        matches!(err, PmsError::Unavailable(_)),
+        "must be unavailable: {err}"
+    );
+    let data = run(port.section_action(&want)).expect("retry");
+    assert_eq!(data.get("id").and_then(|value| value.as_str()), Some("n1"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(calls[0].1.contains("view=detail"), "{}", calls[0].1);
+    assert_eq!(calls[1].0, calls[2].0);
+    assert!(
+        calls[1].0.contains(r#""operation":"night.resume""#),
+        "{}",
+        calls[1].0
+    );
+    assert!(
+        calls[1].0.contains(r#""expectedVersion":1"#),
+        "{}",
+        calls[1].0
+    );
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    assert_eq!(header(&calls[2].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_night_start_definitive_reply_refetches_on_retry() {
+    let list_body = section_body(
+        &format!("[{}]", night_json("n1")),
+        &meta(r#"["n1"]"#, false),
+        r#","permissions":["pms.audit"],"userId":"u1""#,
+    );
+    let rec = SeqRec::new(
+        vec![("section=night-audit".to_owned(), ok(200, &list_body))],
+        vec![
+            ok(
+                409,
+                r#"{"error":{"code":"PMS_VERSION_CONFLICT","message":"changed"}}"#,
+            ),
+            ok(
+                200,
+                r#"{"data":{"id":"n2","propertyId":"prop1","version":2},"context":{}}"#,
+            ),
+        ],
+    );
+    let port = seq_http(rec.clone());
+    let intent = section_intent("", SectionAction::NightStart);
+    let err = run(port.section_action(&intent)).expect_err("conflict must fail");
+    assert!(
+        matches!(err, PmsError::Conflict(_)),
+        "must be conflict: {err}"
+    );
+    let data = run(port.section_action(&intent)).expect("retry");
+    assert_eq!(data.get("id").and_then(|value| value.as_str()), Some("n2"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[2].1.contains("section=night-audit"), "{}", calls[2].1);
+}
+
+#[test]
+fn night_resume_and_controls_gates_match_server() {
+    let controls = DayControls {
+        business_date: "2026-01-01".to_owned(),
+        open_bills: 0,
+        pending_payments: 0,
+        open_shifts: 0,
+        direct_sales_minor: 0,
+        room_charges_minor: 0,
+        cash_received_minor: 0,
+        verified_transfer_minor: 0,
+        stock_value_minor: 0,
+        stock_ledger_minor: 0,
+        blockers: Vec::new(),
+    };
+    let page = |property_state: &str, day_controls: Option<DayControls>| NightAuditPage {
+        items: Vec::new(),
+        next_cursor: None,
+        business_date: "2026-01-01".to_owned(),
+        property_state: property_state.to_owned(),
+        currency: "THB".to_owned(),
+        permissions: vec!["pms.audit".to_owned(), "pms.read".to_owned()],
+        day_controls,
+    };
+    let night = |state: &str, date: &str| Night {
+        id: "n1".to_owned(),
+        date: date.to_owned(),
+        state: state.to_owned(),
+        message: String::new(),
+    };
+    let closing = page("closing", None);
+    assert!(can_resume_night(&closing, &night("pending", "2026-01-01")));
+    assert!(can_resume_night(&closing, &night("blocked", "2026-01-01")));
+    assert!(!can_resume_night(&closing, &night("completed", "2026-01-01")));
+    assert!(!can_resume_night(&closing, &night("pending", "2025-12-31")));
+    assert!(!can_resume_night(
+        &page("open", None),
+        &night("pending", "2026-01-01")
+    ));
+    let blocked_controls = DayControls {
+        blockers: vec!["open bills".to_owned()],
+        ..controls.clone()
+    };
+    assert!(can_resume_night(
+        &page("closing", Some(blocked_controls.clone())),
+        &night("blocked", "2026-01-01")
+    ));
+    assert!(night_controls_ready(&page("open", Some(controls.clone()))));
+    assert!(!night_controls_ready(&page("open", Some(blocked_controls))));
+    assert!(!night_controls_ready(&page("open", None)));
+    let stale = DayControls {
+        business_date: "2025-12-31".to_owned(),
+        ..controls
+    };
+    assert!(!night_controls_ready(&page("open", Some(stale))));
 }
 
 #[test]
@@ -5268,7 +5616,7 @@ use dioxus::prelude::{Element, VirtualDom};
 use erpx_pms_product_ui::screens::{
     Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, Inventory, NightAudit, PmsHome,
     Reports, ReservationRecord, Reservations, RoomList, RoomRecord, Settings, StayList,
-    StayRecord, Today,
+    StayRecord, Today, night_scope_key, picked_night, picked_record, record_fresh,
 };
 
 #[derive(Clone)]
@@ -5432,6 +5780,92 @@ fn rendered_night_audit_rows() {
     assert!(text.contains("Night audit"), "title missing:\n{text}");
     assert!(text.contains("2025-12-31"), "night date missing:\n{text}");
     assert!(text.contains("Completed"), "night state missing:\n{text}");
+}
+
+#[test]
+fn night_scope_key_changes_on_slug_or_port_switch() {
+    let first: Arc<dyn PmsPort> = Arc::new(Mock::sample());
+    let second: Arc<dyn PmsPort> = Arc::new(Mock::sample());
+    let base = night_scope_key("acme", &first);
+    assert_eq!(base, night_scope_key("acme", &first));
+    assert_ne!(base, night_scope_key("northstar", &first));
+    assert_ne!(base, night_scope_key("acme", &second));
+    assert_ne!(base, night_scope_key("", &first));
+}
+
+#[test]
+fn picked_night_rejects_stale_record_from_other_pick() {
+    let night = Night {
+        id: "n1".to_owned(),
+        date: "2025-12-31".to_owned(),
+        state: "blocked".to_owned(),
+        message: String::new(),
+    };
+    assert_eq!(picked_night("n1", Some(&night)), Some(&night));
+    assert_eq!(picked_night("n2", Some(&night)), None);
+    assert_eq!(picked_night("n1", None), None);
+    assert_eq!(picked_night("", Some(&night)), None);
+}
+
+#[test]
+fn picked_record_gates_stale_none_and_error_on_fetched_id() {
+    let night = Night {
+        id: "n1".to_owned(),
+        date: "2025-12-31".to_owned(),
+        state: "blocked".to_owned(),
+        message: String::new(),
+    };
+    let found: Result<Option<Night>, PmsError> = Ok(Some(night.clone()));
+    assert!(record_fresh("n1", Some("n1")));
+    assert!(!record_fresh("n2", Some("n1")));
+    assert!(!record_fresh("n1", None));
+    assert!(!record_fresh("", Some("")));
+    assert_eq!(picked_record("n1", Some("n1"), &found), Some(&night));
+    assert_eq!(picked_record("n2", Some("n1"), &found), None);
+    assert_eq!(picked_record("n1", Some("n2"), &found), None);
+    let missing: Result<Option<Night>, PmsError> = Ok(None);
+    assert!(record_fresh("n2", Some("n2")));
+    assert!(!record_fresh("n2", Some("n1")));
+    assert_eq!(picked_record("n2", Some("n1"), &missing), None);
+    let failed: Result<Option<Night>, PmsError> =
+        Err(PmsError::Unavailable("down".to_owned()));
+    assert!(record_fresh("n1", Some("n1")));
+    assert!(!record_fresh("n2", Some("n1")));
+    assert_eq!(picked_record("n2", Some("n1"), &failed), None);
+    assert_eq!(picked_record("n1", Some("n1"), &failed), None);
+}
+
+#[test]
+fn night_uncertain_blocks_new_pick_but_resends_on_switch_back() {
+    let prev = SectionIntent {
+        target_id: "n1".to_owned(),
+        action: SectionAction::NightResume {
+            night_id: "n1".to_owned(),
+        },
+        key: "key-12345678".to_owned(),
+    };
+    let other = SectionAction::NightResume {
+        night_id: "n2".to_owned(),
+    };
+    assert!(section_terms_changed(Some(&prev), "n2", &other, true));
+    assert_eq!(
+        next_section_intent(Some(prev.clone()), "n1", prev.action.clone(), true),
+        Some(prev.clone())
+    );
+    let start = SectionIntent {
+        target_id: String::new(),
+        action: SectionAction::NightStart,
+        key: "key-87654321".to_owned(),
+    };
+    assert_eq!(
+        next_section_intent(
+            Some(start.clone()),
+            "",
+            SectionAction::NightStart,
+            true
+        ),
+        Some(start)
+    );
 }
 
 #[test]

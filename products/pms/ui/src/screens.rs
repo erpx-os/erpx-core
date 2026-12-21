@@ -19,7 +19,7 @@ use crate::port::{
     SERVICE_STATES, SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift,
     StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
     TodayView, can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room,
-    can_adjustment, can_apply_deposit, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
+    can_adjustment, can_apply_deposit, can_audit_write, can_block, can_booking_fees_approve, can_booking_fees_prepare,
     can_booking_retry_email, can_booking_save,
     can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest,
     can_change_dates, can_upgrade,
@@ -720,6 +720,45 @@ pub fn can_start_night(page: &NightAuditPage) -> bool {
             .items
             .iter()
             .any(|night| night.date == page.business_date)
+}
+
+pub fn night_controls_ready(page: &NightAuditPage) -> bool {
+    page.day_controls.as_ref().is_some_and(|controls| {
+        controls.business_date == page.business_date && controls.blockers.is_empty()
+    })
+}
+
+pub fn can_resume_night(page: &NightAuditPage, night: &Night) -> bool {
+    can_night_resume(&night.state)
+        && night.date == page.business_date
+        && page.property_state == "closing"
+}
+
+pub fn night_scope_key(holding_slug: &str, port: &Arc<dyn PmsPort>) -> String {
+    let ptr = Arc::as_ptr(port) as *const () as usize;
+    format!("{holding_slug}\u{1f}{ptr:x}")
+}
+
+pub fn picked_night<'a>(want: &str, night: Option<&'a Night>) -> Option<&'a Night> {
+    night.filter(|night| night.id == want)
+}
+
+pub fn record_fresh(want: &str, fetched: Option<&str>) -> bool {
+    !want.is_empty() && fetched == Some(want)
+}
+
+pub fn picked_record<'a>(
+    want: &str,
+    fetched: Option<&str>,
+    value: &'a Result<Option<Night>, PmsError>,
+) -> Option<&'a Night> {
+    if !record_fresh(want, fetched) {
+        return None;
+    }
+    match value {
+        Ok(Some(night)) => picked_night(want, Some(night)),
+        _ => None,
+    }
 }
 
 pub fn route_account_options(accounts: &[GuestAccount], stay: &Stay) -> Vec<GuestAccount> {
@@ -4915,27 +4954,30 @@ pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct NightPort(Arc<dyn PmsPort>);
+
+impl PartialEq for NightPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[allow(non_snake_case)]
-fn NightStartForm(
-    port: Arc<dyn PmsPort>,
-    page: NightAuditPage,
-    allowed: bool,
-    done: Callback<()>,
-) -> Element {
-    let sub = use_section_submit(port);
-    use_submit_refresh(sub, done);
+fn NightStartForm(sub: SectionSubmit, page: NightAuditPage, allowed: bool) -> Element {
     let state = submit_state(&sub);
     let blocked = page
         .day_controls
         .as_ref()
         .map(|controls| !controls.blockers.is_empty())
         .unwrap_or(false);
-    let can_start = allowed && can_start_night(&page) && !blocked;
+    let controls_ready = night_controls_ready(&page);
+    let can_start = allowed && can_start_night(&page) && controls_ready;
     rsx! {
         div { class: "pms-actions",
             p { class: "pms-muted", "Post room charges and start the next day after today's work is complete." }
             if !allowed {
-                p { class: "pms-muted", "Day close needs the audit permission in this workspace." }
+                p { class: "pms-muted", "Day close needs the audit and read permissions in this workspace." }
             }
             if allowed && page.property_state != "open" {
                 p { class: "pms-muted", "Day close can start only while the hotel day is open." }
@@ -4945,6 +4987,9 @@ fn NightStartForm(
             }
             if blocked {
                 p { class: "pms-muted", "Resolve the restaurant day-control blockers above before closing the day." }
+            }
+            if allowed && can_start_night(&page) && !controls_ready && !blocked {
+                p { class: "pms-muted", "Day-close controls for {page.business_date} are not available here, so day close cannot start." }
             }
             button {
                 class: "pms-btn",
@@ -4959,15 +5004,14 @@ fn NightStartForm(
 
 #[allow(non_snake_case)]
 fn NightActions(
-    port: Arc<dyn PmsPort>,
+    sub: SectionSubmit,
     night: Night,
+    page: Option<NightAuditPage>,
     allowed: bool,
-    done: Callback<()>,
 ) -> Element {
-    let sub = use_section_submit(port);
-    use_submit_refresh(sub, done);
     let state = submit_state(&sub);
-    let resume_ok = allowed && can_night_resume(&night.state);
+    let resume_ok =
+        allowed && page.as_ref().is_some_and(|page| can_resume_night(page, &night));
     let night_id = night.id.clone();
     rsx! {
         div { class: "pms-actions",
@@ -4980,13 +5024,16 @@ fn NightActions(
                         let night_id = night_id.clone();
                         move |_| sub.queue.call((night_id.clone(), SectionAction::NightResume { night_id: night_id.clone() }))
                     },
-                    if state.submitting { "Working…" } else { "Resolve and continue" }
+                    if state.submitting { "Working…" } else { "Resume day close" }
                 }
+                p { class: "pms-muted", "Resuming puts this job back to pending for the day-close worker. The server rechecks hotel setup only; it does not recheck day controls." }
             }
             if !allowed {
-                p { class: "pms-muted", "Day-close actions need the audit permission in this workspace." }
-            } else if !resume_ok {
+                p { class: "pms-muted", "Day-close actions need the audit and read permissions in this workspace." }
+            } else if !can_night_resume(&night.state) {
                 p { class: "pms-muted", "This day-close job needs no action while it is {night.state}." }
+            } else if !resume_ok {
+                p { class: "pms-muted", "Day close can resume only for today's job while the hotel day is closing." }
             }
             {submit_feedback(&sub, &state)}
         }
@@ -4995,6 +5042,19 @@ fn NightActions(
 
 #[allow(non_snake_case)]
 pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        NightAuditBodyView { key: "{scope}", port: NightPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn NightAuditBodyView(port: NightPort, holding_slug: String) -> Element {
+    NightAuditBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn NightAuditBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut cursor = use_signal(|| None::<String>);
     let mut picked = use_signal(|| None::<String>);
     let first = port.clone();
@@ -5011,8 +5071,8 @@ pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         async move {
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_night(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(id.clone()), p.get_night(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
@@ -5026,6 +5086,21 @@ pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let fetched_id = (*got_record).as_ref().and_then(|(id, _)| id.as_deref());
+    let fresh = want
+        .as_deref()
+        .is_some_and(|want_id| record_fresh(want_id, fetched_id));
+    let record_night: Option<Night> = match (want.as_deref(), (*got_record).as_ref()) {
+        (Some(want_id), Some((fetched, value))) => {
+            picked_record(want_id, fetched.as_deref(), value).cloned()
+        }
+        _ => None,
+    };
+    let fresh_error: Option<PmsError> = match (fresh, (*got_record).as_ref()) {
+        (true, Some((_, Err(error)))) => Some(error.clone()),
+        _ => None,
+    };
+    let fresh_none = fresh && matches!((*got_record).as_ref(), Some((_, Ok(None))));
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -5040,6 +5115,10 @@ pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let start_sub = use_section_submit(port.clone());
+    use_submit_refresh(start_sub, refresh_all);
+    let resume_sub = use_section_submit(port.clone());
+    use_submit_refresh(resume_sub, refresh_all);
     let cursor_now = cursor.read().clone();
     let page_now = page_no(cursor_now.as_deref());
     let next_cursor = page_data.as_ref().and_then(|page| page.next_cursor.clone());
@@ -5047,7 +5126,7 @@ pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let rows: Vec<Row> = page_data.as_ref().map(|page| night_rows(page)).unwrap_or_default();
     let audit_ok = page_data
         .as_ref()
-        .map(|page| can_audit(&page.permissions))
+        .map(|page| can_audit_write(&page.permissions))
         .unwrap_or(false);
     rsx! {
         div { class: "pms-root",
@@ -5085,7 +5164,7 @@ pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                             }
                         }
                     }
-                    {NightStartForm(port.clone(), page.clone(), audit_ok, refresh_all)}
+                    {NightStartForm(start_sub, page.clone(), audit_ok)}
                 }
                 section { class: "pms-card", aria_label: "Day-close jobs",
                     h2 { class: "pms-h2", "Day-close jobs" }
@@ -5137,14 +5216,18 @@ pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Day-close record",
                     h2 { class: "pms-h2", "Day close {id}" }
-                    match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(night)) => rsx! {
-                            {night_detail(night)}
-                            {NightActions(port.clone(), night.clone(), audit_ok, refresh_all)}
-                        },
-                        View::Ready(None) => not_found("Day-close job not found"),
+                    if let Some(night) = &record_night {
+                        {night_detail(night)}
+                        {NightActions(resume_sub, night.clone(), page_data.clone(), audit_ok)}
+                    }
+                    if record_night.is_none() {
+                        if let Some(error) = &fresh_error {
+                            {fail_block(error, retry_record)}
+                        } else if fresh_none {
+                            {not_found("Day-close job not found")}
+                        } else {
+                            p { class: "pms-muted", "Loading…" }
+                        }
                     }
                 }
             }

@@ -56,7 +56,7 @@ pub use port::{
     MAX_IMPORT_MINOR, MAX_IMPORT_RESERVATIONS, MAX_IMPORT_RATES, MAX_IMPORT_ROOMS,
     MAX_IMPORT_ROOM_TYPES, MAX_QUANTITY, MAX_REPORT_PAGE,
     build_section_command, build_stay_command,
-    can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room, can_audit,
+    can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room, can_audit, can_audit_write,
     can_block, can_booking_fees_approve, can_booking_fees_prepare, can_booking_retry_email, can_booking_save, can_cancel, can_cashier,
     can_charge_add, can_check_in, can_checkout, can_change_guest, can_change_dates,
     can_upgrade, can_configure,
