@@ -8601,6 +8601,164 @@ mod tests {
         );
     }
 
+    fn project_detail_json() -> String {
+        r#"{"id":"project-1","title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000}"#.to_owned()
+    }
+
+    fn wbs_detail_json() -> String {
+        format!(
+            r#"{{"data":{{"project":{},"milestones":[{{"id":"ms-1","project_id":"project-1","title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":false,"version":1,"depends_on_titles":[],"blocked_by_titles":[]}}]}}}}"#,
+            project_detail_json()
+        )
+    }
+
+    #[test]
+    fn get_project_scope_isolation_mismatch_and_denied() {
+        let rec = mk_rec(200, &format!(r#"{{"data":{}}}"#, project_detail_json()));
+        let log = rec.log.clone();
+        let got = run(http(rec).get_project("project-1"))
+            .expect("project detail")
+            .expect("some project");
+        assert_eq!(got.id, "project-1");
+        assert_eq!(got.title, "Alpha");
+        assert_eq!(
+            log.lock().expect("log lock").as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1"]
+        );
+        let wrong = format!(
+            r#"{{"data":{}}}"#,
+            project_detail_json().replace(r#""id":"project-1""#, r#""id":"project-2""#)
+        );
+        let err = run(http(mk_rec(200, &wrong)).get_project("project-1"))
+            .expect_err("mismatched detail id must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed project row in projects response".to_owned()
+            )
+        );
+        for (code, message) in [
+            (
+                "PROJECTS_SCOPE_REQUIRED",
+                "Choose the current authorized Company workspace.",
+            ),
+            ("FORBIDDEN", "No access"),
+        ] {
+            let body = format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#);
+            let err = run(http(mk_rec(403, &body)).get_project("project-1"))
+                .expect_err("denied must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Forbidden(message.to_owned()),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            run(http(mk_rec(
+                404,
+                r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+            ))
+            .get_project("gone"))
+            .expect("specific missing"),
+            None
+        );
+        let err = run(http(mk_rec(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ))
+        .get_project("gone"))
+        .expect_err("generic 404 must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("Not found.".to_owned())
+        );
+        let rec = mk_rec(200, "{}");
+        let log = rec.log.clone();
+        let err = run(http(rec).get_project("")).expect_err("empty id must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn get_wbs_scope_isolation_mismatch_and_denied() {
+        let got = run(http(mk_rec(200, &wbs_detail_json())).get_wbs("project-1"))
+            .expect("wbs detail")
+            .expect("some wbs");
+        assert_eq!(got.project.id, "project-1");
+        assert_eq!(got.milestones.len(), 1);
+        assert_eq!(got.milestones[0].id, "ms-1");
+        let wrong_project =
+            wbs_detail_json().replace(r#""id":"project-1""#, r#""id":"project-2""#);
+        let err = run(http(mk_rec(200, &wrong_project)).get_wbs("project-1"))
+            .expect_err("mismatched project id must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed project row in projects response".to_owned()
+            )
+        );
+        let wrong_milestone =
+            wbs_detail_json().replace(r#""project_id":"project-1""#, r#""project_id":"project-2""#);
+        let err = run(http(mk_rec(200, &wrong_milestone)).get_wbs("project-1"))
+            .expect_err("milestone from another project must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed milestone row in projects response".to_owned()
+            )
+        );
+        for (code, message) in [
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant project read access.",
+            ),
+            (
+                "MODULE_FORBIDDEN",
+                "Your current role cannot access Projects.",
+            ),
+            ("FORBIDDEN", "No access"),
+        ] {
+            let body = format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#);
+            let err = run(http(mk_rec(403, &body)).get_wbs("project-1"))
+                .expect_err("denied must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Forbidden(message.to_owned()),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            run(http(mk_rec(
+                404,
+                r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+            ))
+            .get_wbs("gone"))
+            .expect("specific missing"),
+            None
+        );
+        let err = run(http(mk_rec(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ))
+        .get_wbs("gone"))
+        .expect_err("generic 404 must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("Not found.".to_owned())
+        );
+        let rec = mk_rec(200, "{}");
+        let log = rec.log.clone();
+        let err = run(http(rec).get_wbs("")).expect_err("empty id must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
     fn worker_view_json() -> String {
         let key = "a".repeat(64);
         format!(
