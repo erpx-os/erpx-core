@@ -2928,6 +2928,26 @@ impl<T: Transport> HttpServicePort<T> {
         Ok(Some(job_detail_of(&data, id, finance_read_of(&reply.body))?))
     }
 
+    fn saved_job(&self, id: &str, version: i64, status: &str) -> Result<Job, ServiceError> {
+        let saved = || {
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list.".into(),
+            )
+        };
+        match self.job_detail_now(id) {
+            Ok(Some(detail))
+                if detail.job.id == id
+                    && detail.job.version == version
+                    && detail.job.status == status =>
+            {
+                Ok(detail.job)
+            }
+            Ok(_) => Err(saved()),
+            Err(ServiceError::Unauthorized) => Err(ServiceError::Unauthorized),
+            Err(_) => Err(saved()),
+        }
+    }
+
     fn reservation_now(
         &self,
         id: &str,
@@ -8730,22 +8750,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 reason,
             )?;
             self.post("", &body, key.trim())?;
-            let saved_err = || {
-                ServiceError::Unavailable(
-                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
-                        .into(),
-                )
-            };
-            match self.job_detail_now(id)? {
-                Some(detail)
-                    if detail.job.id == id
-                        && detail.job.version == expected_version + 1
-                        && detail.job.status == action.status() =>
-                {
-                    Ok(detail.job)
-                }
-                _ => Err(saved_err()),
-            }
+            self.saved_job(id, expected_version + 1, action.status())
         })
     }
 
@@ -8774,22 +8779,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 reason,
             )?;
             self.post("", &body, key.trim())?;
-            let saved_err = || {
-                ServiceError::Unavailable(
-                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
-                        .into(),
-                )
-            };
-            match self.job_detail_now(id)? {
-                Some(detail)
-                    if detail.job.id == id
-                        && detail.job.version == expected_version + 1
-                        && detail.job.status == "completed" =>
-                {
-                    Ok(detail.job)
-                }
-                _ => Err(saved_err()),
-            }
+            self.saved_job(id, expected_version + 1, "completed")
         })
     }
 
@@ -8807,22 +8797,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = resume_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            let saved_err = || {
-                ServiceError::Unavailable(
-                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
-                        .into(),
-                )
-            };
-            match self.job_detail_now(id)? {
-                Some(detail)
-                    if detail.job.id == id
-                        && detail.job.version == expected_version + 1
-                        && detail.job.status == "in_visit" =>
-                {
-                    Ok(detail.job)
-                }
-                _ => Err(saved_err()),
-            }
+            self.saved_job(id, expected_version + 1, "in_visit")
         })
     }
 
@@ -8840,22 +8815,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = visit_exception_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            let saved_err = || {
-                ServiceError::Unavailable(
-                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
-                        .into(),
-                )
-            };
-            match self.job_detail_now(id)? {
-                Some(detail)
-                    if detail.job.id == id
-                        && detail.job.version == expected_version + 1
-                        && detail.job.status == "exception" =>
-                {
-                    Ok(detail.job)
-                }
-                _ => Err(saved_err()),
-            }
+            self.saved_job(id, expected_version + 1, "exception")
         })
     }
 
@@ -8873,22 +8833,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = billing_release_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            let saved_err = || {
-                ServiceError::Unavailable(
-                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
-                        .into(),
-                )
-            };
-            match self.job_detail_now(id)? {
-                Some(detail)
-                    if detail.job.id == id
-                        && detail.job.version == expected_version + 1
-                        && detail.job.status == "billed" =>
-                {
-                    Ok(detail.job)
-                }
-                _ => Err(saved_err()),
-            }
+            self.saved_job(id, expected_version + 1, "billed")
         })
     }
 
@@ -8906,22 +8851,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = cancel_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            let saved_err = || {
-                ServiceError::Unavailable(
-                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
-                        .into(),
-                )
-            };
-            match self.job_detail_now(id)? {
-                Some(detail)
-                    if detail.job.id == id
-                        && detail.job.version == expected_version + 1
-                        && detail.job.status == "cancelled" =>
-                {
-                    Ok(detail.job)
-                }
-                _ => Err(saved_err()),
-            }
+            self.saved_job(id, expected_version + 1, "cancelled")
         })
     }
 
@@ -11585,6 +11515,271 @@ mod tests {
         ))
         .expect_err("wrong status must fail");
         assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn complete_visit_reread_forbidden_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{}}"#),
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).complete_visit(
+            "job1",
+            4,
+            90,
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-reread-403",
+        ))
+        .expect_err("reread forbidden after save must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn complete_visit_reread_unauthorized_stays_sign_in() {
+        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let err = run(seq_port(stub.clone()).complete_visit(
+            "job1",
+            4,
+            90,
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-reread-401",
+        ))
+        .expect_err("reread unauthorized after save must stay sign-in");
+        assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn visit_action_reread_forbidden_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{}}"#),
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            4,
+            None,
+            None,
+            "Ready now",
+            "key-visit-reread-403",
+        ))
+        .expect_err("reread forbidden after save must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn resume_visit_reread_forbidden_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{}}"#),
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).resume_visit(
+            "job1",
+            4,
+            "Access restored",
+            "key-resume-reread-403",
+        ))
+        .expect_err("reread forbidden after save must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn resume_visit_reread_unauthorized_stays_sign_in() {
+        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let err = run(seq_port(stub.clone()).resume_visit(
+            "job1",
+            4,
+            "Access restored",
+            "key-resume-reread-401",
+        ))
+        .expect_err("reread unauthorized after save must stay sign-in");
+        assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn resume_visit_reread_malformed_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (200, "{}")]);
+        let err = run(seq_port(stub.clone()).resume_visit(
+            "job1",
+            4,
+            "Access restored",
+            "key-resume-reread-malformed",
+        ))
+        .expect_err("malformed reread after save must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn visit_exception_reread_forbidden_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{}}"#),
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).report_visit_exception(
+            "job1",
+            4,
+            "No access to plant room",
+            "key-exception-reread-403",
+        ))
+        .expect_err("reread forbidden after save must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn visit_exception_reread_unauthorized_stays_sign_in() {
+        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let err = run(seq_port(stub.clone()).report_visit_exception(
+            "job1",
+            4,
+            "No access to plant room",
+            "key-exception-reread-401",
+        ))
+        .expect_err("reread unauthorized after save must stay sign-in");
+        assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn billing_release_reread_forbidden_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{}}"#),
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-reread-403",
+        ))
+        .expect_err("reread forbidden after save must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn billing_release_reread_unauthorized_stays_sign_in() {
+        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let err = run(seq_port(stub.clone()).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-reread-401",
+        ))
+        .expect_err("reread unauthorized after save must stay sign-in");
+        assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn cancel_visit_reread_forbidden_is_saved_but_unverified() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{}}"#),
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).cancel_visit(
+            "job1",
+            4,
+            "Customer withdrew the visit",
+            "key-cancel-reread-403",
+        ))
+        .expect_err("reread forbidden after save must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn cancel_visit_reread_unauthorized_stays_sign_in() {
+        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let err = run(seq_port(stub.clone()).cancel_visit(
+            "job1",
+            4,
+            "Customer withdrew the visit",
+            "key-cancel-reread-401",
+        ))
+        .expect_err("reread unauthorized after save must stay sign-in");
+        assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(stub.calls().len(), 2);
     }
 
     #[test]
