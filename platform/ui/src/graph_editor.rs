@@ -1962,6 +1962,25 @@ pub fn GraphEditor(
     on_change: Option<EventHandler<GraphDocumentView>>,
 ) -> Element {
     let mut state = use_signal(|| GraphEditorState::new(document.clone(), can_edit, preview_width));
+    let mut seen = use_signal(|| (document.clone(), can_edit, preview_width));
+    let props_changed = {
+        let prev = seen.peek();
+        prev.0 != document || prev.1 != can_edit || prev.2 != preview_width
+    };
+    if props_changed {
+        let prev = seen.peek().clone();
+        seen.set((document.clone(), can_edit, preview_width));
+        let mut current = state.write();
+        if prev.0 != document && current.document() != &document {
+            current.sync(document.clone());
+        }
+        if prev.1 != can_edit {
+            current.set_can_edit(can_edit);
+        }
+        if prev.2 != preview_width {
+            current.set_width(preview_width);
+        }
+    }
     let mut xy_drag = use_signal(|| None::<GraphDrag>);
     let reorder_drag = use_signal(|| None::<String>);
     let mut rename_text = use_signal(String::new);
@@ -2365,8 +2384,424 @@ pub fn GraphEditor(
 }
 
 #[cfg(test)]
+pub(crate) mod render_harness {
+    use dioxus::prelude::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct El {
+        tag: String,
+        text: String,
+        attrs: Vec<(String, String)>,
+        kids: Vec<usize>,
+        parent: Option<usize>,
+    }
+
+    impl El {
+        fn blank(tag: &str) -> Self {
+            Self {
+                tag: tag.to_owned(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }
+        }
+    }
+
+    struct Tree {
+        els: Vec<El>,
+        by_id: std::collections::HashMap<usize, usize>,
+        stack: Vec<usize>,
+    }
+
+    impl Tree {
+        fn new() -> Self {
+            Self {
+                els: vec![El::blank("#root")],
+                by_id: std::collections::HashMap::from([(0, 0)]),
+                stack: Vec::new(),
+            }
+        }
+
+        fn top(&self) -> usize {
+            *self.stack.last().expect("mutation stack")
+        }
+
+        fn detach(&mut self, idx: usize) {
+            if let Some(parent) = self.els[idx].parent.take() {
+                let par = &mut self.els[parent];
+                par.kids.retain(|kid| *kid != idx);
+            }
+        }
+
+        fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+            for (offset, item) in items.iter().enumerate() {
+                self.detach(*item);
+                self.els[*item].parent = Some(parent);
+                self.els[parent].kids.insert(at + offset, *item);
+            }
+        }
+
+        fn clone_sub(&mut self, idx: usize) -> usize {
+            let src = &self.els[idx];
+            let copy = El {
+                tag: src.tag.clone(),
+                text: src.text.clone(),
+                attrs: src.attrs.clone(),
+                kids: Vec::new(),
+                parent: None,
+            };
+            let at = self.els.len();
+            self.els.push(copy);
+            let kids = self.els[idx].kids.clone();
+            for kid in kids {
+                let copy_at = self.clone_sub(kid);
+                self.els[copy_at].parent = Some(at);
+                self.els[at].kids.push(copy_at);
+            }
+            at
+        }
+
+        fn apply(&mut self, mutations: dioxus::dioxus_vdom::Mutations) {
+            use dioxus::dioxus_vdom::{AttributeValue, Mutation};
+            for edit in mutations.edits {
+                match edit {
+                    Mutation::PushId { id } => {
+                        let node = self.by_id[&id.raw()];
+                        self.stack.push(node);
+                    }
+                    Mutation::SetId { id } => {
+                        let node = self.top();
+                        self.by_id.insert(id.raw(), node);
+                    }
+                    Mutation::Child { index } => {
+                        let parent = self.top();
+                        let kid = self.els[parent].kids[index];
+                        *self.stack.last_mut().expect("mutation stack") = kid;
+                    }
+                    Mutation::Pop => {
+                        self.stack.pop();
+                    }
+                    Mutation::CreateElement { tag, .. } => {
+                        let at = self.els.len();
+                        self.els.push(El::blank(&tag));
+                        self.stack.push(at);
+                    }
+                    Mutation::CreateText { value } => {
+                        let at = self.els.len();
+                        let mut el = El::blank("");
+                        el.text = value;
+                        self.els.push(el);
+                        self.stack.push(at);
+                    }
+                    Mutation::Clone => {
+                        let node = self.top();
+                        let copy = self.clone_sub(node);
+                        *self.stack.last_mut().expect("mutation stack") = copy;
+                    }
+                    Mutation::AppendChildren { m } => {
+                        let parent_at = self.stack.len() - m - 1;
+                        let parent = self.stack[parent_at];
+                        let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                        let at = self.els[parent].kids.len();
+                        self.insert(parent, at, &items);
+                    }
+                    Mutation::ReplaceWith { m } => {
+                        let target_at = self.stack.len() - m - 1;
+                        let target = self.stack[target_at];
+                        let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                        self.stack.pop();
+                        if let Some(parent) = self.els[target].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == target)
+                                .expect("replace target");
+                            self.detach(target);
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertAfter { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor")
+                                + 1;
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertBefore { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor");
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::SetAttribute { name, value, .. } => {
+                        let node = self.top();
+                        let text = match value {
+                            AttributeValue::Text(found) => Some(found),
+                            AttributeValue::Int(found) => Some(found.to_string()),
+                            AttributeValue::Float(found) => Some(found.to_string()),
+                            AttributeValue::Bool(found) => Some(found.to_string()),
+                            AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                        };
+                        let el = &mut self.els[node];
+                        el.attrs.retain(|(key, _)| *key != name);
+                        if let Some(text) = text {
+                            el.attrs.push((name, text));
+                        }
+                    }
+                    Mutation::SetText { value } => {
+                        let node = self.top();
+                        self.els[node].text = value;
+                        let kids = std::mem::take(&mut self.els[node].kids);
+                        for kid in kids {
+                            self.els[kid].parent = None;
+                        }
+                    }
+                    Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                    Mutation::Remove => {
+                        if let Some(node) = self.stack.pop() {
+                            self.detach(node);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn text_of(&self, idx: usize) -> String {
+            let mut out = self.els[idx].text.clone();
+            for kid in self.els[idx].kids.clone() {
+                out.push_str(&self.text_of(kid));
+            }
+            out
+        }
+
+        fn attr(&self, idx: usize, name: &str) -> Option<&str> {
+            self.els[idx]
+                .attrs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        }
+
+        fn id_of(&self, idx: usize) -> Option<dioxus::dioxus_vdom::ElementId> {
+            self.by_id
+                .iter()
+                .find(|(_, node)| **node == idx)
+                .map(|(raw, _)| dioxus::dioxus_vdom::ElementId::from_raw(*raw))
+        }
+
+        fn all_text(&self) -> String {
+            self.text_of(0)
+        }
+
+        fn idxs(&self) -> Vec<usize> {
+            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut idxs = Vec::new();
+            walk(self, 0, &mut idxs);
+            idxs
+        }
+
+        fn text_button(&self, label: &str) -> usize {
+            self.idxs()
+                .iter()
+                .copied()
+                .find(|idx| {
+                    self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label
+                })
+                .expect("button not found")
+        }
+
+        fn text_button_id(&self, label: &str) -> dioxus::dioxus_vdom::ElementId {
+            let at = self.text_button(label);
+            self.id_of(at).expect("button element id")
+        }
+
+        fn button_disabled(&self, label: &str) -> bool {
+            let at = self.text_button(label);
+            self.attr(at, "disabled") == Some("true")
+        }
+    }
+
+    struct ClickData;
+
+    impl dioxus::html::InteractionLocation for ClickData {
+        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+            dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+        }
+
+        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+            dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+        }
+
+        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+            dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::InteractionElementOffset for ClickData {
+        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::ModifiersInteraction for ClickData {
+        fn modifiers(&self) -> dioxus::html::Modifiers {
+            dioxus::html::Modifiers::empty()
+        }
+    }
+
+    impl dioxus::html::PointerInteraction for ClickData {
+        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+            Some(dioxus::html::input_data::MouseButton::Primary)
+        }
+
+        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+            dioxus::html::input_data::MouseButtonSet::new()
+        }
+    }
+
+    impl dioxus::html::HasMouseData for ClickData {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct Conv;
+
+    impl dioxus::html::HtmlEventConverter for Conv {
+        fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+        fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+        fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+        fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+        fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+        fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+        fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+        fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+        fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+        fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+        fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+        fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+            let _ = e.downcast::<dioxus::html::MouseData>().expect("mouse data");
+            dioxus::html::MouseData::new(ClickData)
+        }
+        fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+        fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+        fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+        fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+        fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+        fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+        fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+        fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+        fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+    }
+
+    fn install() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+    }
+
+    pub(crate) fn held<T: Clone + PartialEq + 'static>() -> Rc<RefCell<Option<Signal<T>>>> {
+        Rc::new(RefCell::new(None))
+    }
+
+    pub(crate) struct Live<T> {
+        dom: dioxus::dioxus_vdom::VirtualDom,
+        tree: Tree,
+        held: Rc<RefCell<Option<Signal<T>>>>,
+    }
+
+    impl<T: Clone + PartialEq + 'static> Live<T> {
+        pub(crate) fn start<P: Clone + PartialEq + 'static>(
+            root: fn(P) -> Element,
+            props: P,
+            held: Rc<RefCell<Option<Signal<T>>>>,
+        ) -> Self {
+            install();
+            let mut live = Self {
+                dom: dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props),
+                tree: Tree::new(),
+                held,
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..64 {
+                self.dom.process_events();
+                let mutations = self.dom.render_immediate_to_vec();
+                let done = mutations.edits.is_empty();
+                self.tree.apply(mutations);
+                if done {
+                    break;
+                }
+            }
+        }
+
+        pub(crate) fn set(&mut self, value: T) {
+            let mut held = *self
+                .held
+                .borrow()
+                .as_ref()
+                .expect("root held signal");
+            held.set(value);
+            self.settle();
+        }
+
+        pub(crate) fn click(&mut self, label: &str) {
+            let id = self.tree.text_button_id(label);
+            let event = dioxus::dioxus_vdom::Event::new(
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(
+                    dioxus::html::MouseData::new(ClickData),
+                ))) as Rc<dyn std::any::Any>,
+                true,
+            );
+            self.dom.runtime().handle_event_for_target(
+                dioxus::dioxus_vdom::RenderTargetId::ROOT,
+                "click",
+                event,
+                id,
+            );
+            self.settle();
+        }
+
+        pub(crate) fn text(&self) -> String {
+            self.tree.all_text()
+        }
+
+        pub(crate) fn button_disabled(&self, label: &str) -> bool {
+            self.tree.button_disabled(label)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph_editor::render_harness::{Live, held};
 
     fn n(id: &str, kind: GraphNodeKind, order: u32) -> GraphNodeView {
         GraphNodeView::new(id, kind, order, 100 + order * 100, 500)
@@ -2438,6 +2873,57 @@ mod tests {
 
     fn state(document: GraphDocumentView) -> GraphEditorState {
         GraphEditorState::new(document, true, 1600)
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct EditorPayload {
+        document: GraphDocumentView,
+        can_edit: bool,
+        preview_width: u32,
+    }
+
+    type Held = std::rc::Rc<std::cell::RefCell<Option<Signal<EditorPayload>>>>;
+
+    #[derive(Clone, PartialEq, Props)]
+    struct EditorRootProps {
+        held: Held,
+        initial: EditorPayload,
+    }
+
+    fn editor_root(props: EditorRootProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        rsx! {
+            GraphEditor {
+                document: payload.document,
+                can_edit: payload.can_edit,
+                preview_width: payload.preview_width,
+                on_change: None,
+            }
+        }
+    }
+
+    fn labelled(document: &mut GraphDocumentView, id: &str, label: &str) {
+        for node in &mut document.nodes {
+            if node.id == id {
+                node.label = cfg(label);
+            }
+        }
+    }
+
+    fn first() -> GraphDocumentView {
+        let mut document = chain();
+        labelled(&mut document, "a", "Alpha stage");
+        labelled(&mut document, "b", "Beta stage");
+        document
+    }
+
+    fn second() -> GraphDocumentView {
+        let mut document = branch();
+        labelled(&mut document, "a", "Charlie stage");
+        labelled(&mut document, "b", "Delta stage");
+        document
     }
 
     #[test]
@@ -3397,5 +3883,87 @@ mod tests {
         assert!(editor.document().node("node-1").is_none());
         assert!(editor.redo());
         assert!(editor.document().node("node-1").is_some());
+    }
+
+    #[test]
+    fn editor_mount_renders_synthetic_document_and_adds_node() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("Alpha stage"), "{text}");
+        assert!(text.contains("Beta stage"), "{text}");
+        assert!(text.contains("1600px"), "{text}");
+        assert!(text.contains("Add task"), "{text}");
+        assert!(!text.contains("Read-only"), "{text}");
+        live.click("Add task");
+        let text = live.text();
+        assert!(text.contains("node-1"), "{text}");
+        assert!(text.contains("Label for node-1"), "{text}");
+        assert!(text.contains("Accept"), "{text}");
+    }
+
+    #[test]
+    fn editor_props_rerender_replaces_document_width_and_revokes_editing() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        live.click("Add task");
+        assert!(live.text().contains("node-1"), "{}", live.text());
+        live.set(EditorPayload {
+            document: second(),
+            can_edit: true,
+            preview_width: 400,
+        });
+        let text = live.text();
+        assert!(text.contains("Charlie stage"), "{text}");
+        assert!(text.contains("Delta stage"), "{text}");
+        assert!(text.contains("400px"), "{text}");
+        assert!(!text.contains("1600px"), "{text}");
+        assert!(!text.contains("Alpha stage"), "{text}");
+        assert!(!text.contains("Beta stage"), "{text}");
+        assert!(!text.contains("node-1"), "{text}");
+        assert!(!text.contains("Label for node-1"), "{text}");
+        assert!(text.contains("Add task"), "{text}");
+        live.set(EditorPayload {
+            document: second(),
+            can_edit: false,
+            preview_width: 400,
+        });
+        let text = live.text();
+        assert!(text.contains("Read-only"), "{text}");
+        assert!(text.contains("Charlie stage"), "{text}");
+        assert!(!text.contains("Add task"), "{text}");
+        assert!(!text.contains("Undo"), "{text}");
+        live.set(EditorPayload {
+            document: first(),
+            can_edit: false,
+            preview_width: 400,
+        });
+        let text = live.text();
+        assert!(text.contains("Alpha stage"), "{text}");
+        assert!(text.contains("Read-only"), "{text}");
+        assert!(!text.contains("Charlie stage"), "{text}");
+        assert!(!text.contains("Delta stage"), "{text}");
     }
 }

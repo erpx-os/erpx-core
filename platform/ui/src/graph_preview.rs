@@ -843,14 +843,25 @@ pub fn GraphPreview(
             authority,
         )
     });
+    let mut seen = use_signal(|| {
+        (
+            published.clone(),
+            previous.clone(),
+            candidate.clone(),
+            authority,
+        )
+    });
     let props_changed = {
-        let current = state.peek();
-        current.published() != &published
-            || current.previous() != previous.as_ref()
-            || current.candidate() != &candidate
-            || current.authority() != authority
+        let prev = seen.peek();
+        prev.0 != published || prev.1 != previous || prev.2 != candidate || prev.3 != authority
     };
     if props_changed {
+        seen.set((
+            published.clone(),
+            previous.clone(),
+            candidate.clone(),
+            authority,
+        ));
         state.write().sync_props(
             published.clone(),
             previous.clone(),
@@ -1060,6 +1071,7 @@ pub fn GraphPreview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph_editor::render_harness::{Live, held};
     use std::sync::Mutex;
 
     fn n(id: &str, kind: GraphNodeKind, order: u32) -> GraphNodeView {
@@ -1191,6 +1203,43 @@ mod tests {
         authority: PreviewAuthority,
     ) -> GraphPreviewState {
         GraphPreviewState::new(revision(1, published), None, candidate, authority)
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct PreviewPayload {
+        published: GraphRevision,
+        previous: Option<GraphRevision>,
+        candidate: GraphDocumentView,
+        authority: PreviewAuthority,
+        port: GraphPreviewPortHandle,
+    }
+
+    type Held = std::rc::Rc<std::cell::RefCell<Option<Signal<PreviewPayload>>>>;
+
+    #[derive(Clone, PartialEq, Props)]
+    struct PreviewRootProps {
+        held_slot: Held,
+        initial: PreviewPayload,
+    }
+
+    fn preview_root(props: PreviewRootProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held_slot.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        rsx! {
+            GraphPreview {
+                published: payload.published,
+                previous: payload.previous,
+                candidate: payload.candidate,
+                authority: payload.authority,
+                port: payload.port,
+                on_published: None,
+            }
+        }
+    }
+
+    fn live_port(port: &std::sync::Arc<FakePort>) -> GraphPreviewPortHandle {
+        GraphPreviewPortHandle(port.clone() as std::sync::Arc<dyn GraphPreviewPort>)
     }
 
     struct FakePort {
@@ -1748,5 +1797,81 @@ mod tests {
         assert_eq!(state.error(), None);
         assert!(state.is_stale());
         assert!(!state.set_published(revision(9, chain())));
+    }
+
+    #[test]
+    fn preview_mount_renders_diff_and_role() {
+        let port = std::sync::Arc::new(FakePort::ok(2));
+        let held = held();
+        let live = Live::start(
+            preview_root,
+            PreviewRootProps {
+                held_slot: held.clone(),
+                initial: PreviewPayload {
+                    published: revision(1, chain()),
+                    previous: Some(revision(0, chain())),
+                    candidate: relabelled(),
+                    authority: PreviewAuthority::Publisher,
+                    port: live_port(&port),
+                },
+            },
+            held,
+        );
+        let text = live.text();
+        assert!(text.contains("graph-1 v1 -> v1"), "{text}");
+        assert!(text.contains("Role: Publisher"), "{text}");
+        assert!(text.contains("node b changed (label)"), "{text}");
+        assert!(text.contains("Publish candidate"), "{text}");
+        assert!(!live.button_disabled("Publish candidate"), "{text}");
+        assert!(port.calls().is_empty());
+    }
+
+    #[test]
+    fn preview_publish_commit_survives_rerender_then_stale_revocation_blocks() {
+        let port = std::sync::Arc::new(FakePort::ok(2));
+        let held = held();
+        let mut live = Live::start(
+            preview_root,
+            PreviewRootProps {
+                held_slot: held.clone(),
+                initial: PreviewPayload {
+                    published: revision(1, chain()),
+                    previous: Some(revision(0, chain())),
+                    candidate: relabelled(),
+                    authority: PreviewAuthority::Publisher,
+                    port: live_port(&port),
+                },
+            },
+            held,
+        );
+        live.click("Publish candidate");
+        assert_eq!(port.calls(), vec![("publish".to_owned(), 1, 0)]);
+        let text = live.text();
+        assert!(text.contains("Published version 2"), "{text}");
+        assert!(text.contains("graph-1 v2 -> v2"), "{text}");
+        assert!(
+            text.contains("No changes from the published revision"),
+            "{text}"
+        );
+        live.set(PreviewPayload {
+            published: revision(9, chain()),
+            previous: Some(revision(1, chain())),
+            candidate: relabelled(),
+            authority: PreviewAuthority::Viewer,
+            port: live_port(&port),
+        });
+        let text = live.text();
+        assert!(text.contains("Stale preview"), "{text}");
+        assert!(text.contains("Role: Viewer"), "{text}");
+        assert!(text.contains("graph-1 v2 -> v9"), "{text}");
+        assert!(live.button_disabled("Publish candidate"), "{text}");
+        live.click("Publish candidate");
+        assert_eq!(port.calls().len(), 1);
+        live.click("Rebase");
+        let text = live.text();
+        assert!(!text.contains("Stale preview"), "{text}");
+        assert!(text.contains("graph-1 v9 -> v9"), "{text}");
+        assert!(live.button_disabled("Publish candidate"), "{text}");
+        assert_eq!(port.calls().len(), 1);
     }
 }
