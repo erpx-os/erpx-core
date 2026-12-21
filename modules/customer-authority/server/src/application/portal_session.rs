@@ -6,8 +6,7 @@
 //! No transaction is opened, no HTTP request is read and no TS fallback exists.
 use crate::domain::portal_session::{
     PortalCustomerProof, PortalCustomerRequest, PortalSessionEvidence, email_unverified,
-    normalize_email, not_found, proof_is_current, session_required, session_revoked,
-    validate_request,
+    normalize_email, not_found, proof_is_current, session_required, validate_request,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -60,10 +59,10 @@ where
     if !session.email_verified {
         return Err(email_unverified().into());
     }
-    if session.expires_at <= now {
-        return Err(session_revoked().into());
-    }
-    if session.authenticated_at > now || session.session_id.is_empty() || session.user_id.is_empty()
+    if session.expires_at <= now
+        || session.authenticated_at > now
+        || session.session_id.is_empty()
+        || session.user_id.is_empty()
     {
         return Err(session_required().into());
     }

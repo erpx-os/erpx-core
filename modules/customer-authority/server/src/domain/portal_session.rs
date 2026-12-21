@@ -64,14 +64,6 @@ pub fn session_required() -> BusinessError {
     )
 }
 
-pub fn session_revoked() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unauthenticated,
-        "SESSION_REVOKED",
-        "Sign in again to open this private document.",
-    )
-}
-
 pub fn email_unverified() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
