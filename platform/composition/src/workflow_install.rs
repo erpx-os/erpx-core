@@ -3,8 +3,8 @@ use erpx_catalog::{Ed25519Trust, Manifest, TrustPort};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use erpx_workflow_server::public::default_workflow::{
-    Catalogue, Outcome, PgDefaultWorkflowSelectionStore, WorkflowDefault, initialize,
-    require_active_selection,
+    Catalogue, Outcome, PgDefaultWorkflowSelectionStore, Selection, SelectionStore,
+    WorkflowDefault, initialize, require_active_selection,
 };
 use sqlx::PgConnection;
 use std::path::Path;
@@ -172,10 +172,94 @@ pub async fn install_signed_product_default_workflow(
     install_verified_default_workflow(connection, trust, manifest, company).await
 }
 
+#[derive(Clone, Debug)]
+pub struct MandatoryWorkflowAdmission {
+    company: CompanyId,
+    product: String,
+    catalogue: Catalogue,
+}
+
+impl MandatoryWorkflowAdmission {
+    fn new(
+        catalogue: Catalogue,
+        product: &str,
+        company: &CompanyId,
+    ) -> Result<Self, BusinessError> {
+        catalogue.default_for(product)?;
+        Ok(Self {
+            company: company.clone(),
+            product: product.to_owned(),
+            catalogue,
+        })
+    }
+
+    #[cfg(test)]
+    fn from_installed(
+        installed: WorkflowDefault,
+        company: &CompanyId,
+    ) -> Result<Self, BusinessError> {
+        let product = installed.product.clone();
+        Self::new(Catalogue::new([installed])?, &product, company)
+    }
+
+    #[cfg(test)]
+    fn from_catalogue(
+        catalogue: Catalogue,
+        product: &str,
+        company: &CompanyId,
+    ) -> Result<Self, BusinessError> {
+        Self::new(catalogue, product, company)
+    }
+
+    pub fn from_verified_manifest(
+        trust: &dyn TrustPort,
+        manifest: &Manifest,
+        company: &CompanyId,
+    ) -> Result<Self, BusinessError> {
+        let catalogue = verified_catalogue(trust, manifest, company)?;
+        require_signed_company(manifest, company)?;
+        Self::new(catalogue, manifest.product_id.as_str(), company)
+    }
+
+    pub fn company(&self) -> &CompanyId {
+        &self.company
+    }
+
+    pub fn product(&self) -> &str {
+        &self.product
+    }
+
+    async fn admit_with_store<C>(
+        &self,
+        connection: &mut C,
+        store: &mut impl SelectionStore<C>,
+        tenant: &CompanyId,
+    ) -> Result<Selection, PgTransactionError<BusinessError>> {
+        if tenant != &self.company {
+            return Err(PgTransactionError::Business(company_denied()));
+        }
+        require_active_selection(connection, store, tenant, &self.product, &self.catalogue).await
+    }
+
+    pub async fn admit(
+        &self,
+        connection: &mut PgConnection,
+        tenant: &CompanyId,
+    ) -> Result<Selection, PgTransactionError<BusinessError>> {
+        let mut store = PgDefaultWorkflowSelectionStore::new();
+        self.admit_with_store(connection, &mut store, tenant).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use erpx_catalog::{Migration, ProductId, Surface, TrustError, Version, WorkflowRef};
+    use erpx_workflow_server::public::default_workflow::Origin;
+    use std::collections::HashMap;
+    use std::collections::hash_map::Entry;
+    use std::future::Future;
+    use std::pin::Pin;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct OkTrust;
@@ -410,5 +494,383 @@ mod tests {
         let error = verified_catalogue(&trust, &manifest(Vec::new()), &company()).unwrap_err();
         assert_eq!(error.code, "WORKFLOW_INSTALL_UNVERIFIED");
         assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[derive(Default)]
+    struct AdmissionStore {
+        values: HashMap<(String, String), Selection>,
+        reads: usize,
+        installs: usize,
+    }
+
+    impl SelectionStore<()> for AdmissionStore {
+        fn current<'a>(
+            &'a mut self,
+            _connection: &'a mut (),
+            company: &'a CompanyId,
+            product: &'a str,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<Option<Selection>, PgTransactionError<BusinessError>>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move {
+                self.reads += 1;
+                Ok(self
+                    .values
+                    .get(&(company.as_str().to_owned(), product.to_owned()))
+                    .cloned())
+            })
+        }
+
+        fn install<'a>(
+            &'a mut self,
+            _connection: &'a mut (),
+            company: &'a CompanyId,
+            selection: &'a Selection,
+        ) -> Pin<Box<dyn Future<Output = Result<bool, PgTransactionError<BusinessError>>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                self.installs += 1;
+                match self
+                    .values
+                    .entry((company.as_str().to_owned(), selection.product.clone()))
+                {
+                    Entry::Vacant(slot) => {
+                        slot.insert(selection.clone());
+                        Ok(true)
+                    }
+                    Entry::Occupied(_) => Ok(false),
+                }
+            })
+        }
+    }
+
+    fn admission() -> MandatoryWorkflowAdmission {
+        MandatoryWorkflowAdmission::from_installed(default(), &company()).unwrap()
+    }
+
+    fn stored(workflow: &str, version: i64, origin: Origin) -> Selection {
+        Selection {
+            product: "finance".to_owned(),
+            workflow: workflow.to_owned(),
+            version,
+            origin,
+        }
+    }
+
+    fn admit_store() -> AdmissionStore {
+        AdmissionStore::default()
+    }
+
+    fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+        match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(error) => {
+                panic!("expected business error, got {error:?}")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn admission_accepts_current_default_without_write() {
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        let selection = admission()
+            .admit_with_store(&mut connection, &mut store, &company())
+            .await
+            .unwrap();
+        assert_eq!(selection.workflow, "approve");
+        assert_eq!(selection.version, 3);
+        assert_eq!(selection.origin, Origin::Default);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn admission_accepts_published_choice_without_write() {
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("custom", 2, Origin::Published),
+        );
+        let selection = admission()
+            .admit_with_store(&mut connection, &mut store, &company())
+            .await
+            .unwrap();
+        assert_eq!(selection.workflow, "custom");
+        assert_eq!(selection.version, 2);
+        assert_eq!(selection.origin, Origin::Published);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_missing_selection_without_write() {
+        let mut connection = ();
+        let mut store = admit_store();
+        let error = business(
+            admission()
+                .admit_with_store(&mut connection, &mut store, &company())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+        assert!(store.values.is_empty());
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_other_tenant_selection_without_write() {
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-2".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        let error = business(
+            admission()
+                .admit_with_store(&mut connection, &mut store, &company())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.values.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_stale_default_without_write() {
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 2, Origin::Default),
+        );
+        let error = business(
+            admission()
+                .admit_with_store(&mut connection, &mut store, &company())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("legacy", 3, Origin::Default),
+        );
+        let error = business(
+            admission()
+                .admit_with_store(&mut connection, &mut store, &company())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_wrong_product_and_invalid_selection_without_write() {
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "people".to_owned(),
+                workflow: "review".to_owned(),
+                version: 1,
+                origin: Origin::Published,
+            },
+        );
+        let error = business(
+            admission()
+                .admit_with_store(&mut connection, &mut store, &company())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_PRODUCT_MISMATCH");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(store.installs, 0);
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("custom", 0, Origin::Published),
+        );
+        let error = business(
+            admission()
+                .admit_with_store(&mut connection, &mut store, &company())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[test]
+    fn admission_construction_fails_closed_without_fallback() {
+        let error = MandatoryWorkflowAdmission::from_catalogue(
+            Catalogue::default(),
+            "finance",
+            &company(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let people = Catalogue::new([WorkflowDefault::new("people", "review", 1).unwrap()])
+            .unwrap();
+        let error =
+            MandatoryWorkflowAdmission::from_catalogue(people, "finance", &company()).unwrap_err();
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let ambiguous = Catalogue::new([
+            WorkflowDefault::new("finance", "a", 1).unwrap(),
+            WorkflowDefault::new("finance", "b", 1).unwrap(),
+        ])
+        .unwrap();
+        let error = MandatoryWorkflowAdmission::from_catalogue(ambiguous, "finance", &company())
+            .unwrap_err();
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_AMBIGUOUS");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(admission().product(), "finance");
+        assert_eq!(admission().company(), &company());
+    }
+
+    #[test]
+    fn admission_from_verified_manifest_requires_pinned_company() {
+        let error = MandatoryWorkflowAdmission::from_verified_manifest(
+            &OkTrust,
+            &manifest(Vec::new()),
+            &company(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_INSTALL_COMPANY_NOT_PINNED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_different_tenant_before_store_read() {
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        store.values.insert(
+            ("company-2".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        let other = CompanyId::new("company-2").unwrap();
+        let error = business(
+            admission()
+                .admit_with_store(&mut connection, &mut store, &other)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "WORKFLOW_INSTALL_COMPANY_NOT_ALLOWED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(store.reads, 0);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.values.len(), 2);
+        let signed = MandatoryWorkflowAdmission::from_verified_manifest(
+            &OkTrust,
+            &manifest(vec!["company-1".to_string()]),
+            &company(),
+        )
+        .unwrap();
+        let error = business(
+            signed
+                .admit_with_store(&mut connection, &mut store, &other)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "WORKFLOW_INSTALL_COMPANY_NOT_ALLOWED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(store.reads, 0);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.values.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn admission_from_verified_manifest_uses_signed_version() {
+        let signed = MandatoryWorkflowAdmission::from_verified_manifest(
+            &OkTrust,
+            &manifest(vec!["company-1".to_string()]),
+            &company(),
+        )
+        .unwrap();
+        assert_eq!(signed.product(), "finance");
+        assert_eq!(signed.company(), &company());
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        let selection = signed
+            .admit_with_store(&mut connection, &mut store, &company())
+            .await
+            .unwrap();
+        assert_eq!(selection.version, 3);
+        assert_eq!(store.installs, 0);
+        let unverified = MandatoryWorkflowAdmission::from_verified_manifest(
+            &BadTrust,
+            &manifest(vec!["company-1".to_string()]),
+            &company(),
+        )
+        .unwrap_err();
+        assert_eq!(unverified.code, "WORKFLOW_INSTALL_UNVERIFIED");
+        assert_eq!(unverified.kind, FailureKind::Forbidden);
+        let denied = MandatoryWorkflowAdmission::from_verified_manifest(
+            &OkTrust,
+            &manifest(vec!["company-2".to_owned()]),
+            &company(),
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "WORKFLOW_INSTALL_COMPANY_NOT_ALLOWED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn admission_from_signed_review_manifest_rejects_prior_default() {
+        let mut signed_manifest = manifest(vec!["company-1".to_string()]);
+        signed_manifest.default_workflow = Some(WorkflowRef::new("review", 1).unwrap());
+        let signed = MandatoryWorkflowAdmission::from_verified_manifest(
+            &OkTrust,
+            &signed_manifest,
+            &company(),
+        )
+        .unwrap();
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("review", 1, Origin::Default),
+        );
+        let selection = signed
+            .admit_with_store(&mut connection, &mut store, &company())
+            .await
+            .unwrap();
+        assert_eq!(selection.workflow, "review");
+        assert_eq!(selection.version, 1);
+        assert_eq!(store.installs, 0);
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        let error = business(
+            signed
+                .admit_with_store(&mut connection, &mut store, &company())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(store.installs, 0);
     }
 }
