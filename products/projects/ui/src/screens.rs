@@ -12,11 +12,11 @@ use crate::port::{
     ProjectGraph,
     ProjectMember, ProjectPage, ProjectTask, ProjectTaskDetail, ProjectTaskPage, ProjectsError,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
-    RevokeProjectTaskDelegation, SaveProject, SaveWorkLog, TransitionMilestone,
+    RevokeProjectTaskDelegation, SaveProject, SaveReceipt, SaveWorkLog, TransitionMilestone,
     TransitionProjectTask, UnassignTask, UpdateProjectTask, UploadStatus, Wbs, WorkLog,
     WorkLogPage, WorkerAccount,
     WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile,
-    WorkerSelection, WorkerStartupView, amount_minor_of, js_trim,
+    WorkerSelection, WorkerStartupView, amount_minor_of, js_trim, save_command_key, stamp_guard,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -120,6 +120,161 @@ pub fn task_create_denied<T>(members: Option<&Result<T, ProjectsError>>) -> bool
     list_denied(members)
 }
 
+pub fn tasks_visible(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+    list: Option<&Result<ProjectTaskPage, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    if !matches!(record, Some(Ok(Some(project))) if project.id == project_id) {
+        return false;
+    }
+    match list {
+        Some(Ok(page)) => page
+            .items
+            .iter()
+            .all(|task| task.project_id.as_deref() == Some(project_id)),
+        _ => false,
+    }
+}
+
+pub fn task_create_allowed(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+    members: Option<&Result<MemberPage, ProjectsError>>,
+    list: Option<&Result<ProjectTaskPage, ProjectsError>>,
+) -> bool {
+    matches!(members, Some(Ok(_))) && tasks_visible(project_id, record, list)
+}
+
+pub fn task_create_locked_visible(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+    members: Option<&Result<MemberPage, ProjectsError>>,
+    list: Option<&Result<ProjectTaskPage, ProjectsError>>,
+) -> bool {
+    record.is_some()
+        && members.is_some()
+        && list.is_some()
+        && !task_create_allowed(project_id, record, members, list)
+        && (list_denied(record) || list_denied(members) || list_denied(list))
+}
+
+pub fn project_record_visible(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> bool {
+    !project_id.is_empty()
+        && matches!(record, Some(Ok(Some(project))) if project.id == project_id)
+}
+
+pub fn record_href(
+    holding_slug: &str,
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> Option<String> {
+    if !project_record_visible(project_id, record) {
+        return None;
+    }
+    project_link(holding_slug, project_id).map(|link| project_href(&link))
+}
+
+pub fn milestones_visible(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+    list: Option<&Result<MilestonePage, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    if !matches!(record, Some(Ok(Some(project))) if project.id == project_id) {
+        return false;
+    }
+    match list {
+        Some(Ok(page)) => page
+            .items
+            .iter()
+            .all(|milestone| milestone.project_id == project_id),
+        _ => false,
+    }
+}
+
+pub fn handoffs_visible(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+    list: Option<&Result<HandoffPage, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    if !matches!(record, Some(Ok(Some(project))) if project.id == project_id) {
+        return false;
+    }
+    match list {
+        Some(Ok(page)) => page
+            .items
+            .iter()
+            .all(|handoff| handoff.project_id == project_id),
+        _ => false,
+    }
+}
+
+pub fn work_logs_visible(
+    project_id: &str,
+    list: Option<&Result<WorkLogPage, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    match list {
+        Some(Ok(page)) => page
+            .items
+            .iter()
+            .all(|log| log.project_id == project_id),
+        _ => false,
+    }
+}
+
+pub fn cost_allocations_visible(
+    project_id: &str,
+    list: Option<&Result<CostAllocationPage, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    match list {
+        Some(Ok(page)) => page
+            .items
+            .iter()
+            .all(|alloc| alloc.project_id == project_id),
+        _ => false,
+    }
+}
+
+pub fn owner_locked_visible(
+    access: Option<&Result<ProjectAccess, ProjectsError>>,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> bool {
+    access.is_some()
+        && record.is_some()
+        && (write_denied(access_write(access)) || list_denied(record))
+}
+
+pub fn handoff_locked_visible(
+    access: Option<&Result<ProjectAccess, ProjectsError>>,
+    members: Option<&Result<MemberPage, ProjectsError>>,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> bool {
+    access.is_some()
+        && members.is_some()
+        && record.is_some()
+        && (write_denied(access_write(access))
+            || list_denied(members)
+            || list_denied(record))
+}
+
 pub fn worker_denied<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
     list_denied(value)
 }
@@ -144,6 +299,10 @@ pub fn retryable(error: &ProjectsError) -> bool {
         error,
         ProjectsError::Unauthorized | ProjectsError::Conflict(_) | ProjectsError::Unavailable(_)
     )
+}
+
+pub fn outcome_unknown(error: &ProjectsError) -> bool {
+    matches!(error, ProjectsError::Unavailable(_))
 }
 
 pub fn project_row(project: &Project) -> Row {
@@ -316,9 +475,23 @@ pub enum Opened {
 
 pub async fn open_project(port: &dyn ProjectsPort, link: &ProjectLink) -> Opened {
     match port.get_project(&link.id).await {
-        Ok(Some(project)) => Opened::Show(project),
+        Ok(Some(project)) if project.id == link.id => Opened::Show(project),
+        Ok(Some(_)) => Opened::Denied(ProjectsError::Unavailable(
+            "malformed project row in projects response".to_owned(),
+        )),
         Ok(None) => Opened::Missing(link.id.clone()),
         Err(error) => Opened::Denied(error),
+    }
+}
+
+async fn open_record(
+    port: &dyn ProjectsPort,
+    link: &ProjectLink,
+) -> Result<Option<Project>, ProjectsError> {
+    match port.get_project(&link.id).await {
+        Ok(Some(project)) if project.id == link.id => Ok(Some(project)),
+        Ok(_) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -2437,6 +2610,24 @@ pub fn create_project_draft(
     })
 }
 
+pub fn save_field_error(message: &str) -> Option<&'static str> {
+    match message {
+        "Enter a title of 2 to 200 characters." => Some("title"),
+        "Review the project brief." => Some("brief"),
+        "Review the member list." => Some("members"),
+        _ => None,
+    }
+}
+
+pub fn save_receipt_matches(held: &SaveProject, done: &SaveReceipt) -> bool {
+    match &held.id {
+        Some(id) => {
+            done.id == *id && held.expected_version.checked_add(1) == Some(done.version)
+        }
+        None => done.version == 1 && done.id == format!("project-{}", save_command_key(held)),
+    }
+}
+
 fn project_frozen(state: &str) -> bool {
     state != "active"
 }
@@ -2951,6 +3142,27 @@ fn fail_block(error: &ProjectsError, retry: Callback<()>) -> Element {
     }
 }
 
+fn write_fail_block(error: &ProjectsError, retry: Callback<()>, check: Callback<()>) -> Element {
+    if let ProjectsError::Unavailable(message) = error {
+        rsx! {
+            div { class: "proj-load-error",
+                p { class: "proj-error", role: "alert", "Result unknown. Do not submit again yet." }
+                p { class: "proj-muted", "The change may have been saved before the connection failed. Reload and check the current state first. Submit again only if the change is still missing." }
+                if !message.is_empty() {
+                    p { class: "proj-muted", "{message}" }
+                }
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    onclick: move |_| check.call(()),
+                    "Reload and check current state"
+                }
+            }
+        }
+    } else {
+        fail_block(error, retry)
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "proj-empty",
@@ -3425,11 +3637,19 @@ fn ProjectEditor(
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(ProjectsError::Unavailable(
+                "project save receipt mismatch".to_owned(),
+            )),
+        ),
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && receipt.is_none() && submit_error.is_none();
     let title_now = title.read().clone();
     let description_now = description.read().clone();
     let members_now = members_text.read().clone();
@@ -3473,7 +3693,7 @@ fn ProjectEditor(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -3514,6 +3734,9 @@ fn ProjectEditor(
                     type: "button",
                     disabled: save_blocked,
                     onclick: move |_| {
+                        if intent.read().is_some() {
+                            return;
+                        }
                         match save_draft(
                             &save_id,
                             &title.read().clone(),
@@ -3564,7 +3787,15 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
     });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
+            (Some(done.clone()), None)
+        }
+        (Some(Ok(Some(_))), Some(_)) => (
+            None,
+            Some(ProjectsError::Unavailable(
+                "project save receipt mismatch".to_owned(),
+            )),
+        ),
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
@@ -3574,6 +3805,10 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
     let description_now = description.read().clone();
     let members_now = members_text.read().clone();
     let validation_now = validation.read().clone();
+    let error_field = validation_now.as_deref().and_then(save_field_error);
+    let title_bad = error_field == Some("title");
+    let brief_bad = error_field == Some("brief");
+    let members_bad = error_field == Some("members");
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -3605,7 +3840,7 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -3614,7 +3849,7 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                 }
             }
             if let Some(message) = &validation_now {
-                p { class: "proj-error", role: "alert", "{message}" }
+                p { id: "proj-new-error", class: "proj-error", role: "alert", "{message}" }
             }
             div { class: "proj-form",
                 label { class: "proj-label", r#for: "proj-new-title", "Title" }
@@ -3623,7 +3858,9 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                     class: "proj-input",
                     value: "{title_now}",
                     disabled: fields_blocked,
-                    oninput: move |event| title.set(event.value()),
+                    aria_invalid: if title_bad { "true" } else { "false" },
+                    aria_describedby: if title_bad { "proj-new-error" } else { "" },
+                    oninput: move |event| { title.set(event.value()); validation.set(None); },
                 }
                 label { class: "proj-label", r#for: "proj-new-desc", "Brief" }
                 textarea {
@@ -3631,7 +3868,9 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                     class: "proj-input",
                     value: "{description_now}",
                     disabled: fields_blocked,
-                    oninput: move |event| description.set(event.value()),
+                    aria_invalid: if brief_bad { "true" } else { "false" },
+                    aria_describedby: if brief_bad { "proj-new-error" } else { "" },
+                    oninput: move |event| { description.set(event.value()); validation.set(None); },
                 }
                 label { class: "proj-label", r#for: "proj-new-members", "Members (user ids, comma separated)" }
                 textarea {
@@ -3639,7 +3878,9 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                     class: "proj-input",
                     value: "{members_now}",
                     disabled: fields_blocked,
-                    oninput: move |event| members_text.set(event.value()),
+                    aria_invalid: if members_bad { "true" } else { "false" },
+                    aria_describedby: if members_bad { "proj-new-error" } else { "" },
+                    oninput: move |event| { members_text.set(event.value()); validation.set(None); },
                 }
                 button {
                     class: "proj-btn",
@@ -3759,7 +4000,7 @@ fn MilestoneTransition(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -3956,7 +4197,7 @@ fn MilestoneCreate(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -4262,7 +4503,7 @@ fn MilestoneRevise(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -4523,7 +4764,7 @@ fn WorkLogSave(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -4676,7 +4917,7 @@ fn WorkLogDecide(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -4837,7 +5078,7 @@ fn CostDecide(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -4998,7 +5239,7 @@ fn CostCreate(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -5139,7 +5380,7 @@ fn CostRevise(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -5278,7 +5519,7 @@ fn WorkLogRevise(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -5343,6 +5584,8 @@ fn WorkLogRevise(
 #[component]
 fn ProjectTaskCreatePanel(
     port: EditorPort,
+    allowed: bool,
+    locked_visible: bool,
     project_id: String,
     project_state: Option<String>,
     owner_id: Option<String>,
@@ -5352,6 +5595,8 @@ fn ProjectTaskCreatePanel(
 ) -> Element {
     ProjectTaskCreate(
         port.0,
+        allowed,
+        locked_visible,
         project_id,
         project_state,
         owner_id,
@@ -5364,6 +5609,8 @@ fn ProjectTaskCreatePanel(
 #[allow(non_snake_case)]
 fn ProjectTaskCreate(
     port: Arc<dyn ProjectsPort>,
+    allowed: bool,
+    locked_visible: bool,
     project_id: String,
     project_state: Option<String>,
     owner_id: Option<String>,
@@ -5382,9 +5629,13 @@ fn ProjectTaskCreate(
     let mut intent = use_signal(|| None::<CreateProjectTask>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
+    let submit_allowed = allowed;
     let submit = use_resource(move || {
         let p = submit_port.clone();
         async move {
+            if !submit_allowed {
+                return Ok(None);
+            }
             match intent.read().clone() {
                 Some(draft) => p.create_project_task(&draft).await.map(Some),
                 None => Ok(None),
@@ -5407,8 +5658,13 @@ fn ProjectTaskCreate(
     let assignee_now = assignee.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
-    let fields_blocked =
-        submitting || held || receipt.is_some() || !members_ready || options.is_empty() || frozen;
+    let fields_blocked = submitting
+        || held
+        || receipt.is_some()
+        || !allowed
+        || !members_ready
+        || options.is_empty()
+        || frozen;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -5426,6 +5682,9 @@ fn ProjectTaskCreate(
         div { class: "proj-editor", aria_label: "Create a task",
             h3 { class: "proj-h3", "Create a task" }
             p { class: "proj-muted", "Assign work within this Project. The task keeps this Project as its source. The server re-checks sign-in, write permission, active staff for you and the assignee, and the project." }
+            if locked_visible {
+                p { class: "proj-muted", role: "status", "{TASK_LOCKED_TEXT}" }
+            }
             if !members_ready {
                 p { class: "proj-muted", role: "status", "Creating a task is available once the member list has loaded." }
             }
@@ -5447,7 +5706,7 @@ fn ProjectTaskCreate(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -5521,6 +5780,10 @@ fn ProjectTaskCreate(
                     type: "button",
                     disabled: fields_blocked,
                     onclick: move |_| {
+                        if !allowed {
+                            validation.set(Some(TASK_LOCKED_TEXT.to_owned()));
+                            return;
+                        }
                         if intent.read().is_some() {
                             let mut s = submit;
                             s.restart();
@@ -5667,7 +5930,7 @@ fn TaskTransition(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -5896,7 +6159,7 @@ fn TaskEdit(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -6149,7 +6412,7 @@ fn TaskDelegate(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -6276,27 +6539,35 @@ fn TaskRecord(
     members_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    let load_port = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_id = task.id.clone();
     let want_project = project_id.clone();
     let detail = use_resource(move || {
-        let p = load_port.clone();
+        let p = bound.read().clone();
         let want_id = want_id.clone();
         async move {
             if want_id.is_empty() {
                 Err(ProjectsError::Invalid("task id is required".into()))
             } else {
-                p.get_project_task(&want_id).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project_task(&want_id).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let evidence_port = port.clone();
     let evidence_task = task.id.clone();
     let evidence_version = task.version;
     let evidence = use_resource(move || {
-        let p = evidence_port.clone();
+        let p = bound.read().clone();
         let wanted = evidence_task.clone();
-        async move { p.list_task_evidence_sets(&wanted, evidence_version).await }
+        async move {
+            let stamp = p.scope_stamp();
+            let outcome = p.list_task_evidence_sets(&wanted, evidence_version).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
     });
     let got_evidence = evidence.read();
     let (evidence_sets, evidence_error) = match (*got_evidence).as_ref() {
@@ -6491,7 +6762,7 @@ fn HandoffPrepare(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -6664,7 +6935,7 @@ fn HandoffDecide(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -6834,7 +7105,7 @@ fn TaskAssign(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -7014,7 +7285,7 @@ fn TaskUnassign(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -7208,7 +7479,7 @@ fn LinkActual(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -7369,7 +7640,7 @@ fn AttachmentBind(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -7602,7 +7873,7 @@ fn AttachmentSetCreate(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -7886,10 +8157,10 @@ fn AttachmentStage(
                 {upload_status_detail(done)}
             }
             if let Some(error) = &complete_error {
-                {fail_block(error, retry_complete)}
+                {write_fail_block(error, retry_complete, reload)}
             }
             if let Some(error) = &reserve_error {
-                {fail_block(error, retry_reserve)}
+                {write_fail_block(error, retry_reserve, reload)}
             }
             if let Some(message) = &pick_now {
                 p { class: "proj-error", role: "alert", "{message}" }
@@ -8191,7 +8462,7 @@ fn WorkerCreate(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -8438,7 +8709,7 @@ fn WorkerLink(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -8565,7 +8836,7 @@ fn WorkerCancel(
                 }
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_same)}
+                {write_fail_block(error, retry_same, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -8743,7 +9014,7 @@ fn WorkerPlacementStep(
                 {fail_block(error, retry_preview)}
             }
             if let Some(error) = &submit_error {
-                {fail_block(error, retry_submit)}
+                {write_fail_block(error, retry_submit, reload)}
                 button {
                     class: "proj-btn proj-btn-ghost",
                     type: "button",
@@ -8898,42 +9169,49 @@ fn Actuals(
     project_state: Option<String>,
     on_saved: Callback<()>,
 ) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_logs = project_id.clone();
     let logs = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want_logs = want_logs.clone();
         async move {
             if want_logs.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_work_logs(&want_logs).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_work_logs(&want_logs).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let second = port.clone();
     let want_costs = project_id.clone();
     let costs = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_costs = want_costs.clone();
         async move {
             if want_costs.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_cost_allocations(&want_costs).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_cost_allocations(&want_costs).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let third = port.clone();
     let want_sources = project_id.clone();
     let sources = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let want_sources = want_sources.clone();
         async move {
             if want_sources.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_cost_sources(&want_sources).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_cost_sources(&want_sources).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -8970,12 +9248,14 @@ fn Actuals(
     let time_denied = list_denied((*got_logs).as_ref());
     let costs_denied = list_denied((*got_costs).as_ref());
     let sources_denied = list_denied((*got_sources).as_ref());
+    let show_logs = work_logs_visible(&project_id, (*got_logs).as_ref());
+    let show_costs = cost_allocations_visible(&project_id, (*got_costs).as_ref());
     rsx! {
         div {
             if time_denied {
                 p { class: "proj-muted", role: "status", "{TIME_LOCKED_TEXT}" }
             }
-            if !time_denied {
+            if show_logs {
             WorkLogSavePanel {
                 key: "log-new-{project_id}",
                 port: EditorPort(port.clone()),
@@ -8993,6 +9273,7 @@ fn Actuals(
                     }
                 },
                 View::Ready(page) => rsx! {
+                    if show_logs {
                     if page.items.is_empty() {
                         div { class: "proj-empty",
                             p { class: "proj-empty-title", "No time entries yet" }
@@ -9018,13 +9299,15 @@ fn Actuals(
                             Some(log) => rsx! {
                                 div { key: "log-{log.id}-v{log.version}-{log.state}",
                                     {work_log_detail(log)}
+                                    if log.project_id == project_id {
                                     WorkLogDecidePanel {
                                         port: EditorPort(port.clone()),
                                         project_id: project_id.clone(),
                                         log: log.clone(),
                                         on_saved: reload_actuals,
                                     }
-                                    if log_revisable(log) {
+                                    }
+                                    if log_revisable(log) && log.project_id == project_id {
                                         WorkLogRevisePanel {
                                             port: EditorPort(port.clone()),
                                             project_id: project_id.clone(),
@@ -9037,6 +9320,7 @@ fn Actuals(
                             },
                             None => not_found("Time entry not found"),
                         }
+                    }
                     }
                 },
             }
@@ -9055,6 +9339,7 @@ fn Actuals(
                     }
                 },
                 View::Ready(page) => rsx! {
+                    if show_costs {
                     if page.items.is_empty() {
                         div { class: "proj-empty",
                             p { class: "proj-empty-title", "No cost allocations yet" }
@@ -9080,13 +9365,15 @@ fn Actuals(
                             Some(alloc) => rsx! {
                                 div { key: "cost-{alloc.id}-v{alloc.version}-{alloc.state}",
                                     {cost_allocation_detail(alloc)}
+                                    if alloc.project_id == project_id {
                                     CostDecidePanel {
                                         port: EditorPort(port.clone()),
                                         project_id: project_id.clone(),
                                         alloc: alloc.clone(),
                                         on_saved: reload_actuals,
                                     }
-                                    if cost_revisable(alloc) {
+                                    }
+                                    if cost_revisable(alloc) && alloc.project_id == project_id {
                                         CostRevisePanel {
                                             port: EditorPort(port.clone()),
                                             project_id: project_id.clone(),
@@ -9099,6 +9386,7 @@ fn Actuals(
                             },
                             None => not_found("Cost allocation not found"),
                         }
+                    }
                     }
                 },
             }
@@ -9162,20 +9450,30 @@ fn Actuals(
 }
 
 pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let projects = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_projects().await }
+        let p = bound.read().clone();
+        async move {
+            let stamp = p.scope_stamp();
+            let outcome = p.list_projects().await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
     });
-    let second = port.clone();
     let milestones = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let projects = projects;
         async move {
+            let stamp = p.scope_stamp();
             let got = projects.read();
             match (*got).as_ref() {
                 Some(Ok(page)) => match first_project_id(page) {
-                    Some(project_id) => p.list_milestones(&project_id).await,
+                    Some(project_id) => {
+                        let outcome = p.list_milestones(&project_id).await;
+                        stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                    }
                     None => Ok(MilestonePage { items: Vec::new() }),
                 },
                 Some(Err(error)) => Err(error.clone()),
@@ -9183,15 +9481,18 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             }
         }
     });
-    let third = port.clone();
     let members = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let projects = projects;
         async move {
+            let stamp = p.scope_stamp();
             let got = projects.read();
             match (*got).as_ref() {
                 Some(Ok(page)) => match first_project_id(page) {
-                    Some(project_id) => p.list_members(&project_id).await,
+                    Some(project_id) => {
+                        let outcome = p.list_members(&project_id).await;
+                        stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                    }
                     None => Ok(MemberPage { items: Vec::new() }),
                 },
                 Some(Err(error)) => Err(error.clone()),
@@ -9199,15 +9500,18 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             }
         }
     });
-    let fourth = port.clone();
     let record = use_resource(move || {
-        let p = fourth.clone();
+        let p = bound.read().clone();
         let projects = projects;
         async move {
+            let stamp = p.scope_stamp();
             let got = projects.read();
             match (*got).as_ref() {
                 Some(Ok(page)) => match first_project_id(page) {
-                    Some(project_id) => p.get_project(&project_id).await,
+                    Some(project_id) => {
+                        let outcome = p.get_project(&project_id).await;
+                        stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                    }
                     None => Ok(None),
                 },
                 Some(Err(error)) => Err(error.clone()),
@@ -9215,15 +9519,18 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
             }
         }
     });
-    let fifth = port.clone();
     let access = use_resource(move || {
-        let p = fifth.clone();
+        let p = bound.read().clone();
         let projects = projects;
         async move {
+            let stamp = p.scope_stamp();
             let got = projects.read();
             match (*got).as_ref() {
                 Some(Ok(page)) => match first_project_id(page) {
-                    Some(project_id) => p.project_access(&project_id).await.map(Some),
+                    Some(project_id) => {
+                        let outcome = p.project_access(&project_id).await.map(Some);
+                        stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                    }
                     None => Ok(None),
                 },
                 Some(Err(error)) => Err(error.clone()),
@@ -9241,28 +9548,47 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         |page: &ProjectPage| (page.items.len(), "Visible projects".to_owned()),
     );
     let got_record = record.read();
+    let want_first = match (*got_projects).as_ref() {
+        Some(Ok(page)) => first_project_id(page),
+        _ => None,
+    };
+    let record_ok = match &want_first {
+        Some(id) => project_record_visible(id, (*got_record).as_ref()),
+        None => false,
+    };
     let owner_id = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.owner.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.owner.clone()),
         _ => None,
     };
     let project_state = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.state.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.state.clone()),
         _ => None,
     };
     let got_milestones = milestones.read();
+    let show_milestones = match &want_first {
+        Some(id) => milestones_visible(id, (*got_record).as_ref(), (*got_milestones).as_ref()),
+        None => false,
+    };
+    let show_members = record_ok;
     let (mile_value, mile_caption) = tile(
         view((*got_milestones).as_ref()),
-        projects_waiting,
+        projects_waiting || !show_milestones,
         |page: &MilestonePage| (page.items.len(), "Milestones in first project".to_owned()),
     );
     let got_members = members.read();
     let (member_value, member_caption) = tile(
         view((*got_members).as_ref()),
-        projects_waiting,
+        projects_waiting || !show_members,
         |page: &MemberPage| (page.items.len(), "Members in first project".to_owned()),
     );
     let want_milestone = picked_milestone.read().clone();
+    let want_milestone = if show_milestones {
+        want_milestone
+    } else {
+        None
+    };
     let want_member = picked_member.read().clone();
+    let want_member = if show_members { want_member } else { None };
     let retry_milestones = Callback::new(move |_: ()| {
         let mut r = milestones;
         r.restart();
@@ -9289,6 +9615,8 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         ),
         _ => (Vec::new(), false),
     };
+    let roster_ready = roster_ready && record_ok;
+    let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let got_access = access.read();
     let can_write = match (*got_access).as_ref() {
@@ -9357,6 +9685,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                         View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(project)) => rsx! {
+                            if record_ok {
                             {project_detail(project)}
                             if edit_denied {
                                 p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
@@ -9370,6 +9699,10 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                     members_ready: roster_ready,
                                     on_saved: reload_home,
                                 }
+                            }
+                            }
+                            if !record_ok {
+                                {not_found("Project not found")}
                             }
                         },
                         View::Ready(None) => not_found("Project not found"),
@@ -9392,6 +9725,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                     p { class: "proj-muted", "New milestones will appear here as soon as they arrive." }
                                 }
                             }
+                            if show_milestones {
                             div { class: "proj-rows",
                                 for row in milestone_rows(page) {
                                     button {
@@ -9405,6 +9739,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                         }
                                     }
                                 }
+                            }
                             }
                             if let Some(id) = &want_milestone {
                                 match find_milestone(page, id) {
@@ -9451,7 +9786,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                     if edit_denied {
                         p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
                     }
-                    if !edit_denied {
+                    if !edit_denied && show_milestones {
                         MilestoneCreatePanel {
                             key: "mile-new-{project_id}-{roster_key}",
                             port: EditorPort(port.clone()),
@@ -9482,6 +9817,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                     p { class: "proj-muted", "Members will appear here as soon as they join the project." }
                                 }
                             }
+                            if show_members {
                             div { class: "proj-rows",
                                 for row in member_rows(page) {
                                     button {
@@ -9495,6 +9831,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                         }
                                     }
                                 }
+                            }
                             }
                             if let Some(id) = &want_member {
                                 match find_member(page, id) {
@@ -9512,65 +9849,74 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let mut search_text = use_signal(String::new);
     let mut search_act = use_signal(|| None::<String>);
-    let first = port.clone();
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             let query = search_act.read().clone().unwrap_or_default();
-            p.search_projects(&query).await
+            let outcome = p.search_projects(&query).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
     let mut picked = use_signal(|| None::<String>);
-    let second = port.clone();
     let record_slug = holding_slug.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let slug = record_slug.clone();
         async move {
+            let stamp = p.scope_stamp();
             let want = picked.read().clone();
             match want {
                 Some(id) => {
                     let Some(link) = project_link(&slug, &id) else {
                         return Err(ProjectsError::Invalid("project id is required".to_owned()));
                     };
-                    match open_project(&*p, &link).await {
-                        Opened::Show(project) => Ok(Some(project)),
-                        Opened::Missing(_) => Ok(None),
-                        Opened::Denied(error) => Err(error),
-                    }
+                    let outcome = open_record(&*p, &link).await;
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
                 }
                 None => Ok(None),
             }
         }
     });
-    let third = port.clone();
     let milestones = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             match picked.read().clone() {
-                Some(id) => p.list_milestones(&id).await,
+                Some(id) => {
+                    let outcome = p.list_milestones(&id).await;
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
                 None => Ok(MilestonePage { items: Vec::new() }),
             }
         }
     });
-    let fourth = port.clone();
     let members = use_resource(move || {
-        let p = fourth.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             match picked.read().clone() {
-                Some(id) => p.list_members(&id).await,
+                Some(id) => {
+                    let outcome = p.list_members(&id).await;
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
                 None => Ok(MemberPage { items: Vec::new() }),
             }
         }
     });
-    let fifth = port.clone();
     let access = use_resource(move || {
-        let p = fifth.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             let want = picked.read().clone().unwrap_or_default();
-            p.project_access(&want).await
+            let outcome = p.project_access(&want).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
     let mut tab = use_signal(|| "details".to_owned());
@@ -9598,19 +9944,38 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         .collect();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_ok = match &want {
+        Some(id) => project_record_visible(id, (*got_record).as_ref()),
+        None => false,
+    };
+    let open_href = match &want {
+        Some(id) => record_href(&holding_slug, id, (*got_record).as_ref()),
+        None => None,
+    };
     let owner_id = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.owner.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.owner.clone()),
         _ => None,
     };
     let project_state = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.state.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.state.clone()),
         _ => None,
     };
     let got_milestones = milestones.read();
     let got_members = members.read();
+    let show_milestones = match &want {
+        Some(id) => milestones_visible(id, (*got_record).as_ref(), (*got_milestones).as_ref()),
+        None => false,
+    };
+    let show_members = record_ok;
     let current_tab = tab.read().clone();
     let want_milestone = picked_milestone.read().clone();
+    let want_milestone = if show_milestones {
+        want_milestone
+    } else {
+        None
+    };
     let want_member = picked_member.read().clone();
+    let want_member = if show_members { want_member } else { None };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -9656,6 +10021,8 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         ),
         _ => (Vec::new(), false),
     };
+    let roster_ready = roster_ready && record_ok;
+    let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let got_access = access.read();
     let edit_denied = project_edit_denied(
@@ -9803,7 +10170,11 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                             View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                             View::Fail(error) => fail_block(error, retry_record),
                             View::Ready(Some(project)) => rsx! {
+                                if record_ok {
                                 {project_detail(project)}
+                                if let Some(href) = &open_href {
+                                    a { class: "proj-btn", href: "{href}", "Open project record" }
+                                }
                                 if edit_denied {
                                     p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
                                 }
@@ -9816,6 +10187,10 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         members_ready: roster_ready,
                                         on_saved: reload_project,
                                     }
+                                }
+                                }
+                                if !record_ok {
+                                    {not_found("Project not found")}
                                 }
                             },
                             View::Ready(None) => not_found("Project not found"),
@@ -9837,6 +10212,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                 if edit_denied {
                                     p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
                                 }
+                                if show_milestones {
                                 div { class: "proj-rows",
                                     for row in milestone_rows(page) {
                                         button {
@@ -9850,6 +10226,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                             }
                                         }
                                     }
+                                }
                                 }
                                 if let Some(milestone_id) = &want_milestone {
                                     match find_milestone(page, milestone_id) {
@@ -9883,7 +10260,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         None => not_found("Milestone not found"),
                                     }
                                 }
-                                if !edit_denied {
+                                if !edit_denied && show_milestones {
                                     MilestoneCreatePanel {
                                         key: "mile-new-{id}-{roster_key}",
                                         port: EditorPort(port.clone()),
@@ -9912,6 +10289,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         p { class: "proj-muted", "Members will appear here as soon as they join the project." }
                                     }
                                 }
+                                if show_members {
                                 div { class: "proj-rows",
                                     for row in member_rows(page) {
                                         button {
@@ -9926,6 +10304,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         }
                                     }
                                 }
+                                }
                                 if let Some(member_id) = &want_member {
                                     match find_member(page, member_id) {
                                         Some(member) => member_detail(member, owner_id.as_deref()),
@@ -9939,7 +10318,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     if current_tab == "tasks" {
                         div { role: "tabpanel", id: "proj-panel-tasks", aria_labelledby: "{tab_id(&current_tab)}",
                             TasksPanel {
-                                key: "tasks-{id}",
+                                key: "tasks-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 project_id: id.clone(),
                             }
@@ -9948,7 +10327,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     if current_tab == "structure" {
                         div { role: "tabpanel", id: "proj-panel-structure", aria_labelledby: "{tab_id(&current_tab)}",
                             StructurePanel {
-                                key: "structure-{id}",
+                                key: "structure-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 project_id: id.clone(),
                             }
@@ -9957,7 +10336,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     if current_tab == "graph" {
                         div { role: "tabpanel", id: "proj-panel-graph", aria_labelledby: "{tab_id(&current_tab)}",
                             GraphPanel {
-                                key: "graph-{id}",
+                                key: "graph-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 project_id: id.clone(),
                             }
@@ -9965,19 +10344,21 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     }
                     if current_tab == "actuals" {
                         div { role: "tabpanel", id: "proj-panel-actuals", aria_labelledby: "{tab_id(&current_tab)}",
+                            if record_ok {
                             ActualsPanel {
-                                key: "actuals-{id}",
+                                key: "actuals-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 project_id: id.clone(),
                                 project_state: project_state.clone(),
                                 on_saved: reload_project,
+                            }
                             }
                         }
                     }
                     if current_tab == "handoff" {
                         div { role: "tabpanel", id: "proj-panel-handoff", aria_labelledby: "{tab_id(&current_tab)}",
                             HandoffsPanel {
-                                key: "handoffs-{id}",
+                                key: "handoffs-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 project_id: id.clone(),
                             }
@@ -9986,7 +10367,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     if current_tab == "documents" {
                         div { role: "tabpanel", id: "proj-panel-documents", aria_labelledby: "{tab_id(&current_tab)}",
                             AttachmentsPanel {
-                                key: "attachments-{id}",
+                                key: "attachments-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 holding_slug: holding_slug.clone(),
                                 project_id: id.clone(),
@@ -9996,7 +10377,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     if current_tab == "workers" {
                         div { role: "tabpanel", id: "proj-panel-workers", aria_labelledby: "{tab_id(&current_tab)}",
                             WorkersPanel {
-                                key: "workers-{id}",
+                                key: "workers-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
                                 person_id: String::new(),
                             }
@@ -10010,39 +10391,42 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
 
 #[allow(non_snake_case)]
 pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want = id.clone();
     let record_slug = holding_slug.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want = want.clone();
         let slug = record_slug.clone();
         async move {
+            let stamp = p.scope_stamp();
             let Some(link) = project_link(&slug, &want) else {
                 return Err(ProjectsError::Invalid("project id is required".into()));
             };
-            match open_project(&*p, &link).await {
-                Opened::Show(project) => Ok(Some(project)),
-                Opened::Missing(_) => Ok(None),
-                Opened::Denied(error) => Err(error),
-            }
+            let outcome = open_record(&*p, &link).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
-    let second = port.clone();
     let want_members = id.clone();
     let members = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_members = want_members.clone();
         async move {
             if want_members.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_members(&want_members).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_members(&want_members).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
     let got = record.read();
     let got_members = members.read();
+    let record_ok = project_record_visible(&id, (*got).as_ref());
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
         Some(Ok(page)) => (
             page.items
@@ -10053,17 +10437,20 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         ),
         _ => (Vec::new(), false),
     };
+    let roster_ready = roster_ready && record_ok;
+    let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
-    let third = port.clone();
     let want_access = id.clone();
     let access = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let want_access = want_access.clone();
         async move {
             if want_access.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.project_access(&want_access).await
+                let stamp = p.scope_stamp();
+                let outcome = p.project_access(&want_access).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -10094,6 +10481,7 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                     View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(project)) => rsx! {
+                        if record_ok {
                         {project_detail(project)}
                         if edit_denied {
                             p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
@@ -10107,6 +10495,10 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                                 members_ready: roster_ready,
                                 on_saved: reload_project,
                             }
+                        }
+                        }
+                        if !record_ok {
+                            {not_found("Project not found")}
                         }
                     },
                     View::Ready(None) => not_found("Project not found"),
@@ -10122,55 +10514,63 @@ pub fn MilestoneList(
     holding_slug: String,
     project_id: String,
 ) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_project = project_id.clone();
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want_project = want_project.clone();
         async move {
             if want_project.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_milestones(&want_project).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_milestones(&want_project).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let second = port.clone();
     let want_members = project_id.clone();
     let members = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_members = want_members.clone();
         async move {
             if want_members.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_members(&want_members).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_members(&want_members).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let third = port.clone();
     let want_record = project_id.clone();
     let record = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let want_record = want_record.clone();
         async move {
             if want_record.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project(&want_record).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let fourth = port.clone();
     let want_access = project_id.clone();
     let access = use_resource(move || {
-        let p = fourth.clone();
+        let p = bound.read().clone();
         let want_access = want_access.clone();
         async move {
             if want_access.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.project_access(&want_access).await
+                let stamp = p.scope_stamp();
+                let outcome = p.project_access(&want_access).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -10204,6 +10604,8 @@ pub fn MilestoneList(
     });
     let got_members = members.read();
     let got_record = record.read();
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
+    let show_milestones = milestones_visible(&project_id, (*got_record).as_ref(), (*got).as_ref());
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
         Some(Ok(page)) => (
             page.items
@@ -10214,13 +10616,15 @@ pub fn MilestoneList(
         ),
         _ => (Vec::new(), false),
     };
+    let roster_ready = roster_ready && record_ok;
+    let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let owner_id = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.owner.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.owner.clone()),
         _ => None,
     };
     let project_state = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.state.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.state.clone()),
         _ => None,
     };
     let members_error = match (*got_members).as_ref() {
@@ -10246,6 +10650,12 @@ pub fn MilestoneList(
     );
     let members_fail_visible = section_fail_visible((*got_members).as_ref());
     let record_fail_visible = section_fail_visible((*got_record).as_ref());
+    let rows = if show_milestones { rows } else { Vec::new() };
+    let picked_milestone = if show_milestones {
+        picked_milestone
+    } else {
+        None
+    };
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -10258,7 +10668,7 @@ pub fn MilestoneList(
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && show_milestones && list_error.is_none() && rows.is_empty() {
                     div { class: "proj-empty",
                         p { class: "proj-empty-title", "No milestones yet" }
                         p { class: "proj-muted", "New milestones will appear here as soon as they arrive." }
@@ -10294,7 +10704,7 @@ pub fn MilestoneList(
                 if edit_denied {
                     p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
                 }
-                if !edit_denied {
+                if !edit_denied && show_milestones {
                     MilestoneCreatePanel {
                         key: "mile-new-{project_id}-{roster_key}",
                         port: EditorPort(port.clone()),
@@ -10356,29 +10766,35 @@ pub fn ProjectMembers(
     holding_slug: String,
     project_id: String,
 ) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_project = project_id.clone();
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want_project = want_project.clone();
         async move {
             if want_project.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_members(&want_project).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_members(&want_project).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let second = port.clone();
     let want_record = project_id.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_record = want_record.clone();
         async move {
             if want_record.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project(&want_record).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -10400,10 +10816,14 @@ pub fn ProjectMembers(
         .zip(want.as_ref())
         .and_then(|(page, id)| find_member(page, id).cloned());
     let got_record = record.read();
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
     let owner_id = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.owner.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.owner.clone()),
         _ => None,
     };
+    let rows = if record_ok { rows } else { Vec::new() };
+    let picked_member = if record_ok { picked_member } else { None };
+    let want = if record_ok { want } else { None };
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -10416,7 +10836,7 @@ pub fn ProjectMembers(
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && record_ok && list_error.is_none() && rows.is_empty() {
                     div { class: "proj-empty",
                         p { class: "proj-empty-title", "No members yet" }
                         p { class: "proj-muted", "Members will appear here as soon as they join the project." }
@@ -10452,20 +10872,26 @@ pub fn ProjectMembers(
 
 #[allow(non_snake_case)]
 pub fn WbsRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want = project_id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want = want.clone();
         async move {
             if want.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_wbs(&want).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_wbs(&want).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
     let got = record.read();
+    let wbs_ok = matches!((*got).as_ref(), Some(Ok(Some(wbs))) if wbs.project.id == project_id && wbs.milestones.iter().all(|milestone| milestone.project_id == project_id));
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -10478,7 +10904,14 @@ pub fn WbsRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: 
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(wbs)) => wbs_detail(wbs),
+                    View::Ready(Some(wbs)) => rsx! {
+                        if wbs_ok {
+                            {wbs_detail(wbs)}
+                        }
+                        if !wbs_ok {
+                            {not_found("Work breakdown not found")}
+                        }
+                    },
                     View::Ready(None) => not_found("Work breakdown not found"),
                 }
             }
@@ -10497,7 +10930,7 @@ pub fn ProjectGraphRecord(
             style { "{CSS}" }
             {head("Project graph", &holding_slug)}
             GraphPanel {
-                key: "graph-{project_id}",
+                key: "graph-{holding_slug}-{project_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 project_id: project_id.clone(),
             }
@@ -10512,20 +10945,26 @@ fn GraphPanel(port: EditorPort, project_id: String) -> Element {
 
 #[allow(non_snake_case)]
 fn Graph(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want = project_id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want = want.clone();
         async move {
             if want.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project_graph(&want).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project_graph(&want).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
     let got = record.read();
+    let graph_ok = matches!((*got).as_ref(), Some(Ok(Some(graph))) if graph.project.id == project_id && graph.packages.iter().all(|package| package.milestone.project_id == project_id));
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -10535,7 +10974,14 @@ fn Graph(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             match view((*got).as_ref()) {
                 View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry),
-                View::Ready(Some(graph)) => graph_detail(graph),
+                View::Ready(Some(graph)) => rsx! {
+                    if graph_ok {
+                        {graph_detail(graph)}
+                    }
+                    if !graph_ok {
+                        {not_found("Project graph not found")}
+                    }
+                },
                 View::Ready(None) => not_found("Project graph not found"),
             }
         }
@@ -10548,22 +10994,28 @@ pub fn ProjectActuals(
     holding_slug: String,
     project_id: String,
 ) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want = project_id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want = want.clone();
         async move {
             if want.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project(&want).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
     let got = record.read();
+    let record_ok = project_record_visible(&project_id, (*got).as_ref());
     let project_state = match (*got).as_ref() {
-        Some(Ok(Some(project))) => Some(project.state.clone()),
+        Some(Ok(Some(project))) if record_ok => Some(project.state.clone()),
         _ => None,
     };
     let retry = Callback::new(move |_: ()| {
@@ -10584,12 +11036,17 @@ pub fn ProjectActuals(
                     View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(_project)) => rsx! {
+                        if record_ok {
                         ActualsPanel {
-                            key: "actuals-{project_id}",
+                            key: "actuals-{holding_slug}-{project_id}-{port.scope_stamp()}",
                             port: EditorPort(port.clone()),
                             project_id: project_id.clone(),
                             project_state: project_state.clone(),
                             on_saved: reload_record,
+                        }
+                        }
+                        if !record_ok {
+                            {not_found("Project not found")}
                         }
                     },
                     View::Ready(None) => not_found("Project not found"),
@@ -10610,7 +11067,7 @@ pub fn ProjectHandoffs(
             style { "{CSS}" }
             {head("Handoffs", &holding_slug)}
             HandoffsPanel {
-                key: "handoffs-{project_id}",
+                key: "handoffs-{holding_slug}-{project_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 project_id: project_id.clone(),
             }
@@ -10625,55 +11082,63 @@ fn HandoffsPanel(port: EditorPort, project_id: String) -> Element {
 
 #[allow(non_snake_case)]
 fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_list = project_id.clone();
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want_list = want_list.clone();
         async move {
             if want_list.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_handoffs(&want_list).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_handoffs(&want_list).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let second = port.clone();
     let want_members = project_id.clone();
     let members = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_members = want_members.clone();
         async move {
             if want_members.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_members(&want_members).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_members(&want_members).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let third = port.clone();
     let want_record = project_id.clone();
     let record = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let want_record = want_record.clone();
         async move {
             if want_record.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project(&want_record).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let fourth = port.clone();
     let want_access = project_id.clone();
     let access = use_resource(move || {
-        let p = fourth.clone();
+        let p = bound.read().clone();
         let want_access = want_access.clone();
         async move {
             if want_access.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.project_access(&want_access).await
+                let stamp = p.scope_stamp();
+                let outcome = p.project_access(&want_access).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -10708,6 +11173,8 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let prepare_denied = !owner_write_visible((*got_access).as_ref());
     let got_members = members.read();
     let got_record = record.read();
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
+    let show_handoffs = handoffs_visible(&project_id, (*got_record).as_ref(), (*got).as_ref());
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
         Some(Ok(page)) => (
             page.items
@@ -10718,9 +11185,11 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         ),
         _ => (Vec::new(), false),
     };
+    let roster_ready = roster_ready && record_ok;
+    let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let (owner_id, project_state, project_version) = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => (
+        Some(Ok(Some(project))) if record_ok => (
             Some(project.owner.clone()),
             Some(project.state.clone()),
             project.version,
@@ -10744,10 +11213,23 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         r.restart();
     });
     let prepare_denied = prepare_denied
+        || !record_ok
         || list_denied((*got_members).as_ref())
         || list_denied((*got_record).as_ref());
+    let prepare_locked_visible = handoff_locked_visible(
+        (*got_access).as_ref(),
+        (*got_members).as_ref(),
+        (*got_record).as_ref(),
+    );
     let members_fail_visible = section_fail_visible((*got_members).as_ref());
     let record_fail_visible = section_fail_visible((*got_record).as_ref());
+    let rows = if show_handoffs { rows } else { Vec::new() };
+    let picked_handoff = if show_handoffs {
+        picked_handoff
+    } else {
+        None
+    };
+    let want = if show_handoffs { want } else { None };
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Project handoffs",
@@ -10758,7 +11240,7 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && show_handoffs && list_error.is_none() && rows.is_empty() {
                     div { class: "proj-empty",
                         p { class: "proj-empty-title", "No handoffs yet" }
                         p { class: "proj-muted", "Prepared handoffs will appear here as soon as they are sent." }
@@ -10791,7 +11273,7 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                         {fail_block(error, retry_record)}
                     }
                 }
-                if prepare_denied {
+                if prepare_locked_visible {
                     p { class: "proj-muted", role: "status", "{HANDOFF_LOCKED_TEXT}" }
                 }
                 if !prepare_denied {
@@ -10843,7 +11325,7 @@ pub fn ProjectTasks(
             style { "{CSS}" }
             {head("Project tasks", &holding_slug)}
             TasksPanel {
-                key: "tasks-{project_id}",
+                key: "tasks-{holding_slug}-{project_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 project_id: project_id.clone(),
             }
@@ -10858,42 +11340,49 @@ fn TasksPanel(port: EditorPort, project_id: String) -> Element {
 
 #[allow(non_snake_case)]
 fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_list = project_id.clone();
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want_list = want_list.clone();
         async move {
             if want_list.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_project_tasks(&want_list).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_project_tasks(&want_list).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let second = port.clone();
     let want_members = project_id.clone();
     let members = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_members = want_members.clone();
         async move {
             if want_members.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_members(&want_members).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_members(&want_members).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let third = port.clone();
     let want_record = project_id.clone();
     let record = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let want_record = want_record.clone();
         async move {
             if want_record.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project(&want_record).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -10959,10 +11448,29 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         let mut r = record;
         r.restart();
     });
-    let create_denied =
-        task_create_denied((*got_members).as_ref()) || list_denied((*got_record).as_ref());
+    let show_tasks = tasks_visible(&project_id, (*got_record).as_ref(), (*got).as_ref());
+    let create_allowed = task_create_allowed(
+        &project_id,
+        (*got_record).as_ref(),
+        (*got_members).as_ref(),
+        (*got).as_ref(),
+    );
+    let create_denied = !create_allowed;
+    let create_locked_visible = task_create_locked_visible(
+        &project_id,
+        (*got_record).as_ref(),
+        (*got_members).as_ref(),
+        (*got).as_ref(),
+    );
     let members_fail_visible = section_fail_visible((*got_members).as_ref());
     let record_fail_visible = section_fail_visible((*got_record).as_ref());
+    let rows = if show_tasks { rows } else { Vec::new() };
+    let picked_task = if show_tasks {
+        picked_task.filter(|task| task.project_id.as_deref() == Some(project_id.as_str()))
+    } else {
+        None
+    };
+    let want = if show_tasks { want } else { None };
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Project tasks",
@@ -10973,7 +11481,7 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && show_tasks && list_error.is_none() && rows.is_empty() {
                     div { class: "proj-empty",
                         p { class: "proj-empty-title", "No tasks yet" }
                         p { class: "proj-muted", "Tasks assigned to this project will appear here as soon as they are created." }
@@ -11006,13 +11514,15 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                         {fail_block(error, retry_record)}
                     }
                 }
-                if create_denied {
+                if create_locked_visible {
                     p { class: "proj-muted", role: "status", "{TASK_LOCKED_TEXT}" }
                 }
                 if !create_denied {
                 ProjectTaskCreatePanel {
                     key: "task-new-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}",
                     port: EditorPort(port.clone()),
+                    allowed: create_allowed,
+                    locked_visible: create_locked_visible,
                     project_id: project_id.clone(),
                     project_state: project_state.clone(),
                     owner_id: owner_id.clone(),
@@ -11057,7 +11567,7 @@ pub fn ProjectStructure(
             style { "{CSS}" }
             {head("Work breakdown", &holding_slug)}
             StructurePanel {
-                key: "structure-{project_id}",
+                key: "structure-{holding_slug}-{project_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 project_id: project_id.clone(),
             }
@@ -11072,68 +11582,77 @@ fn StructurePanel(port: EditorPort, project_id: String) -> Element {
 
 #[allow(non_snake_case)]
 fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_list = project_id.clone();
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want_list = want_list.clone();
         async move {
             if want_list.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_milestones(&want_list).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_milestones(&want_list).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let second = port.clone();
     let want_record = project_id.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_record = want_record.clone();
         async move {
             if want_record.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project(&want_record).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let third = port.clone();
     let want_logs = project_id.clone();
     let logs = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let want_logs = want_logs.clone();
         async move {
             if want_logs.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_work_logs(&want_logs).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_work_logs(&want_logs).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let fourth = port.clone();
     let want_costs = project_id.clone();
     let costs = use_resource(move || {
-        let p = fourth.clone();
+        let p = bound.read().clone();
         let want_costs = want_costs.clone();
         async move {
             if want_costs.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_cost_allocations(&want_costs).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_cost_allocations(&want_costs).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let fifth = port.clone();
     let want_access = project_id.clone();
     let access = use_resource(move || {
-        let p = fifth.clone();
+        let p = bound.read().clone();
         let want_access = want_access.clone();
         async move {
             if want_access.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.project_access(&want_access).await
+                let stamp = p.scope_stamp();
+                let outcome = p.project_access(&want_access).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -11170,9 +11689,12 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let structure_denied = !owner_write_visible((*got_access).as_ref());
     let owner_proof = access_owner((*got_access).as_ref());
     let got_record = record.read();
-    let structure_denied = structure_denied || list_denied((*got_record).as_ref());
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
+    let show_milestones = milestones_visible(&project_id, (*got_record).as_ref(), (*got).as_ref());
+    let structure_denied =
+        structure_denied || !record_ok || list_denied((*got_record).as_ref());
     let (project_state, project_version) = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => (Some(project.state.clone()), project.version),
+        Some(Ok(Some(project))) if record_ok => (Some(project.state.clone()), project.version),
         _ => (None, 0),
     };
     let record_error = match (*got_record).as_ref() {
@@ -11205,6 +11727,10 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         (Some(Ok(log_page)), Some(Ok(cost_page))) => (actual_options(log_page, cost_page), true),
         _ => (Vec::new(), false),
     };
+    let sources_scoped = matches!((*got_logs).as_ref(), Some(Ok(page)) if page.items.iter().all(|log| log.project_id == project_id))
+        && matches!((*got_costs).as_ref(), Some(Ok(page)) if page.items.iter().all(|alloc| alloc.project_id == project_id));
+    let sources_ready = sources_ready && sources_scoped;
+    let sources = if sources_scoped { sources } else { Vec::new() };
     let sources_key = format!(
         "{}-{}",
         sources_ready,
@@ -11216,9 +11742,18 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     );
     let link_sources = linkable_actual_options(&sources, owner_proof);
     let link_visible = link_panel_visible(owner_proof, link_sources.len(), sources_ready);
+    let structure_locked_visible =
+        owner_locked_visible((*got_access).as_ref(), (*got_record).as_ref());
     let logs_fail_visible = section_fail_visible((*got_logs).as_ref());
     let costs_fail_visible = section_fail_visible((*got_costs).as_ref());
     let record_fail_visible = section_fail_visible((*got_record).as_ref());
+    let rows = if show_milestones { rows } else { Vec::new() };
+    let picked_milestone = if show_milestones {
+        picked_milestone
+    } else {
+        None
+    };
+    let want = if show_milestones { want } else { None };
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Work packages",
@@ -11229,7 +11764,7 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && show_milestones && list_error.is_none() && rows.is_empty() {
                     div { class: "proj-empty",
                         p { class: "proj-empty-title", "No work packages yet" }
                         p { class: "proj-muted", "Milestones will appear here as soon as they are added to the project." }
@@ -11272,7 +11807,7 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                         {fail_block(error, retry_costs)}
                                     }
                                 }
-                                if structure_denied {
+                                if structure_locked_visible {
                                     p { class: "proj-muted", role: "status", "{STRUCTURE_LOCKED_TEXT}" }
                                 }
                                 if !structure_denied {
@@ -11331,7 +11866,7 @@ pub fn ProjectAttachments(
             style { "{CSS}" }
             {head("Attachments", &holding_slug)}
             AttachmentsPanel {
-                key: "attachments-{project_id}",
+                key: "attachments-{holding_slug}-{project_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 holding_slug: holding_slug.clone(),
                 project_id: project_id.clone(),
@@ -11347,42 +11882,49 @@ fn AttachmentsPanel(port: EditorPort, holding_slug: String, project_id: String) 
 
 #[allow(non_snake_case)]
 fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: String) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let want_list = project_id.clone();
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         let want_list = want_list.clone();
         async move {
             if want_list.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.list_attachment_sets(&want_list).await
+                let stamp = p.scope_stamp();
+                let outcome = p.list_attachment_sets(&want_list).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let second = port.clone();
     let want_record = project_id.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         let want_record = want_record.clone();
         async move {
             if want_record.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.get_project(&want_record).await
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
-    let third = port.clone();
     let want_access = project_id.clone();
     let access = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         let want_access = want_access.clone();
         async move {
             if want_access.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
-                p.project_access(&want_access).await
+                let stamp = p.scope_stamp();
+                let outcome = p.project_access(&want_access).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
     });
@@ -11396,8 +11938,9 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
     let project_now = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => Some(project.clone()),
+        Some(Ok(Some(project))) if project.id == project_id => Some(project.clone()),
         _ => None,
     };
     let record_error = match (*got_record).as_ref() {
@@ -11416,6 +11959,17 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
         .as_ref()
         .zip(want.as_ref())
         .and_then(|(page, id)| find_attachment_set(page, id).cloned());
+    let picked_set = picked_set
+        .filter(|set| set.target_type == "project" && set.target_id == project_id);
+    let sets_scoped = match &page {
+        Some(found) => found
+            .items
+            .iter()
+            .all(|set| set.target_type == "project" && set.target_id == project_id),
+        None => false,
+    };
+    let rows = if sets_scoped { rows } else { Vec::new() };
+    let want = if sets_scoped { want } else { None };
     let reload_sets = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -11425,8 +11979,11 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
         a.restart();
     });
     let got_access = access.read();
-    let documents_denied =
-        !owner_write_visible((*got_access).as_ref()) || list_denied((*got_record).as_ref());
+    let documents_denied = !record_ok
+        || !owner_write_visible((*got_access).as_ref())
+        || list_denied((*got_record).as_ref());
+    let documents_locked_visible =
+        owner_locked_visible((*got_access).as_ref(), (*got_record).as_ref());
     let record_fail_visible = section_fail_visible((*got_record).as_ref());
     let supersedes_now = match (&page, &picked_set) {
         (Some(found), Some(set)) => supersede_options(found, set),
@@ -11447,7 +12004,7 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && sets_scoped && list_error.is_none() && rows.is_empty() {
                     div { class: "proj-empty",
                         p { class: "proj-empty-title", "No file sets yet" }
                         p { class: "proj-muted", "Staged file sets for this project will appear here." }
@@ -11472,7 +12029,7 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                         {fail_block(error, retry_record)}
                     }
                 }
-                if documents_denied {
+                if documents_locked_visible {
                     p { class: "proj-muted", role: "status", "{DOCUMENT_LOCKED_TEXT}" }
                 }
                 if let Some(project) = &project_now {
@@ -11504,7 +12061,7 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                                         }
                                     }
                                 }
-                                if documents_denied {
+                                if documents_locked_visible {
                                     p { class: "proj-muted", role: "status", "{DOCUMENT_LOCKED_TEXT}" }
                                 }
                                 if !documents_denied {
@@ -11546,7 +12103,7 @@ pub fn ProjectWorkers(
             style { "{CSS}" }
             {head("Project workers", &holding_slug)}
             WorkersPanel {
-                key: "workers-{person_id}",
+                key: "workers-{holding_slug}-{person_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 person_id: person_id.clone(),
             }
@@ -11561,6 +12118,10 @@ fn WorkersPanel(port: EditorPort, person_id: String) -> Element {
 
 #[allow(non_snake_case)]
 fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let mut account_pick = use_signal(|| None::<String>);
     let mut person_pick = use_signal(|| {
         if person_id.is_empty() {
@@ -11573,33 +12134,40 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
     let mut people_query = use_signal(String::new);
     let mut account_intent = use_signal(|| None::<String>);
     let mut people_intent = use_signal(|| None::<String>);
-    let view_port = port.clone();
     let record = use_resource(move || {
-        let p = view_port.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             let selection = WorkerSelection {
                 account_id: account_pick.read().clone(),
                 person_id: person_pick.read().clone(),
             };
-            p.get_worker_startup(&selection).await
+            let outcome = p.get_worker_startup(&selection).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
-    let accounts_port = port.clone();
     let accounts = use_resource(move || {
-        let p = accounts_port.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             match account_intent.read().clone() {
-                Some(query) => p.list_worker_accounts(&query).await.map(Some),
+                Some(query) => {
+                    let outcome = p.list_worker_accounts(&query).await.map(Some);
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
                 None => Ok(None),
             }
         }
     });
-    let people_port = port.clone();
     let people = use_resource(move || {
-        let p = people_port.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             match people_intent.read().clone() {
-                Some(query) => p.list_worker_people(&query).await.map(Some),
+                Some(query) => {
+                    let outcome = p.list_worker_people(&query).await.map(Some);
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
                 None => Ok(None),
             }
         }
@@ -11914,6 +12482,57 @@ mod tests {
     }
 
     #[test]
+    fn save_field_error_maps_each_message_to_its_field() {
+        assert_eq!(
+            save_field_error("Enter a title of 2 to 200 characters."),
+            Some("title")
+        );
+        assert_eq!(save_field_error("Review the project brief."), Some("brief"));
+        assert_eq!(save_field_error("Review the member list."), Some("members"));
+        assert_eq!(save_field_error("Reload the project and try again."), None);
+        assert_eq!(save_field_error(""), None);
+    }
+
+    #[test]
+    fn save_receipt_matches_only_the_held_command() {
+        let held = save_draft("project-1", "Alpha site", "Brief", "user-1", 2).expect("draft");
+        let fresh = SaveReceipt {
+            id: "project-1".to_owned(),
+            version: 3,
+        };
+        assert!(save_receipt_matches(&held, &fresh));
+        for done in [
+            SaveReceipt {
+                id: "project-1".to_owned(),
+                version: 2,
+            },
+            SaveReceipt {
+                id: "project-1".to_owned(),
+                version: 4,
+            },
+            SaveReceipt {
+                id: "project-2".to_owned(),
+                version: 3,
+            },
+        ] {
+            assert!(!save_receipt_matches(&held, &done), "{done:?}");
+        }
+        let created = create_project_draft("New site", "", "").expect("draft");
+        let receipt = SaveReceipt {
+            id: format!("project-{}", save_command_key(&created)),
+            version: 1,
+        };
+        assert!(save_receipt_matches(&created, &receipt));
+        assert!(!save_receipt_matches(
+            &created,
+            &SaveReceipt {
+                id: receipt.id.clone(),
+                version: 2,
+            }
+        ));
+    }
+
+    #[test]
     fn tile_stays_loading_while_derived_source_pending() {
         let empty = MilestonePage { items: Vec::new() };
         let pending = tile(View::Ready(&empty), true, |page: &MilestonePage| {
@@ -11938,6 +12557,27 @@ mod tests {
             error_line(&ProjectsError::Forbidden(String::new())),
             FORBIDDEN_TEXT
         );
+    }
+
+    #[test]
+    fn unavailable_outcome_unknown_but_confirmed_rejections_keep_retry() {
+        assert!(outcome_unknown(&ProjectsError::Unavailable(
+            "connection failed".to_owned()
+        )));
+        assert!(!outcome_unknown(&ProjectsError::Conflict(
+            "changed since loaded".to_owned()
+        )));
+        assert!(!outcome_unknown(&ProjectsError::Unauthorized));
+        assert!(!outcome_unknown(&ProjectsError::Forbidden(
+            "denied".to_owned()
+        )));
+        assert!(!outcome_unknown(&ProjectsError::Invalid(
+            "bad title".to_owned()
+        )));
+        assert!(!outcome_unknown(&ProjectsError::NotFound));
+        assert!(retryable(&ProjectsError::Conflict(
+            "changed since loaded".to_owned()
+        )));
     }
 
     #[test]
@@ -12124,6 +12764,641 @@ mod tests {
         assert!(!task_create_denied(Some(&down)));
         assert!(!task_create_denied(Some(&invalid)));
         assert!(!task_create_denied::<MemberPage>(None));
+    }
+
+    #[test]
+    fn tasks_visible_clears_stale_tasks_on_failed_or_denied_detail() {
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let failed_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let ok_list: Result<ProjectTaskPage, ProjectsError> =
+            Ok(ProjectTaskPage { items: Vec::new() });
+        let local_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
+            items: vec![project_task("task-1", "ready", None)],
+        });
+        let mut foreign_task = project_task("task-2", "ready", None);
+        foreign_task.project_id = Some("project-2".to_owned());
+        let foreign_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
+            items: vec![foreign_task.clone()],
+        });
+        let mixed_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
+            items: vec![project_task("task-1", "ready", None), foreign_task.clone()],
+        });
+        let mut unbound_task = project_task("task-3", "ready", None);
+        unbound_task.project_id = None;
+        let unbound_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
+            items: vec![unbound_task],
+        });
+        let denied_list: Result<ProjectTaskPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing_list: Result<ProjectTaskPage, ProjectsError> = Err(ProjectsError::NotFound);
+        let failed_list: Result<ProjectTaskPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let signed_out_list: Result<ProjectTaskPage, ProjectsError> =
+            Err(ProjectsError::Unauthorized);
+        assert!(tasks_visible("project-1", Some(&ok_record), Some(&ok_list)));
+        assert!(tasks_visible("project-1", Some(&ok_record), Some(&local_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), Some(&foreign_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), Some(&mixed_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), Some(&unbound_list)));
+        assert!(!tasks_visible("project-2", Some(&ok_record), Some(&ok_list)));
+        assert!(!tasks_visible("project-1", Some(&failed_record), Some(&ok_list)));
+        assert!(!tasks_visible("project-1", Some(&denied_record), Some(&ok_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), Some(&denied_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), Some(&missing_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), Some(&failed_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), Some(&signed_out_list)));
+        assert!(!tasks_visible("project-1", Some(&ok_record), None));
+        assert!(!tasks_visible("project-1", Some(&missing_record), Some(&ok_list)));
+        assert!(!tasks_visible("project-1", None, Some(&ok_list)));
+        assert!(!tasks_visible("", Some(&ok_record), Some(&ok_list)));
+    }
+
+    #[test]
+    fn task_create_allowed_requires_visible_tasks_and_member_grant() {
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let failed_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let ok_members: Result<MemberPage, ProjectsError> = Ok(member_page());
+        let denied_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let failed_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let ok_list: Result<ProjectTaskPage, ProjectsError> =
+            Ok(ProjectTaskPage { items: Vec::new() });
+        let local_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
+            items: vec![project_task("task-1", "ready", None)],
+        });
+        let mut foreign_task = project_task("task-2", "ready", None);
+        foreign_task.project_id = Some("project-2".to_owned());
+        let foreign_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
+            items: vec![foreign_task],
+        });
+        let failed_list: Result<ProjectTaskPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&local_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&foreign_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&failed_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            None
+        ));
+        assert!(!task_create_allowed(
+            "project-2",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&missing_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&failed_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&denied_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&failed_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            None,
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            None,
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            None,
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            None,
+            Some(&ok_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            None
+        ));
+        assert!(!task_create_locked_visible("project-1", None, None, None));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&failed_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&failed_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&failed_list)
+        ));
+        assert!(task_create_locked_visible(
+            "project-1",
+            Some(&denied_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_members),
+            Some(&ok_list)
+        ));
+    }
+
+    #[test]
+    fn task_create_locked_visible_requires_settled_inputs_and_explicit_refusal() {
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let ok_members: Result<MemberPage, ProjectsError> = Ok(member_page());
+        let denied_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing_members: Result<MemberPage, ProjectsError> = Err(ProjectsError::NotFound);
+        let ok_list: Result<ProjectTaskPage, ProjectsError> =
+            Ok(ProjectTaskPage { items: Vec::new() });
+        let denied_list: Result<ProjectTaskPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing_list: Result<ProjectTaskPage, ProjectsError> = Err(ProjectsError::NotFound);
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&missing_members),
+            Some(&ok_list)
+        ));
+        assert!(task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&denied_list)
+        ));
+        assert!(task_create_locked_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&ok_members),
+            Some(&missing_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&denied_record),
+            None,
+            Some(&ok_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&denied_record),
+            Some(&ok_members),
+            None
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            None,
+            Some(&denied_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_locked_visible(
+            "project-1",
+            Some(&missing_record),
+            Some(&ok_members),
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&denied_record),
+            None,
+            Some(&ok_list)
+        ));
+        assert!(!task_create_allowed(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_members),
+            None
+        ));
+    }
+
+    #[test]
+    fn owner_locked_visible_requires_settled_inputs_and_explicit_refusal() {
+        let allowed: Result<ProjectAccess, ProjectsError> = Ok(ProjectAccess {
+            is_owner: true,
+            can_write: true,
+        });
+        let denied: Result<ProjectAccess, ProjectsError> = Ok(ProjectAccess {
+            is_owner: false,
+            can_write: false,
+        });
+        let failed_access: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_access: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let failed_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let missing_record_err: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::NotFound);
+        assert!(!owner_locked_visible(None, None));
+        assert!(!owner_locked_visible(Some(&allowed), None));
+        assert!(!owner_locked_visible(None, Some(&ok_record)));
+        assert!(!owner_locked_visible(Some(&denied), None));
+        assert!(!owner_locked_visible(None, Some(&denied_record)));
+        assert!(owner_locked_visible(Some(&denied), Some(&ok_record)));
+        assert!(owner_locked_visible(Some(&allowed), Some(&denied_record)));
+        assert!(owner_locked_visible(
+            Some(&allowed),
+            Some(&missing_record_err)
+        ));
+        assert!(owner_locked_visible(Some(&denied), Some(&denied_record)));
+        assert!(!owner_locked_visible(Some(&allowed), Some(&ok_record)));
+        assert!(!owner_locked_visible(Some(&allowed), Some(&missing_record)));
+        assert!(!owner_locked_visible(Some(&allowed), Some(&failed_record)));
+        assert!(!owner_locked_visible(Some(&failed_access), Some(&ok_record)));
+        assert!(!owner_locked_visible(Some(&denied_access), Some(&ok_record)));
+    }
+
+    #[test]
+    fn handoff_locked_visible_requires_settled_inputs_and_explicit_refusal() {
+        let allowed: Result<ProjectAccess, ProjectsError> = Ok(ProjectAccess {
+            is_owner: true,
+            can_write: true,
+        });
+        let denied: Result<ProjectAccess, ProjectsError> = Ok(ProjectAccess {
+            is_owner: false,
+            can_write: false,
+        });
+        let failed_access: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let ok_members: Result<MemberPage, ProjectsError> = Ok(member_page());
+        let denied_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let failed_members: Result<MemberPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let failed_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert!(!handoff_locked_visible(None, None, None));
+        assert!(!handoff_locked_visible(Some(&denied), None, Some(&ok_record)));
+        assert!(!handoff_locked_visible(
+            Some(&denied),
+            Some(&ok_members),
+            None
+        ));
+        assert!(!handoff_locked_visible(None, Some(&denied_members), Some(&ok_record)));
+        assert!(handoff_locked_visible(
+            Some(&denied),
+            Some(&ok_members),
+            Some(&ok_record)
+        ));
+        assert!(handoff_locked_visible(
+            Some(&allowed),
+            Some(&denied_members),
+            Some(&ok_record)
+        ));
+        assert!(handoff_locked_visible(
+            Some(&allowed),
+            Some(&ok_members),
+            Some(&denied_record)
+        ));
+        assert!(!handoff_locked_visible(
+            Some(&allowed),
+            Some(&ok_members),
+            Some(&ok_record)
+        ));
+        assert!(!handoff_locked_visible(
+            Some(&allowed),
+            Some(&failed_members),
+            Some(&ok_record)
+        ));
+        assert!(!handoff_locked_visible(
+            Some(&allowed),
+            Some(&ok_members),
+            Some(&failed_record)
+        ));
+        assert!(!handoff_locked_visible(
+            Some(&failed_access),
+            Some(&ok_members),
+            Some(&ok_record)
+        ));
+    }
+
+    #[test]
+    fn project_record_visible_rejects_stale_other_project() {
+        let found: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        assert!(project_record_visible("project-1", Some(&found)));
+        assert!(!project_record_visible("project-2", Some(&found)));
+        assert!(!project_record_visible("", Some(&found)));
+        assert!(!project_record_visible("project-1", None));
+        let missing: Result<Option<Project>, ProjectsError> = Ok(None);
+        assert!(!project_record_visible("project-1", Some(&missing)));
+        let failed: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(!project_record_visible("project-1", Some(&failed)));
+    }
+
+    #[test]
+    fn record_href_only_for_visible_matching_project() {
+        let found: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        assert_eq!(
+            record_href("acme", "project-1", Some(&found)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1")
+        );
+        assert_eq!(record_href("acme", "project-2", Some(&found)), None);
+        assert_eq!(record_href("acme", "", Some(&found)), None);
+        assert_eq!(record_href("a/b", "project-1", Some(&found)), None);
+        assert_eq!(record_href("acme", "project-1", None), None);
+        let missing: Result<Option<Project>, ProjectsError> = Ok(None);
+        assert_eq!(record_href("acme", "project-1", Some(&missing)), None);
+        let failed: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert_eq!(record_href("acme", "project-1", Some(&failed)), None);
+        let denied: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert_eq!(record_href("acme", "project-1", Some(&denied)), None);
+        assert_eq!(
+            project_link_of("/holdings/acme/projects-routines/projects/project-1"),
+            project_link("acme", "project-1")
+        );
+    }
+
+    #[test]
+    fn milestones_visible_clears_stale_list_on_mismatched_record() {
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let failed_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let ok_list: Result<MilestonePage, ProjectsError> =
+            Ok(MilestonePage { items: Vec::new() });
+        let local_list: Result<MilestonePage, ProjectsError> = Ok(MilestonePage {
+            items: vec![mile("planned", 1)],
+        });
+        let mut foreign_mile = mile("planned", 1);
+        foreign_mile.id = "milestone-2".to_owned();
+        foreign_mile.project_id = "project-2".to_owned();
+        let foreign_list: Result<MilestonePage, ProjectsError> = Ok(MilestonePage {
+            items: vec![foreign_mile.clone()],
+        });
+        let mixed_list: Result<MilestonePage, ProjectsError> = Ok(MilestonePage {
+            items: vec![mile("planned", 1), foreign_mile],
+        });
+        let denied_list: Result<MilestonePage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let failed_list: Result<MilestonePage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(milestones_visible("project-1", Some(&ok_record), Some(&ok_list)));
+        assert!(milestones_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&local_list)
+        ));
+        assert!(!milestones_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&foreign_list)
+        ));
+        assert!(!milestones_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&mixed_list)
+        ));
+        assert!(!milestones_visible(
+            "project-2",
+            Some(&ok_record),
+            Some(&ok_list)
+        ));
+        assert!(!milestones_visible(
+            "project-1",
+            Some(&failed_record),
+            Some(&ok_list)
+        ));
+        assert!(!milestones_visible(
+            "project-1",
+            Some(&denied_record),
+            Some(&ok_list)
+        ));
+        assert!(!milestones_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_list)
+        ));
+        assert!(!milestones_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&failed_list)
+        ));
+        assert!(!milestones_visible("project-1", Some(&ok_record), None));
+        assert!(!milestones_visible(
+            "project-1",
+            Some(&missing_record),
+            Some(&ok_list)
+        ));
+        assert!(!milestones_visible("project-1", None, Some(&ok_list)));
+        assert!(!milestones_visible("", Some(&ok_record), Some(&ok_list)));
+    }
+
+    #[test]
+    fn handoffs_visible_clears_stale_list_on_mismatched_record() {
+        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        let failed_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let denied_record: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let ok_list: Result<HandoffPage, ProjectsError> =
+            Ok(HandoffPage { items: Vec::new() });
+        let local_list: Result<HandoffPage, ProjectsError> = Ok(HandoffPage {
+            items: vec![hoff("pending", true)],
+        });
+        let mut foreign_hoff = hoff("pending", true);
+        foreign_hoff.id = "handoff-2".to_owned();
+        foreign_hoff.project_id = "project-2".to_owned();
+        let foreign_list: Result<HandoffPage, ProjectsError> = Ok(HandoffPage {
+            items: vec![foreign_hoff.clone()],
+        });
+        let mixed_list: Result<HandoffPage, ProjectsError> = Ok(HandoffPage {
+            items: vec![hoff("pending", true), foreign_hoff],
+        });
+        let denied_list: Result<HandoffPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        let failed_list: Result<HandoffPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(handoffs_visible("project-1", Some(&ok_record), Some(&ok_list)));
+        assert!(handoffs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&local_list)
+        ));
+        assert!(!handoffs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&foreign_list)
+        ));
+        assert!(!handoffs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&mixed_list)
+        ));
+        assert!(!handoffs_visible(
+            "project-2",
+            Some(&ok_record),
+            Some(&ok_list)
+        ));
+        assert!(!handoffs_visible(
+            "project-1",
+            Some(&failed_record),
+            Some(&ok_list)
+        ));
+        assert!(!handoffs_visible(
+            "project-1",
+            Some(&denied_record),
+            Some(&ok_list)
+        ));
+        assert!(!handoffs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&denied_list)
+        ));
+        assert!(!handoffs_visible(
+            "project-1",
+            Some(&ok_record),
+            Some(&failed_list)
+        ));
+        assert!(!handoffs_visible("project-1", Some(&ok_record), None));
+        assert!(!handoffs_visible(
+            "project-1",
+            Some(&missing_record),
+            Some(&ok_list)
+        ));
+        assert!(!handoffs_visible("project-1", None, Some(&ok_list)));
+        assert!(!handoffs_visible("", Some(&ok_record), Some(&ok_list)));
+    }
+
+    #[test]
+    fn actuals_visible_clears_stale_lists_on_cross_project_rows() {
+        let mut foreign_log = log("submitted", 1, false, true);
+        foreign_log.id = "log-2".to_owned();
+        foreign_log.project_id = "project-2".to_owned();
+        let own_logs: Result<WorkLogPage, ProjectsError> = Ok(WorkLogPage {
+            items: vec![log("submitted", 1, false, true)],
+        });
+        let foreign_logs: Result<WorkLogPage, ProjectsError> = Ok(WorkLogPage {
+            items: vec![foreign_log.clone()],
+        });
+        let mixed_logs: Result<WorkLogPage, ProjectsError> = Ok(WorkLogPage {
+            items: vec![log("submitted", 1, false, true), foreign_log],
+        });
+        let denied_logs: Result<WorkLogPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert!(work_logs_visible("project-1", Some(&own_logs)));
+        assert!(!work_logs_visible("project-1", Some(&foreign_logs)));
+        assert!(!work_logs_visible("project-1", Some(&mixed_logs)));
+        assert!(!work_logs_visible("project-2", Some(&own_logs)));
+        assert!(!work_logs_visible("project-1", Some(&denied_logs)));
+        assert!(!work_logs_visible("project-1", None));
+        assert!(!work_logs_visible("", Some(&own_logs)));
+        let mut foreign_alloc = alloc("100");
+        foreign_alloc.id = "alloc-2".to_owned();
+        foreign_alloc.project_id = "project-2".to_owned();
+        let own_costs: Result<CostAllocationPage, ProjectsError> = Ok(CostAllocationPage {
+            items: vec![alloc("100")],
+        });
+        let foreign_costs: Result<CostAllocationPage, ProjectsError> = Ok(CostAllocationPage {
+            items: vec![foreign_alloc.clone()],
+        });
+        let mixed_costs: Result<CostAllocationPage, ProjectsError> = Ok(CostAllocationPage {
+            items: vec![alloc("100"), foreign_alloc],
+        });
+        let denied_costs: Result<CostAllocationPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert!(cost_allocations_visible("project-1", Some(&own_costs)));
+        assert!(!cost_allocations_visible("project-1", Some(&foreign_costs)));
+        assert!(!cost_allocations_visible("project-1", Some(&mixed_costs)));
+        assert!(!cost_allocations_visible("project-2", Some(&own_costs)));
+        assert!(!cost_allocations_visible("project-1", Some(&denied_costs)));
+        assert!(!cost_allocations_visible("project-1", None));
+        assert!(!cost_allocations_visible("", Some(&own_costs)));
     }
 
     #[test]
@@ -14497,5 +15772,61 @@ mod tests {
         let without = transition_task_draft_with_evidence(&detail, "complete", "", None, &key)
             .expect("complete without evidence draft");
         assert_eq!(without.attachment_set_id, None);
+    }
+
+    #[test]
+    fn stale_port_completion_rejected_for_data_and_error() {
+        let started = "acme:4;company-1";
+        let switched = "acme:4;company-2";
+        let loaded: Result<Vec<String>, ProjectsError> = Ok(vec!["old".to_owned()]);
+        let refused: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Forbidden("old actor".to_owned()));
+        assert!(matches!(
+            stamp_guard(started, switched, loaded),
+            Err(ProjectsError::Unavailable(_))
+        ));
+        assert!(matches!(
+            stamp_guard(started, switched, refused),
+            Err(ProjectsError::Unavailable(_))
+        ));
+        let fresh: Result<Vec<String>, ProjectsError> = Ok(vec!["new".to_owned()]);
+        assert_eq!(
+            stamp_guard(switched, switched, fresh).expect("same scope"),
+            vec!["new".to_owned()]
+        );
+        let fresh_refused: Result<Vec<String>, ProjectsError> =
+            Err(ProjectsError::Forbidden("new actor".to_owned()));
+        assert!(matches!(
+            stamp_guard(switched, switched, fresh_refused),
+            Err(ProjectsError::Forbidden(_))
+        ));
+    }
+
+    #[test]
+    fn late_task_detail_discarded_after_scope_switch() {
+        let started = "acme:4;company-1";
+        let switched = "acme:4;company-2";
+        let late: Result<Option<ProjectTaskDetail>, ProjectsError> =
+            Ok(Some(task_detail(&["complete"])));
+        assert!(matches!(
+            stamp_guard(started, switched, late),
+            Err(ProjectsError::Unavailable(_))
+        ));
+        let refused: Result<Option<ProjectTaskDetail>, ProjectsError> =
+            Err(ProjectsError::Forbidden("old role".to_owned()));
+        assert!(matches!(
+            stamp_guard(started, switched, refused),
+            Err(ProjectsError::Unavailable(_))
+        ));
+        let fresh: Result<Option<ProjectTaskDetail>, ProjectsError> =
+            Ok(Some(task_detail(&["complete"])));
+        let kept = stamp_guard(switched, switched, fresh).expect("same scope");
+        assert_eq!(kept.map(|seen| seen.task.id), Some("task-1".to_owned()));
+        let fresh_refused: Result<Option<ProjectTaskDetail>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no access".to_owned()));
+        assert!(matches!(
+            stamp_guard(switched, switched, fresh_refused),
+            Err(ProjectsError::Forbidden(_))
+        ));
     }
 }

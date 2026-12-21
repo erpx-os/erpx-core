@@ -26,7 +26,7 @@ use erpx_projects_product_ui::screens::{
     handoff_actions, handoff_label, handoff_rows, link_actual_draft, link_actual_key,
     milestone_rows, open_project, pick_attachment_set, pick_cost_source, pick_graph_package,
     pick_handoff, pick_milestone, pick_project, prepare_handoff_draft, prepare_handoff_key,
-    project_href, project_link, project_link_of, project_rows, reserve_file_draft,
+    project_href, project_link, project_link_of, project_rows, record_href, reserve_file_draft,
     reserve_file_key, retryable, revise_cost_draft, revise_cost_key, set_bindable,
     unassign_task_draft, unassign_task_key, upload_file_ok, upload_media_type, upload_status_row,
     wbs_milestone_sub,
@@ -981,6 +981,79 @@ fn project_link_href_round_trip_and_rejects_junk() {
 }
 
 #[test]
+fn record_href_opens_only_the_loaded_matching_project() {
+    let mut mock = Mock::sample();
+    mock.projects.push(sample_project("a/b", "Slash"));
+    let loaded: Result<Option<Project>, ProjectsError> =
+        Ok(Some(sample_project("project-1", "Alpha")));
+    let href = record_href("acme", "project-1", Some(&loaded)).expect("matching record href");
+    let link = project_link_of(&href).expect("href restores a typed link");
+    assert_eq!(link, project_link("acme", "project-1").expect("link"));
+    match run(open_project(&mock, &link)) {
+        Opened::Show(project) => assert_eq!(project.title, "Alpha"),
+        other => panic!("expected show, got {other:?}"),
+    }
+    let slash_loaded: Result<Option<Project>, ProjectsError> =
+        Ok(Some(sample_project("a/b", "Slash")));
+    let slash_href = record_href("acme", "a/b", Some(&slash_loaded)).expect("slash id href");
+    assert_eq!(
+        slash_href,
+        "/holdings/acme/projects-routines/projects/a%2Fb"
+    );
+    let slash_link = project_link_of(&slash_href).expect("slash href restores");
+    match run(open_project(&mock, &slash_link)) {
+        Opened::Show(project) => assert_eq!(project.title, "Slash"),
+        other => panic!("expected show, got {other:?}"),
+    }
+    assert_eq!(record_href("acme", "project-2", Some(&loaded)), None);
+    assert_eq!(record_href("acme", "gone", Some(&loaded)), None);
+    let missing: Result<Option<Project>, ProjectsError> = Ok(None);
+    assert_eq!(record_href("acme", "project-1", Some(&missing)), None);
+    let denied: Result<Option<Project>, ProjectsError> =
+        Err(ProjectsError::Forbidden("No access".to_owned()));
+    assert_eq!(record_href("acme", "project-1", Some(&denied)), None);
+    assert_eq!(record_href("acme", "project-1", None), None);
+    assert_eq!(record_href("a/b", "project-1", Some(&loaded)), None);
+    assert_eq!(record_href("", "project-1", Some(&loaded)), None);
+}
+
+#[test]
+fn project_link_of_preserves_slug_identity_and_decodes_once() {
+    let spaced = project_link("ac me", "project-1").expect("link");
+    let href = project_href(&spaced);
+    assert_eq!(
+        href,
+        "/holdings/ac%20me/projects-routines/projects/project-1"
+    );
+    assert_eq!(project_link_of(&href), Some(spaced));
+    let foreign = project_link("other", "project-1").expect("link");
+    let restored = project_link_of(&project_href(&foreign)).expect("foreign href parses");
+    assert_eq!(restored.slug, "other");
+    assert_ne!(
+        restored,
+        project_link("acme", "project-1").expect("link")
+    );
+    assert_eq!(
+        project_link_of("/holdings/a%2Fb/projects-routines/projects/project-1"),
+        None
+    );
+    assert_eq!(
+        project_link_of("/holdings/acme/projects-routines/projects/project-1#record"),
+        None
+    );
+    assert_eq!(
+        project_link_of("/holdings/acme/projects-routines/projects/%FF"),
+        None
+    );
+    assert_eq!(
+        project_link_of("/holdings/acme/projects-routines/projects/%252F"),
+        project_link("acme", "%2F")
+    );
+    assert_eq!(project_link("a\nb", "project-1"), None);
+    assert_eq!(project_link("acme", "a\tb"), None);
+}
+
+#[test]
 fn http_search_projects_uses_plain_list_url_and_filters() {
     let beta = PROJ
         .replace("\"project-1\"", "\"project-2\"")
@@ -1037,6 +1110,63 @@ fn http_open_project_link_denied_is_never_missing() {
     }
 }
 
+struct Stale;
+
+impl ProjectsPort for Stale {
+    fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
+        Box::pin(async move {
+            Ok(ProjectPage {
+                items: Vec::new(),
+            })
+        })
+    }
+
+    fn get_project<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Project>> {
+        let stale = sample_project("project-1", "Alpha");
+        Box::pin(async move { Ok(Some(stale)) })
+    }
+
+    fn list_milestones<'a>(&'a self, _project_id: &'a str) -> Fut<'a, MilestonePage> {
+        Box::pin(async move {
+            Ok(MilestonePage {
+                items: Vec::new(),
+            })
+        })
+    }
+
+    fn get_wbs<'a>(&'a self, _project_id: &'a str) -> Fut<'a, Option<Wbs>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+#[test]
+fn open_project_never_shows_mismatched_detail_after_selecting_another_project() {
+    let mock = Mock::sample();
+    let page = run(mock.list_projects()).expect("project page");
+    assert_eq!(
+        pick_project(&page, "project-2"),
+        Pick::Show("project-2".to_owned())
+    );
+    let link = project_link("acme", "project-2").expect("link");
+    assert_eq!(
+        run(open_project(&Stale, &link)),
+        Opened::Denied(bad_project())
+    );
+    let rec = Rec::new(200, &format!(r#"{{"data":{PROJ}}}"#));
+    let port = http(rec.clone());
+    assert_eq!(
+        run(open_project(&port, &link)),
+        Opened::Denied(bad_project())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-2"
+    );
+}
+
 #[test]
 fn mock_failure_surfaces_error() {
     let mut mock = Mock::sample();
@@ -1064,6 +1194,7 @@ fn http(transport: Rec) -> HttpProjectsPort<Rec> {
         transport,
     )
     .with_context(ctx())
+    .with_context_user("user-1")
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -1167,7 +1298,108 @@ fn http_context_user_stamp_reaches_list_get_and_save_post_once() {
     .with_context_user("");
     run(port.list_projects()).expect("page");
     let calls = rec.calls();
-    assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+}
+
+#[test]
+fn http_mixed_case_stale_actor_never_sent_without_valid_user() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn stale_headers() -> Vec<(String, String)> {
+        vec![
+            ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-USER".to_owned(), "second-stale".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ]
+    }
+    fn save_input() -> SaveProject {
+        SaveProject {
+            id: None,
+            title: "Alpha build".to_owned(),
+            description: "Site build".to_owned(),
+            member_user_ids: vec!["user-1".to_owned()],
+            expected_version: 0,
+        }
+    }
+    let invalid: Vec<Option<String>> = vec![
+        None,
+        Some(String::new()),
+        Some("bad\r\nuser".to_owned()),
+        Some("bad\tuser".to_owned()),
+        Some("usér".to_owned()),
+        Some("a".repeat(257)),
+    ];
+    for replacement in &invalid {
+        let rec = Rec::new(200, r#"{"data":[]}"#);
+        let mut port = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user.clone());
+        }
+        run(port.list_projects()).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        let input = save_input();
+        let key = save_command_key(&input);
+        let body = format!("{{\"data\":{{\"id\":\"project-{key}\",\"version\":1}}}}");
+        let rec = Rec::posting(200, "{}", 200, &body);
+        let mut port = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user.clone());
+        }
+        run(port.save_project(&input)).expect("receipt");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    }
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("fresh-user");
+    run(port.list_projects()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["fresh-user"]);
+    let input = save_input();
+    let key = save_command_key(&input);
+    let body = format!("{{\"data\":{{\"id\":\"project-{key}\",\"version\":1}}}}");
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("fresh-user");
+    run(port.save_project(&input)).expect("receipt");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["fresh-user"]);
 }
 
 #[test]
@@ -1669,6 +1901,232 @@ fn http_second_window_context_never_leaks_first_window() {
 }
 
 #[test]
+fn http_window_switch_on_shared_transport_uses_selected_context() {
+    fn vals<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    fn check(
+        headers: &[(String, String)],
+        company: &str,
+        assignment: &str,
+        revision: &str,
+        version: &str,
+        branch: Option<&str>,
+        department: Option<&str>,
+        user: &str,
+    ) {
+        for (name, want) in [
+            ("x-erpx-context-company", Some(company)),
+            ("x-erpx-context-assignment", Some(assignment)),
+            ("x-erpx-context-revision", Some(revision)),
+            ("x-erpx-context-assignment-version", Some(version)),
+            ("x-erpx-workspace-branch", branch),
+            ("x-erpx-workspace-department", department),
+        ] {
+            assert_eq!(
+                vals(headers, name),
+                want.map(|value| vec![value]).unwrap_or_default(),
+                "{name}"
+            );
+        }
+        assert_eq!(vals(headers, "x-erpx-context-user"), vec![user]);
+    }
+
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let captured = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+        ("x-erpx-context-assignment".to_owned(), "asg1".to_owned()),
+        ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "3".to_owned(),
+        ),
+        ("x-erpx-workspace-branch".to_owned(), "bkk".to_owned()),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "stale".to_owned(),
+        ),
+        ("x-erpx-context-user".to_owned(), "user-1".to_owned()),
+    ];
+    let port_a = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured.clone(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("user-1");
+    assert!(run(port_a.list_projects()).expect("page").items.is_empty());
+    let port_b = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured.clone(),
+        rec.clone(),
+    )
+    .with_context(
+        Context::new("co2", "asg9", 11, 5, None, Some("ops".to_owned())).expect("context"),
+    )
+    .with_context_user("user-2");
+    assert!(run(port_b.list_projects()).expect("page").items.is_empty());
+    let port_a2 = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured,
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("user-1");
+    assert!(run(port_a2.list_projects()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    for call in &calls {
+        assert_eq!(
+            call.1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/projects"
+        );
+    }
+    check(
+        &calls[0].2, "co1", "asg1", "7", "3", Some("bkk"), None, "user-1",
+    );
+    check(
+        &calls[1].2, "co2", "asg9", "11", "5", None, Some("ops"), "user-2",
+    );
+    check(
+        &calls[2].2, "co1", "asg1", "7", "3", Some("bkk"), None, "user-1",
+    );
+}
+
+#[test]
+fn http_invalid_switched_window_makes_no_request() {
+    fn switched(rec: Rec, context: Option<Context>) -> Option<HttpProjectsPort<Rec>> {
+        context.map(|context| {
+            HttpProjectsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                    ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "user-1".to_owned()),
+                    ("x-erpx-workspace-branch".to_owned(), "bkk".to_owned()),
+                ],
+                rec,
+            )
+            .with_context(context)
+            .with_context_user("user-2")
+        })
+    }
+
+    fn scope(
+        headers: &[(String, String)],
+        company: &str,
+        assignment: &str,
+        revision: &str,
+        version: &str,
+        branch: Option<&str>,
+        department: Option<&str>,
+        user: &str,
+    ) {
+        for (name, want) in [
+            ("x-erpx-context-company", Some(company)),
+            ("x-erpx-context-assignment", Some(assignment)),
+            ("x-erpx-context-revision", Some(revision)),
+            ("x-erpx-context-assignment-version", Some(version)),
+            ("x-erpx-workspace-branch", branch),
+            ("x-erpx-workspace-department", department),
+            ("x-erpx-context-user", Some(user)),
+        ] {
+            let sent: Vec<&str> = headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect();
+            assert_eq!(
+                sent,
+                want.map(|value| vec![value]).unwrap_or_default(),
+                "{name}"
+            );
+        }
+    }
+
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port_a = http(rec.clone());
+    assert!(run(port_a.list_projects()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects"
+    );
+    scope(&calls[0].2, "co1", "asg1", "7", "3", Some("bkk"), None, "user-1");
+    for invalid in [
+        Context::new("co2", "asg9", 11, 0, None, Some("ops".to_owned())),
+        Context::new("", "asg9", 11, 5, None, Some("ops".to_owned())),
+        Context::new("co2", "", 11, 5, None, Some("ops".to_owned())),
+        Context::new(
+            "co2",
+            "asg9",
+            9_007_199_254_740_992,
+            5,
+            None,
+            Some("ops".to_owned()),
+        ),
+        Context::new("co2", "asg9", 11, 5, Some("Bangkok".to_owned()), None),
+        Context::new(
+            "co2",
+            "asg9",
+            11,
+            5,
+            None,
+            Some("pay roll".to_owned()),
+        ),
+    ] {
+        assert!(switched(rec.clone(), invalid).is_none());
+        assert_eq!(rec.calls().len(), 1);
+    }
+    scope(
+        &rec.calls()[0].2,
+        "co1", "asg1", "7", "3", Some("bkk"), None, "user-1",
+    );
+    let port_b = switched(
+        rec.clone(),
+        Context::new("co2", "asg9", 11, 5, None, Some("ops".to_owned())),
+    )
+    .expect("valid switched context builds a port");
+    assert!(run(port_b.list_projects()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.0, "GET");
+        assert_eq!(
+            call.1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/projects"
+        );
+    }
+    scope(&calls[0].2, "co1", "asg1", "7", "3", Some("bkk"), None, "user-1");
+    scope(
+        &calls[1].2,
+        "co2", "asg9", "11", "5", None, Some("ops"), "user-2",
+    );
+    assert!(switched(
+        rec.clone(),
+        Context::new("co2", "asg9", 11, 0, None, Some("ops".to_owned())),
+    )
+    .is_none());
+    assert_eq!(rec.calls().len(), 2);
+    scope(
+        &rec.calls()[1].2,
+        "co2", "asg9", "11", "5", None, Some("ops"), "user-2",
+    );
+}
+
+#[test]
 fn http_without_context_sends_no_context_headers() {
     let rec = Rec::new(200, r#"{"data":[]}"#);
     let port = HttpProjectsPort::new(
@@ -1690,6 +2148,101 @@ fn http_without_context_sends_no_context_headers() {
     assert_eq!(header(sent, "x-erpx-context-assignment-version"), None);
     assert_eq!(header(sent, "x-erpx-workspace-branch"), None);
     assert_eq!(header(sent, "host"), Some("acme.jesadakorn.com"));
+}
+
+#[test]
+fn http_stale_authority_headers_never_sent_and_auth_kept() {
+    fn vals<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn stale_headers() -> Vec<(String, String)> {
+        [
+            ("host", "acme.jesadakorn.com"),
+            ("authorization", "Bearer kept"),
+            ("x-custom", "kept"),
+            ("x-erpx-context-company", "stale-co"),
+            ("x-erpx-context-assignment", "stale-asg"),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment-version", "1"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-dept"),
+            ("X-ERPX-CONTEXT-USER", "stale-user"),
+            ("X-ERPX-CONTEXT-ROLE", "stale-role"),
+            ("x-erpx-context-roles", "stale-roles"),
+            ("x-erpx-context-module", "stale-mod"),
+            ("x-erpx-context-destination", "stale-dest"),
+            ("x-erpx-context-proof", "stale-proof"),
+            ("x-erpx-requested-company", "stale-req"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+    }
+    const STALE: [&str; 6] = [
+        "x-erpx-context-role",
+        "x-erpx-context-roles",
+        "x-erpx-context-module",
+        "x-erpx-context-destination",
+        "x-erpx-context-proof",
+        "x-erpx-requested-company",
+    ];
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("user-1");
+    assert!(run(port.list_projects()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    let sent = &calls[0].2;
+    assert_eq!(vals(sent, "x-erpx-context-company"), vec!["co1"]);
+    assert_eq!(vals(sent, "x-erpx-context-assignment"), vec!["asg1"]);
+    assert_eq!(vals(sent, "x-erpx-context-revision"), vec!["7"]);
+    assert_eq!(vals(sent, "x-erpx-context-assignment-version"), vec!["3"]);
+    assert_eq!(vals(sent, "x-erpx-workspace-branch"), vec!["bkk"]);
+    assert_eq!(vals(sent, "x-erpx-workspace-department"), Vec::<&str>::new());
+    assert_eq!(vals(sent, "x-erpx-context-user"), vec!["user-1"]);
+    for name in STALE {
+        assert_eq!(vals(sent, name), Vec::<&str>::new(), "{name}");
+    }
+    assert_eq!(vals(sent, "authorization"), vec!["Bearer kept"]);
+    assert_eq!(vals(sent, "x-custom"), vec!["kept"]);
+    assert_eq!(vals(sent, "host"), vec!["acme.jesadakorn.com"]);
+    assert_eq!(vals(sent, "accept"), vec!["application/json"]);
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    );
+    assert!(run(port.list_projects()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    let sent = &calls[0].2;
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+        "x-erpx-context-user",
+    ] {
+        assert_eq!(vals(sent, name), Vec::<&str>::new(), "{name}");
+    }
+    for name in STALE {
+        assert_eq!(vals(sent, name), Vec::<&str>::new(), "{name}");
+    }
+    assert_eq!(vals(sent, "authorization"), vec!["Bearer kept"]);
+    assert_eq!(vals(sent, "x-custom"), vec!["kept"]);
+    assert_eq!(vals(sent, "accept"), vec!["application/json"]);
 }
 
 #[test]
@@ -2221,6 +2774,17 @@ fn http_save_result_unknown_retries_with_same_key() {
         err,
         ProjectsError::Unavailable("malformed save row in projects response".to_owned())
     );
+    for body in [
+        r#"{"data":{"id":"project-1","version":2}}"#,
+        r#"{"data":{"id":"project-1","version":4}}"#,
+    ] {
+        let err = run(http(Rec::posting(200, "{}", 200, body)).save_project(&input))
+            .expect_err("stale or future receipt version must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("malformed save row in projects response".to_owned())
+        );
+    }
 }
 
 #[test]

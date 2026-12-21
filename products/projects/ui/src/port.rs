@@ -3,8 +3,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{command_key, error_code, error_message, escape};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::legal_wire::scoped_headers;
+use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -994,6 +995,9 @@ pub trait ProjectsPort: Send + Sync {
             })
         })
     }
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
     fn get_project<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Project>>;
     fn project_access<'a>(&'a self, _project_id: &'a str) -> Fut<'a, ProjectAccess> {
         Box::pin(async move {
@@ -1380,13 +1384,13 @@ pub trait ProjectsPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
+const STALE_HEADERS: [&str; 6] = [
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
 ];
 
 pub struct HttpProjectsPort<T: Transport> {
@@ -1429,51 +1433,37 @@ impl<T: Transport> HttpProjectsPort<T> {
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
-            && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
-        {
-            self.context_user = Some(user_id);
-        }
+        self.context_user =
+            (!user_id.is_empty()
+                && user_id.len() <= 256
+                && user_id.chars().all(|ch| (' '..='~').contains(&ch)))
+            .then_some(user_id);
         self
     }
 
+    pub fn scope_stamp(&self) -> String {
+        ContextIdentity::stamp_with_selector(
+            &format!(
+                "{}:{};{}",
+                self.slug.len(),
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            ),
+            &self.send_headers(),
+        )
+    }
+
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+        let mut out = scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !STALE_HEADERS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
         out
     }
 
@@ -1702,6 +1692,20 @@ fn map_status(status: u16, body: &str) -> ProjectsError {
         409 => ProjectsError::Conflict(message),
         400 | 422 => ProjectsError::Invalid(message),
         _ => ProjectsError::Unavailable(message),
+    }
+}
+
+pub fn stamp_guard<T>(
+    stamp: &str,
+    now: &str,
+    outcome: Result<T, ProjectsError>,
+) -> Result<T, ProjectsError> {
+    if stamp != now {
+        Err(ProjectsError::Unavailable(
+            "work context changed while loading. Reload, then review again.".to_owned(),
+        ))
+    } else {
+        outcome
     }
 }
 
@@ -2712,13 +2716,7 @@ pub fn validate_transition(input: &TransitionMilestone) -> Result<(), ProjectsEr
             "Enter a reason of 3 to 2000 characters.".to_owned(),
         ));
     }
-    let key_len = input.key.chars().count();
-    if !(8..=180).contains(&key_len)
-        || input
-            .key
-            .chars()
-            .any(|c| char::is_control(c) || char::is_whitespace(c))
-    {
+    if !valid_command_key(&input.key) {
         return Err(ProjectsError::Invalid(
             "Reload the milestone and try again.".to_owned(),
         ));
@@ -2900,13 +2898,7 @@ pub fn validate_create(input: &CreateMilestone) -> Result<(), ProjectsError> {
             "Enter a reason of 3 to 2000 characters.".to_owned(),
         ));
     }
-    let key_len = input.key.chars().count();
-    if !(8..=180).contains(&key_len)
-        || input
-            .key
-            .chars()
-            .any(|c| char::is_control(c) || char::is_whitespace(c))
-    {
+    if !valid_command_key(&input.key) {
         return Err(ProjectsError::Invalid(
             "Reload the milestones and try again.".to_owned(),
         ));
@@ -2982,13 +2974,7 @@ pub fn validate_revise(input: &ReviseMilestone) -> Result<(), ProjectsError> {
             "Enter a reason of 3 to 2000 characters.".to_owned(),
         ));
     }
-    let key_len = input.key.chars().count();
-    if !(8..=180).contains(&key_len)
-        || input
-            .key
-            .chars()
-            .any(|c| char::is_control(c) || char::is_whitespace(c))
-    {
+    if !valid_command_key(&input.key) {
         return Err(ProjectsError::Invalid(
             "Reload the milestone and try again.".to_owned(),
         ));
@@ -3146,10 +3132,7 @@ fn bare_id(value: &str) -> bool {
 }
 
 fn key_ok(key: &str) -> bool {
-    (8..=180).contains(&key.chars().count())
-        && !key
-            .chars()
-            .any(|c| char::is_control(c) || char::is_whitespace(c))
+    valid_command_key(key)
 }
 
 pub fn validate_save_work_log(input: &SaveWorkLog) -> Result<(), ProjectsError> {
@@ -5315,6 +5298,10 @@ fn cancel_worker_receipt_of(
 }
 
 impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
+    fn scope_stamp(&self) -> String {
+        HttpProjectsPort::scope_stamp(self)
+    }
+
     fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
         Box::pin(async move {
             let reply = self.get("")?;
@@ -5416,7 +5403,8 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let receipt = receipt_of(&data)?;
             match &input.id {
                 Some(id) => {
-                    if receipt.id != *id {
+                    let want_version = input.expected_version.checked_add(1).unwrap_or(-1);
+                    if receipt.id != *id || receipt.version != want_version {
                         return Err(malformed("save"));
                     }
                 }
@@ -6393,6 +6381,385 @@ mod tests {
     }
 
     #[test]
+    fn send_headers_replaces_stale_authority_and_preserves_auth() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let stale: Vec<(String, String)> = [
+            ("x-erpx-context-company", "stale-co"),
+            ("x-erpx-context-assignment", "stale-as"),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment-version", "1"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-dept"),
+            ("X-ERPX-CONTEXT-USER", "stale-user"),
+            ("x-erpx-context-role", "stale-role"),
+            ("x-erpx-context-roles", "stale-roles"),
+            ("x-erpx-context-module", "stale-mod"),
+            ("x-erpx-context-destination", "stale-dest"),
+            ("x-erpx-context-proof", "stale-proof"),
+            ("x-erpx-requested-company", "stale-req"),
+            ("X-ERPX-CONTEXT-RECORD", "stale-record-1"),
+            ("x-erpx-context-record", "stale-record-2"),
+            ("X-ErPx-CoNtExT-ReCoRd", "stale-record-3"),
+            ("authorization", "Bearer kept"),
+            ("x-custom", "kept"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let rec = || Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: "{}".to_owned(),
+        };
+        let context =
+            Context::new("co1", "as1", 7, 3, Some("main".to_owned()), None).expect("context");
+        let scoped = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale.clone(),
+            rec(),
+        )
+        .with_context(context)
+        .with_context_user("user-1")
+        .send_headers();
+        assert_eq!(values(&scoped, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&scoped, "x-erpx-context-assignment"), vec!["as1"]);
+        assert_eq!(values(&scoped, "x-erpx-context-revision"), vec!["7"]);
+        assert_eq!(
+            values(&scoped, "x-erpx-context-assignment-version"),
+            vec!["3"]
+        );
+        assert_eq!(values(&scoped, "x-erpx-workspace-branch"), vec!["main"]);
+        assert!(values(&scoped, "x-erpx-workspace-department").is_empty());
+        assert_eq!(values(&scoped, "x-erpx-context-user"), vec!["user-1"]);
+        for name in [
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-requested-company",
+            "x-erpx-context-record",
+        ] {
+            assert!(values(&scoped, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&scoped, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(values(&scoped, "x-custom"), vec!["kept"]);
+        assert_eq!(values(&scoped, "accept"), vec!["application/json"]);
+        let bare =
+            HttpProjectsPort::new("http://127.0.0.1:4100", "acme", stale, rec()).send_headers();
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-user",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-requested-company",
+            "x-erpx-context-record",
+        ] {
+            assert!(values(&bare, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&bare, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(values(&bare, "x-custom"), vec!["kept"]);
+    }
+
+    #[test]
+    fn with_context_user_rejected_replacement_clears_prior_actor() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        fn rec() -> Rec {
+            Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: "{}".to_owned(),
+            }
+        }
+        fn base() -> Vec<(String, String)> {
+            vec![
+                ("authorization".to_owned(), "Bearer kept".to_owned()),
+                ("X-ERPX-CONTEXT-USER".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user-2".to_owned()),
+                ("x-custom".to_owned(), "kept".to_owned()),
+            ]
+        }
+        fn port() -> HttpProjectsPort<Rec> {
+            HttpProjectsPort::new("http://127.0.0.1:4100", "acme", base(), rec())
+        }
+        let context =
+            Context::new("co1", "as1", 7, 3, Some("main".to_owned()), None).expect("context");
+        let long = "x".repeat(257);
+        for invalid in ["", "bad\u{1}user", "bad\u{7f}user", long.as_str()] {
+            let valid = port()
+                .with_context(context.clone())
+                .with_context_user("user-1");
+            assert_eq!(
+                values(&valid.send_headers(), "x-erpx-context-user"),
+                vec!["user-1"]
+            );
+            let cleared = port()
+                .with_context(context.clone())
+                .with_context_user("user-1")
+                .with_context_user(invalid);
+            let headers = cleared.send_headers();
+            assert!(values(&headers, "x-erpx-context-user").is_empty(), "{invalid:?}");
+            assert_eq!(values(&headers, "authorization"), vec!["Bearer kept"]);
+            assert_eq!(values(&headers, "x-custom"), vec!["kept"]);
+            assert_eq!(values(&headers, "x-erpx-context-company"), vec!["co1"]);
+            assert_ne!(cleared.scope_stamp(), valid.scope_stamp());
+            let fresh = port().with_context(context.clone());
+            assert_eq!(cleared.scope_stamp(), fresh.scope_stamp());
+            assert!(values(&fresh.send_headers(), "x-erpx-context-user").is_empty());
+        }
+        let swapped = port()
+            .with_context_user("user-1")
+            .with_context(context.clone());
+        assert_eq!(
+            values(&swapped.send_headers(), "x-erpx-context-user"),
+            vec!["user-1"]
+        );
+        let uploaded = port().with_context_user("user-1").with_upload_transport(Arc::new(
+            BytesRec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: "{}".to_owned(),
+            },
+        ));
+        assert_eq!(
+            values(&uploaded.send_headers(), "x-erpx-context-user"),
+            vec!["user-1"]
+        );
+        let recovered = port()
+            .with_context(context)
+            .with_context_user("user-1")
+            .with_context_user("")
+            .with_context_user("user-2");
+        assert_eq!(
+            values(&recovered.send_headers(), "x-erpx-context-user"),
+            vec!["user-2"]
+        );
+    }
+
+    #[test]
+    fn stamp_guard_rejects_swapped_port_outcome() {
+        fn rec() -> Rec {
+            Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: r#"{"data":[]}"#.to_owned(),
+            }
+        }
+        fn scoped(
+            slug: &str,
+            company: &str,
+            assignment: &str,
+            revision: u64,
+            version: u64,
+            branch: Option<String>,
+            department: Option<String>,
+            user: &str,
+        ) -> HttpProjectsPort<Rec> {
+            HttpProjectsPort::new("http://127.0.0.1:4100", slug, vec![], rec())
+                .with_context(
+                    Context::new(company, assignment, revision, version, branch, department)
+                        .expect("context"),
+                )
+                .with_context_user(user)
+        }
+        let old_port = scoped(
+            "acme",
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            None,
+            "user-1",
+        );
+        let new_port = scoped(
+            "acme",
+            "co2",
+            "asg9",
+            11,
+            5,
+            None,
+            Some("ops".to_owned()),
+            "user-2",
+        );
+        assert_ne!(old_port.scope_stamp(), new_port.scope_stamp());
+        assert_eq!(
+            old_port.scope_stamp(),
+            scoped("acme", "co1", "asg1", 7, 3, Some("bkk".to_owned()), None, "user-1")
+                .scope_stamp()
+        );
+        for switched in [
+            scoped("northstar", "co1", "asg1", 7, 3, Some("bkk".to_owned()), None, "user-1"),
+            scoped("acme", "co2", "asg1", 7, 3, Some("bkk".to_owned()), None, "user-1"),
+            scoped("acme", "co1", "asg9", 7, 3, Some("bkk".to_owned()), None, "user-1"),
+            scoped("acme", "co1", "asg1", 8, 3, Some("bkk".to_owned()), None, "user-1"),
+            scoped("acme", "co1", "asg1", 7, 4, Some("bkk".to_owned()), None, "user-1"),
+            scoped("acme", "co1", "asg1", 7, 3, None, None, "user-1"),
+            scoped("acme", "co1", "asg1", 7, 3, Some("bkk".to_owned()), Some("ops".to_owned()), "user-1"),
+            scoped("acme", "co1", "asg1", 7, 3, Some("bkk".to_owned()), None, "user-2"),
+        ] {
+            assert_ne!(old_port.scope_stamp(), switched.scope_stamp());
+        }
+        let swapped = stamp_guard(
+            &old_port.scope_stamp(),
+            &new_port.scope_stamp(),
+            run(old_port.list_projects()),
+        );
+        assert!(
+            matches!(swapped, Err(ProjectsError::Unavailable(ref text)) if text.contains("context changed")),
+            "{swapped:?}"
+        );
+        let discarded_failure = stamp_guard(
+            &old_port.scope_stamp(),
+            &new_port.scope_stamp(),
+            Err::<ProjectPage, _>(ProjectsError::Forbidden("prior-scope-detail".into())),
+        );
+        assert!(
+            matches!(discarded_failure, Err(ProjectsError::Unavailable(ref text)) if !text.contains("prior-scope-detail")),
+            "{discarded_failure:?}"
+        );
+        let discarded_receipt = stamp_guard(
+            &old_port.scope_stamp(),
+            &new_port.scope_stamp(),
+            Ok(SaveReceipt {
+                id: "project-1".to_owned(),
+                version: 2,
+            }),
+        );
+        assert!(matches!(discarded_receipt, Err(ProjectsError::Unavailable(_))));
+        let fresh = stamp_guard(
+            &new_port.scope_stamp(),
+            &new_port.scope_stamp(),
+            run(new_port.list_projects()),
+        )
+        .expect("fresh list");
+        assert!(fresh.items.is_empty());
+        let refused = stamp_guard(
+            &new_port.scope_stamp(),
+            &new_port.scope_stamp(),
+            Err::<ProjectPage, _>(ProjectsError::Invalid("refused".into())),
+        );
+        assert!(matches!(refused, Err(ProjectsError::Invalid(_))));
+    }
+
+    #[test]
+    fn scope_stamp_binds_effective_requested_company_selector() {
+        fn rec() -> Rec {
+            Rec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 200,
+                body: "{}".to_owned(),
+            }
+        }
+        fn plain(selector: Option<&str>) -> HttpProjectsPort<Rec> {
+            let headers = selector
+                .map(|value| {
+                    vec![("x-erpx-requested-company".to_owned(), value.to_owned())]
+                })
+                .unwrap_or_default();
+            HttpProjectsPort::new("http://127.0.0.1:4100", "acme", headers, rec())
+        }
+        assert_eq!(plain(None).scope_stamp(), "8:4:acme;||0|");
+        for port in [
+            plain(Some("")),
+            plain(Some("co-a")),
+            plain(Some("co-b")),
+            plain(Some("a|1|1:b;")),
+            plain(Some("0|")),
+        ] {
+            assert!(
+                port.send_headers()
+                    .iter()
+                    .all(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company"))
+            );
+            assert_eq!(port.scope_stamp(), plain(None).scope_stamp());
+        }
+        let upper = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("X-ERPX-REQUESTED-COMPANY".to_owned(), "co-a".to_owned())],
+            rec(),
+        );
+        assert_eq!(upper.scope_stamp(), plain(None).scope_stamp());
+        let colliding_slug = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme|1|1:co-a;",
+            Vec::new(),
+            rec(),
+        );
+        assert_ne!(colliding_slug.scope_stamp(), plain(None).scope_stamp());
+        assert_ne!(
+            colliding_slug.scope_stamp(),
+            plain(Some("co-a")).scope_stamp()
+        );
+        let owned = |headers: &[(&str, &str)]| -> Vec<(String, String)> {
+            headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            ContextIdentity::stamp_with_selector("base", &owned(&[])),
+            "4:base|0|"
+        );
+        assert_ne!(
+            ContextIdentity::stamp_with_selector("base", &owned(&[])),
+            ContextIdentity::stamp_with_selector(
+                "base",
+                &owned(&[("x-erpx-requested-company", "")])
+            )
+        );
+        assert_ne!(
+            ContextIdentity::stamp_with_selector("x|1|1:a;", &owned(&[])),
+            ContextIdentity::stamp_with_selector(
+                "x",
+                &owned(&[("x-erpx-requested-company", "a")])
+            )
+        );
+        let context =
+            Context::new("co1", "as1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        let with_raw = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "co-a".to_owned())],
+            rec(),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        let without_raw = HttpProjectsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            rec(),
+        )
+        .with_context(context)
+        .with_context_user("user-1");
+        assert_eq!(with_raw.scope_stamp(), without_raw.scope_stamp());
+        assert_ne!(with_raw.scope_stamp(), plain(None).scope_stamp());
+    }
+
+    #[test]
     fn list_members_reads_roster_in_wire_order() {
         let rec = Rec {
             log: Arc::new(Mutex::new(Vec::new())),
@@ -7087,6 +7454,8 @@ mod tests {
         for body in [
             r#"{"data":{"id":"project-2","version":3}}"#,
             r#"{"data":{"id":"project-1","version":0}}"#,
+            r#"{"data":{"id":"project-1","version":2}}"#,
+            r#"{"data":{"id":"project-1","version":4}}"#,
             r#"{"data":{"id":"","version":3}}"#,
         ] {
             let err = run(http(Rec {
@@ -7261,6 +7630,40 @@ mod tests {
         ] {
             assert!(line.contains(fragment), "{line}");
         }
+    }
+
+    #[test]
+    fn transition_rejects_owner_invalid_command_keys_without_dispatch() {
+        for key in [
+            "mile/trans-0123456789".to_owned(),
+            "mile+trans-0123456789".to_owned(),
+            "ก".repeat(61),
+        ] {
+            let mut bad = sample_transition();
+            bad.key = key;
+            assert_eq!(
+                validate_transition(&bad),
+                Err(ProjectsError::Invalid(
+                    "Reload the milestone and try again.".to_owned()
+                ))
+            );
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let err = run(http(Rec {
+                log: log.clone(),
+                status: 200,
+                body: r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"},"context":{}}"#
+                    .to_owned(),
+            })
+            .transition_milestone(&bad))
+            .expect_err("owner-invalid key must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Invalid("Reload the milestone and try again.".to_owned())
+            );
+            assert!(log.lock().expect("log lock").is_empty());
+        }
+        assert!(key_ok("mile-trans-0123456789abcdef0123456789abcdef-v2"));
+        assert!(!key_ok("mile/trans-0123456789"));
     }
 
     #[test]
