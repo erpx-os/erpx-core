@@ -1,11 +1,6 @@
 //! sqlx execution for the Projects member-roster read.
 //!
 //! The retained TypeScript statement selected only `user_id` and filtered by
-//! project id. The native statement keeps that projection and ordering, reads
-//! from `staff_projects` with a left join to its members so the project owner
-//! is present even when the roster is empty, and scopes by Company, so a
-//! roster can never cross the selected Company. No caller supplies SQL or a
-//! relation name.
 
 use crate::application::project_members::{ProjectMemberFuture, ProjectMemberRepository};
 use crate::domain::project_members::{ProjectMemberRoster, ProjectMemberScope, unavailable};

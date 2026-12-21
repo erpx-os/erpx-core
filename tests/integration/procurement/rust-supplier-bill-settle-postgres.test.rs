@@ -1,9 +1,3 @@
-//! Native Procurement supplier-bill capture with the composition settle
-//! intents executed for real: Commerce receipt-version and invoice-links run
-//! through the in-process owner write, and the Collaboration notification
-//! statement runs on the same serializable unit. Seed shape mirrors the
-//! fleet762 live receipt: one line, 8000 milli-quantity at 200.00, receipt
-//! version 3.
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;

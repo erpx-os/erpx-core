@@ -1,15 +1,3 @@
-//! PostgreSQL staff upload staging (`POST /legal/upload/{id}` and
-//! executed copies): the composition-bound `LegalUploadStagingPorts`
-//! implementation. Staging mirrors the portal quarantine order (freeze
-//! gates, scanner readiness, existing-draft read, quota, exclusive put,
-//! one transaction writing draft set/link, uploaded intent, quarantined
-//! source, pending scan, stored-original ledger and quarantine event),
-//! then the synchronous scan attestation. Scan-stage failures map exactly
-//! like the retained staff route: malware is 422
-//! `LEGAL_UPLOAD_REJECTED`, every other refusal is 503
-//! `LEGAL_SCAN_UNAVAILABLE`. The byte stores and scan port are injected
-//! by composition; without a store for the actor's Holding staging fails
-//! closed with the same 503.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -85,8 +73,6 @@ fn stage_version_conflict() -> BusinessError {
     )
 }
 
-/// Staff readiness gate: scanner enabled+ready and preview ready, mapped
-/// to the retained staff 503 (never the portal scanner code).
 fn require_staff_scan_ready(readiness: PortalScanReadiness) -> Result<(), BusinessError> {
     if !readiness.scanner_enabled || !readiness.scanner_ready || !readiness.preview_ready {
         return Err(scan_unavailable());
@@ -94,7 +80,6 @@ fn require_staff_scan_ready(readiness: PortalScanReadiness) -> Result<(), Busine
     Ok(())
 }
 
-/// Staff post-staging verdict: only `available` proceeds to `document.import`.
 fn require_staff_scan_available(state: PortalScanState) -> Result<(), BusinessError> {
     match state {
         PortalScanState::Available => Ok(()),
@@ -135,8 +120,6 @@ struct StaffScopeIds {
 }
 
 impl StaffScopeIds {
-    /// Deterministic staff ids derived from the command key, mirroring the
-    /// portal derivation with the `legal` prefix instead of `legal-portal`.
     fn for_stage(
         actor: &LegalAuxiliaryActor,
         component_ref: &str,
@@ -238,9 +221,6 @@ fn staff_staged_expected_version(
     Ok(expected)
 }
 
-/// Composition-bound staff staging ports: per-Holding quarantine byte
-/// stores keyed by Holding id, the scan attestation port, clock and
-/// identifier minting. Dispatch is the verified actor's Holding.
 pub struct PgLegalUploadStagingPorts {
     stores: BTreeMap<String, Arc<dyn PortalStageByteStore>>,
     scan: Arc<dyn PortalScanNow>,

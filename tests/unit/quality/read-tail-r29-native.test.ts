@@ -44,7 +44,6 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
   it('keeps byte parity with the retired TypeScript probe and guard literals', () => {
     const norm = (value: string) => value.replace(/\s+/g, '');
     for (const { sql } of kinds) expect(norm(plans)).toContain(norm(sql));
-    // Scoped successor of the former qualitySourceIdExistsSql(table,'', '?') output.
     expect(kinds[1].sql).toBe('SELECT 1 FROM inventory_quality_holds WHERE id=? AND company_id=?');
     expect(kinds[2].sql).toBe('SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=?');
     // Former qualityAttachmentVersionGuardSql(table) output.

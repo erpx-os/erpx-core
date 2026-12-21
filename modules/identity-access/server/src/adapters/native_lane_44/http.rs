@@ -1,4 +1,3 @@
-//! Owner-local axum router for the two shared public route families.
 //!
 //! Every request is resolved by its exact `(Host, holding_slug)` target, its
 //! Origin, an allow-listed operation and a bounded JSON body. Execution happens

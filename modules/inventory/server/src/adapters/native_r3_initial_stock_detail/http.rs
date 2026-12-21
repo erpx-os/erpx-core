@@ -149,8 +149,6 @@ pub fn router(
         .with_state(Arc::new(state(entries)?)))
 }
 
-/// Per-Holding reader injection: each `(target, pool, authority)` triple owns
-/// its own pool and session authority backend.
 pub fn router_for_holdings(
     targets: Vec<(
         DetailTarget,

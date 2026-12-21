@@ -1,16 +1,3 @@
-//! Inline-only legal document attachment backfill. Seeded and legacy
-//! documents can carry their bytes only in `legal_documents.body`
-//! (`object_key` and `attachment_link_id` both NULL); the specialized
-//! backfill read requires `object_key IS NOT NULL`, so those rows never
-//! reach the Files migration. This owner operation stages the inline
-//! body as a scanned-clean bound `legal_document` attachment and links
-//! it onto the existing document under the same guarded update the
-//! collaboration backfill statement uses (`attachment_link_id IS NULL`
-//! and `attachment_source_id IS NULL`). Scanner readiness and verdicts
-//! fail closed exactly like staff upload staging: not-ready is 503
-//! `LEGAL_SCAN_UNAVAILABLE`, malware is 422 `LEGAL_UPLOAD_REJECTED`
-//! with a compensating unlink, and an unavailable scan leaves a
-//! quarantined linked source a retry resumes.
 
 use std::sync::Arc;
 
@@ -58,9 +45,6 @@ pub enum InlineBackfillEligibility {
     ChecksumMismatch,
 }
 
-/// Pure eligibility over one document row's facts, in refusal order:
-/// already linked, stored-object rows (the existing backfill's domain),
-/// empty inline bodies, then checksum/size integrity of the inline bytes.
 pub fn inline_backfill_eligibility(
     attachment_link_id: Option<&str>,
     object_key: Option<&str>,
@@ -93,8 +77,6 @@ pub struct InlineBackfillIds {
     pub command_id: String,
 }
 
-/// Deterministic backfill identities derived from the document id, so a
-/// retry after a partial attempt resumes the same rows.
 pub fn inline_backfill_ids(
     document_id: &str,
     company_id: &str,
@@ -162,8 +144,6 @@ fn inline_row(row: &sqlx::postgres::PgRow) -> Result<InlineDocumentRow, Business
     })
 }
 
-/// Per-Holding inline backfill owner: one quarantine byte store, the scan
-/// attestation port, clock and identifier minting for one Holding.
 pub struct PgInlineDocumentBackfill {
     holding_id: String,
     store: Arc<dyn PortalStageByteStore>,
@@ -216,10 +196,6 @@ impl PgInlineDocumentBackfill {
         }
     }
 
-    /// Attach the inline body of one document as a bound, scanned-clean
-    /// `legal_document` attachment. Idempotent: an already-linked row
-    /// returns its outcome (resuming the scan when the link is this
-    /// backfill's own deterministic link).
     pub async fn backfill(
         &self,
         pool: &DatabasePool,

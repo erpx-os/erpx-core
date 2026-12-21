@@ -1921,10 +1921,6 @@ pub struct PgWsPoolBackend {
     holding_id: String,
 }
 
-/// Unit identity from the composition-sealed actor: role, authority,
-/// scope and IAM thread from `AuthorizedWorkContext` unchanged; an
-/// unsealed actor (empty role, no authority) stays null there and its
-/// writes fail workflow actor validation closed.
 fn synthetic_identity(holding_id: &str, actor: &LearningWorkerStartupActor) -> WsUnitIdentity {
     WsUnitIdentity {
         holding_id: holding_id.to_owned(),
@@ -1971,8 +1967,6 @@ impl PgWsPoolBackend {
         }
     }
 
-    /// Owner-side unit identity from the sealed actor; see
-    /// `synthetic_identity`.
     fn identity(&self, actor: &LearningWorkerStartupActor) -> WsUnitIdentity {
         synthetic_identity(&self.holding_id, actor)
     }

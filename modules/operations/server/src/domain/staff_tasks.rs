@@ -93,8 +93,6 @@ impl StaffTaskActor {
 }
 
 /// Selected Company/branch/department scope. A task without a branch or
-/// department is Company-wide; a scoped task must match a scoped actor,
-/// while a branchless or departmentless actor matches any row scope.
 pub fn scope_mismatch(actor_scope: &Option<String>, row_scope: &Option<String>) -> bool {
     matches!(
         (actor_scope.as_deref(), row_scope.as_deref()),

@@ -933,7 +933,6 @@ pub struct DirectInvitationDelivery {
     pub existing_user_id: Option<String>,
 }
 
-/// Stored invitation token hash: SHA-256 hex of the bearer token
 /// `hex(hmac_sha256(BETTER_AUTH_SECRET, "invitation:{id}"))`.
 pub fn direct_invitation_token_hash(secret: &str, invitation_id: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -948,7 +947,6 @@ mod delivery_token_tests {
 
     #[test]
     fn invitation_token_hash_matches_the_typescript_stored_vector() {
-        // node: createHash("sha256").update(createHmac("sha256", "test-secret").update("invitation:inv-1").digest("hex")).digest("hex")
         assert_eq!(
             direct_invitation_token_hash("test-secret", "inv-1"),
             "964bb2c5912bd012578b35e3e1491eda91e74598419f9ed075924ca7ff997512"
@@ -1034,8 +1032,6 @@ fn optional_text(value: &Value, key: &str) -> Option<String> {
 }
 
 /// Stage the Control-database invitation and delivery job after the Holding
-/// transaction commits. `token_hash` is the stored digest of the invitation
-/// bearer token; this adapter never holds the secret.
 pub async fn stage_direct_invitation_delivery(
     control: &mut PgConnection,
     holding: &mut PgConnection,

@@ -701,8 +701,6 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
                 "Review the Company posting profile before matching supplier invoices.",
             )
         })?;
-    // Clearing source: every selected receipt posts through the same
-    // reviewed clearing account.
     let mut clearing: Option<String> = None;
     for fact in ordered.iter() {
         let journal_id = fact.journal_id.as_deref().ok_or_else(|| {

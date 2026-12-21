@@ -105,7 +105,6 @@ describe("native account-switcher routes", () => {
     expect(tsSource).toContain("export async function accountContinueRequest");
     expect(tsSource).toContain("erpx:account-resumed");
     expect(rustSource).toContain("erpx:account-resumed");
-    // Page route, not an API route.
     expect(rustSource).not.toContain('"/api/v1/account/continue"');
   });
 });

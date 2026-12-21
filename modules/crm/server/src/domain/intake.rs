@@ -10,7 +10,6 @@
 //! per command instead of re-deriving operation, record, purpose,
 //! capabilities, permissions, receipt and replay identity at the mount.
 //!
-//! Every builder takes an already-validated plan. The
 //! receipt id is the Workflow record id for every command here, including
 //! `link-guest`, whose retained receipt id is the contact id (the created
 //! guest-link row id stays `guest-link-{key}`).
@@ -67,8 +66,6 @@ impl CrmTargetKind {
 
 /// One owner-complete command, identified for Workflow replay and purchase
 /// admission. `canonical_input` is the exact JSON text the retained writer
-/// fingerprints: validated plan fields in TypeScript property order;
-/// qualify fingerprints the raw lead-change input, as mounted does.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntakeDescriptor {
     pub operation: String,

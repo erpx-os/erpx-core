@@ -1,5 +1,3 @@
-//! Domain facts for the native execution of the shared IAM and active
-//! assignment routes. Every operation is allow-listed here; an unknown
 //! path can never reach a backend and can never fall back to TypeScript SQL.
 
 use serde_json::Value;

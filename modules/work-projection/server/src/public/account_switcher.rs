@@ -3,10 +3,6 @@
 //! The lead mounts [`account_switcher_router`] with one exact
 //! `(Host, audience, origin)` target per registered product Host plus an
 //! [`AccountSwitcherBackend`] that resolves the current Account session,
-//! launcher choices, role choices/selections and product handoffs. Shipped
-//! routes: `GET /api/v1/account/switcher-context`,
-//! `POST /api/v1/account/role-selection` and the TS `accountContinueRequest`
-//! successor `GET /account/continue` (see the adapter module docs).
 pub const CONTRACT_VERSION: &str = "work-projection.account-switcher.v1";
 
 pub use crate::adapters::account_switcher_backend::{

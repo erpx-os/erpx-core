@@ -1,12 +1,3 @@
-//! Sandbox `PortalScanNow` for development profiles without a native Files
-//! scan worker: composition constructs it only where the deterministic
-//! sandbox scanner is the intended authority. A disabled construction keeps
-//! the exact fail-closed readiness of `UnavailablePortalScanNow`; an
-//! enabled construction reads the staged bytes through the verified reader,
-//! applies the deterministic verdict, and settles the source with the same
-//! states the Files scan receipt writes (claim `quarantined->scanning`,
-//! then `clean`/`infected` attempts, `available`/`malware_rejected`
-//! sources, `ready` intent on clean).
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -39,7 +30,6 @@ WHERE a.upload_id=upload_intents.id AND a.id=$2 AND upload_intents.status='uploa
 const EICAR_SIGNATURE: &[u8] =
     b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
-/// Map a persisted `attachments.source_state` to the portal verdict.
 pub fn sandbox_state_of(source_state: &str) -> PortalScanState {
     match source_state {
         "available" => PortalScanState::Available,
@@ -48,9 +38,6 @@ pub fn sandbox_state_of(source_state: &str) -> PortalScanState {
     }
 }
 
-/// The deterministic sandbox verdict over verified bytes: oversize refuses
-/// as unavailable, the EICAR test signature is the only rejection, every
-/// other verified byte string is clean.
 pub fn sandbox_scan_verdict_with_limit(bytes: &[u8], limit: usize) -> PortalScanState {
     if bytes.len() > limit {
         return PortalScanState::Unavailable;
@@ -76,9 +63,6 @@ fn scan_unavailable() -> BusinessError {
     )
 }
 
-/// Per-Holding sandbox scan port. `enabled` is the composition opt-in for
-/// sandbox profiles only; with `enabled=false` readiness refuses exactly
-/// like the unmounted port and `scan_now` never settles a source.
 pub struct SandboxPortalScanNow {
     pools: BTreeMap<String, DatabasePool>,
     readers: BTreeMap<String, Arc<dyn PortalByteStore>>,

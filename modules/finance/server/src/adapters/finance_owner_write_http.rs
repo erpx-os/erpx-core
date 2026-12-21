@@ -8,9 +8,6 @@
 //! serializable unit, with receipt/audit/outbox effects in that same unit. The
 //! reply carries only an outcome and a trusted no-op sequencing statement for
 //! the caller's existing batch order; no business SQL is returned or authored
-//! in TypeScript. The command-plan and lock-plan routes instead return the
-//! registered statement for execution on the caller's unit, merged with any
-//! Rust executor precheck result.
 use crate::adapters::finance_actor_context::{
     CONTEXT_COMPANY, DenyFinanceActorContext, FinanceActorContext, FinanceActorContextPort,
     deny_actor, require_company_header, resolve_actor, scope_mismatch,
