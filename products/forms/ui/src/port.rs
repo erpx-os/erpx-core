@@ -1012,7 +1012,8 @@ mod tests {
         );
         assert!(!error.retryable());
         assert!(error.load_retryable());
-        for code in ["NOT_FOUND"] {
+        {
+            let code = "NOT_FOUND";
             let body = format!(r#"{{"error":{{"code":"{code}","message":"Not found."}}}}"#);
             let error = map_status(404, &body);
             assert!(matches!(error, FormError::NotFound(_)), "{code}: {error:?}");
@@ -1249,9 +1250,13 @@ mod tests {
         })
     }
 
-    fn plan_port(
-        replies: Vec<Result<TransportResponse, String>>,
-    ) -> (HttpFormPort<Plan>, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    type PlanPort = (
+        HttpFormPort<Plan>,
+        Arc<Mutex<Vec<String>>>,
+        Arc<Mutex<Vec<String>>>,
+    );
+
+    fn plan_port(replies: Vec<Result<TransportResponse, String>>) -> PlanPort {
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let keys = Arc::new(Mutex::new(Vec::new()));
         let port = HttpFormPort::new(Plan {
@@ -1747,8 +1752,10 @@ mod tests {
         assert_eq!(user(&port), vec!["u-1".to_owned()]);
     }
 
+    type SentHeaders = Vec<Vec<(String, String)>>;
+
     struct Capture {
-        sent: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+        sent: Arc<Mutex<SentHeaders>>,
         get_body: String,
         post_body: String,
     }

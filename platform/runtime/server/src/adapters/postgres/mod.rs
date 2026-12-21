@@ -11,7 +11,6 @@ pub use migrations::{
 };
 pub(crate) mod outbox_supervisor;
 pub(crate) mod pool;
-pub use pool::{BoundPools, DatabasePool, PoolLimits, connect_pool, connect_pool_lazy};
 pub(crate) mod request_lease;
 pub(crate) mod unit_of_work;
 pub(crate) mod worker;
@@ -119,7 +118,7 @@ mod tests {
     }
 
     mod public_consumer {
-        use crate::adapters::postgres::{BoundPools, DatabasePool, PoolLimits};
+        use crate::public::postgres::{BoundPools, DatabasePool, PoolLimits};
 
         pub fn empty_pools() -> BoundPools {
             BoundPools::new([]).unwrap()

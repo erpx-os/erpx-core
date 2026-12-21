@@ -17,7 +17,9 @@ use dioxus::html::{
 use dioxus::prelude::*;
 use erpx_client::{Transport, TransportResponse};
 use erpx_forms_product_ui::port::{Config, FormPort, HttpFormPort};
-use erpx_forms_product_ui::screens::{FormsEntry, PublicForm, PublicFormRoute};
+use erpx_forms_product_ui::screens::{
+    FormsEntry, PublicForm, PublicFormRoute, PublicFormRouteProps,
+};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -86,13 +88,15 @@ struct RouteProps {
 fn route_root(props: RouteProps) -> Element {
     PublicFormRoute(
         props.rec.0,
-        props.host_key,
-        "https://acme.example.test".to_owned(),
-        props.slug,
-        props.form_id,
-        Some("https://acme.example.test".to_owned()),
-        None,
-        None,
+        PublicFormRouteProps {
+            host_key: props.host_key,
+            base_url: "https://acme.example.test".to_owned(),
+            holding_slug: props.slug,
+            form_id: props.form_id,
+            origin: Some("https://acme.example.test".to_owned()),
+            utm_source: None,
+            campaign_id: None,
+        },
     )
 }
 
@@ -100,7 +104,7 @@ fn route_root(props: RouteProps) -> Element {
 struct SwitchProps {
     port: Port,
     config: Config,
-    slot: Arc<Mutex<Option<Signal<Config>>>>,
+    slot: Rc<Mutex<Option<Signal<Config>>>>,
 }
 
 impl PartialEq for SwitchProps {
@@ -119,7 +123,7 @@ fn switch_root(props: SwitchProps) -> Element {
 struct PortSwapProps {
     port: Port,
     config: Config,
-    slot: Arc<Mutex<Option<Signal<Port>>>>,
+    slot: Rc<Mutex<Option<Signal<Port>>>>,
 }
 
 impl PartialEq for PortSwapProps {
@@ -296,12 +300,16 @@ fn other_ready_body() -> String {
 }
 
 fn body(headline: Option<&str>, summary: Option<&str>, approved: bool, with_media: bool) -> String {
-    let content = approved
-        .then(|| json!({"id":"content-1","version":3,"headline":headline,"summary":summary}))
-        .unwrap_or(Value::Null);
-    let media = with_media
-        .then(|| json!({"id":"pub-1","altText":"Acme mark","revision":1}))
-        .unwrap_or(Value::Null);
+    let content = if approved {
+        json!({"id":"content-1","version":3,"headline":headline,"summary":summary})
+    } else {
+        Value::Null
+    };
+    let media = if with_media {
+        json!({"id":"pub-1","altText":"Acme mark","revision":1})
+    } else {
+        Value::Null
+    };
     json!({"data":{"id":"form-1","name":"Contact","version":2,"preview":{"headline":headline,"summary":summary},"presentation":{"ready":true,"blockers":[],"content":content,"media":media},"consentRequired":true}}).to_string()
 }
 
@@ -1074,8 +1082,8 @@ fn install_converter() {
 struct Live {
     dom: VirtualDom,
     tree: Tree,
-    slot: Option<Arc<Mutex<Option<Signal<Config>>>>>,
-    port_slot: Option<Arc<Mutex<Option<Signal<Port>>>>>,
+    slot: Option<Rc<Mutex<Option<Signal<Config>>>>>,
+    port_slot: Option<Rc<Mutex<Option<Signal<Port>>>>>,
     seen: Vec<String>,
 }
 
@@ -1100,7 +1108,7 @@ impl Live {
 
     fn start_switch(rec: Rec, config: Config) -> Self {
         install_converter();
-        let slot: Arc<Mutex<Option<Signal<Config>>>> = Arc::new(Mutex::new(None));
+        let slot: Rc<Mutex<Option<Signal<Config>>>> = Rc::new(Mutex::new(None));
         let mut live = Self {
             dom: VirtualDom::new_with_props(
                 switch_root,
@@ -1126,7 +1134,7 @@ impl Live {
 
     fn start_port_swap(port: Port, config: Config) -> Self {
         install_converter();
-        let slot: Arc<Mutex<Option<Signal<Port>>>> = Arc::new(Mutex::new(None));
+        let slot: Rc<Mutex<Option<Signal<Port>>>> = Rc::new(Mutex::new(None));
         let mut live = Self {
             dom: VirtualDom::new_with_props(
                 port_swap_root,

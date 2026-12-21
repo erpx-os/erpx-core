@@ -173,6 +173,12 @@ pub fn supported(kind: &str) -> bool {
     statement(kind).is_some()
 }
 
+/// Kinds whose SQL is rendered at runtime by a composition port rather than
+/// taken from this static registry.
+pub fn is_dynamic_statement(kind: &str) -> bool {
+    matches!(kind, "runtime_stmt_20" | "runtime_stmt_21")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,10 +233,4 @@ mod tests {
             statement("runtime_stmt_22").map(|s| s.sql),
         );
     }
-}
-
-/// Kinds whose SQL is rendered at runtime by a composition port rather than
-/// taken from this static registry.
-pub fn is_dynamic_statement(kind: &str) -> bool {
-    matches!(kind, "runtime_stmt_20" | "runtime_stmt_21")
 }

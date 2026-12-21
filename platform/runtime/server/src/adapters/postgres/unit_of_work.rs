@@ -163,13 +163,12 @@ impl PgUnitOfWork {
                     Ok(tx) => tx,
                     Err(error) => return (Err(error.into()), false),
                 };
-                if options.prefer_indexed_reads {
-                    if let Err(error) = sqlx::query("SET LOCAL enable_seqscan=off")
+                if options.prefer_indexed_reads
+                    && let Err(error) = sqlx::query("SET LOCAL enable_seqscan=off")
                         .execute(&mut *tx)
                         .await
-                    {
-                        return (Err(error.into()), false);
-                    }
+                {
+                    return (Err(error.into()), false);
                 }
                 match action(&mut tx, context).await {
                     Ok(value) => match tx.commit().await {

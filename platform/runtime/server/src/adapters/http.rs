@@ -27,6 +27,7 @@ use std::{
 };
 
 use crate::adapters::postgres::{
+    PersistenceError,
     config::{DatabaseBinding, DatabaseManifest},
     control_plane::sql::JOBS_HEARTBEAT,
     migrations::{MigrationFile, MigrationTrack, inspect_migrations, load_migrations},
@@ -112,16 +113,15 @@ impl ClientSchema {
     }
 }
 
-pub async fn pool_billing_evidence(pool: &DatabasePool) -> Result<BillingEvidence, ()> {
-    let (pending, sealed_malware) =
-        query_as::<Postgres, (i64, i64)>(BILLING_EVIDENCE_COUNTS_SQL)
-            .fetch_one(pool.raw())
-            .await
-            .map_err(|_| ())?;
+pub async fn pool_billing_evidence(
+    pool: &DatabasePool,
+) -> Result<BillingEvidence, PersistenceError> {
+    let (pending, sealed_malware) = query_as::<Postgres, (i64, i64)>(BILLING_EVIDENCE_COUNTS_SQL)
+        .fetch_one(pool.raw())
+        .await?;
     let latest = query_as::<Postgres, (bool, i64)>(BILLING_EVIDENCE_LATEST_SQL)
         .fetch_optional(pool.raw())
-        .await
-        .map_err(|_| ())?;
+        .await?;
     let scan_ready = pending == 0;
     let reconciliation_ready = latest.is_some_and(|(ready, _)| ready);
     Ok(BillingEvidence {
@@ -134,13 +134,12 @@ pub async fn pool_billing_evidence(pool: &DatabasePool) -> Result<BillingEvidenc
     })
 }
 
-pub async fn pool_pending_holdings(pools: &[DatabasePool]) -> Result<i64, ()> {
+pub async fn pool_pending_holdings(pools: &[DatabasePool]) -> Result<i64, PersistenceError> {
     let mut pending: i64 = 0;
     for pool in pools {
         let ready = query_scalar::<Postgres, bool>(ATTACHMENT_RECONCILIATION_READY_SQL)
             .fetch_optional(pool.raw())
-            .await
-            .map_err(|_| ())?;
+            .await?;
         if ready != Some(true) {
             pending += 1;
         }
@@ -148,11 +147,12 @@ pub async fn pool_pending_holdings(pools: &[DatabasePool]) -> Result<i64, ()> {
     Ok(pending)
 }
 
-pub async fn pool_jobs_heartbeat(pool: &DatabasePool) -> Result<Option<JobsHeartbeat>, ()> {
+pub async fn pool_jobs_heartbeat(
+    pool: &DatabasePool,
+) -> Result<Option<JobsHeartbeat>, PersistenceError> {
     let row = query_as::<Postgres, (i64, String)>(JOBS_HEARTBEAT)
         .fetch_optional(pool.raw())
-        .await
-        .map_err(|_| ())?;
+        .await?;
     Ok(row.map(|(heartbeat_at, details_json)| JobsHeartbeat {
         heartbeat_at,
         details_json,
@@ -255,12 +255,14 @@ pub struct PoolSchemaTrack<'a> {
     pub pools: Vec<(DatabasePool, Option<String>)>,
 }
 
+type PoolGroup<'a> = (
+    MigrationTrack,
+    &'a [MigrationFile],
+    Vec<&'a (DatabasePool, Option<String>)>,
+);
+
 pub async fn pool_client_schema(tracks: &[PoolSchemaTrack<'_>]) -> ClientSchema {
-    let mut grouped: Vec<(
-        MigrationTrack,
-        &[MigrationFile],
-        Vec<&(DatabasePool, Option<String>)>,
-    )> = Vec::new();
+    let mut grouped: Vec<PoolGroup<'_>> = Vec::new();
     for track in tracks {
         if let Some((_, _, pools)) = grouped
             .iter_mut()
@@ -302,14 +304,16 @@ pub trait HealthSource: Send + Sync + 'static {
     /// `billingEvidenceReadiness(env)`.
     fn billing_evidence(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, ()>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>>;
     /// Count of registered holdings whose `finalReconciliation()` row is not
     /// ready; only called while attachments V2 is enabled (route.ts:21).
-    fn pending_holdings(&self) -> Pin<Box<dyn Future<Output = Result<i64, ()>> + Send + '_>>;
+    fn pending_holdings(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<i64, PersistenceError>> + Send + '_>>;
     /// `runtimeAppSources(env.CONTROL_DB).jobsHeartbeat()`.
     fn jobs_heartbeat(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>>;
     fn now_ms(&self) -> i64 {
         now_ms()
     }
@@ -346,12 +350,12 @@ impl EnvHealthSource {
     /// `runtimeEnv()` manifest gate retained from
     /// `adapters/runtime/env.ts`: `ERPX_DATABASE_MANIFEST` must name an
     /// absolute manifest file.
-    async fn manifest(&self) -> Result<DatabaseManifest, ()> {
+    async fn manifest(&self) -> Result<DatabaseManifest, PersistenceError> {
         let path = std::env::var_os("ERPX_DATABASE_MANIFEST")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .ok_or(())?;
-        DatabaseManifest::load(path).await.map_err(|_| ())
+            .ok_or_else(|| PersistenceError::new("DATABASE_MANIFEST_UNAVAILABLE"))?;
+        DatabaseManifest::load(path).await
     }
 
     async fn pool(
@@ -359,8 +363,8 @@ impl EnvHealthSource {
         manifest: &DatabaseManifest,
         binding: DatabaseBinding,
         label: &str,
-    ) -> Result<DatabasePool, ()> {
-        let config = manifest.database(binding).map_err(|_| ())?;
+    ) -> Result<DatabasePool, PersistenceError> {
+        let config = manifest.database(binding)?;
         let key = format!("{label}:{}", config.database_name().unwrap_or_default());
         let cached = self
             .pools
@@ -370,16 +374,17 @@ impl EnvHealthSource {
         if let Some(pool) = cached {
             return Ok(pool);
         }
-        let pool = connect_pool(&config, HEALTH_POOL_LIMITS)
-            .await
-            .map_err(|_| ())?;
+        let pool = connect_pool(&config, HEALTH_POOL_LIMITS).await?;
         if let Ok(mut pools) = self.pools.lock() {
             pools.insert(key, pool.clone());
         }
         Ok(pool)
     }
 
-    async fn control_pool(&self, manifest: &DatabaseManifest) -> Result<DatabasePool, ()> {
+    async fn control_pool(
+        &self,
+        manifest: &DatabaseManifest,
+    ) -> Result<DatabasePool, PersistenceError> {
         self.pool(manifest, DatabaseBinding::ControlWrite, "CONTROL_DB")
             .await
     }
@@ -434,7 +439,8 @@ impl EnvHealthSource {
                 });
                 continue;
             };
-            let mut pools: Vec<Result<DatabasePool, ()>> = Vec::with_capacity(bindings.len());
+            let mut pools: Vec<Result<DatabasePool, PersistenceError>> =
+                Vec::with_capacity(bindings.len());
             for binding in &bindings {
                 let label = match binding {
                     DatabaseBinding::ControlWrite => "CONTROL_DB".to_owned(),
@@ -509,14 +515,16 @@ impl HealthSource for EnvHealthSource {
 
     fn billing_evidence(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, ()>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>> {
         Box::pin(async move {
             let manifest = self.manifest().await?;
             let pool = self.control_pool(&manifest).await?;
             pool_billing_evidence(&pool).await
         })
     }
-    fn pending_holdings(&self) -> Pin<Box<dyn Future<Output = Result<i64, ()>> + Send + '_>> {
+    fn pending_holdings(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<i64, PersistenceError>> + Send + '_>> {
         Box::pin(async move {
             let manifest = self.manifest().await?;
             let mut pools = Vec::new();
@@ -540,7 +548,8 @@ impl HealthSource for EnvHealthSource {
 
     fn jobs_heartbeat(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>>
+    {
         Box::pin(async move {
             let manifest = self.manifest().await?;
             let pool = self.control_pool(&manifest).await?;
@@ -1080,7 +1089,7 @@ async fn health(State(state): State<FoundationState>) -> Response {
                             pending_holdings: pending,
                         };
                     }
-                    Err(()) => failed = true,
+                    Err(_) => failed = true,
                 }
             }
             if !failed {
@@ -1092,11 +1101,11 @@ async fn health(State(state): State<FoundationState>) -> Response {
                         }
                     }
                     Ok(None) => {}
-                    Err(()) => failed = true,
+                    Err(_) => failed = true,
                 }
             }
         }
-        Err(()) => failed = true,
+        Err(_) => failed = true,
     }
     if failed {
         migration = MigrationBody {
@@ -1205,9 +1214,9 @@ mod tests {
         frozen: bool,
         scanner: ScannerRaw,
         preview: PreviewRaw,
-        billing: Result<BillingEvidence, ()>,
-        pending: Result<i64, ()>,
-        heartbeat: Result<Option<JobsHeartbeat>, ()>,
+        billing: Result<BillingEvidence, PersistenceError>,
+        pending: Result<i64, PersistenceError>,
+        heartbeat: Result<Option<JobsHeartbeat>, PersistenceError>,
         now: i64,
         schema: ClientSchema,
         api: (i64, i64),
@@ -1269,17 +1278,22 @@ mod tests {
         }
         fn billing_evidence(
             &self,
-        ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, ()>> + Send + '_>> {
-            let billing = self.billing;
+        ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>>
+        {
+            let billing = self.billing.clone();
             Box::pin(async move { billing })
         }
-        fn pending_holdings(&self) -> Pin<Box<dyn Future<Output = Result<i64, ()>> + Send + '_>> {
-            let pending = self.pending;
+        fn pending_holdings(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = Result<i64, PersistenceError>> + Send + '_>> {
+            let pending = self.pending.clone();
             Box::pin(async move { pending })
         }
         fn jobs_heartbeat(
             &self,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>> {
+        ) -> Pin<
+            Box<dyn Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>,
+        > {
             let heartbeat = self.heartbeat.clone();
             Box::pin(async move { heartbeat })
         }
@@ -1384,7 +1398,7 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["client"]["writesAllowed"], false);
         let mut failed = healthy();
-        failed.billing = Err(());
+        failed.billing = Err(PersistenceError::new("TEST_BILLING_FAILED"));
         let (status, _, body) = get(failed).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["client"]["writesAllowed"], false);
@@ -1543,7 +1557,7 @@ mod tests {
     #[tokio::test]
     async fn probe_failure_resets_only_migration_facts() {
         let mut source = healthy();
-        source.billing = Err(());
+        source.billing = Err(PersistenceError::new("TEST_BILLING_FAILED"));
         let (status, _, body) = get(source).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
@@ -1705,7 +1719,7 @@ mod tests {
         // billingEvidenceReadiness throws: the route catch resets migration
         // only; billing and jobs keep their default facts (route.ts:16-28).
         let mut source = healthy();
-        source.billing = Err(());
+        source.billing = Err(PersistenceError::new("TEST_BILLING_FAILED"));
         let (status, text, _) = get(source).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(

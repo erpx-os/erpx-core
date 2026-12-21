@@ -695,9 +695,11 @@ mod tests {
         )
     }
 
+    type AuditLog = Vec<(String, &'static str, String, Option<String>)>;
+
     #[derive(Default)]
     struct Fake {
-        audits: Mutex<Vec<(String, &'static str, String, Option<String>)>>,
+        audits: Mutex<AuditLog>,
         rechecks: Mutex<u32>,
         fail_recheck: bool,
         fail_audit: bool,
@@ -1054,9 +1056,9 @@ mod tests {
         let (addr, server) = start(fake.clone()).await;
 
         // No credential: 401 challenge, audit without token attribution.
-        let raw = format!(
-            "POST /api/mcp/executive HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-        );
+        let raw =
+            "POST /api/mcp/executive HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                .to_string();
         let (status, text, body) = raw_http(addr, raw).await;
         assert_eq!(status, 401);
         assert!(

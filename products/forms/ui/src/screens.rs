@@ -458,10 +458,10 @@ fn tracking_conflict(query: &str) -> bool {
             } else {
                 campaign
             };
-            if let Some(value) = usable {
-                if !seen.contains(&value) {
-                    seen.push(value);
-                }
+            if let Some(value) = usable
+                && !seen.contains(&value)
+            {
+                seen.push(value);
             }
         }
         if seen.len() > 1 {
@@ -508,11 +508,18 @@ pub fn port_changed(current: &Arc<dyn FormPort>, next: &Arc<dyn FormPort>) -> bo
     !Arc::ptr_eq(current, next)
 }
 
+pub type LoadedFlight = (
+    u64,
+    Arc<dyn FormPort>,
+    Config,
+    Result<Presentation, FormError>,
+);
+
 pub fn loaded_for_port<'a>(
     generation: u64,
     port: &Arc<dyn FormPort>,
     config: &Config,
-    loaded: Option<&'a (u64, Arc<dyn FormPort>, Config, Result<Presentation, FormError>)>,
+    loaded: Option<&'a LoadedFlight>,
 ) -> Option<&'a Result<Presentation, FormError>> {
     match loaded {
         Some((flight_generation, flight_port, flight_config, result))
@@ -526,18 +533,18 @@ pub fn loaded_for_port<'a>(
     }
 }
 
+pub type SubmitFlight = (
+    u64,
+    Arc<dyn FormPort>,
+    Option<Attempt>,
+    Result<Option<Receipt>, FormError>,
+);
+
 pub fn submit_for<'a>(
     generation: u64,
     port: &Arc<dyn FormPort>,
     attempt: Option<&Attempt>,
-    tagged: Option<
-        &'a (
-            u64,
-            Arc<dyn FormPort>,
-            Option<Attempt>,
-            Result<Option<Receipt>, FormError>,
-        ),
-    >,
+    tagged: Option<&'a SubmitFlight>,
 ) -> Option<&'a Result<Option<Receipt>, FormError>> {
     match tagged {
         Some((flight_generation, flight_port, Some(flight_attempt), result))
@@ -743,7 +750,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut leave_dest = use_signal(|| None::<String>);
     let leave_focus = use_signal(|| 0usize);
     let last_focus = use_signal(|| "frm-name");
-    let leave_poll = use_resource(move || {
+    use_resource(move || {
         let destination = leave_dest;
         async move {
             #[cfg(target_arch = "wasm32")]
@@ -755,7 +762,6 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             }
         }
     });
-    let _ = leave_poll;
     let submit = use_resource(move || {
         let p = live_port.peek().clone();
         async move {
@@ -1332,17 +1338,30 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     }
 }
 
+pub struct PublicFormRouteProps {
+    pub host_key: Option<String>,
+    pub base_url: String,
+    pub holding_slug: String,
+    pub form_id: String,
+    pub origin: Option<String>,
+    pub utm_source: Option<String>,
+    pub campaign_id: Option<String>,
+}
+
 #[allow(non_snake_case)]
 pub fn PublicFormRoute<T: Transport + Send + Sync + 'static>(
     transport: T,
-    host_key: Option<String>,
-    base_url: String,
-    holding_slug: String,
-    form_id: String,
-    origin: Option<String>,
-    utm_source: Option<String>,
-    campaign_id: Option<String>,
+    props: PublicFormRouteProps,
 ) -> Element {
+    let PublicFormRouteProps {
+        host_key,
+        base_url,
+        holding_slug,
+        form_id,
+        origin,
+        utm_source,
+        campaign_id,
+    } = props;
     let mut memo = use_signal(|| None::<Arc<dyn FormPort>>);
     match route_config(
         &base_url,
@@ -2733,7 +2752,7 @@ mod tests {
     struct SwitchProps {
         port: Port,
         config: Config,
-        slot: Arc<Mutex<Option<Signal<Config>>>>,
+        slot: Rc<Mutex<Option<Signal<Config>>>>,
     }
 
     impl PartialEq for SwitchProps {
@@ -2753,7 +2772,7 @@ mod tests {
     struct PortProps {
         port: Port,
         config: Config,
-        slot: Arc<Mutex<Option<Signal<Port>>>>,
+        slot: Rc<Mutex<Option<Signal<Port>>>>,
     }
 
     impl PartialEq for PortProps {
@@ -3415,8 +3434,8 @@ mod tests {
         dom: VirtualDom,
         tree: Tree,
         texts: Vec<String>,
-        slot: Option<Arc<Mutex<Option<Signal<Config>>>>>,
-        port_slot: Option<Arc<Mutex<Option<Signal<Port>>>>>,
+        slot: Option<Rc<Mutex<Option<Signal<Config>>>>>,
+        port_slot: Option<Rc<Mutex<Option<Signal<Port>>>>>,
     }
 
     impl Live {
@@ -3450,7 +3469,7 @@ mod tests {
         fn start_switch(fake: Arc<Fake>, config: Config) -> Self {
             install_converter();
             let port: Arc<dyn FormPort> = fake;
-            let slot: Arc<Mutex<Option<Signal<Config>>>> = Arc::new(Mutex::new(None));
+            let slot: Rc<Mutex<Option<Signal<Config>>>> = Rc::new(Mutex::new(None));
             let mut live = Self {
                 dom: VirtualDom::new_with_props(
                     switch_root,
@@ -3543,7 +3562,7 @@ mod tests {
         fn start_port_swap(fake: Arc<Fake>, config: Config) -> Self {
             install_converter();
             let port: Arc<dyn FormPort> = fake;
-            let slot: Arc<Mutex<Option<Signal<Port>>>> = Arc::new(Mutex::new(None));
+            let slot: Rc<Mutex<Option<Signal<Port>>>> = Rc::new(Mutex::new(None));
             let mut live = Self {
                 dom: VirtualDom::new_with_props(
                     port_root,

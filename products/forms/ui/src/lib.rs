@@ -7,7 +7,7 @@ pub use port::{
 };
 pub use screens::{
     Attempt, AttemptPlan, Click, Draft, EntryView, FormsEntry, Invalid, PublicForm, PublicFormRoute,
-    PublicFormRouteFromQuery,
+    PublicFormRouteFromQuery, PublicFormRouteProps,
     View, attempt_plan, effective_view, entry_text, entry_view, error_focus, fail_hint,
     fail_reload,
     guard_focus_script, guard_go_script, guard_install_script, guard_keep_script,
