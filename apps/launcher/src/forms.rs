@@ -198,6 +198,19 @@ mod tests {
     }
 
     #[test]
+    fn loader_leaves_forms_paths_in_place() {
+        let source = include_str!("../index.html");
+        let support = source
+            .find("path.indexOf(\"/support/\") === 0")
+            .expect("support guard");
+        let forms = source
+            .find("path.indexOf(\"/forms/\") === 0")
+            .expect("forms guard");
+        let redirect = source.find("go(\"dom\")").expect("dom redirect");
+        assert!(support < forms && forms < redirect);
+    }
+
+    #[test]
     fn standalone_mount_reads_stand_and_renders_the_public_route_without_a_gate() {
         let source = include_str!("forms.rs");
         let start = source.find("pub fn FormsStandalone").expect("mount");
