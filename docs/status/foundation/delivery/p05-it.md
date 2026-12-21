@@ -243,3 +243,7 @@ Lead provisioned stable VAPID env (`ERPX_PUSH_VAPID_PUBLIC_KEY`/`_PRIVATE_KEY`/`
 #### Context-user strip verified DELIBERATE (lane 511, 2026-12-21)
 
 Lane 511 re-verified the lane 477 deliberate-strip classification leg-by-leg; IT is DELIBERATE on every leg, no fix owed. The port strips `x-erpx-context-user` via `SERVER_ONLY_HEADERS` (`products/it/ui/src/port.rs:1016`, filtered in `new()` and `send_headers`), pinned by `server_only_identity_headers_never_sent`; servers derive the actor from proof/`AuthorizedWorkContext`, never the header. Live PDA stamp4 vs stamp5 identical `200` on entries/iam/agents/approvals (leave control differentiates `422`→`200` on the same PDA). One optional hardening residual: sub-port `ctx_headers` passes a directly-seeded user through but is unreachable from mounts. Evidence: `.scratch/dev/ember-native/lane511/REPORT.md`.
+
+#### Rebuilt-bundle browser drive (lane 549, 2026-12-21)
+
+Lane 549 drove IT on the lane 524 bundles: signed-out denied PASS; Shell + standalone home PASS; Entries (`people/access/entries` `200`), Assignments (`iam/assignments` `200`, 269 rows), Agents (honest-empty `200`) PASS. Approvals FAIL: browser `GET workflow/approvals` `404` while PDA-direct is `200` — gateway never forwards (lane 556 tracing); Readiness tile `422` on both paths (lane 556 classifying). `-04` witnessed: denied gate + allowed home/entries/assignments/agents reads. Evidence: `.scratch/dev/ember-native/lane549/REPORT.md`.
