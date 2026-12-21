@@ -10,7 +10,9 @@ use erpx_manufacturing_server::public::planning::{
 use erpx_manufacturing_server::public::specification::{
     CreateRequest, ReviewAction, ReviewRequest, SpecificationLineInput,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis,
+};
 
 const NOW: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
 

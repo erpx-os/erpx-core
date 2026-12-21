@@ -38,10 +38,7 @@ impl OrderEventsRead for Probe {
 
 #[test]
 fn owner_sql_is_the_frozen_read_plan() {
-    assert_eq!(
-        ORDER_EVENTS_SQL,
-        PLAN_ORDER_EVENTS.sql.replace('?', "$1")
-    );
+    assert_eq!(ORDER_EVENTS_SQL, PLAN_ORDER_EVENTS.sql.replace('?', "$1"));
     assert_eq!(ORDER_EVENTS_SQL.matches("$1").count(), 1);
 }
 
@@ -57,7 +54,9 @@ async fn get(order_id: &str, host: &str) -> (u16, serde_json::Value) {
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+    let server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let raw = format!(
         "GET /api/v1/holdings/acme/production/orders/{order_id}/events HTTP/1.1\r\n\
@@ -75,7 +74,10 @@ async fn get(order_id: &str, host: &str) -> (u16, serde_json::Value) {
         .and_then(|value| value.parse().ok())
         .unwrap();
     let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-    (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+    (
+        status,
+        serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    )
 }
 
 #[tokio::test]

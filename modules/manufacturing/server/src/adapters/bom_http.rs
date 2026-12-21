@@ -5,8 +5,8 @@
 //! Company scope, purchase admission and the serializable owner read remain
 //! composition responsibilities supplied through the backend trait.
 use erpx_platform_runtime_server::public::http_support::{
-    header, routing::get, serde_json, HeaderMap, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -194,11 +194,17 @@ fn parse_specification_selector(query: Option<&str>) -> Result<Option<String>, B
     Ok(selector)
 }
 
-fn extract_specification(data: &serde_json::Value, id: &str) -> Result<serde_json::Value, BusinessError> {
+fn extract_specification(
+    data: &serde_json::Value,
+    id: &str,
+) -> Result<serde_json::Value, BusinessError> {
     let found = data
         .get("specifications")
         .and_then(serde_json::Value::as_array)
-        .and_then(|rows| rows.iter().find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id)))
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id))
+        })
         .cloned()
         .ok_or_else(missing)?;
     Ok(serde_json::json!({"specifications": [found]}))
@@ -587,7 +593,10 @@ mod tests {
             "specification=bad\u{0001}id",
             "",
         ] {
-            assert!(parse_specification_selector(Some(query)).is_err(), "{query}");
+            assert!(
+                parse_specification_selector(Some(query)).is_err(),
+                "{query}"
+            );
         }
         let overlong = format!("specification={}", "x".repeat(201));
         assert!(parse_specification_selector(Some(&overlong)).is_err());
@@ -691,7 +700,10 @@ mod tests {
 
         let response = raw_http(addr, &get(&format!("{path}?specification=missing"))).await;
         assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
-        assert!(body_of(&response).contains("SPECIFICATION_NOT_FOUND"), "{response}");
+        assert!(
+            body_of(&response).contains("SPECIFICATION_NOT_FOUND"),
+            "{response}"
+        );
 
         let response = raw_http(addr, &get(&format!("{path}?specification=denied"))).await;
         assert!(response.starts_with("HTTP/1.1 403 "), "{response}");

@@ -76,7 +76,10 @@ impl<'a> PgProductionOrderRead<'a> {
         }
     }
 
-    async fn spec_lines(&mut self, specification_id: Option<&str>) -> Result<Vec<SpecificationLine>, Error> {
+    async fn spec_lines(
+        &mut self,
+        specification_id: Option<&str>,
+    ) -> Result<Vec<SpecificationLine>, Error> {
         let Some(specification_id) = specification_id else {
             return Ok(Vec::new());
         };
@@ -110,7 +113,11 @@ impl<'a> PgProductionOrderRead<'a> {
             .collect()
     }
 
-    async fn report_actor(&mut self, order_id: &str, expected_version: i64) -> Result<Option<String>, Error> {
+    async fn report_actor(
+        &mut self,
+        order_id: &str,
+        expected_version: i64,
+    ) -> Result<Option<String>, Error> {
         let actor = sqlx::query_scalar(REPORT_ACTOR_SQL)
             .bind(order_id)
             .bind(expected_version)
@@ -146,11 +153,12 @@ impl<'a> PgProductionOrderRead<'a> {
         company: &CompanyId,
         attachment_set_ids: &[String],
     ) -> Result<Vec<AttachmentSetRow>, Error> {
-        let ids_json = serde_json::to_string(attachment_set_ids)
-            .map_err(|_| BusinessError::invalid(
+        let ids_json = serde_json::to_string(attachment_set_ids).map_err(|_| {
+            BusinessError::invalid(
                 "MANUFACTURING_ORDER_REQUEST_INVALID",
                 "Review the production order command details.",
-            ))?;
+            )
+        })?;
         let rows = sqlx::query(ATTACHMENT_SETS_SQL)
             .bind(company.as_str())
             .bind(ids_json)
@@ -177,7 +185,9 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         company: &'a CompanyId,
         branch_id: Option<&'a str>,
     ) -> ProductionOrderFuture<'a, Option<ScopedOrder>, Error> {
-        Box::pin(async move { PgProductionOrderRead::scoped_order(self, order_id, company, branch_id).await })
+        Box::pin(async move {
+            PgProductionOrderRead::scoped_order(self, order_id, company, branch_id).await
+        })
     }
 
     fn order_specification_lines<'a>(
@@ -199,7 +209,9 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         order_id: &'a str,
         expected_version: i64,
     ) -> ProductionOrderFuture<'a, Option<String>, Error> {
-        Box::pin(async move { PgProductionOrderRead::report_actor(self, order_id, expected_version).await })
+        Box::pin(async move {
+            PgProductionOrderRead::report_actor(self, order_id, expected_version).await
+        })
     }
 
     fn operation<'a>(
@@ -207,7 +219,9 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         operation_id: &'a str,
         specification_id: Option<&'a str>,
     ) -> ProductionOrderFuture<'a, Option<RoutingOperation>, Error> {
-        Box::pin(async move { PgProductionOrderRead::operation(self, operation_id, specification_id).await })
+        Box::pin(async move {
+            PgProductionOrderRead::operation(self, operation_id, specification_id).await
+        })
     }
 
     fn attachment_sets<'a>(
@@ -215,9 +229,9 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         company: &'a CompanyId,
         attachment_set_ids: &'a [String],
     ) -> ProductionOrderFuture<'a, Vec<AttachmentSetRow>, Error> {
-        Box::pin(
-            async move { PgProductionOrderRead::attachment_sets(self, company, attachment_set_ids).await },
-        )
+        Box::pin(async move {
+            PgProductionOrderRead::attachment_sets(self, company, attachment_set_ids).await
+        })
     }
 }
 
@@ -244,7 +258,10 @@ mod tests {
             SPECIFICATION_LINES_SQL,
             crate::public::native_command::PLAN_ORDER_SPECIFICATION_LINES
                 .sql
-                .replace("SELECT l.*,p.tracking_mode", "SELECT l.product_id,l.quantity_milli")
+                .replace(
+                    "SELECT l.*,p.tracking_mode",
+                    "SELECT l.product_id,l.quantity_milli"
+                )
                 .replace("l.specification_id=?", "l.specification_id=$1")
         );
         assert_eq!(

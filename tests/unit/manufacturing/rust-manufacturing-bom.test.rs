@@ -504,9 +504,7 @@ fn text_limits_use_chars_min_and_bytes_max_with_js_trim_edges() {
     let mut control = specification();
     control.name = "Bounded\u{0007}assembly".to_owned();
     assert_eq!(
-        validate_register(&actor(), vec![control])
-            .unwrap_err()
-            .code,
+        validate_register(&actor(), vec![control]).unwrap_err().code,
         "MANUFACTURING_BOM_SOURCE_INVALID"
     );
 }

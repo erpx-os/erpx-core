@@ -390,9 +390,9 @@ impl PlanningWorkspaceRepository for PgPlanningWorkspaceRead<'_> {
         actor: &'a PlanningActor,
         id: &'a str,
     ) -> PlanningReadFuture<'a, Option<PlanningRecommendation>, Self::Error> {
-        Box::pin(async move {
-            PgPlanningWorkspaceRead::recommendation_by_id(self, actor, id).await
-        })
+        Box::pin(
+            async move { PgPlanningWorkspaceRead::recommendation_by_id(self, actor, id).await },
+        )
     }
 }
 
@@ -402,10 +402,17 @@ mod tests {
 
     #[test]
     fn planning_by_id_queries_are_scoped_and_return_full_rows() {
-        assert!(SCENARIO_BY_ID_SQL.contains("WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) LIMIT 2"));
+        assert!(SCENARIO_BY_ID_SQL.contains(
+            "WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) LIMIT 2"
+        ));
         assert!(SCENARIO_BY_ID_SQL.contains("shortages_json,context_json"));
-        assert!(RECOMMENDATION_BY_ID_SQL.contains("WHERE recommendation.id=$1 AND scenario.company_id=$2"));
-        assert!(RECOMMENDATION_BY_ID_SQL.contains("AND scenario.company_id=recommendation.company_id"));
+        assert!(
+            RECOMMENDATION_BY_ID_SQL
+                .contains("WHERE recommendation.id=$1 AND scenario.company_id=$2")
+        );
+        assert!(
+            RECOMMENDATION_BY_ID_SQL.contains("AND scenario.company_id=recommendation.company_id")
+        );
         assert!(RECOMMENDATION_BY_ID_SQL.contains("LIMIT 2"));
         for sql in [SCENARIO_BY_ID_SQL, RECOMMENDATION_BY_ID_SQL] {
             assert!(sql.starts_with("SELECT "), "{sql}");

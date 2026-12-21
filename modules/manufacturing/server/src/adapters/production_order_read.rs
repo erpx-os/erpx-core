@@ -3,7 +3,7 @@ use crate::application::production_order_read::{
 };
 use crate::domain::bom::BomActor;
 use crate::domain::production_order_read::{
-    limit_exceeded, source_invalid, ProductionOrderRow, MAX_ORDERS, ORDERS_SQL, ORDER_BY_ID_SQL,
+    MAX_ORDERS, ORDER_BY_ID_SQL, ORDERS_SQL, ProductionOrderRow, limit_exceeded,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
@@ -136,7 +136,7 @@ mod tests {
             }
         }
         assert_eq!(
-            source_invalid().code,
+            crate::domain::production_order_read::source_invalid().code,
             "MANUFACTURING_ORDER_READ_SOURCE_INVALID"
         );
     }

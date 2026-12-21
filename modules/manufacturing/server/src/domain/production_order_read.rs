@@ -1,4 +1,4 @@
-use crate::domain::bom::{identifier, nonnegative, positive, text_trimmed, MAX_SAFE_INTEGER};
+use crate::domain::bom::{MAX_SAFE_INTEGER, identifier, nonnegative, positive, text_trimmed};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
 

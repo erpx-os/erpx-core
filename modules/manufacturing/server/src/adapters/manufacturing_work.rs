@@ -207,7 +207,11 @@ mod tests {
         assert_eq!(PLAN_OPEN_ORDERS.caller, "manufacturing.workspace");
         assert_eq!(
             PLAN_OPEN_ORDERS.binds,
-            &[BindField::CompanyId, BindField::BranchId, BindField::BranchId][..]
+            &[
+                BindField::CompanyId,
+                BindField::BranchId,
+                BindField::BranchId
+            ][..]
         );
         assert!(PLAN_OPEN_ORDERS.scope.company);
         assert!(PLAN_OPEN_ORDERS.scope.branch);
@@ -276,7 +280,10 @@ mod tests {
         );
         let expected = format!(
             "SELECT {}",
-            (1..=12).map(|n| format!("${n}")).collect::<Vec<_>>().join(",")
+            (1..=12)
+                .map(|n| format!("${n}"))
+                .collect::<Vec<_>>()
+                .join(",")
         );
         assert_eq!(positional(&input), expected);
         assert_eq!(positional("?"), "$1");

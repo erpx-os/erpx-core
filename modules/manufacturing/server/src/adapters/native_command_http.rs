@@ -31,9 +31,8 @@ const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 pub type NativeReadPlanFuture<'a> =
     Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
 
-pub type NativePlanExecuteFuture<'a> = Pin<
-    Box<dyn Future<Output = Result<Option<serde_json::Value>, BusinessError>> + Send + 'a>,
->;
+pub type NativePlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<serde_json::Value>, BusinessError>> + Send + 'a>>;
 
 /// Scope facts the live caller already resolved from its WorkContext.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -769,7 +768,13 @@ mod tests {
             ..scope()
         };
         assert!(plan(kinds::RD_SPECIFICATIONS, &at_scalar_bounds).is_ok());
-        assert!(plan(kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ, &at_scalar_bounds).is_ok());
+        assert!(
+            plan(
+                kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ,
+                &at_scalar_bounds
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1647,7 +1652,9 @@ mod tests {
         assert_eq!(value["data"]["rows"], serde_json::json!(1));
         assert_eq!(
             probe.write_seen.lock().unwrap().as_slice(),
-            ["acme.example.test|acme|manufacturing_write_order_version_step|[1798761600000,\"order-1\",3]"]
+            [
+                "acme.example.test|acme|manufacturing_write_order_version_step|[1798761600000,\"order-1\",3]"
+            ]
         );
         server.abort();
     }

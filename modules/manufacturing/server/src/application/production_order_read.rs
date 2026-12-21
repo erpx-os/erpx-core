@@ -1,7 +1,7 @@
 use crate::domain::bom::BomActor;
 use crate::domain::production_order_command::order_not_found;
 use crate::domain::production_order_read::{
-    limit_exceeded, validate_order_id, ProductionOrderRow, MAX_ORDERS,
+    MAX_ORDERS, ProductionOrderRow, limit_exceeded, validate_order_id,
 };
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use std::future::Future;
@@ -198,9 +198,11 @@ mod tests {
             Err(limit_exceeded())
         );
         let mut fake = Fake::new(vec![row()]);
-        assert!(production_order(&allowed(), &mut fake, "", NOW)
-            .await
-            .is_err());
+        assert!(
+            production_order(&allowed(), &mut fake, "", NOW)
+                .await
+                .is_err()
+        );
         assert_eq!(*fake.calls.lock().unwrap(), 0);
     }
 }

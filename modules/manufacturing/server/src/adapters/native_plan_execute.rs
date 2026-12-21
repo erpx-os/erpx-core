@@ -198,7 +198,9 @@ fn bind_write_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
     let mut arguments = PgArguments::default();
     for value in values {
         match value {
-            Value::Null => arguments.add(Option::<String>::None).map_err(|_| invalid())?,
+            Value::Null => arguments
+                .add(Option::<String>::None)
+                .map_err(|_| invalid())?,
             Value::Bool(flag) => arguments.add(*flag).map_err(|_| invalid())?,
             Value::Number(number) => {
                 if let Some(integer) = number.as_i64() {
@@ -235,10 +237,15 @@ fn bind_write_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
 
 impl NativeReadPlanBackend for PgNativePlanExecutor {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
-        Box::pin(async move { crate::adapters::native_command_http::plan(request.kind, request.scope) })
+        Box::pin(
+            async move { crate::adapters::native_command_http::plan(request.kind, request.scope) },
+        )
     }
 
-    fn execute_plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativePlanExecuteFuture<'a> {
+    fn execute_plan<'a>(
+        &'a self,
+        request: NativeReadPlanRequest<'a>,
+    ) -> NativePlanExecuteFuture<'a> {
         Box::pin(async move {
             if !is_owner_read(request.kind) {
                 return Ok(None);

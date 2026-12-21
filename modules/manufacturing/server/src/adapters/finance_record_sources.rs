@@ -198,7 +198,9 @@ mod tests {
         for oracle in [DEBIT, CREDIT, COST] {
             assert!(JOURNAL_SQL.contains(oracle), "missing {oracle}");
         }
-        assert!(JOURNAL_SQL.contains("JOIN finance_journals journal ON journal.id=posting.journal_id"));
+        assert!(
+            JOURNAL_SQL.contains("JOIN finance_journals journal ON journal.id=posting.journal_id")
+        );
         assert_eq!(JOURNAL_SQL.matches("(SELECT sum(").count(), 3);
         assert_eq!(JOURNAL_SQL.matches("SELECT").count(), 4);
     }
@@ -207,13 +209,22 @@ mod tests {
     fn owner_exists_sql_wraps_journal_as_owner_source() {
         let sql = journal_owner_exists_sql("SELECT id,company_id FROM finance_journals");
         assert!(sql.starts_with("EXISTS(SELECT 1 FROM (SELECT id,company_id FROM finance_journals) root JOIN (SELECT posting.company_id,posting.journal_id id FROM manufacturing_order_postings posting"));
-        assert!(sql.ends_with(") owner_source ON owner_source.id=root.id AND owner_source.company_id=root.company_id)"));
+        assert!(sql.ends_with(
+            ") owner_source ON owner_source.id=root.id AND owner_source.company_id=root.company_id)"
+        ));
     }
 
     #[test]
     fn statements_are_read_only() {
         let upper = JOURNAL_SQL.to_uppercase();
-        for forbidden in ["INSERT", "DELETE", "UPDATE ", "FOR UPDATE", "FOR SHARE", "LOCK TABLE"] {
+        for forbidden in [
+            "INSERT",
+            "DELETE",
+            "UPDATE ",
+            "FOR UPDATE",
+            "FOR SHARE",
+            "LOCK TABLE",
+        ] {
             assert!(!upper.contains(forbidden), "found {forbidden}");
         }
     }

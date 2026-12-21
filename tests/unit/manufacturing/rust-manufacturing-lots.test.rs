@@ -30,7 +30,12 @@ impl ManufacturingLotRepository for Fake {
         lot: &'a str,
     ) -> Fut<'a, Option<MaterialLotFacts>> {
         self.calls.push(format!("read:{lot}"));
-        let index = self.calls.iter().filter(|call| call.starts_with("read:")).count() - 1;
+        let index = self
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("read:"))
+            .count()
+            - 1;
         let facts = self.facts.get(index).cloned().flatten();
         Box::pin(async move { Ok(facts) })
     }
@@ -188,13 +193,28 @@ fn material_lot_guard_covers_state_version_quantity_expiry_and_holds() {
     .unwrap();
     assert_eq!(ok.value_minor, 100);
     for (case, fact) in [
-        ("held", MaterialLotFacts { held: true, ..facts(1_000, 100, 4) }),
-        ("status", MaterialLotFacts { status: "depleted".into(), ..facts(1_000, 100, 4) }),
+        (
+            "held",
+            MaterialLotFacts {
+                held: true,
+                ..facts(1_000, 100, 4)
+            },
+        ),
+        (
+            "status",
+            MaterialLotFacts {
+                status: "depleted".into(),
+                ..facts(1_000, 100, 4)
+            },
+        ),
         ("version", facts(1_000, 100, 5)),
         ("quantity", facts(999, 100, 4)),
         (
             "expiry",
-            MaterialLotFacts { expiry_date: Some("2026-09-30".into()), ..facts(1_000, 100, 4) },
+            MaterialLotFacts {
+                expiry_date: Some("2026-09-30".into()),
+                ..facts(1_000, 100, 4)
+            },
         ),
     ] {
         let error = plan_material_lots(
@@ -360,15 +380,29 @@ fn output_value_and_genealogy_split_across_allocations() {
         },
     ];
     let issues = [
-        MaterialIssueRow { id: "issue-a".into(), quantity_milli: 1_000 },
-        MaterialIssueRow { id: "issue-b".into(), quantity_milli: 800 },
+        MaterialIssueRow {
+            id: "issue-a".into(),
+            quantity_milli: 1_000,
+        },
+        MaterialIssueRow {
+            id: "issue-b".into(),
+            quantity_milli: 800,
+        },
     ];
-    let plan = plan_output_lots(&input, &allocations, &issues).unwrap().unwrap();
+    let plan = plan_output_lots(&input, &allocations, &issues)
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        plan.lots.iter().map(|lot| lot.value_minor).collect::<Vec<_>>(),
+        plan.lots
+            .iter()
+            .map(|lot| lot.value_minor)
+            .collect::<Vec<_>>(),
         [1_778, 1_422]
     );
-    assert_eq!(plan.lots.iter().map(|lot| lot.value_minor).sum::<i64>(), 3_200);
+    assert_eq!(
+        plan.lots.iter().map(|lot| lot.value_minor).sum::<i64>(),
+        3_200
+    );
     assert_eq!(plan.lots[0].lot_id, "mfg-output-lot-key-0");
     assert_eq!(plan.lots[1].output_id, "mfg-output-key-1");
     assert_eq!(
@@ -405,7 +439,10 @@ fn output_value_and_genealogy_split_across_allocations() {
 #[tokio::test]
 async fn output_posting_reads_issue_evidence_then_commits() {
     let mut fake = Fake {
-        issues: vec![MaterialIssueRow { id: "issue-a".into(), quantity_milli: 1_000 }],
+        issues: vec![MaterialIssueRow {
+            id: "issue-a".into(),
+            quantity_milli: 1_000,
+        }],
         ..Fake::default()
     };
     let result = post_output_lots(
@@ -463,7 +500,12 @@ async fn material_posting_filters_other_products_and_commits_one_plan() {
             tracking_mode: TrackingMode::Lot,
             required_milli: 1_000,
             allocations: vec![
-                MaterialAllocation { product_id: "other".into(), lot_id: "other-lot".into(), quantity_milli: 5, balance_version: 1 },
+                MaterialAllocation {
+                    product_id: "other".into(),
+                    lot_id: "other-lot".into(),
+                    quantity_milli: 5,
+                    balance_version: 1,
+                },
                 allocation("lot", 1_000, 1),
             ],
         },

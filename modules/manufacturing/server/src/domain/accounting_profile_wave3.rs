@@ -275,7 +275,9 @@ mod tests {
         let draft = ProfileDraft::parse(&draft()).unwrap();
         assert!(require_profile_sources(&draft, Some("THB")).is_ok());
         assert_eq!(
-            require_profile_sources(&draft, Some("USD")).unwrap_err().code,
+            require_profile_sources(&draft, Some("USD"))
+                .unwrap_err()
+                .code,
             "MANUFACTURING_CURRENCY_ADAPTER"
         );
         assert_eq!(
@@ -287,7 +289,9 @@ mod tests {
             ..draft
         };
         assert_eq!(
-            require_profile_sources(&shared, Some("THB")).unwrap_err().code,
+            require_profile_sources(&shared, Some("THB"))
+                .unwrap_err()
+                .code,
             "MANUFACTURING_WIP_ACCOUNT"
         );
     }
@@ -317,21 +321,20 @@ mod tests {
     #[test]
     fn reason_and_identifier_bounds_count_unicode_scalars() {
         let at_limit = "ก".repeat(MAX_REASON);
-        let input = ReviewInput::parse(
-            &json!({"action":"approve","expectedVersion":1,"reason":at_limit}),
-        )
-        .unwrap();
+        let input =
+            ReviewInput::parse(&json!({"action":"approve","expectedVersion":1,"reason":at_limit}))
+                .unwrap();
         assert_eq!(input.reason.chars().count(), MAX_REASON);
         let over = "ก".repeat(MAX_REASON + 1);
-        assert!(ReviewInput::parse(
-            &json!({"action":"approve","expectedVersion":1,"reason":over})
-        )
-        .is_err());
+        assert!(
+            ReviewInput::parse(&json!({"action":"approve","expectedVersion":1,"reason":over}))
+                .is_err()
+        );
         let emoji = "😀".repeat(MAX_REASON);
-        assert!(ReviewInput::parse(
-            &json!({"action":"approve","expectedVersion":1,"reason":emoji})
-        )
-        .is_ok());
+        assert!(
+            ReviewInput::parse(&json!({"action":"approve","expectedVersion":1,"reason":emoji}))
+                .is_ok()
+        );
         let thai_id = "ก".repeat(MAX_IDENTIFIER);
         let draft = ProfileDraft::parse(&json!({
             "chartId": thai_id,

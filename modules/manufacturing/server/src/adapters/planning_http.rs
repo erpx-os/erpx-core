@@ -182,7 +182,10 @@ fn row_id(row: &serde_json::Value) -> Option<&str> {
     row.get("id").and_then(serde_json::Value::as_str)
 }
 
-fn extract_scenario(data: &serde_json::Value, id: &str) -> Result<serde_json::Value, BusinessError> {
+fn extract_scenario(
+    data: &serde_json::Value,
+    id: &str,
+) -> Result<serde_json::Value, BusinessError> {
     let object = data.as_object().ok_or_else(missing)?;
     let scenario = object
         .get("scenarios")
@@ -198,7 +201,9 @@ fn extract_scenario(data: &serde_json::Value, id: &str) -> Result<serde_json::Va
             .and_then(serde_json::Value::as_array)
             .map(|rows| {
                 rows.iter()
-                    .filter(|row| row.get("scenario_id").and_then(serde_json::Value::as_str) == Some(id))
+                    .filter(|row| {
+                        row.get("scenario_id").and_then(serde_json::Value::as_str) == Some(id)
+                    })
                     .cloned()
                     .collect()
             })
@@ -208,7 +213,10 @@ fn extract_scenario(data: &serde_json::Value, id: &str) -> Result<serde_json::Va
     Ok(serde_json::Value::Object(selected))
 }
 
-fn extract_recommendation(data: &serde_json::Value, id: &str) -> Result<serde_json::Value, BusinessError> {
+fn extract_recommendation(
+    data: &serde_json::Value,
+    id: &str,
+) -> Result<serde_json::Value, BusinessError> {
     let object = data.as_object().ok_or_else(missing)?;
     let recommendation = object
         .get("recommendations")
@@ -287,32 +295,36 @@ impl PlanningHttpState {
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
         let detail = match (scenario_id.as_deref(), recommendation_id.as_deref()) {
-            (Some(id), None) => target
-                .backend
-                .read_scenario(
-                    PlanningHttpRequest {
-                        host: &target.host,
-                        holding_slug: &target.holding_slug,
-                        headers,
-                        scenario_id: Some(id),
-                        recommendation_id: None,
-                    },
-                    id,
-                )
-                .await?,
-            (None, Some(id)) => target
-                .backend
-                .read_recommendation(
-                    PlanningHttpRequest {
-                        host: &target.host,
-                        holding_slug: &target.holding_slug,
-                        headers,
-                        scenario_id: None,
-                        recommendation_id: Some(id),
-                    },
-                    id,
-                )
-                .await?,
+            (Some(id), None) => {
+                target
+                    .backend
+                    .read_scenario(
+                        PlanningHttpRequest {
+                            host: &target.host,
+                            holding_slug: &target.holding_slug,
+                            headers,
+                            scenario_id: Some(id),
+                            recommendation_id: None,
+                        },
+                        id,
+                    )
+                    .await?
+            }
+            (None, Some(id)) => {
+                target
+                    .backend
+                    .read_recommendation(
+                        PlanningHttpRequest {
+                            host: &target.host,
+                            holding_slug: &target.holding_slug,
+                            headers,
+                            scenario_id: None,
+                            recommendation_id: Some(id),
+                        },
+                        id,
+                    )
+                    .await?
+            }
             _ => None,
         };
         if let Some(response) = detail {

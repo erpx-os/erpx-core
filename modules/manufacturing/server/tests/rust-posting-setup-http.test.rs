@@ -5,15 +5,15 @@
 //! Idempotency-Key, 201 create) and the owner SQL constants.
 
 use erpx_manufacturing_server::public::native_r3_posting_prereq::{
-    prerequisites_router, PrereqHttpBackend, PrereqHttpFuture, PrereqHttpRequest, PrereqHttpTarget,
-    PERIODS_SQL, RATES_SQL,
+    PERIODS_SQL, PrereqHttpBackend, PrereqHttpFuture, PrereqHttpRequest, PrereqHttpTarget,
+    RATES_SQL, prerequisites_router,
 };
 use erpx_manufacturing_server::public::native_r3_posting_setup::{
-    posting_setup_router, PostingSetupHttpBackend, PostingSetupHttpFuture, PostingSetupHttpRequest,
-    PostingSetupHttpTarget, POSTING_SETUP_SQL,
+    POSTING_SETUP_SQL, PostingSetupHttpBackend, PostingSetupHttpFuture, PostingSetupHttpRequest,
+    PostingSetupHttpTarget, posting_setup_router,
 };
-use erpx_platform_runtime_server::public::http_support::{serve, Router};
-use serde_json::{json, Value};
+use erpx_platform_runtime_server::public::http_support::{Router, serve};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 struct Probe;
@@ -34,9 +34,7 @@ impl PostingSetupHttpBackend for Probe {
 
 impl PrereqHttpBackend for Probe {
     fn prerequisites<'a>(&'a self, _: PrereqHttpRequest<'a>) -> PrereqHttpFuture<'a, Value> {
-        Box::pin(async {
-            Ok(json!({"charts": [], "accounts": [], "periods": [], "rates": []}))
-        })
+        Box::pin(async { Ok(json!({"charts": [], "accounts": [], "periods": [], "rates": []})) })
     }
 }
 
@@ -69,14 +67,13 @@ fn owner_sql_is_pinned() {
     assert!(RATES_SQL.contains("r.currency_per_usd::text currency_per_usd"));
 }
 
-async fn call(
-    router: Router,
-    raw: String,
-) -> (u16, Value, String) {
+async fn call(router: Router, raw: String) -> (u16, Value, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+    let server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(raw.as_bytes()).await.unwrap();
     let mut bytes = Vec::new();
@@ -110,7 +107,10 @@ async fn get_posting_setup_returns_exact_data_envelope() {
         body,
         json!({"data": {"configuration": null, "charts": [], "accounts": []}})
     );
-    assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+    assert!(
+        head.to_lowercase()
+            .contains("cache-control: private, no-store")
+    );
 }
 
 #[tokio::test]
@@ -175,7 +175,10 @@ async fn unregistered_host_is_404_and_query_is_422() {
     );
     let (status, body, _) = call(setup_router(), raw).await;
     assert_eq!(status, 422);
-    assert_eq!(body["error"]["code"], "MANUFACTURING_POSTING_REQUEST_INVALID");
+    assert_eq!(
+        body["error"]["code"],
+        "MANUFACTURING_POSTING_REQUEST_INVALID"
+    );
 }
 
 #[test]

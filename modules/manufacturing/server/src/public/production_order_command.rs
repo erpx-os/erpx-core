@@ -5,10 +5,6 @@
 //! owner writes inside the caller Holding transaction, and executes the
 //! owner SQL through [`PgProductionOrderRead`] and the executor
 //! prepare/apply/retain core. Consumers never import adapter internals.
-pub use crate::adapters::production_order_command_http::{
-    ProductionOrderHttpBackend, ProductionOrderHttpFuture, ProductionOrderHttpRequest,
-    ProductionOrderHttpResponse, ProductionOrderHttpTarget, production_order_command_router,
-};
 pub use crate::adapters::production_order_command_executor::{
     AccountingProfileFacts, CommercialProductionOrderPurchaseGate, DenyProductionOrderActorSource,
     DenyProductionOrderPurchaseGate, ExecError, Field, GUARD_APPROVED_PROFILE_SQL,
@@ -24,6 +20,10 @@ pub use crate::adapters::production_order_command_executor::{
     outbox_payload_json, purchase_purpose, receipt_authority_json, resolved_actor_from_facts,
     to_pg_binds, valid_command_key, validate_resolved,
 };
+pub use crate::adapters::production_order_command_http::{
+    ProductionOrderHttpBackend, ProductionOrderHttpFuture, ProductionOrderHttpRequest,
+    ProductionOrderHttpResponse, ProductionOrderHttpTarget, production_order_command_router,
+};
 pub use crate::adapters::production_order_command_postgres::{
     ATTACHMENT_SETS_SQL, OPERATION_SQL, PgProductionOrderRead, REPORT_ACTOR_SQL, SCOPED_ORDER_SQL,
     SPECIFICATION_LINES_SQL,
@@ -36,5 +36,5 @@ pub use crate::application::production_order_command::{
 };
 pub use crate::domain::production_order_command::{
     MaterialLotAllocation, OperationInput, OrderAction, OrderCommand, OutputLotAllocation,
-    ProductionOrderActor, ReportInput, parse_order_command, qty_to_milli, money_to_minor, utc_date,
+    ProductionOrderActor, ReportInput, money_to_minor, parse_order_command, qty_to_milli, utc_date,
 };

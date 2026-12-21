@@ -49,7 +49,9 @@ use erpx_identity_access_server::public::effective_authority::{
 };
 use erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest;
 use erpx_identity_access_server::public::{AccountPolicy, RequestAudience};
-use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue, header};
+use erpx_platform_runtime_server::public::http_support::{
+    HeaderMap, HeaderName, HeaderValue, header,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PersistenceError, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -81,16 +83,14 @@ pub const GUARD_ORDER_VERSION_SQL: &str =
 
 /// `GUARD_PLAN_INDEPENDENT_QC` with `$n` binds: `[order_id, expected_version,
 /// user_id]`.
-pub const GUARD_INDEPENDENT_QC_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM manufacturing_order_events WHERE order_id=$1 AND action='report' AND version=$2 AND actor_id<>$3)";
+pub const GUARD_INDEPENDENT_QC_SQL: &str = "SELECT EXISTS(SELECT 1 FROM manufacturing_order_events WHERE order_id=$1 AND action='report' AND version=$2 AND actor_id<>$3)";
 
 /// `GUARD_PLAN_ROUTING_SEQUENCE` with `$n` binds:
 /// `[specification_id, ordinal, order_id]`.
 pub const GUARD_ROUTING_SEQUENCE_SQL: &str = "SELECT NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=$1 AND op.ordinal<$2 AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=$3 AND e.operation_id=op.id))";
 
 /// Commerce stock row lock for one warehouse/product (`FOR UPDATE`).
-pub const STOCK_LOCK_SQL: &str =
-    "SELECT warehouse_id,product_id FROM commerce_stock WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE";
+pub const STOCK_LOCK_SQL: &str = "SELECT warehouse_id,product_id FROM commerce_stock WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE";
 
 pub const REFRESH_RESERVATION_SQL: &str = "UPDATE manufacturing_material_reservations SET quantity_milli=$1,expires_at=$2 WHERE order_id=$3 AND product_id=$4 AND consumed_milli=0 AND released_milli=0 AND expires_at<=$5";
 
@@ -108,8 +108,7 @@ pub const GUARD_COMPLETED_ROUTING_SQL: &str = "SELECT NOT EXISTS(SELECT 1 FROM m
 
 /// `GUARD_PLAN_APPROVED_ACCOUNTING_PROFILE` with `$n` binds:
 /// `[profile_id, company_id, profile_version]`.
-pub const GUARD_APPROVED_PROFILE_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM manufacturing_accounting_profiles WHERE id=$1 AND company_id=$2 AND status='approved' AND version=$3)";
+pub const GUARD_APPROVED_PROFILE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM manufacturing_accounting_profiles WHERE id=$1 AND company_id=$2 AND status='approved' AND version=$3)";
 
 /// Commerce-owned functional-currency guard, verbatim `?` form
 /// (`commerce_rd_guard_mfg_functional_currency`).
@@ -245,7 +244,9 @@ async fn ready(connection: &mut PgConnection) -> Result<(), ExecError> {
 /// Fence every S2 source table on the caller's serializable connection.
 pub async fn lock_sources(connection: &mut PgConnection) -> Result<(), ExecError> {
     ready(connection).await?;
-    sqlx::query(LOCK_SOURCES_SQL).execute(&mut *connection).await?;
+    sqlx::query(LOCK_SOURCES_SQL)
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -390,7 +391,10 @@ fn authority_fields(actor: &ResolvedActor) -> Vec<String> {
     push_field(&mut parts, "role", &actor.role);
     push_field(&mut parts, "assignmentId", &actor.assignment_id);
     if let Field::Value(authority) = &actor.authority {
-        parts.push(format!("\"sessionId\":{}", json_text(&authority.session_id)));
+        parts.push(format!(
+            "\"sessionId\":{}",
+            json_text(&authority.session_id)
+        ));
         parts.push(format!("\"revision\":{}", authority.revision));
         parts.push(format!(
             "\"assignmentVersion\":{}",
@@ -405,7 +409,11 @@ fn authority_fields(actor: &ResolvedActor) -> Vec<String> {
 /// carried by this slice's session port).
 pub fn receipt_authority_json(actor: &ResolvedActor) -> String {
     let mut parts = authority_fields(actor);
-    push_field(&mut parts, "companyId", actor.production.company_id.as_str());
+    push_field(
+        &mut parts,
+        "companyId",
+        actor.production.company_id.as_str(),
+    );
     push_presence(&mut parts, "branchId", &actor.branch);
     push_presence(&mut parts, "departmentId", &actor.department);
     push_field(&mut parts, "scopeKind", &actor.scope_kind);
@@ -431,7 +439,11 @@ pub fn outbox_payload_json(
     )];
     push_field(&mut parts, "id", record_id);
     push_field(&mut parts, "state", state);
-    push_field(&mut parts, "companyId", actor.production.company_id.as_str());
+    push_field(
+        &mut parts,
+        "companyId",
+        actor.production.company_id.as_str(),
+    );
     push_presence(&mut parts, "branchId", &actor.branch);
     push_presence(&mut parts, "departmentId", &actor.department);
     parts.push(format!("\"version\":{version}"));
@@ -515,7 +527,14 @@ impl ProductionOrderAuthority {
         connection: &mut PgConnection,
         disposition: ProductionOrderDisposition,
     ) -> Result<(), ExecError> {
-        self.gate.verify(connection, &self.actor.production, &self.command, disposition).await
+        self.gate
+            .verify(
+                connection,
+                &self.actor.production,
+                &self.command,
+                disposition,
+            )
+            .await
     }
 
     pub async fn lock_sources(&self, connection: &mut PgConnection) -> Result<(), ExecError> {
@@ -631,8 +650,12 @@ impl ProductionOrderEffects {
         }
         let scoped = {
             let mut repo = PgProductionOrderRead::new(connection);
-            repo.scoped_order(&self.order_id, &self.actor.company_id, self.actor.branch_id.as_deref())
-                .await?
+            repo.scoped_order(
+                &self.order_id,
+                &self.actor.company_id,
+                self.actor.branch_id.as_deref(),
+            )
+            .await?
         }
         .ok_or_else(|| ExecError::from(version_conflict()))?;
         self.warehouse_id = scoped.warehouse_id;
@@ -649,10 +672,11 @@ impl ProductionOrderEffects {
     /// precedent); the lead confirms against TS assertion surfacing.
     pub async fn apply(&mut self, connection: &mut PgConnection) -> Result<(), ExecError> {
         ready(connection).await?;
-        let plan = self
-            .plan
-            .clone()
-            .ok_or_else(|| ExecError::from(PersistenceError::new("PRODUCTION_ORDER_APPLY_BEFORE_PREPARE")))?;
+        let plan = self.plan.clone().ok_or_else(|| {
+            ExecError::from(PersistenceError::new(
+                "PRODUCTION_ORDER_APPLY_BEFORE_PREPARE",
+            ))
+        })?;
         let expected = self.command.expected_version;
         let locked = sqlx::query_scalar::<_, String>(LOCK_ORDER_SQL)
             .bind(&self.order_id)
@@ -826,13 +850,18 @@ impl ProductionOrderEffects {
     /// planned status/version, else the source changed under this unit.
     pub async fn retain(&mut self, connection: &mut PgConnection) -> Result<(), ExecError> {
         ready(connection).await?;
-        let plan = self
-            .plan
-            .clone()
-            .ok_or_else(|| ExecError::from(PersistenceError::new("PRODUCTION_ORDER_APPLY_BEFORE_PREPARE")))?;
+        let plan = self.plan.clone().ok_or_else(|| {
+            ExecError::from(PersistenceError::new(
+                "PRODUCTION_ORDER_APPLY_BEFORE_PREPARE",
+            ))
+        })?;
         let mut repo = PgProductionOrderRead::new(connection);
         let scoped = repo
-            .scoped_order(&self.order_id, &self.actor.company_id, self.actor.branch_id.as_deref())
+            .scoped_order(
+                &self.order_id,
+                &self.actor.company_id,
+                self.actor.branch_id.as_deref(),
+            )
             .await?
             .ok_or_else(|| ExecError::from(source_changed()))?;
         if scoped.status != plan.status || scoped.version != plan.version {
@@ -852,10 +881,12 @@ impl ProductionOrderEffects {
 }
 
 async fn sha_hex(connection: &mut PgConnection, preimage: &str) -> Result<String, ExecError> {
-    Ok(sqlx::query_scalar("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')")
-        .bind(preimage)
-        .fetch_one(&mut *connection)
-        .await?)
+    Ok(
+        sqlx::query_scalar("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')")
+            .bind(preimage)
+            .fetch_one(&mut *connection)
+            .await?,
+    )
 }
 
 async fn resolve_current(
@@ -864,7 +895,10 @@ async fn resolve_current(
     command: &OrderCommand,
     company: &CompanyId,
 ) -> Result<ResolvedActor, ExecError> {
-    let resolved = actors.resolve(request, command).await.map_err(ExecError::from)?;
+    let resolved = actors
+        .resolve(request, command)
+        .await
+        .map_err(ExecError::from)?;
     validate_resolved(&resolved)?;
     if resolved.production.company_id != *company {
         return Err(BusinessError::new(
@@ -914,7 +948,13 @@ impl PgProductionOrderBackend {
         gate: Arc<dyn ProductionOrderPurchaseGate>,
         clock: Arc<dyn Clock + Send + Sync>,
     ) -> Self {
-        Self { pool, company, actors, gate, clock }
+        Self {
+            pool,
+            company,
+            actors,
+            gate,
+            clock,
+        }
     }
 }
 
@@ -1134,7 +1174,10 @@ fn package_capability_changed() -> BusinessError {
 
 /// Replay resolves to the history purpose; fresh work follows the retained
 /// command purpose (`reserve` is new work, everything else settles).
-pub fn purchase_purpose(command: &OrderCommand, disposition: ProductionOrderDisposition) -> CapabilityPurpose {
+pub fn purchase_purpose(
+    command: &OrderCommand,
+    disposition: ProductionOrderDisposition,
+) -> CapabilityPurpose {
     match disposition {
         ProductionOrderDisposition::Replay => CapabilityPurpose::History,
         ProductionOrderDisposition::Execute => match command.purpose() {
@@ -1283,8 +1326,14 @@ fn facts_from_context(actor: &AuthorizedWorkContext) -> ProductionOrderIdentityF
     ProductionOrderIdentityFacts {
         user_id: actor.user_id().as_str().to_owned(),
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         session_id: actor.session_id().as_str().to_owned(),
         revision: selection.revision(),
         assignment_version: assignment.version,
@@ -1294,7 +1343,10 @@ fn facts_from_context(actor: &AuthorizedWorkContext) -> ProductionOrderIdentityF
         modules: actor.modules().to_vec(),
         expires_at: actor.expires_at(),
         scope_kind: assignment.scope_kind.as_str().to_owned(),
-        scope_node_id: assignment.scope_node_id.as_ref().map(|id| id.as_str().to_owned()),
+        scope_node_id: assignment
+            .scope_node_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
     }
 }
 
@@ -1582,14 +1634,23 @@ mod tests {
         );
         assert_eq!(
             GUARD_APPROVED_PROFILE_SQL,
-            to_pg_binds(&format!("SELECT {}", GUARD_PLAN_APPROVED_ACCOUNTING_PROFILE.sql))
+            to_pg_binds(&format!(
+                "SELECT {}",
+                GUARD_PLAN_APPROVED_ACCOUNTING_PROFILE.sql
+            ))
         );
         assert_eq!(
             GUARD_FUNCTIONAL_CURRENCY_SQL,
             format!("SELECT {}", to_pg_binds(GUARD_FUNCTIONAL_CURRENCY_RAW))
         );
-        assert_eq!(PROFILE_APPROVED_SQL, to_pg_binds(PLAN_ACCOUNTING_PROFILE_APPROVED.sql));
-        assert_eq!(LOCK_ORDER_SQL, to_pg_binds(lock_plan(LOCK_ORDER).unwrap().sql));
+        assert_eq!(
+            PROFILE_APPROVED_SQL,
+            to_pg_binds(PLAN_ACCOUNTING_PROFILE_APPROVED.sql)
+        );
+        assert_eq!(
+            LOCK_ORDER_SQL,
+            to_pg_binds(lock_plan(LOCK_ORDER).unwrap().sql)
+        );
         assert_eq!(
             STOCK_AVAILABILITY_GUARD_SQL,
             format!("SELECT {}", to_pg_binds(STOCK_AVAILABILITY_GUARD_RAW))
@@ -1630,7 +1691,10 @@ mod tests {
 
     #[test]
     fn order_id_comes_from_raw_input_only() {
-        assert_eq!(order_id_from_input(&json!({"id": "order-1"})).unwrap(), "order-1");
+        assert_eq!(
+            order_id_from_input(&json!({"id": "order-1"})).unwrap(),
+            "order-1"
+        );
         for invalid in [
             json!({}),
             json!({"id": ""}),
@@ -1703,12 +1767,36 @@ mod tests {
     fn authority_requires_exact_request_identity() {
         let authority = authority();
         let wire = authority.wire.clone();
-        assert!(authority.authorize("order-key-1", &authority.operation, "order-1", &wire).is_ok());
+        assert!(
+            authority
+                .authorize("order-key-1", &authority.operation, "order-1", &wire)
+                .is_ok()
+        );
         for (key, operation, record_id, wire) in [
-            ("other-key-1".to_owned(), authority.operation.clone(), "order-1".to_owned(), wire.clone()),
-            ("order-key-1".to_owned(), "manufacturing.order.rework".to_owned(), "order-1".to_owned(), wire.clone()),
-            ("order-key-1".to_owned(), authority.operation.clone(), "order-2".to_owned(), wire.clone()),
-            ("order-key-1".to_owned(), authority.operation.clone(), "order-1".to_owned(), "{}".to_owned()),
+            (
+                "other-key-1".to_owned(),
+                authority.operation.clone(),
+                "order-1".to_owned(),
+                wire.clone(),
+            ),
+            (
+                "order-key-1".to_owned(),
+                "manufacturing.order.rework".to_owned(),
+                "order-1".to_owned(),
+                wire.clone(),
+            ),
+            (
+                "order-key-1".to_owned(),
+                authority.operation.clone(),
+                "order-2".to_owned(),
+                wire.clone(),
+            ),
+            (
+                "order-key-1".to_owned(),
+                authority.operation.clone(),
+                "order-1".to_owned(),
+                "{}".to_owned(),
+            ),
         ] {
             match authority.authorize(&key, &operation, &record_id, &wire) {
                 Err(PgTransactionError::Business(error)) => {
@@ -1854,7 +1942,10 @@ mod tests {
             match rejected.prepare(&mut tx).await.unwrap_err() {
                 PgTransactionError::Business(error) => {
                     assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
-                    assert_eq!(error.message, "Reserve a planned order with a future expiry.");
+                    assert_eq!(
+                        error.message,
+                        "Reserve a planned order with a future expiry."
+                    );
                     assert_eq!(error.kind, FailureKind::Conflict);
                 }
                 other => panic!("expected business 409, got {other:?}"),
@@ -1886,7 +1977,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             inserted,
-            ("mfg-reservation-fleet756-planned-key-0".into(), 2_503, 1_800_000_060_000)
+            (
+                "mfg-reservation-fleet756-planned-key-0".into(),
+                2_503,
+                1_800_000_060_000
+            )
         );
         tx.rollback().await.unwrap();
     }
@@ -1980,7 +2075,10 @@ mod tests {
         for headers in [
             actor_headers(&[("x-erpx-context-company", "company-1")]),
             actor_headers(&[("cookie", "session=abc")]),
-            actor_headers(&[("x-erpx-context-company", "foreign"), ("cookie", "session=abc")]),
+            actor_headers(&[
+                ("x-erpx-context-company", "foreign"),
+                ("cookie", "session=abc"),
+            ]),
             actor_headers(&[("x-erpx-context-company", ""), ("cookie", "session=abc")]),
             actor_headers(&[("x-erpx-context-company", "company-1"), ("cookie", "")]),
         ] {
@@ -2007,8 +2105,15 @@ mod tests {
         }))
         .unwrap();
         let headers = valid_actor_headers();
-        for (host, slug) in [("other.example.test", "acme"), ("acme.example.test", "other")] {
-            let request = ProductionOrderHttpRequest { host, holding_slug: slug, headers: &headers };
+        for (host, slug) in [
+            ("other.example.test", "acme"),
+            ("acme.example.test", "other"),
+        ] {
+            let request = ProductionOrderHttpRequest {
+                host,
+                holding_slug: slug,
+                headers: &headers,
+            };
             let error = source.resolve(&request, &command).await.unwrap_err();
             assert_eq!(error.code, "UNAUTHENTICATED");
         }
@@ -2016,13 +2121,17 @@ mod tests {
         let mut foreign = identity_facts();
         foreign.company_id = "foreign".into();
         let source = session_source(foreign);
-        let error = resolve_with(&source, &valid_actor_headers()).await.unwrap_err();
+        let error = resolve_with(&source, &valid_actor_headers())
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "UNAUTHENTICATED");
         // Zero revision facts fail closed in the executor validator.
         let mut stale = identity_facts();
         stale.revision = 0;
         let source = session_source(stale);
-        let error = resolve_with(&source, &valid_actor_headers()).await.unwrap_err();
+        let error = resolve_with(&source, &valid_actor_headers())
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "COMMAND_ACTOR_INVALID");
     }
 
@@ -2079,8 +2188,10 @@ mod tests {
         // The deny gate's refusal is the trait's unavailable error.
         assert_eq!(unavailable().code, "PRODUCTION_ORDER_UNAVAILABLE");
         assert_eq!(unavailable().kind, FailureKind::Unavailable);
-        assert_eq!(package_capability_changed().code, "PACKAGE_CAPABILITY_CHANGED");
+        assert_eq!(
+            package_capability_changed().code,
+            "PACKAGE_CAPABILITY_CHANGED"
+        );
         assert_eq!(package_capability_changed().kind, FailureKind::Conflict);
     }
 }
-

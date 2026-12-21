@@ -7,11 +7,12 @@
 //! transaction, touches SQL or writes another owner's rows.
 use crate::domain::accounting_profile_wave3::{
     PROFILE_CREATE_OPERATION, ProfileDraft, ProfileRow, ReviewInput, ReviewPlan, invalid,
-    plan_create, plan_review,
-    require_profile_sources,
+    plan_create, plan_review, require_profile_sources,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use sqlx::PgConnection;
 use std::future::Future;

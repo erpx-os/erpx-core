@@ -3,7 +3,7 @@
 //! `manufacturingSumSelect` balance subqueries and the sole exported
 //! `journal` statement, byte-identical to the TS-rendered SQL.
 use erpx_manufacturing_server::public::finance_record_sources::{
-    journal_owner_exists_sql, manufacturing_journal_select, manufacturing_sum_select, JOURNAL_SQL,
+    JOURNAL_SQL, journal_owner_exists_sql, manufacturing_journal_select, manufacturing_sum_select,
 };
 
 const DEBIT: &str =
@@ -32,11 +32,17 @@ const EXPECTED_JOURNAL: &str = concat!(
 #[test]
 fn sum_select_renders_all_three_balance_subqueries_byte_identically() {
     assert_eq!(
-        manufacturing_sum_select("debit_minor", " FROM finance_journal_lines WHERE journal_id=journal.id"),
+        manufacturing_sum_select(
+            "debit_minor",
+            " FROM finance_journal_lines WHERE journal_id=journal.id"
+        ),
         DEBIT
     );
     assert_eq!(
-        manufacturing_sum_select("credit_minor", " FROM finance_journal_lines WHERE journal_id=journal.id"),
+        manufacturing_sum_select(
+            "credit_minor",
+            " FROM finance_journal_lines WHERE journal_id=journal.id"
+        ),
         CREDIT
     );
     assert_eq!(
@@ -66,6 +72,8 @@ fn journal_sql_matches_ts_rendered_oracle_byte_for_byte() {
 fn owner_exists_sql_matches_finance_root_owner_wrap() {
     let sql = journal_owner_exists_sql("SELECT id,company_id FROM finance_journals d");
     assert!(sql.starts_with("EXISTS(SELECT 1 FROM (SELECT id,company_id FROM finance_journals d) root JOIN (SELECT posting.company_id,posting.journal_id id FROM manufacturing_order_postings posting"));
-    assert!(sql.ends_with(") owner_source ON owner_source.id=root.id AND owner_source.company_id=root.company_id)"));
+    assert!(sql.ends_with(
+        ") owner_source ON owner_source.id=root.id AND owner_source.company_id=root.company_id)"
+    ));
     assert!(!sql.to_uppercase().contains("FOR UPDATE"));
 }

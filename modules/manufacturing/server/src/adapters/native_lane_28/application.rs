@@ -125,7 +125,14 @@ mod tests {
     #[tokio::test]
     async fn handler_validates_all_identities() {
         let handler = StockHistoryHandler::new(Arc::new(Probe));
-        assert_eq!(handler.history("company", "wh", "product").await.unwrap().history, true);
+        assert_eq!(
+            handler
+                .history("company", "wh", "product")
+                .await
+                .unwrap()
+                .history,
+            true
+        );
         assert!(handler.history("", "wh", "product").await.is_err());
         assert!(handler.history("company", "", "product").await.is_err());
         assert!(handler.history("company", "wh", "").await.is_err());
@@ -134,7 +141,10 @@ mod tests {
     #[tokio::test]
     async fn posting_references_handler_validates_company() {
         let handler = PostingReferencesHandler::new(Arc::new(Probe));
-        assert_eq!(handler.references("company").await.unwrap().journal_ids, vec!["j1"]);
+        assert_eq!(
+            handler.references("company").await.unwrap().journal_ids,
+            vec!["j1"]
+        );
         assert!(handler.references("").await.is_err());
         assert!(handler.references("bad company!").await.is_err());
     }

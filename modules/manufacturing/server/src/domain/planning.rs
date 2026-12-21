@@ -440,10 +440,7 @@ fn valid_scenario(scenario: &PlanningScenario, company: &CompanyId) -> bool {
         && valid_context(&scenario.context)
 }
 
-fn valid_recommendation_row(
-    recommendation: &PlanningRecommendation,
-    company: &CompanyId,
-) -> bool {
+fn valid_recommendation_row(recommendation: &PlanningRecommendation, company: &CompanyId) -> bool {
     identifier(&recommendation.id)
         && recommendation.company_id == company.as_str()
         && positive(recommendation.scenario_version)

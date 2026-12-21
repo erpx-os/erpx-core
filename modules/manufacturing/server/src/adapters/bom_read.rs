@@ -348,9 +348,15 @@ mod tests {
     #[test]
     fn bom_by_id_queries_are_company_scoped_and_bounded() {
         assert!(SPECIFICATION_BY_ID_SQL.contains("WHERE id=$1 AND company_id=$2 LIMIT 2"));
-        assert!(SPECIFICATION_LINES_BY_ID_SQL.contains("WHERE line.specification_id=$1 AND specification.company_id=$2"));
+        assert!(
+            SPECIFICATION_LINES_BY_ID_SQL
+                .contains("WHERE line.specification_id=$1 AND specification.company_id=$2")
+        );
         assert!(SPECIFICATION_LINES_BY_ID_SQL.contains("LIMIT $3"));
-        assert!(SPECIFICATION_OPERATIONS_BY_ID_SQL.contains("WHERE operation.specification_id=$1 AND specification.company_id=$2"));
+        assert!(
+            SPECIFICATION_OPERATIONS_BY_ID_SQL
+                .contains("WHERE operation.specification_id=$1 AND specification.company_id=$2")
+        );
         assert!(SPECIFICATION_OPERATIONS_BY_ID_SQL.contains("LIMIT $3"));
         assert_eq!(MAX_LINES_PER_SPECIFICATION as i64 + 1, 101);
         assert_eq!(MAX_OPERATIONS_PER_SPECIFICATION as i64 + 1, 51);

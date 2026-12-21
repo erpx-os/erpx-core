@@ -12,6 +12,6 @@ pub use crate::domain::planning::{
     PlanningContextAllocation, PlanningContextOperation, PlanningDemandSource,
     PlanningIncomingSupply, PlanningRecommendation, PlanningResource, PlanningScenario,
     PlanningShortage, PlanningStock, PlanningWorkspace, recommendation_id_invalid,
-    recommendation_not_found, scenario_id_invalid, scenario_not_found,
-    validate_recommendation_row, validate_workspace,
+    recommendation_not_found, scenario_id_invalid, scenario_not_found, validate_recommendation_row,
+    validate_workspace,
 };

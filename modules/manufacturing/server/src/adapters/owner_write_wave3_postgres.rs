@@ -27,31 +27,49 @@ fn conflict() -> BusinessError {
 /// in its own serializable unit instead of duplicating literals.
 pub(crate) fn kind_sql(kind: &str) -> &'static str {
     match kind {
-        "posting" => "INSERT INTO manufacturing_order_postings\
+        "posting" => {
+            "INSERT INTO manufacturing_order_postings\
              (id,company_id,order_id,source_order_version,phase,profile_id,profile_version,\
              journal_id,currency,amount_minor,account_snapshot_json,created_by,created_at) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'THB',$9,$10,$11,$12)",
-        "cost_movement" => "INSERT INTO manufacturing_cost_movements\
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'THB',$9,$10,$11,$12)"
+        }
+        "cost_movement" => {
+            "INSERT INTO manufacturing_cost_movements\
              (id,company_id,order_id,movement_kind,quantity_milli,amount_minor,source_type,\
              source_id,journal_id,occurred_on,version,created_by,created_at) \
-             VALUES($1,$2,$3,$4,$5,$6,'production_event',$7,$8,$9,1,$10,$11)",
-        "order_create" => "INSERT INTO manufacturing_orders\
+             VALUES($1,$2,$3,$4,$5,$6,'production_event',$7,$8,$9,1,$10,$11)"
+        }
+        "order_create" => {
+            "INSERT INTO manufacturing_orders\
              (id,company_id,branch_id,warehouse_id,recommendation_id,specification_id,\
              specification_version,planned_quantity_milli,status,created_by,created_at,updated_at) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,$10,$11)",
-        "order_release_event" => "INSERT INTO manufacturing_order_events \
-             VALUES($1,$2,1,'release',$3,$4,'planned','{}',$5)",
-        "order_reservation" => "INSERT INTO manufacturing_material_reservations \
-             VALUES($1,$2,$3,$4,$5,0,0,$6,$7,$8)",
-        "order_output_report" => "UPDATE manufacturing_orders SET reported_output_milli=$1,\
-             reported_scrap_milli=$2,labor_cost_minor=$3,overhead_cost_minor=$4 WHERE id=$5",
-        "order_operation_event" => "INSERT INTO manufacturing_operation_events\
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,$10,$11)"
+        }
+        "order_release_event" => {
+            "INSERT INTO manufacturing_order_events \
+             VALUES($1,$2,1,'release',$3,$4,'planned','{}',$5)"
+        }
+        "order_reservation" => {
+            "INSERT INTO manufacturing_material_reservations \
+             VALUES($1,$2,$3,$4,$5,0,0,$6,$7,$8)"
+        }
+        "order_output_report" => {
+            "UPDATE manufacturing_orders SET reported_output_milli=$1,\
+             reported_scrap_milli=$2,labor_cost_minor=$3,overhead_cost_minor=$4 WHERE id=$5"
+        }
+        "order_operation_event" => {
+            "INSERT INTO manufacturing_operation_events\
              (id,order_id,operation_id,action,source_order_version,labor_minutes,machine_minutes,\
-             evidence,created_by,created_at) VALUES($1,$2,$3,'complete',$4,$5,$6,$7,$8,$9)",
-        "order_transition" => "UPDATE manufacturing_orders SET status=$1,\
-             version=version+1,updated_at=$2 WHERE id=$3",
-        "order_event" => "INSERT INTO manufacturing_order_events \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+             evidence,created_by,created_at) VALUES($1,$2,$3,'complete',$4,$5,$6,$7,$8,$9)"
+        }
+        "order_transition" => {
+            "UPDATE manufacturing_orders SET status=$1,\
+             version=version+1,updated_at=$2 WHERE id=$3"
+        }
+        "order_event" => {
+            "INSERT INTO manufacturing_order_events \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)"
+        }
         _ => "",
     }
 }
@@ -87,14 +105,18 @@ impl<'c> PgOwnerWrite<'c> {
 
     async fn ready(&mut self) -> Result<(), Error> {
         if !self.connection.is_in_transaction() {
-            return Err(PersistenceError::new("MANUFACTURING_OWNER_WRITE_TRANSACTION_REQUIRED").into());
+            return Err(
+                PersistenceError::new("MANUFACTURING_OWNER_WRITE_TRANSACTION_REQUIRED").into(),
+            );
         }
         if sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
             .fetch_one(&mut *self.connection)
             .await?
             != "serializable"
         {
-            return Err(PersistenceError::new("MANUFACTURING_OWNER_WRITE_SERIALIZABLE_REQUIRED").into());
+            return Err(
+                PersistenceError::new("MANUFACTURING_OWNER_WRITE_SERIALIZABLE_REQUIRED").into(),
+            );
         }
         Ok(())
     }
@@ -225,7 +247,10 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
         })
     }
 
-    fn ledger<'a>(&'a mut self, entry: &'a LedgerEntry<'a>) -> OwnerWriteFuture<'a, (), Self::Error> {
+    fn ledger<'a>(
+        &'a mut self,
+        entry: &'a LedgerEntry<'a>,
+    ) -> OwnerWriteFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             self.insert_ledger(entry).await
@@ -241,10 +266,10 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     ) -> OwnerWriteFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let result_json = serde_json::to_string(&receipt.result)
-                .map_err(|_| Error::from(invalid()))?;
-            let authority_json = serde_json::to_string(&receipt.authority)
-                .map_err(|_| Error::from(invalid()))?;
+            let result_json =
+                serde_json::to_string(&receipt.result).map_err(|_| Error::from(invalid()))?;
+            let authority_json =
+                serde_json::to_string(&receipt.authority).map_err(|_| Error::from(invalid()))?;
             let record_version = receipt
                 .result
                 .get("version")

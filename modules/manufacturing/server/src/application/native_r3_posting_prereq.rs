@@ -46,7 +46,10 @@ mod tests {
         PostingSetupActor {
             user_id: "owner".into(),
             company_id: CompanyId::new("company").unwrap(),
-            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
             expires_at: NOW.get() + 60_000,
         }
     }
@@ -112,7 +115,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(repo.calls, 2);
-        assert_eq!(rows, json!({"charts":[{"id":"c","name":"THB","baseCurrency":"THB"}],"accounts":[],"periods":[],"rates":[]}));
+        assert_eq!(
+            rows,
+            json!({"charts":[{"id":"c","name":"THB","baseCurrency":"THB"}],"accounts":[],"periods":[],"rates":[]})
+        );
     }
 
     #[tokio::test]
@@ -127,6 +133,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(repo.calls, 2);
-        assert_eq!(rows, json!({"charts":[{"id":"c","name":"THB","baseCurrency":"THB"}],"accounts":[],"periods":[],"rates":[]}));
+        assert_eq!(
+            rows,
+            json!({"charts":[{"id":"c","name":"THB","baseCurrency":"THB"}],"accounts":[],"periods":[],"rates":[]})
+        );
     }
 }
