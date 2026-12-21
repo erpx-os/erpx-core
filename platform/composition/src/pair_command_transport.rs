@@ -5998,6 +5998,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pair_command_verify_revoked_persists_receipt_and_reports_held() {
+        let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base.clone());
+        let outcome = prepare_and_send_pair_command(&mut fake, &mut transport, &input(), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert!(fake.receipts.is_empty());
+
+        fake.tombstones = vec![revoked_tombstone()];
+        let mut fresh = transport_to(base.clone());
+        seed_lookup(&mut fake, &mut fresh, "pair-1", "cmd-0001")
+            .await
+            .unwrap();
+        let verified = verify_pair_command(&mut fake, &mut fresh, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(verified.status, CommandStatus::Confirmed);
+        assert_eq!(
+            verified.held.as_deref(),
+            Some("FIELD_SHARING_REVOKED")
+        );
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].checked_at, 400);
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].contains("POST "));
+        assert!(seen[1].contains("GET "));
+    }
+
+    #[tokio::test]
     async fn pair_command_verify_seed_rejects_cross_pair_intent_without_peer_call() {
         let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
         let mut fake = repo();

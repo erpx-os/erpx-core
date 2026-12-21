@@ -243,6 +243,7 @@ where
             status,
             payload_hash: receipt.payload_hash.clone(),
             receipt: Some(receipt),
+            held: None,
         });
     }
     if let Some(intent) = intent {
@@ -259,6 +260,7 @@ where
                 status: CommandStatus::Conflicted,
                 payload_hash: intent.payload_hash.clone(),
                 receipt: None,
+                held: None,
             });
         }
         if intent.sent_at.is_some() {
@@ -267,6 +269,7 @@ where
                 status: CommandStatus::AwaitingOutcome,
                 payload_hash: intent.payload_hash.clone(),
                 receipt: None,
+                held: None,
             });
         }
     }

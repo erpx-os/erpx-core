@@ -155,6 +155,7 @@ pub struct PosPairStatus {
     pub payload_hash: String,
     pub checked_at: i64,
     pub receipt: Option<CommandReceipt>,
+    pub held: Option<String>,
     pub inbox: InboxSyncOutcome,
 }
 
@@ -224,6 +225,7 @@ fn status_from_outcome(
         payload_hash: intent.payload_hash.clone(),
         checked_at,
         receipt: outcome.receipt,
+        held: outcome.held,
         inbox,
     })
 }
@@ -551,6 +553,7 @@ fn status_json(status: &PosPairStatus) -> serde_json::Value {
             "recordedAt": receipt.recorded_at,
             "checkedAt": receipt.checked_at,
         })),
+        "held": status.held,
         "inboxSync": serde_json::json!({
             "outcome": status.inbox.outcome_str(),
             "code": status.inbox.code(),
@@ -923,6 +926,54 @@ mod tests {
         assert!(transport.sent.is_empty());
         assert_eq!(transport.lookups, vec!["cmd-0001".to_owned()]);
         assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn verify_held_status_json_carries_held_code() {
+        let mut repo1 = repo();
+        repo1.policies[0].fresh_until = Some(300);
+        let mut transport = FakeTransport {
+            receipt: Some(receipt()),
+            ..FakeTransport::default()
+        };
+        let status = verify_pos_pair_status(
+            &mut repo1,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.status, CommandStatus::Confirmed);
+        assert_eq!(
+            status.held.as_deref(),
+            Some("FIELD_SHARING_POLICY_EXPIRED")
+        );
+        assert_eq!(repo1.receipts.len(), 1);
+        assert!(transport.sent.is_empty());
+        let json = status_json(&status);
+        assert_eq!(json["held"], "FIELD_SHARING_POLICY_EXPIRED");
+        assert_eq!(json["status"], "confirmed");
+
+        let mut repo2 = repo();
+        let mut transport = FakeTransport {
+            receipt: Some(receipt()),
+            ..FakeTransport::default()
+        };
+        let status = verify_pos_pair_status(
+            &mut repo2,
+            &mut transport,
+            &actor(),
+            "pair-1",
+            "cmd-0001",
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.held, None);
+        assert!(status_json(&status)["held"].is_null());
     }
 
     #[tokio::test]

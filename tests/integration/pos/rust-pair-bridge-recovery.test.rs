@@ -558,6 +558,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     recorded_at: 2000,
                     checked_at: 2000,
                 }),
+                held: None,
             };
             let clash = sync_transport_outcome(
                 pos.clone(),
@@ -643,6 +644,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     recorded_at: 2100,
                     checked_at: 2100,
                 }),
+                held: None,
             };
             let conflicted = sync_transport_outcome(
                 pos.clone(),

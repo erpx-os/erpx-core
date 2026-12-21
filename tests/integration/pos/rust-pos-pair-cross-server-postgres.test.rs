@@ -1634,9 +1634,17 @@ async fn pos_pair_revocation_blocks_stale_queue_and_peer_delivery_postgres() {
             assert_eq!(count(&pms, receipts, "rev-0002").await, 1);
             assert_eq!(count(&pms, entries, "rev-0002").await, 0);
             assert_eq!(due(&pms).await, 1500);
-            let mut fresh2 = sealed_transport(port);
-            let verify_error = run_verify(&pos, &mut fresh2, "rev-0002", 600).await.unwrap_err();
-            assert_eq!(business_code(&verify_error), "FIELD_SHARING_REVOKED");
+            let verified = sender_backend(&pos, port, true)
+                .verify_pair_command("pair-1", "rev-0002", 600)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Denied, "{verified:?}");
+            assert_eq!(
+                verified.held.as_deref(),
+                Some("FIELD_SHARING_REVOKED"),
+                "{verified:?}"
+            );
+            assert_eq!(count(&pos, receipts, "rev-0002").await, 1);
             assert_eq!(count(&pms, entries, "rev-0002").await, 0);
             assert_eq!(due(&pms).await, 1500);
             let revoke_now = pg_now(&pos).await;
