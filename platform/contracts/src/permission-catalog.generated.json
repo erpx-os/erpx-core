@@ -3571,5 +3571,20 @@
     "availability": "live",
     "namespace": "customer",
     "edition": "enterprise"
+  },
+  {
+    "id": "workspace.query.read",
+    "label": "Query workspace records",
+    "module": "collaboration",
+    "roles": [],
+    "conditions": [
+      "Company scope"
+    ],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer",
+    "permittedScopes": [
+      "holding"
+    ]
   }
 ]

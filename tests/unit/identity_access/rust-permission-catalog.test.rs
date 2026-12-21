@@ -7,7 +7,7 @@ fn current_permission_catalog_matches_legacy_explicit_iam_scope_and_identity_dec
         "../../../fixtures/identity_access/permissions/legacy-explicit-permissions.v1.json"
     ))
     .unwrap();
-    assert_eq!(catalog.definitions().len(), 213);
+    assert_eq!(catalog.definitions().len(), 214);
     assert_eq!(corpus["cases"].as_array().unwrap().len(), 3216);
     for case in corpus["cases"].as_array().unwrap() {
         let permission = case["permission"].as_str().unwrap();
@@ -335,4 +335,68 @@ fn cross_company_automation_manage_is_enterprise_only_and_fail_closed() {
         true
     )
     .is_err());
+}
+#[test]
+fn workspace_query_read_is_explicit_holding_only_without_role_grant() {
+    let catalog = permission_catalog().unwrap();
+    let id = "workspace.query.read";
+    let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+    assert_eq!(
+        serde_json::to_value(definition).unwrap(),
+        serde_json::json!({
+            "id": "workspace.query.read",
+            "label": "Query workspace records",
+            "module": "collaboration",
+            "roles": [],
+            "conditions": ["Company scope"],
+            "risk": "normal",
+            "availability": "live",
+            "namespace": "customer",
+            "permittedScopes": ["holding"]
+        })
+    );
+    assert!(definition.roles.is_empty());
+    assert_eq!(definition.edition, PermissionEdition::Community);
+    assert!(!definition.identity_based);
+    let granted = BTreeSet::from([id.to_owned()]);
+    assert!(catalog.allows_current_permissions(id, "holding", true, &granted));
+    assert!(catalog.allows_current_permissions_in_edition(
+        id,
+        "holding",
+        true,
+        &granted,
+        PermissionEdition::Enterprise
+    ));
+    for scope in ["department", "branch", "platform", "unknown", "company", ""] {
+        assert!(
+            !catalog.allows_current_permissions(id, scope, true, &granted),
+            "{scope}"
+        );
+    }
+    assert!(!catalog.allows_current_permissions(
+        id,
+        "holding",
+        true,
+        &BTreeSet::new()
+    ));
+    for other in [
+        "workspace.query.write",
+        "workspace.read",
+        "records.read",
+        "*",
+        "holding_owner",
+        "it_admin",
+    ] {
+        assert!(
+            !catalog.allows_current_permissions(
+                id,
+                "holding",
+                true,
+                &BTreeSet::from([other.to_owned()])
+            ),
+            "{other}"
+        );
+    }
+    assert_eq!(permission_for_roles(&[]), "preview.brand");
+    assert_ne!(permission_for_roles(&["holding_owner"]), id);
 }
