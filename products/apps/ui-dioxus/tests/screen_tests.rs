@@ -3343,7 +3343,7 @@ fn http_comment_reply_and_post_state_receipts() {
 fn http_submit_menu_receipt_with_context() {
     let rec = Rec::postable(
         200,
-        r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"ok"}}}"#,
+        r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"ok"},"extensionValues":{"shift.note":"ok"}}}"#,
     );
     let port = http(rec.clone());
     let mut values = BTreeMap::new();
