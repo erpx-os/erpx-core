@@ -3,6 +3,7 @@ mod aurora;
 mod foundation;
 mod front_access;
 pub mod graph_editor;
+pub mod graph_preview;
 mod tokens;
 mod workspace_editor;
 mod workspace_form;
