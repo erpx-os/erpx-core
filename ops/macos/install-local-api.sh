@@ -2590,6 +2590,20 @@ if [ "$LOAD" = 1 ]; then
       kpbk
       die "post-load seed failed (exit $src)${PBK:+; preserved previous plist kept at $PBK} -- fix the database error, then re-run the installer or roll back (see KEPT line above)"
     fi
+    if [ "$RC" = 1 ]; then
+      n=0
+      while [ "$n" -lt 30 ] && ! has_mig "$CTL_READ_DB"; do
+        n=$((n + 1))
+        sleep 1
+      done
+    fi
+    if [ "$RH" = 1 ]; then
+      n=0
+      while [ "$n" -lt 30 ] && ! has_mig "$HLD_READ_DB"; do
+        n=$((n + 1))
+        sleep 1
+      done
+    fi
     grc=0
     grant_jobs_all || grc=$?
     if [ "$grc" != 0 ]; then
