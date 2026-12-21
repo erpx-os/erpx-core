@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -12,6 +12,8 @@ pub const MAX_TITLE_CHARS: usize = 180;
 pub const MAX_ROUTE_CHARS: usize = 500;
 pub const MAX_LABEL_CHARS: usize = 500;
 pub const MAX_TEXT_CHARS: usize = 4_096;
+pub const MAX_FORM_FIELDS: usize = 32;
+pub const MAX_FIELD_LIST_ITEMS: i64 = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectedParseError {
@@ -34,7 +36,7 @@ fn invalid(message: &str) -> ProjectedParseError {
     ProjectedParseError::Invalid(message.to_owned())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ProjectedFieldValue {
     Text(String),
@@ -53,7 +55,31 @@ impl ProjectedFieldValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for ProjectedFieldValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Number(i64),
+            Boolean(bool),
+        }
+        let value = match Raw::deserialize(deserializer)? {
+            Raw::Text(text) => Self::Text(text),
+            Raw::Number(number) => Self::Number(number),
+            Raw::Boolean(boolean) => Self::Boolean(boolean),
+        };
+        if !value_ok(&value) {
+            return Err(D::Error::custom("invalid projected workspace field value"));
+        }
+        Ok(value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProjectedWorkspaceNode {
     #[serde(rename_all = "camelCase")]
@@ -97,6 +123,12 @@ pub enum ProjectedWorkspaceNode {
         false_label: Option<String>,
         value: Option<bool>,
     },
+    #[serde(rename_all = "camelCase")]
+    Form {
+        id: String,
+        label: Option<String>,
+        field_ids: Vec<String>,
+    },
 }
 
 impl ProjectedWorkspaceNode {
@@ -107,12 +139,135 @@ impl ProjectedWorkspaceNode {
             | Self::FieldValue { id, .. }
             | Self::FieldList { id, .. }
             | Self::Link { id, .. }
-            | Self::Status { id, .. } => id,
+            | Self::Status { id, .. }
+            | Self::Form { id, .. } => id,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for ProjectedWorkspaceNode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+        enum Raw {
+            #[serde(rename_all = "camelCase")]
+            Section {
+                id: String,
+                label: Option<String>,
+                text: Option<String>,
+            },
+            #[serde(rename_all = "camelCase")]
+            Text {
+                id: String,
+                label: Option<String>,
+                text: String,
+            },
+            #[serde(rename_all = "camelCase")]
+            FieldValue {
+                id: String,
+                label: Option<String>,
+                value: Option<ProjectedFieldValue>,
+                show_empty: bool,
+            },
+            #[serde(rename_all = "camelCase")]
+            FieldList {
+                id: String,
+                label: Option<String>,
+                max_items: Option<i64>,
+                values: Vec<ProjectedFieldValue>,
+            },
+            #[serde(rename_all = "camelCase")]
+            Link {
+                id: String,
+                label: String,
+                url: String,
+                new_tab: bool,
+            },
+            #[serde(rename_all = "camelCase")]
+            Status {
+                id: String,
+                label: Option<String>,
+                true_label: Option<String>,
+                false_label: Option<String>,
+                value: Option<bool>,
+            },
+            #[serde(rename_all = "camelCase")]
+            Form {
+                id: String,
+                label: Option<String>,
+                field_ids: Vec<String>,
+            },
+        }
+        let node = match Raw::deserialize(deserializer)? {
+            Raw::Section { id, label, text } => Self::Section { id, label, text },
+            Raw::Text { id, label, text } => Self::Text { id, label, text },
+            Raw::FieldValue {
+                id,
+                label,
+                value,
+                show_empty,
+            } => Self::FieldValue {
+                id,
+                label,
+                value,
+                show_empty,
+            },
+            Raw::FieldList {
+                id,
+                label,
+                max_items,
+                values,
+            } => Self::FieldList {
+                id,
+                label,
+                max_items,
+                values,
+            },
+            Raw::Link {
+                id,
+                label,
+                url,
+                new_tab,
+            } => Self::Link {
+                id,
+                label,
+                url,
+                new_tab,
+            },
+            Raw::Status {
+                id,
+                label,
+                true_label,
+                false_label,
+                value,
+            } => Self::Status {
+                id,
+                label,
+                true_label,
+                false_label,
+                value,
+            },
+            Raw::Form {
+                id,
+                label,
+                field_ids,
+            } => Self::Form {
+                id,
+                label,
+                field_ids,
+            },
+        };
+        if !node_ok(&node) {
+            return Err(D::Error::custom("invalid projected workspace node"));
+        }
+        Ok(node)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectedWorkspacePage {
     pub id: String,
@@ -121,13 +276,98 @@ pub struct ProjectedWorkspacePage {
     pub nodes: Vec<ProjectedWorkspaceNode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for ProjectedWorkspacePage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            id: String,
+            title: String,
+            route: String,
+            nodes: Vec<ProjectedWorkspaceNode>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let page = Self {
+            id: raw.id,
+            title: raw.title,
+            route: raw.route,
+            nodes: raw.nodes,
+        };
+        let mut node_ids = BTreeSet::new();
+        if !id_ok(&page.id)
+            || !title_ok(&page.title)
+            || !route_ok(&page.route)
+            || page.nodes.len() > MAX_NODES
+            || page
+                .nodes
+                .iter()
+                .any(|node| !node_ids.insert(node.id().to_owned()))
+        {
+            return Err(D::Error::custom("invalid projected workspace page"));
+        }
+        let field_value_ids: BTreeSet<&str> = page
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                ProjectedWorkspaceNode::FieldValue { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut claimed_field_ids = BTreeSet::new();
+        for node in &page.nodes {
+            let ProjectedWorkspaceNode::Form { id, field_ids, .. } = node else {
+                continue;
+            };
+            if field_ids.contains(id)
+                || field_ids
+                    .iter()
+                    .any(|field_id| !field_value_ids.contains(field_id.as_str()))
+                || field_ids
+                    .iter()
+                    .any(|field_id| !claimed_field_ids.insert(field_id.clone()))
+            {
+                return Err(D::Error::custom("invalid projected workspace page"));
+            }
+        }
+        Ok(page)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectedWorkspaceDocument {
     pub id: String,
     pub title: String,
     pub version: i64,
     pub pages: Vec<ProjectedWorkspacePage>,
+}
+
+impl<'de> Deserialize<'de> for ProjectedWorkspaceDocument {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            id: String,
+            title: String,
+            version: i64,
+            pages: Vec<ProjectedWorkspacePage>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let document = Self {
+            id: raw.id,
+            title: raw.title,
+            version: raw.version,
+            pages: raw.pages,
+        };
+        validate(&document).map_err(|error| D::Error::custom(error.to_string()))?;
+        Ok(document)
+    }
 }
 
 fn bounded(value: &str, max: usize) -> bool {
@@ -321,9 +561,16 @@ fn node_ok(node: &ProjectedWorkspaceNode) -> bool {
             label, value, ..
         } => label_ok(label) && value.as_ref().is_none_or(value_ok),
         ProjectedWorkspaceNode::FieldList {
-            label, values, ..
+            label,
+            max_items,
+            values,
+            ..
         } => {
-            label_ok(label) && values.len() <= MAX_VALUES && values.iter().all(value_ok)
+            label_ok(label)
+                && max_items
+                    .is_none_or(|items| (1..=MAX_FIELD_LIST_ITEMS).contains(&items))
+                && values.len() <= MAX_VALUES
+                && values.iter().all(value_ok)
         }
         ProjectedWorkspaceNode::Link { label, url, .. } => {
             !label.trim().is_empty()
@@ -337,6 +584,21 @@ fn node_ok(node: &ProjectedWorkspaceNode) -> bool {
             false_label,
             ..
         } => label_ok(label) && label_ok(true_label) && label_ok(false_label),
+        ProjectedWorkspaceNode::Form {
+            id,
+            label,
+            field_ids,
+        } => {
+            label_ok(label)
+                && !field_ids.is_empty()
+                && field_ids.len() <= MAX_FORM_FIELDS
+                && field_ids.iter().all(|field_id| id_ok(field_id))
+                && field_ids.iter().all(|field_id| field_id != id)
+                && {
+                    let mut seen = BTreeSet::new();
+                    field_ids.iter().all(|field_id| seen.insert(field_id))
+                }
+        }
     }
 }
 
@@ -366,6 +628,30 @@ fn validate(document: &ProjectedWorkspaceDocument) -> Result<(), ProjectedParseE
         {
             return Err(invalid("invalid projected workspace node"));
         }
+        let field_value_ids: BTreeSet<&str> = page
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                ProjectedWorkspaceNode::FieldValue { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut claimed_field_ids = BTreeSet::new();
+        for node in &page.nodes {
+            let ProjectedWorkspaceNode::Form { id, field_ids, .. } = node else {
+                continue;
+            };
+            if field_ids.contains(id)
+                || field_ids
+                    .iter()
+                    .any(|field_id| !field_value_ids.contains(field_id.as_str()))
+                || field_ids
+                    .iter()
+                    .any(|field_id| !claimed_field_ids.insert(field_id.clone()))
+            {
+                return Err(invalid("invalid projected workspace form"));
+            }
+        }
     }
     Ok(())
 }
@@ -392,6 +678,7 @@ fn check_node(node: &Value) -> Result<(), ProjectedParseError> {
         Some("fieldList") => &["kind", "id", "label", "maxItems", "values"],
         Some("link") => &["kind", "id", "label", "url", "newTab"],
         Some("status") => &["kind", "id", "label", "trueLabel", "falseLabel", "value"],
+        Some("form") => &["kind", "id", "label", "fieldIds"],
         _ => return Err(invalid("unknown projected workspace node kind")),
     };
     if object.keys().all(|key| allowed.contains(&key.as_str())) {
@@ -796,6 +1083,77 @@ pub fn parse_projected_document(
     Ok(document)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishedWorkspace {
+    pub menu_version: i64,
+    pub page_id: String,
+    pub document: ProjectedWorkspaceDocument,
+}
+
+impl<'de> Deserialize<'de> for PublishedWorkspace {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            menu_version: i64,
+            page_id: String,
+            document: ProjectedWorkspaceDocument,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let workspace = Self {
+            menu_version: raw.menu_version,
+            page_id: raw.page_id,
+            document: raw.document,
+        };
+        validate_published(&workspace).map_err(|error| D::Error::custom(error.to_string()))?;
+        Ok(workspace)
+    }
+}
+
+fn validate_published(workspace: &PublishedWorkspace) -> Result<(), ProjectedParseError> {
+    if workspace.menu_version < 1 || !id_ok(&workspace.page_id) {
+        return Err(invalid("invalid published workspace envelope"));
+    }
+    validate(&workspace.document)?;
+    if !workspace
+        .document
+        .pages
+        .iter()
+        .any(|page| page.id == workspace.page_id)
+    {
+        return Err(invalid("published workspace page not found"));
+    }
+    Ok(())
+}
+
+fn check_published_wire(value: &Value) -> Result<(), ProjectedParseError> {
+    let envelope = wire_object(value, &["menuVersion", "pageId", "document"])?;
+    if let Some(document) = envelope.get("document") {
+        check_wire(document)?;
+    }
+    Ok(())
+}
+
+pub fn parse_published_workspace(
+    input: &str,
+) -> Result<PublishedWorkspace, ProjectedParseError> {
+    if input.len() > MAX_BYTES {
+        return Err(ProjectedParseError::TooLarge);
+    }
+    reject_duplicate_keys(input)?;
+    let value: Value = serde_json::from_str(input)
+        .map_err(|error| ProjectedParseError::Invalid(error.to_string()))?;
+    check_published_wire(&value)?;
+    let workspace: PublishedWorkspace = serde_json::from_value(value)
+        .map_err(|error| ProjectedParseError::Invalid(error.to_string()))?;
+    validate_published(&workspace)?;
+    Ok(workspace)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -849,6 +1207,17 @@ mod tests {
                         false_label: Some("Open".to_owned()),
                         value: Some(true),
                     },
+                    ProjectedWorkspaceNode::FieldValue {
+                        id: "node-minutes".to_owned(),
+                        label: Some("Minutes".to_owned()),
+                        value: Some(ProjectedFieldValue::Number(30)),
+                        show_empty: true,
+                    },
+                    ProjectedWorkspaceNode::Form {
+                        id: "node-form".to_owned(),
+                        label: Some("Shift times".to_owned()),
+                        field_ids: vec!["node-hours".to_owned(), "node-minutes".to_owned()],
+                    },
                 ],
             }],
         }
@@ -880,6 +1249,11 @@ mod tests {
         assert_eq!(value["pages"][0]["nodes"][3]["kind"], serde_json::json!("fieldList"));
         assert_eq!(value["pages"][0]["nodes"][3]["maxItems"], serde_json::json!(2));
         assert_eq!(value["pages"][0]["nodes"][5]["trueLabel"], serde_json::json!("Done"));
+        assert_eq!(value["pages"][0]["nodes"][7]["kind"], serde_json::json!("form"));
+        assert_eq!(
+            value["pages"][0]["nodes"][7]["fieldIds"],
+            serde_json::json!(["node-hours", "node-minutes"])
+        );
     }
 
     #[test]
@@ -902,7 +1276,9 @@ mod tests {
                 "node-hours",
                 "node-notes",
                 "node-open",
-                "node-reviewed"
+                "node-reviewed",
+                "node-minutes",
+                "node-form"
             ]
         );
     }
@@ -1205,7 +1581,7 @@ mod tests {
             .unwrap()
             .insert("extra".to_owned(), serde_json::json!(1));
         assert!(serde_json::from_value::<ProjectedWorkspaceDocument>(page_value).is_err());
-        for index in 0..6 {
+        for index in 0..8 {
             let mut node = value()["pages"][0]["nodes"][index].clone();
             node["extra"] = serde_json::json!(1);
             assert!(serde_json::from_value::<ProjectedWorkspaceNode>(node.clone()).is_err());
@@ -1214,5 +1590,350 @@ mod tests {
             doc["pages"][0]["nodes"][index]["extra"] = serde_json::json!(1);
             assert!(serde_json::from_value::<ProjectedWorkspaceDocument>(doc).is_err());
         }
+    }
+
+    #[test]
+    fn form_accepts_valid_references_in_any_order() {
+        let mut document = sample();
+        let form = document.pages[0].nodes.remove(7);
+        document.pages[0].nodes.insert(0, form);
+        if let ProjectedWorkspaceNode::Form { label, field_ids, .. } =
+            &mut document.pages[0].nodes[0]
+        {
+            *label = None;
+            *field_ids = vec!["node-minutes".to_owned()];
+        }
+        let parsed = parse_projected_document(&wire(&document)).unwrap();
+        assert_eq!(parsed, document);
+        assert!(matches!(
+            &parsed.pages[0].nodes[0],
+            ProjectedWorkspaceNode::Form { label: None, field_ids, .. }
+                if field_ids.len() == 1 && field_ids[0] == "node-minutes"
+        ));
+        let mut document = sample();
+        document.pages[0].nodes.truncate(2);
+        document.pages[0].nodes.extend((0..MAX_FORM_FIELDS).map(|index| {
+            ProjectedWorkspaceNode::FieldValue {
+                id: format!("field-{index}"),
+                label: None,
+                value: None,
+                show_empty: true,
+            }
+        }));
+        document.pages[0].nodes.push(ProjectedWorkspaceNode::Form {
+            id: "node-full-form".to_owned(),
+            label: None,
+            field_ids: (0..MAX_FORM_FIELDS).map(|index| format!("field-{index}")).collect(),
+        });
+        assert_eq!(parse_projected_document(&wire(&document)).unwrap(), document);
+    }
+
+    #[test]
+    fn form_rejects_invalid_field_ids() {
+        for field_ids in [
+            vec![],
+            vec!["node-hours".to_owned(), "node-hours".to_owned()],
+            vec!["".to_owned()],
+            vec![" node-hours".to_owned()],
+            vec!["node-hours ".to_owned()],
+            vec!["node\u{1}hours".to_owned()],
+            vec!["x".repeat(MAX_ID_CHARS + 1)],
+            vec!["node-missing".to_owned()],
+            vec!["node-details".to_owned()],
+            vec!["node-intro".to_owned()],
+            vec!["node-notes".to_owned()],
+            vec!["node-open".to_owned()],
+            vec!["node-reviewed".to_owned()],
+            vec!["node-form".to_owned()],
+            vec!["node-hours".to_owned(), "node-missing".to_owned()],
+        ] {
+            let mut document = sample();
+            if let ProjectedWorkspaceNode::Form { field_ids: ids, .. } =
+                &mut document.pages[0].nodes[7]
+            {
+                *ids = field_ids.clone();
+            }
+            assert!(
+                parse_projected_document(&wire(&document)).is_err(),
+                "{field_ids:?}"
+            );
+        }
+        let mut document = sample();
+        document.pages[0].nodes.truncate(2);
+        document.pages[0].nodes.extend((0..=MAX_FORM_FIELDS).map(|index| {
+            ProjectedWorkspaceNode::FieldValue {
+                id: format!("field-{index}"),
+                label: None,
+                value: None,
+                show_empty: true,
+            }
+        }));
+        document.pages[0].nodes.push(ProjectedWorkspaceNode::Form {
+            id: "node-wide-form".to_owned(),
+            label: None,
+            field_ids: (0..=MAX_FORM_FIELDS).map(|index| format!("field-{index}")).collect(),
+        });
+        assert!(parse_projected_document(&wire(&document)).is_err());
+        for case in 0..5 {
+            let mut wire_value = value();
+            let node = wire_value["pages"][0]["nodes"][7].as_object_mut().unwrap();
+            match case {
+                0 => {
+                    let _ = node.remove("fieldIds");
+                }
+                1 => {
+                    node.insert("fieldIds".to_owned(), serde_json::json!("node-hours"));
+                }
+                2 => {
+                    node.insert("fieldIds".to_owned(), serde_json::json!([1]));
+                }
+                3 => {
+                    let _ = node.remove("fieldIds");
+                    node.insert("field_ids".to_owned(), serde_json::json!(["node-hours"]));
+                }
+                _ => {
+                    node.insert("extra".to_owned(), serde_json::json!(1));
+                }
+            }
+            assert!(parse_value(&wire_value).is_err());
+        }
+    }
+
+    #[test]
+    fn form_rejects_reuse_across_forms_and_preserves_old_documents() {
+        let mut document = sample();
+        document.pages[0].nodes.push(ProjectedWorkspaceNode::Form {
+            id: "node-form-2".to_owned(),
+            label: None,
+            field_ids: vec!["node-hours".to_owned()],
+        });
+        assert!(parse_projected_document(&wire(&document)).is_err());
+        let mut document = sample();
+        document.pages.push(ProjectedWorkspacePage {
+            id: "page-other".to_owned(),
+            title: "Other".to_owned(),
+            route: "ext/other".to_owned(),
+            nodes: vec![ProjectedWorkspaceNode::Form {
+                id: "node-other-form".to_owned(),
+                label: None,
+                field_ids: vec!["node-hours".to_owned()],
+            }],
+        });
+        assert!(parse_projected_document(&wire(&document)).is_err());
+        let old = r#"{"id":"workspace-old","title":"Old","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[{"kind":"fieldValue","id":"node-hours","label":null,"value":987,"showEmpty":false},{"kind":"status","id":"node-reviewed","label":null,"trueLabel":null,"falseLabel":null,"value":true}]}]}"#;
+        let parsed = parse_projected_document(old).unwrap();
+        assert_eq!(parsed.pages[0].nodes.len(), 2);
+        assert_eq!(wire(&parsed).contains("\"form\""), false);
+    }
+
+    #[test]
+    fn direct_deserialization_rejects_malicious_fields() {
+        let mut url_value = value();
+        url_value["pages"][0]["nodes"][4]["url"] = serde_json::json!("javascript:alert(1)");
+        assert!(
+            serde_json::from_value::<ProjectedWorkspaceDocument>(url_value.clone()).is_err()
+        );
+        assert!(
+            serde_json::from_str::<ProjectedWorkspaceDocument>(&url_value.to_string()).is_err()
+        );
+        assert!(serde_json::from_value::<ProjectedWorkspaceNode>(
+            url_value["pages"][0]["nodes"][4].clone()
+        )
+        .is_err());
+        let mut version_value = value();
+        version_value["version"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<ProjectedWorkspaceDocument>(version_value).is_err());
+        let mut max_items_value = value();
+        max_items_value["pages"][0]["nodes"][3]["maxItems"] = serde_json::json!(-1);
+        assert!(
+            serde_json::from_value::<ProjectedWorkspaceDocument>(max_items_value.clone()).is_err()
+        );
+        assert!(serde_json::from_value::<ProjectedWorkspaceNode>(
+            max_items_value["pages"][0]["nodes"][3].clone()
+        )
+        .is_err());
+        let long = "x".repeat(MAX_TEXT_CHARS + 1);
+        assert!(
+            serde_json::from_value::<ProjectedFieldValue>(serde_json::json!(long)).is_err()
+        );
+    }
+
+    #[test]
+    fn direct_deserialization_retains_n_minus_1_documents() {
+        let document = sample();
+        assert_eq!(
+            serde_json::from_str::<ProjectedWorkspaceDocument>(&wire(&document)).unwrap(),
+            document
+        );
+        assert_eq!(
+            serde_json::from_value::<ProjectedWorkspaceDocument>(value()).unwrap(),
+            sample()
+        );
+        let old = r#"{"id":"workspace-old","title":"Old","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[{"kind":"fieldValue","id":"node-hours","label":null,"value":987,"showEmpty":false},{"kind":"fieldList","id":"node-notes","label":null,"maxItems":null,"values":["first"]}]}]}"#;
+        assert!(serde_json::from_str::<ProjectedWorkspaceDocument>(old).is_ok());
+        assert_eq!(parse_projected_document(old).unwrap().pages[0].nodes.len(), 2);
+    }
+
+    #[test]
+    fn field_list_rejects_unsupported_max_items() {
+        for max_items in [-1, 0, 101] {
+            let mut document = sample();
+            if let ProjectedWorkspaceNode::FieldList {
+                max_items: items, ..
+            } = &mut document.pages[0].nodes[3]
+            {
+                *items = Some(max_items);
+            }
+            assert!(parse_projected_document(&wire(&document)).is_err(), "{max_items}");
+        }
+        for max_items in [1, 100] {
+            let mut document = sample();
+            if let ProjectedWorkspaceNode::FieldList {
+                max_items: items, ..
+            } = &mut document.pages[0].nodes[3]
+            {
+                *items = Some(max_items);
+            }
+            assert_eq!(parse_projected_document(&wire(&document)).unwrap(), document);
+        }
+        let mut document = sample();
+        if let ProjectedWorkspaceNode::FieldList {
+            max_items: items, ..
+        } = &mut document.pages[0].nodes[3]
+        {
+            *items = None;
+        }
+        assert_eq!(parse_projected_document(&wire(&document)).unwrap(), document);
+    }
+
+    fn published_value() -> Value {
+        serde_json::json!({
+            "menuVersion": 3,
+            "pageId": "page-main",
+            "document": value(),
+        })
+    }
+
+    fn parse_published_value(
+        value: &Value,
+    ) -> Result<PublishedWorkspace, ProjectedParseError> {
+        parse_published_workspace(&value.to_string())
+    }
+
+    #[test]
+    fn published_workspace_roundtrip_preserves_n_minus_1_document() {
+        let workspace = PublishedWorkspace {
+            menu_version: 3,
+            page_id: "page-main".to_owned(),
+            document: sample(),
+        };
+        let text = serde_json::to_string(&workspace).unwrap();
+        let parsed = parse_published_workspace(&text).unwrap();
+        assert_eq!(parsed, workspace);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), text);
+        assert_eq!(parsed.document, sample());
+        assert!(text.contains("\"menuVersion\":3"), "{text}");
+        assert!(text.contains("\"pageId\":\"page-main\""), "{text}");
+        assert_eq!(
+            parse_projected_document(&wire(&parsed.document)).unwrap(),
+            sample()
+        );
+        assert_eq!(
+            serde_json::from_value::<PublishedWorkspace>(published_value()).unwrap(),
+            PublishedWorkspace {
+                menu_version: 3,
+                page_id: "page-main".to_owned(),
+                document: sample(),
+            }
+        );
+    }
+
+    #[test]
+    fn published_workspace_rejects_malformed_envelopes() {
+        assert_eq!(
+            parse_published_workspace(&" ".repeat(MAX_BYTES + 1)),
+            Err(ProjectedParseError::TooLarge)
+        );
+        for menu_version in [0, -1] {
+            let mut value = published_value();
+            value["menuVersion"] = serde_json::json!(menu_version);
+            assert!(parse_published_value(&value).is_err(), "{menu_version}");
+            assert!(serde_json::from_value::<PublishedWorkspace>(value).is_err());
+        }
+        {
+            let mut value = published_value();
+            value["menuVersion"] = serde_json::json!(1.5);
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            value["menuVersion"] = serde_json::json!("3");
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            assert!(value
+                .as_object_mut()
+                .unwrap()
+                .remove("menuVersion")
+                .is_some());
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            value["pageId"] = serde_json::json!("page-missing");
+            assert!(parse_published_value(&value).is_err());
+            assert!(serde_json::from_value::<PublishedWorkspace>(value).is_err());
+        }
+        {
+            let mut value = published_value();
+            value["pageId"] = serde_json::json!("");
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            value["pageId"] = serde_json::json!(42);
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            assert!(value.as_object_mut().unwrap().remove("pageId").is_some());
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            assert!(value.as_object_mut().unwrap().remove("document").is_some());
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            value["document"] = serde_json::json!(null);
+            assert!(parse_published_value(&value).is_err());
+        }
+        {
+            let mut value = published_value();
+            let _ = value
+                .as_object_mut()
+                .unwrap()
+                .insert("extra".to_owned(), serde_json::json!(1));
+            assert!(parse_published_value(&value).is_err());
+            assert!(serde_json::from_value::<PublishedWorkspace>(value).is_err());
+        }
+        {
+            let mut value = published_value();
+            let _ = value["document"]
+                .as_object_mut()
+                .unwrap()
+                .insert("extra".to_owned(), serde_json::json!(1));
+            assert!(parse_published_value(&value).is_err());
+        }
+        assert!(parse_published_workspace("{").is_err());
+        assert!(parse_published_workspace("[]").is_err());
+        assert!(parse_published_workspace("").is_err());
+        let mut duplicate =
+            String::from(r#"{"menuVersion":1,"menuVersion":2,"pageId":"page-main","document":"#);
+        duplicate.push_str(&wire(&sample()));
+        duplicate.push('}');
+        assert!(parse_published_workspace(&duplicate).is_err());
     }
 }

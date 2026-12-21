@@ -5,12 +5,13 @@ use crate::domain::supplementary_menu::{
 };
 use crate::domain::workspace_document::{DocumentNode, NodePropValue, WorkspaceDocument};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use erpx_contracts::workspace::{
     ProjectedFieldValue, ProjectedWorkspaceDocument, ProjectedWorkspaceNode, ProjectedWorkspacePage,
-    parse_projected_document,
+    PublishedWorkspace, parse_projected_document,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +32,55 @@ pub struct WorkspaceProjectionInput {
     pub record_department_id: Option<String>,
     pub record_version: i64,
     pub stored_values: BTreeMap<String, Value>,
+}
+
+const MAX_CHART_SERIES: usize = 8;
+const MAX_FORM_FIELDS: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovedChartPoint {
+    pub label: String,
+    pub value: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovedChartSeries {
+    pub id: String,
+    pub label: String,
+    pub points: Vec<ApprovedChartPoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovedChart {
+    pub series: Vec<ApprovedChartSeries>,
+}
+
+fn chart_invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("WORKSPACE_CHART_INVALID", message)
+}
+
+fn chart_hidden() -> BusinessError {
+    BusinessError::invalid(
+        "WORKSPACE_CHART_HIDDEN_FIELD",
+        "Aggregate only over supplementary menu fields readable in this scope.",
+    )
+}
+
+fn chart_not_aggregate() -> BusinessError {
+    BusinessError::invalid(
+        "WORKSPACE_CHART_NOT_AGGREGATE",
+        "Aggregate only over numeric supplementary menu fields.",
+    )
+}
+
+fn chart_unapproved() -> BusinessError {
+    BusinessError::invalid(
+        "WORKSPACE_CHART_UNAPPROVED_FIELD",
+        "Aggregate only over approved extension field bindings.",
+    )
 }
 
 fn invalid(message: &'static str) -> BusinessError {
@@ -96,6 +146,22 @@ fn actor(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= 180
+        && !value.chars().any(char::is_control)
+}
+
+fn label_ok(value: &Option<String>) -> bool {
+    value.as_ref().is_none_or(|label| {
+        label.chars().count() <= 500
+            && !label
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    })
+}
+
 fn prop_text(node: &DocumentNode, name: &str) -> Option<String> {
     match node.props.get(name) {
         Some(NodePropValue::Text(text)) => Some(text.clone()),
@@ -131,6 +197,28 @@ fn field_permitted(field: &MenuField, input: &WorkspaceProjectionInput) -> bool 
         && (field.kind != MenuFieldKind::Money || input.money_allowed)
 }
 
+fn authorized_ok(input: &WorkspaceProjectionInput) -> bool {
+    input.authorized_fields.len() <= MAX_FIELDS
+        && input
+            .authorized_fields
+            .iter()
+            .all(|field| identifier(field))
+}
+
+fn record_disclosed(input: &WorkspaceProjectionInput) -> bool {
+    input.read_all_records
+        || actor(input.actor_id.as_deref())
+            .as_deref()
+            .map(|value| value == input.record_actor_id.as_str())
+            .unwrap_or(false)
+        || same_placement(
+            placement(input.branch_id.as_deref()).as_deref(),
+            placement(input.department_id.as_deref()).as_deref(),
+            placement(input.record_branch_id.as_deref()).as_deref(),
+            placement(input.record_department_id.as_deref()).as_deref(),
+        )
+}
+
 fn view_value(value: &MenuSubmissionValue) -> ProjectedFieldValue {
     match value {
         MenuSubmissionValue::Text(text) | MenuSubmissionValue::Date(text) => {
@@ -153,6 +241,89 @@ fn project_nodes(nodes: &[DocumentNode], ctx: &ProjectCtx<'_>, out: &mut Vec<Pro
     for node in nodes {
         project_node(node, ctx, out);
     }
+}
+
+fn project_form(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<ProjectedWorkspaceNode>) {
+    if !id_ok(&node.id)
+        || node.field.is_some()
+        || node.text.is_some()
+        || node.props.keys().any(|name| name != "label")
+        || node.children.is_empty()
+        || node.children.len() > MAX_FORM_FIELDS
+    {
+        return;
+    }
+    match node.props.get("label") {
+        None => {}
+        Some(NodePropValue::Text(text))
+            if node.label.as_ref().is_none_or(|label| label == text) => {}
+        Some(_) => return,
+    }
+    let label = effective_label(node);
+    if !label_ok(&label) {
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    let mut field_ids = Vec::with_capacity(node.children.len());
+    let mut projected = Vec::with_capacity(node.children.len());
+    for child in &node.children {
+        if child.component != "menu_field_value"
+            || !child.children.is_empty()
+            || child.text.is_some()
+            || !id_ok(&child.id)
+            || child.id == node.id
+            || !seen.insert(child.id.clone())
+            || child
+                .props
+                .keys()
+                .any(|name| !matches!(name.as_str(), "field" | "label" | "show_empty"))
+        {
+            return;
+        }
+        match child.props.get("field") {
+            None => {}
+            Some(NodePropValue::Text(text))
+                if child.field.as_ref().is_none_or(|field| field == text) => {}
+            Some(_) => return,
+        }
+        match child.props.get("label") {
+            None => {}
+            Some(NodePropValue::Text(text))
+                if child.label.as_ref().is_none_or(|label| label == text) => {}
+            Some(_) => return,
+        }
+        if let Some(value) = child.props.get("show_empty")
+            && !matches!(value, NodePropValue::Boolean(_))
+        {
+            return;
+        }
+        let Some(field_name) = effective_field(child) else {
+            return;
+        };
+        let Some(field) = ctx.fields.get(field_name.as_str()) else {
+            return;
+        };
+        if !field_permitted(field, ctx.input) {
+            return;
+        }
+        let child_label = effective_label(child);
+        if !label_ok(&child_label) {
+            return;
+        }
+        field_ids.push(child.id.clone());
+        projected.push(ProjectedWorkspaceNode::FieldValue {
+            id: child.id.clone(),
+            label: child_label,
+            value: ctx.visible.get(&field_name).map(view_value),
+            show_empty: prop_bool(child, "show_empty").unwrap_or(false),
+        });
+    }
+    out.push(ProjectedWorkspaceNode::Form {
+        id: node.id.clone(),
+        label,
+        field_ids,
+    });
+    out.extend(projected);
 }
 
 fn project_node(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<ProjectedWorkspaceNode>) {
@@ -213,12 +384,20 @@ fn project_node(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<Project
                     value: visible.map(view_value),
                     show_empty: prop_bool(node, "show_empty").unwrap_or(false),
                 }),
-                "menu_field_list" => out.push(ProjectedWorkspaceNode::FieldList {
-                    id: node.id.clone(),
-                    label: effective_label(node),
-                    max_items: prop_int(node, "max_items"),
-                    values: visible.map(|value| vec![view_value(value)]).unwrap_or_default(),
-                }),
+                "menu_field_list" => {
+                    let max_items = prop_int(node, "max_items");
+                    let values = match (visible, max_items) {
+                        (Some(value), Some(limit)) if limit > 0 => vec![view_value(value)],
+                        (Some(value), None) => vec![view_value(value)],
+                        _ => Vec::new(),
+                    };
+                    out.push(ProjectedWorkspaceNode::FieldList {
+                        id: node.id.clone(),
+                        label: effective_label(node),
+                        max_items: max_items.filter(|limit| *limit > 0),
+                        values,
+                    });
+                }
                 _ => out.push(ProjectedWorkspaceNode::Status {
                     id: node.id.clone(),
                     label: effective_label(node),
@@ -232,6 +411,7 @@ fn project_node(node: &DocumentNode, ctx: &ProjectCtx<'_>, out: &mut Vec<Project
             }
             project_nodes(&node.children, ctx, out);
         }
+        "menu_form" => project_form(node, ctx, out),
         _ => project_nodes(&node.children, ctx, out),
     }
 }
@@ -246,34 +426,17 @@ pub fn project_workspace_view(
             "Provide a bounded supplementary workspace projection for the selected Company.",
         ));
     }
-    if input.authorized_fields.len() > MAX_FIELDS
-        || input
-            .authorized_fields
-            .iter()
-            .any(|field| !identifier(field))
-    {
-        return Err(invalid("Provide bounded supplementary workspace authorized fields."));
-    }
     if input.company_id != document.company_id || input.company_id != menu.company_id {
         return Err(not_found());
     }
     if input.record_version != menu.version {
         return Err(not_found());
     }
-    let reader = actor(input.actor_id.as_deref());
-    let disclosed = input.read_all_records
-        || reader
-            .as_deref()
-            .map(|value| value == input.record_actor_id.as_str())
-            .unwrap_or(false)
-        || same_placement(
-            placement(input.branch_id.as_deref()).as_deref(),
-            placement(input.department_id.as_deref()).as_deref(),
-            placement(input.record_branch_id.as_deref()).as_deref(),
-            placement(input.record_department_id.as_deref()).as_deref(),
-        );
-    if !disclosed {
+    if !record_disclosed(input) {
         return Err(not_found());
+    }
+    if !authorized_ok(input) {
+        return Err(invalid("Provide bounded supplementary workspace authorized fields."));
     }
     if menu.state != MenuDefinitionState::Published {
         return Err(menu_not_published());
@@ -328,6 +491,104 @@ pub fn project_workspace_view(
         version: document.version,
         pages,
     })
+}
+
+pub fn project_published_workspace(
+    document: &WorkspaceDocument,
+    menu: &MenuDefinition,
+    input: &WorkspaceProjectionInput,
+    page_id: &str,
+) -> Result<PublishedWorkspace, BusinessError> {
+    let document = project_workspace_view(document, menu, input)?;
+    if !id_ok(page_id) || !document.pages.iter().any(|page| page.id == page_id) {
+        return Err(not_found());
+    }
+    Ok(PublishedWorkspace {
+        document,
+        menu_version: menu.version,
+        page_id: page_id.to_owned(),
+    })
+}
+
+pub fn project_approved_chart(
+    menu: &MenuDefinition,
+    input: &WorkspaceProjectionInput,
+    requested: &[String],
+) -> Result<ApprovedChart, BusinessError> {
+    if !bounded(&input.company_id, 180) {
+        return Err(invalid(
+            "Provide a bounded supplementary workspace projection for the selected Company.",
+        ));
+    }
+    if input.company_id != menu.company_id {
+        return Err(not_found());
+    }
+    if input.record_version != menu.version {
+        return Err(not_found());
+    }
+    if !record_disclosed(input) {
+        return Err(not_found());
+    }
+    if !authorized_ok(input) {
+        return Err(invalid("Provide bounded supplementary workspace authorized fields."));
+    }
+    if menu.state != MenuDefinitionState::Published {
+        return Err(menu_not_published());
+    }
+    if requested.is_empty() || requested.len() > MAX_CHART_SERIES {
+        return Err(chart_invalid("Provide between 1 and 8 approved chart fields."));
+    }
+    let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
+    menu.validate_approved(&approved)?;
+    let mut owned = menu.clone();
+    owned.materialize_audiences();
+    let visible = owned.visible_values(
+        &input.approved_extension_fields,
+        &input.actor_roles,
+        &input.authorized_fields,
+        input.money_allowed,
+        false,
+        &input.stored_values,
+    )?;
+    let mut seen = BTreeSet::new();
+    let mut series = Vec::new();
+    for name in requested {
+        if !identifier(name) || !seen.insert(name.as_str()) {
+            return Err(chart_invalid(
+                "Provide unique snake_case approved chart field names.",
+            ));
+        }
+        let Some(field) = owned.fields.iter().find(|field| &field.name == name) else {
+            return Err(chart_invalid(
+                "Provide approved chart fields from the supplementary menu.",
+            ));
+        };
+        if !approved.contains(&field.extension_field) {
+            return Err(chart_unapproved());
+        }
+        if !field_permitted(field, input) {
+            return Err(chart_hidden());
+        }
+        if !matches!(field.kind, MenuFieldKind::Number | MenuFieldKind::Money) {
+            return Err(chart_not_aggregate());
+        }
+        let Some(MenuSubmissionValue::Number(value) | MenuSubmissionValue::Money(value)) =
+            visible.get(name)
+        else {
+            return Err(chart_invalid(
+                "Provide an approved aggregate value for every chart field.",
+            ));
+        };
+        series.push(ApprovedChartSeries {
+            id: field.name.clone(),
+            label: field.label.clone(),
+            points: vec![ApprovedChartPoint {
+                label: field.label.clone(),
+                value: *value,
+            }],
+        });
+    }
+    Ok(ApprovedChart { series })
 }
 
 #[cfg(test)]
@@ -815,5 +1076,556 @@ mod tests {
         for denied in ["hello-note", "Restricted", "Manager notes", "\"Amount\"", "500"] {
             assert!(!parsed_text.contains(denied), "{denied} in {parsed_text}");
         }
+    }
+
+    fn form_document(children: Vec<DocumentNode>) -> WorkspaceDocument {
+        let mut document = document();
+        let mut form = node("node-form", "menu_form");
+        form.label = Some("Shift form".to_owned());
+        form.props
+            .insert("label".to_owned(), NodePropValue::Text("Shift form".to_owned()));
+        form.children = children;
+        let mut section = node("node-form-section", "section");
+        section.label = Some("Form section".to_owned());
+        section.children = vec![form];
+        document.pages[0].children = vec![section];
+        document
+    }
+
+    fn assert_form_absent(view: &ProjectedWorkspaceDocument) {
+        assert!(find(view, "node-form").is_none());
+        assert!(find(view, "node-form-hours").is_none());
+        assert!(find(view, "node-form-amount").is_none());
+        assert!(find(view, "node-form-note").is_none());
+        assert!(find(view, "node-form-reviewed").is_none());
+        let text = wire(view);
+        for denied in [
+            "Shift form",
+            "Form section",
+            "Form hours label",
+            "Form amount label",
+            "Form note label",
+            "Form reviewed label",
+            "hello-note",
+        ] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+    }
+
+    #[test]
+    fn menu_form_projects_when_every_child_is_permitted() {
+        let document = form_document(vec![
+            bound("node-form-hours", "menu_field_value", "hours", "Form hours label"),
+            bound(
+                "node-form-amount",
+                "menu_field_value",
+                "amount",
+                "Form amount label",
+            ),
+        ]);
+        let view = project_workspace_view(&document, &menu(), &base_input()).unwrap();
+        assert!(matches!(
+            find(&view, "node-form"),
+            Some(ProjectedWorkspaceNode::Form { id, label, field_ids })
+                if id.as_str() == "node-form"
+                    && label.as_deref() == Some("Shift form")
+                    && field_ids.len() == 2
+                    && field_ids[0] == "node-form-hours"
+                    && field_ids[1] == "node-form-amount"
+        ));
+        assert!(matches!(
+            find(&view, "node-form-hours"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(987)),
+                ..
+            })
+        ));
+        assert!(matches!(
+            find(&view, "node-form-amount"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(500)),
+                ..
+            })
+        ));
+        let nodes = &view.pages[0].nodes;
+        let position = nodes.iter().position(|item| item.id() == "node-form").unwrap();
+        assert_eq!(nodes[position + 1].id(), "node-form-hours");
+        assert_eq!(nodes[position + 2].id(), "node-form-amount");
+        let text = wire(&view);
+        assert!(text.contains("\"kind\":\"form\""), "{text}");
+        assert!(!text.contains("\"field\":"), "{text}");
+        assert!(!text.contains("\"hours\""), "{text}");
+        assert!(!text.contains("\"amount\""), "{text}");
+        let parsed = parse_projected_document(&text).unwrap();
+        assert_eq!(parsed, view);
+    }
+
+    #[test]
+    fn menu_form_drops_entirely_when_any_child_is_denied() {
+        let make = || {
+            form_document(vec![
+                bound("node-form-hours", "menu_field_value", "hours", "Form hours label"),
+                bound(
+                    "node-form-amount",
+                    "menu_field_value",
+                    "amount",
+                    "Form amount label",
+                ),
+            ])
+        };
+        let mut input = base_input();
+        input.authorized_fields.remove("amount");
+        let view = project_workspace_view(&make(), &menu(), &input).unwrap();
+        assert_form_absent(&view);
+        let text = wire(&view);
+        assert!(!text.contains("987"), "{text}");
+        assert!(!text.contains("500"), "{text}");
+        let mut input = base_input();
+        input.money_allowed = false;
+        let view = project_workspace_view(&make(), &menu(), &input).unwrap();
+        assert_form_absent(&view);
+        let document = form_document(vec![
+            bound("node-form-note", "menu_field_value", "note", "Form note label"),
+            bound("node-form-hours", "menu_field_value", "hours", "Form hours label"),
+        ]);
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert_form_absent(&view);
+        assert!(!wire(&view).contains("987"));
+    }
+
+    #[test]
+    fn menu_form_drops_entirely_for_malformed_children() {
+        let denied = [
+            "Shift form",
+            "Form section",
+            "Form hours label",
+            "Form reviewed label",
+            "hello-note",
+            "Nested",
+        ];
+        let assert_rejected = |document: &WorkspaceDocument| {
+            let error = project_workspace_view(document, &menu(), &base_input()).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_DOCUMENT_INVALID");
+            for leak in denied {
+                assert!(!error.message.contains(leak), "{leak} in {}", error.message);
+            }
+        };
+        assert_rejected(&form_document(Vec::new()));
+        assert_rejected(&form_document(vec![
+            bound("node-form-hours", "menu_field_value", "hours", "Form hours label"),
+            bound(
+                "node-form-reviewed",
+                "menu_status",
+                "reviewed",
+                "Form reviewed label",
+            ),
+        ]));
+        let mut child = bound("node-form-hours", "menu_field_value", "hours", "Form hours label");
+        let mut nested = node("node-form-text", "text");
+        nested.text = Some("Nested".to_owned());
+        child.children = vec![nested];
+        assert_rejected(&form_document(vec![child]));
+    }
+
+    fn chart_wire(chart: &ApprovedChart) -> String {
+        serde_json::to_string(chart).unwrap()
+    }
+
+    #[test]
+    fn approved_chart_projects_permitted_numeric_bindings_only() {
+        let chart = project_approved_chart(
+            &menu(),
+            &base_input(),
+            &["hours".to_owned(), "amount".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(chart.series.len(), 2);
+        assert_eq!(chart.series[0].id, "hours");
+        assert_eq!(chart.series[0].points[0].value, 987);
+        assert_eq!(chart.series[1].id, "amount");
+        assert_eq!(chart.series[1].points[0].value, 500);
+        let text = chart_wire(&chart);
+        assert!(text.contains("987"), "{text}");
+        assert!(!text.contains("hello-note"), "{text}");
+        assert!(!text.contains("shift.hours"), "{text}");
+        assert!(!text.contains("shift.amount"), "{text}");
+        let value = serde_json::to_value(&chart).unwrap();
+        assert_eq!(value["series"][0]["points"][0]["value"], json!(987));
+    }
+
+    #[test]
+    fn chart_aggregate_over_hidden_field_fails_without_leaking_value() {
+        let mut input = base_input();
+        input.authorized_fields.remove("amount");
+        let error = project_approved_chart(
+            &menu(),
+            &input,
+            &["hours".to_owned(), "amount".to_owned()],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert!(!error.message.contains("500"), "{}", error.message);
+        let mut input = base_input();
+        input.money_allowed = false;
+        let error =
+            project_approved_chart(&menu(), &input, &["amount".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        let mut staff_menu = menu();
+        staff_menu.fields[1].read_audience = vec!["managers".to_owned()];
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let error =
+            project_approved_chart(&staff_menu, &input, &["hours".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert!(!error.message.contains("987"), "{}", error.message);
+    }
+
+    #[test]
+    fn chart_rejects_non_numeric_unknown_unapproved_and_duplicate_fields() {
+        let error =
+            project_approved_chart(&menu(), &base_input(), &["note".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_NOT_AGGREGATE");
+        let error =
+            project_approved_chart(&menu(), &base_input(), &["salary".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
+        let error = project_approved_chart(
+            &menu(),
+            &base_input(),
+            &["core.salary".to_owned()],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
+        let error = project_approved_chart(
+            &menu(),
+            &base_input(),
+            &["hours".to_owned(), "hours".to_owned()],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
+        let mut bad_menu = menu();
+        bad_menu.fields[1].extension_field = "shift.other".to_owned();
+        let error =
+            project_approved_chart(&bad_menu, &base_input(), &["hours".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        let mut input = base_input();
+        input.company_id = "other-company".to_owned();
+        let error =
+            project_approved_chart(&menu(), &input, &["hours".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PROJECTION_NOT_FOUND");
+    }
+
+    #[test]
+    fn chart_hidden_field_label_and_kind_are_suppressed() {
+        let mut secret_menu = menu();
+        secret_menu.fields[2].label = "SecretAmountLabel".to_owned();
+        let mut input = base_input();
+        input.authorized_fields.remove("amount");
+        let error = project_approved_chart(
+            &secret_menu,
+            &input,
+            &["hours".to_owned(), "amount".to_owned()],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert!(!error.message.contains("SecretAmountLabel"), "{}", error.message);
+        assert!(!error.message.contains("500"), "{}", error.message);
+        let mut input = base_input();
+        input.authorized_fields.remove("note");
+        let error =
+            project_approved_chart(&menu(), &input, &["note".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert!(!error.message.contains("hello-note"), "{}", error.message);
+    }
+
+    #[test]
+    fn chart_rejects_unpublished_menu_without_leaking_label_or_value() {
+        let mut draft_menu = menu();
+        draft_menu.state = MenuDefinitionState::Draft;
+        let error =
+            project_approved_chart(&draft_menu, &base_input(), &["hours".to_owned()])
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PROJECTION_MENU_NOT_PUBLISHED");
+        assert!(!error.message.contains("Hours"), "{}", error.message);
+        assert!(!error.message.contains("987"), "{}", error.message);
+    }
+
+    #[test]
+    fn chart_rejects_null_missing_and_overflowing_numeric_values() {
+        for stored in [
+            serde_json::Value::Null,
+            serde_json::Value::from(u64::MAX),
+            json!(1.5),
+        ] {
+            let mut input = base_input();
+            input.stored_values.insert("hours".to_owned(), stored);
+            let error =
+                project_approved_chart(&menu(), &input, &["hours".to_owned()])
+                    .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
+        }
+        let mut input = base_input();
+        input.stored_values.remove("hours");
+        let error =
+            project_approved_chart(&menu(), &input, &["hours".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
+        let mut input = base_input();
+        input
+            .stored_values
+            .insert("hours".to_owned(), json!(i64::MAX));
+        let chart = project_approved_chart(&menu(), &input, &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, i64::MAX);
+        let mut input = base_input();
+        input
+            .stored_values
+            .insert("hours".to_owned(), json!(i64::MIN));
+        let chart = project_approved_chart(&menu(), &input, &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, i64::MIN);
+    }
+
+    #[test]
+    fn chart_row_limit_is_eight_series() {
+        let mut wide_menu = menu();
+        wide_menu.fields = (0..9)
+            .map(|index| {
+                menu_field(
+                    &format!("f{index}"),
+                    &format!("F{index}"),
+                    MenuFieldKind::Number,
+                    &format!("shift.f{index}"),
+                    &[],
+                )
+            })
+            .collect();
+        let mut input = base_input();
+        input.approved_extension_fields = (0..9)
+            .map(|index| format!("shift.f{index}"))
+            .collect();
+        input.authorized_fields = (0..9).map(|index| format!("f{index}")).collect();
+        input.stored_values = (0..9)
+            .map(|index| (format!("f{index}"), json!(7)))
+            .collect();
+        let requested: Vec<String> = (0..9).map(|index| format!("f{index}")).collect();
+        let error = project_approved_chart(&wide_menu, &input, &requested).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_INVALID");
+        let chart =
+            project_approved_chart(&wide_menu, &input, &requested[..8]).unwrap();
+        assert_eq!(chart.series.len(), 8);
+        assert!(chart
+            .series
+            .iter()
+            .all(|series| series.points.len() == 1 && series.points[0].value == 7));
+    }
+
+    #[test]
+    fn published_workspace_returns_canonical_projection_with_menu_version_and_page() {
+        let published =
+            project_published_workspace(&document(), &menu(), &base_input(), "page-main").unwrap();
+        let canonical = project_workspace_view(&document(), &menu(), &base_input()).unwrap();
+        assert_eq!(published.document, canonical);
+        assert_eq!(published.menu_version, 1);
+        assert_eq!(published.page_id, "page-main");
+    }
+
+    #[test]
+    fn published_workspace_rejects_missing_or_malformed_page() {
+        for page_id in ["page-absent", "", " page-main", "page-main "] {
+            assert_eq!(
+                project_published_workspace(&document(), &menu(), &base_input(), page_id)
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_PROJECTION_NOT_FOUND",
+                "{page_id:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn published_workspace_rejects_page_filtered_out_by_live_grants() {
+        let mut restricted = document();
+        let mut section = node("node-restricted-section", "section");
+        section.label = Some("Restricted".to_owned());
+        section.children = vec![bound(
+            "node-restricted-note",
+            "menu_field_value",
+            "note",
+            "Restricted note heading",
+        )];
+        restricted.pages.push(PageDocument {
+            id: "page-restricted".to_owned(),
+            title: "Restricted".to_owned(),
+            route: "ext/shift-restricted".to_owned(),
+            children: vec![section],
+        });
+        let granted =
+            project_published_workspace(&restricted, &menu(), &base_input(), "page-restricted")
+                .unwrap();
+        assert_eq!(granted.page_id, "page-restricted");
+        assert_eq!(granted.menu_version, 1);
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        assert_eq!(
+            project_published_workspace(&restricted, &menu(), &input, "page-restricted")
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let main = project_published_workspace(&restricted, &menu(), &input, "page-main").unwrap();
+        assert_eq!(main.page_id, "page-main");
+    }
+
+    #[test]
+    fn chart_denied_record_fails_closed_without_leaking_value_or_state() {
+        let mut denied = base_input();
+        denied.actor_id = Some("other-1".to_owned());
+        let error =
+            project_approved_chart(&menu(), &denied, &["hours".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PROJECTION_NOT_FOUND");
+        assert!(!error.message.contains("987"), "{}", error.message);
+        assert!(!error.message.contains("500"), "{}", error.message);
+        assert!(!error.message.contains("Hours"), "{}", error.message);
+        let mut draft_menu = menu();
+        draft_menu.state = MenuDefinitionState::Draft;
+        assert_eq!(
+            project_approved_chart(&draft_menu, &denied, &["hours".to_owned()])
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let mut stale = base_input();
+        stale.record_version = 2;
+        assert_eq!(
+            project_approved_chart(&menu(), &stale, &["hours".to_owned()])
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let mut placed = denied.clone();
+        placed.branch_id = Some("branch-a".to_owned());
+        placed.department_id = Some("dept-a".to_owned());
+        placed.record_branch_id = Some("branch-a".to_owned());
+        placed.record_department_id = Some("dept-a".to_owned());
+        let chart = project_approved_chart(&menu(), &placed, &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, 987);
+        let mut read_all = denied;
+        read_all.read_all_records = true;
+        let chart = project_approved_chart(&menu(), &read_all, &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, 987);
+    }
+
+    #[test]
+    fn chart_denied_record_aggregate_is_independent_of_stored_values() {
+        let mut denied = base_input();
+        denied.actor_id = Some("other-1".to_owned());
+        let mut altered = denied.clone();
+        altered
+            .stored_values
+            .insert("hours".to_owned(), json!(1));
+        altered
+            .stored_values
+            .insert("amount".to_owned(), json!(2));
+        let requested = ["hours".to_owned(), "amount".to_owned()];
+        let first = project_approved_chart(&menu(), &denied, &requested).unwrap_err();
+        let second = project_approved_chart(&menu(), &altered, &requested).unwrap_err();
+        assert_eq!(first.code, second.code);
+        assert_eq!(first.message, second.message);
+        assert!(!first.message.contains("987"), "{}", first.message);
+        assert!(!second.message.contains('1'), "{}", second.message);
+        let mut input = base_input();
+        input
+            .stored_values
+            .insert("amount".to_owned(), json!(999999));
+        let chart = project_approved_chart(&menu(), &input, &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, 987);
+    }
+
+    #[test]
+    fn field_list_zero_or_negative_limit_emits_no_values() {
+        for limit in [0, -1] {
+            let mut limited = document();
+            limited.pages[0].children[1].children[1]
+                .props
+                .insert("max_items".to_owned(), NodePropValue::Number(limit));
+            let error = project_workspace_view(&limited, &menu(), &base_input()).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_DOCUMENT_INVALID", "{limit}");
+            assert!(!error.message.contains("hello-note"), "{limit} {}", error.message);
+            assert!(!error.message.contains("Restricted"), "{limit} {}", error.message);
+        }
+        for limit in [1, 2] {
+            let mut limited = document();
+            limited.pages[0].children[1].children[1]
+                .props
+                .insert("max_items".to_owned(), NodePropValue::Number(limit));
+            let view = project_workspace_view(&limited, &menu(), &base_input()).unwrap();
+            assert!(
+                matches!(
+                    find(&view, "node-notes"),
+                    Some(ProjectedWorkspaceNode::FieldList {
+                        max_items: Some(found),
+                        values,
+                        ..
+                    }) if *found == limit && values.len() == 1
+                ),
+                "{limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn denied_field_list_inside_wrappers_is_fully_masked() {
+        let mut masked = document();
+        let mut wrapper = node("node-wrap", "text");
+        wrapper.children = vec![bound(
+            "node-notes-wrapped",
+            "menu_field_list",
+            "note",
+            "Restricted notes",
+        )];
+        masked.pages[0].children[1].children = vec![wrapper];
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&masked, &menu(), &input).unwrap();
+        assert!(find(&view, "node-manager").is_none());
+        assert!(find(&view, "node-wrap").is_none());
+        assert!(find(&view, "node-notes-wrapped").is_none());
+        let text = wire(&view);
+        assert!(!text.contains("Manager notes"), "{text}");
+        assert!(!text.contains("Restricted"), "{text}");
+        assert!(!text.contains("hello-note"), "{text}");
+    }
+
+    #[test]
+    fn unbounded_authorized_fields_do_not_mask_denied_record() {
+        let unbounded: BTreeSet<String> = (0..101).map(|index| format!("f{index}")).collect();
+        let mut denied = base_input();
+        denied.actor_id = Some("other-1".to_owned());
+        denied.authorized_fields = unbounded.clone();
+        assert_eq!(
+            project_workspace_view(&document(), &menu(), &denied)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        assert_eq!(
+            project_approved_chart(&menu(), &denied, &["hours".to_owned()])
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let mut disclosed = base_input();
+        disclosed.authorized_fields = unbounded;
+        assert_eq!(
+            project_workspace_view(&document(), &menu(), &disclosed)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_INVALID"
+        );
+        assert_eq!(
+            project_approved_chart(&menu(), &disclosed, &["hours".to_owned()])
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_INVALID"
+        );
     }
 }
