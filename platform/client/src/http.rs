@@ -587,7 +587,7 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn session_expired(&self) -> bool {
-        self.expired
+        self.expired || self.lease_expired()
     }
 
     pub fn context_conflict(&self) -> bool {
@@ -599,7 +599,8 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn writes_allowed(&self) -> bool {
-        self.probe.as_ref().is_some_and(ClientProbe::allows_writes)
+        !self.lease_expired()
+            && self.probe.as_ref().is_some_and(ClientProbe::allows_writes)
     }
 
     fn origin_gate(&self) -> Result<(), HttpError> {
@@ -607,6 +608,16 @@ impl<T: Transport> HttpInbox<T> {
             return Err(HttpError::Blocked("invalid configured origin".into()));
         }
         Ok(())
+    }
+
+    fn lease_expired(&self) -> bool {
+        crate::lease_expired_at(
+            self.work_context
+                .as_ref()
+                .and_then(WorkContext::expires_at),
+            crate::now_ms(),
+            self.last_checked,
+        )
     }
 
     fn preference_write_gate(&self) -> Result<(), HttpError> {
@@ -625,9 +636,7 @@ impl<T: Transport> HttpInbox<T> {
                     "work context is not valid: reload before writing".into(),
                 ));
             }
-            if let (Some(expires), Some(now)) = (work.expires_at(), crate::now_ms())
-                && expires <= now
-            {
+            if self.lease_expired() {
                 return Err(HttpError::Blocked(
                     "work context expired: reload before writing".into(),
                 ));
@@ -1070,7 +1079,7 @@ impl<T: Transport> HttpInbox<T> {
         self.items = Vec::new();
         self.wire_ids = Vec::new();
         self.append(page);
-        self.last_checked = crate::now_ms();
+        self.last_checked = crate::trusted_max(self.last_checked, crate::now_ms());
         Ok(())
     }
 
@@ -4493,6 +4502,101 @@ mod tests {
         assert_eq!(*inbox.transport.posts.borrow(), 0);
         assert!(inbox.pending.is_empty());
         assert!(!inbox.items()[0].done);
+    }
+
+    #[test]
+    fn direct_lease_rollback_blocks_writes_without_network() {
+        let Some(now) = crate::now_ms() else { return };
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(calls.borrow().len(), 4);
+
+        let expires = now + 60_000;
+        inbox.work_context = Some(WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            Some(expires),
+        ));
+        inbox.last_checked = Some(expires - 1);
+        assert_eq!(inbox.gate(), Ok(()));
+        assert!(!inbox.session_expired());
+        assert!(inbox.writes_allowed());
+
+        inbox.last_checked = Some(expires);
+        assert!(inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+
+        let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
+        assert!(error.to_string().contains("work context expired"), "{error}");
+
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("work context expired"), "{error}");
+        assert!(inbox.pending.is_empty());
+
+        let wire_id = inbox.wire_ids[0].clone();
+        inbox.enqueue(&wire_id);
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(error.to_string().contains("work context expired"), "{error}");
+        let error = inbox.retry_pending(1).unwrap_err();
+        assert!(error.to_string().contains("work context expired"), "{error}");
+
+        assert_eq!(calls.borrow().len(), 4);
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(inbox.pending.len(), 1);
+        assert!(!inbox.items()[0].done);
+
+        inbox.work_context = Some(WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        ));
+        inbox.last_checked = None;
+        assert_eq!(inbox.gate(), Ok(()));
+        assert!(!inbox.session_expired());
+    }
+
+    #[test]
+    fn direct_lease_expired_at_rollback_unavailable_and_expiry() {
+        assert!(crate::lease_expired_at(Some(100), None, None));
+        assert!(!crate::lease_expired_at(None, None, None));
+        assert!(!crate::lease_expired_at(Some(100), None, Some(99)));
+        assert!(crate::lease_expired_at(Some(100), None, Some(100)));
+        assert!(crate::lease_expired_at(Some(100), Some(50), Some(150)));
+        assert!(crate::lease_expired_at(Some(100), Some(50), Some(100)));
+        assert!(!crate::lease_expired_at(Some(100), Some(50), Some(99)));
+        assert!(crate::lease_expired_at(Some(100), Some(100), None));
+
+        let Some(now) = crate::now_ms() else { return };
+        let expires = now + 60_000;
+        let (seq, calls) = Seq::new(vec![]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.work_context = Some(WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            Some(expires),
+        ));
+        inbox.last_checked = Some(expires - 1);
+        assert!(!inbox.session_expired());
+        inbox.last_checked = Some(expires);
+        assert!(inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+        inbox.last_checked = Some(expires + 60_000);
+        assert!(inbox.session_expired());
+        assert_eq!(calls.borrow().len(), 0);
     }
 
     #[test]
