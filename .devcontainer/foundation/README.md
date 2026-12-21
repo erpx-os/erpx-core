@@ -101,7 +101,7 @@ Do not edit versions here. The workspace owns them and this variant mirrors them
 
 | Source | Value |
 | --- | --- |
-| `rust-toolchain.toml` | channel `1.99.1`, profile `minimal`, components `rustfmt`, `clippy` |
+| `rust-toolchain.toml` | channel `1.99.1`, profile `minimal`, components `rustfmt`, `clippy`, targets `wasm32-unknown-unknown` |
 | `Cargo.toml` `[workspace.package]` | version `0.1.0`, edition `2024`, rust-version `1.99.1`, license `Apache-2.0`, publish `false` |
 
 Member packages inherit these; for example `platform/composition/Cargo.toml` and `modules/pos/server/Cargo.toml` use `version.workspace = true`, `edition.workspace = true`, `rust-version.workspace = true`, `license.workspace = true`, and `publish.workspace = true`. If the workspace toolchain changes, update the base image tag and digest, the `rustup component add` toolchain, every `rust1.99.1` volume suffix, and this table in the same change, then re-measure. The `sccache` package version is the Debian trixie package version at build time; record it with `sccache --version` during measurement instead of pinning an unverified number here.
@@ -174,7 +174,7 @@ Recorded 2026-12-16 at SHA `c0d31e4e21` on macOS 27.2.1 (Apple M3 Max), Colima p
 | `sizes` | The label, then byte (`du -sb`, falling back to `du -sk`) and human (`du -sh`) sizes for target, cargo registry, cargo git, and sccache directories |
 | `snapshot` | The label and sizes, then `sccache --show-stats` when `sccache` is present |
 
-Missing directories and tools are reported as `absent`, not errors. Unknown or repeated arguments exit `2`. The helper never builds, downloads, prunes, removes volumes, edits files, or calls Docker, and it never clears the team `target/`. Paths default to `$CARGO_TARGET_DIR` or `./target`, `$CARGO_HOME/registry` and `$CARGO_HOME/git` (or `/usr/local/cargo/...`), and `$SCCACHE_DIR` or `/sccache`. Override any of them with `--target=PATH`, `--registry=PATH`, `--git-cache=PATH`, or `--sccache=PATH`, or with `ERPX_MEASURE_TARGET`, `ERPX_MEASURE_REGISTRY`, `ERPX_MEASURE_GIT`, or `ERPX_MEASURE_SCCACHE`.
+Missing directories and tools are reported as `absent`, not errors. Unknown or repeated arguments exit `2`. The helper never builds, downloads, prunes, removes volumes, edits files, or calls Docker, and it never clears the team `target/`. Paths default to `$CARGO_TARGET_DIR` or `./target`, `$CARGO_HOME/registry` and `$CARGO_HOME/git` (else `$HOME/.cargo/...` when `CARGO_HOME` is unset, else `/usr/local/cargo/...`), and `$SCCACHE_DIR` or `/sccache`. Override any of them with `--target=PATH`, `--registry=PATH`, `--git-cache=PATH`, or `--sccache=PATH`, or with `ERPX_MEASURE_TARGET`, `ERPX_MEASURE_REGISTRY`, `ERPX_MEASURE_GIT`, or `ERPX_MEASURE_SCCACHE`.
 
 Restore the Docker context, `ERPX_FOUNDATION_KEY`, and `foundation_compose` function from the quickstart, then run the helper inside the running workspace:
 

@@ -16,10 +16,10 @@ Modes (explicit opt-in; no mode prints this help and exits 0):
 
 Options (each takes =PATH; env ERPX_MEASURE_* sets the same defaults):
   --target=PATH     Build output dir (default: $CARGO_TARGET_DIR or ./target)
-  --registry=PATH   Cargo registry dir (default: $CARGO_HOME/registry
-                    or /usr/local/cargo/registry)
-  --git-cache=PATH  Cargo git dir (default: $CARGO_HOME/git
-                    or /usr/local/cargo/git)
+  --registry=PATH   Cargo registry dir (default: $CARGO_HOME/registry,
+                    else $HOME/.cargo/registry, else /usr/local/cargo/registry)
+  --git-cache=PATH  Cargo git dir (default: $CARGO_HOME/git,
+                    else $HOME/.cargo/git, else /usr/local/cargo/git)
   --sccache=PATH    sccache dir (default: $SCCACHE_DIR or /sccache)
 
 Env overrides: ERPX_MEASURE_TARGET, ERPX_MEASURE_REGISTRY,
@@ -148,6 +148,8 @@ fi
 : "${def_tgt:=${ERPX_MEASURE_TARGET:-${CARGO_TARGET_DIR:-target}}}"
 if [ -n "${CARGO_HOME:-}" ]; then
 home_def=$CARGO_HOME
+elif [ -n "${HOME:-}" ]; then
+home_def=$HOME/.cargo
 else
 home_def=/usr/local/cargo
 fi
