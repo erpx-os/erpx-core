@@ -685,6 +685,10 @@
     },
     {
       "method": "GET",
+      "path": "pos/front-workspace"
+    },
+    {
+      "method": "GET",
       "path": "pos/catalogue-settings"
     },
     {
