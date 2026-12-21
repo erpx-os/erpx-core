@@ -14,7 +14,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PgWorkFuture,
     TransactionOptions, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, TimestampMillis};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
@@ -48,7 +48,11 @@ impl SubtreeSessionPort for FakeSessions {
     }
 }
 
-struct FakePurchases;
+struct FakePurchases {
+    history: bool,
+    new_work: bool,
+    settle_existing: bool,
+}
 impl SubtreePurchasePort for FakePurchases {
     fn accesses<'a>(
         &'a self,
@@ -63,14 +67,40 @@ impl SubtreePurchasePort for FakePurchases {
                 (
                     (*capability).to_owned(),
                     PurchaseFlags {
-                        history: true,
-                        new_work: true,
-                        settle_existing: true,
+                        history: self.history,
+                        new_work: self.new_work,
+                        settle_existing: self.settle_existing,
                     },
                 )
             })
             .collect();
         Box::pin(async move { Ok(values) })
+    }
+}
+
+fn purchases(history: bool, new_work: bool, settle_existing: bool) -> FakePurchases {
+    FakePurchases {
+        history,
+        new_work,
+        settle_existing,
+    }
+}
+
+struct FailingSessions;
+impl SubtreeSessionPort for FailingSessions {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> Pin<Box<dyn Future<Output = Result<SubtreeActor, BusinessError>> + Send + 'a>> {
+        Box::pin(async move {
+            Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "SESSION_UNRESOLVED",
+                "No current session is available.",
+            ))
+        })
     }
 }
 
@@ -111,6 +141,46 @@ fn actor() -> SubtreeActor {
         ],
         person_user_ids: vec!["owner-667".to_owned()],
     }
+}
+
+fn actor_with(permissions: &[&str], user_id: &str) -> SubtreeActor {
+    let mut value = actor();
+    value.permissions = permissions
+        .iter()
+        .map(|item| (*item).to_owned())
+        .collect();
+    value.user_id = user_id.to_owned();
+    value.assignment_id = format!("assign-{user_id}");
+    value.person_user_ids = vec![user_id.to_owned()];
+    value
+}
+
+fn branch_actor() -> SubtreeActor {
+    let mut value = actor();
+    value.scope_kind = "branch".to_owned();
+    value.scope_node_id = "branch-667".to_owned();
+    value.branch_id = Some("branch-667".to_owned());
+    value
+}
+
+fn alt_backend(
+    pool: &DatabasePool,
+    value: SubtreeActor,
+    flags: FakePurchases,
+) -> PgPostingSubtreeBackend {
+    PgPostingSubtreeBackend::new(
+        pool.clone(),
+        Arc::new(TestClock),
+        Arc::new(FakeSessions { actor: value }),
+        Arc::new(flags),
+    )
+}
+
+async fn count(pool: &DatabasePool, sql: &'static str) -> i64 {
+    sqlx::query_scalar::<_, i64>(sql)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
 }
 
 async fn setup(pool: &DatabasePool) {
@@ -193,7 +263,7 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
             Arc::new(FakeSessions {
                 actor: subtree_actor.clone(),
             }),
-            Arc::new(FakePurchases),
+            Arc::new(purchases(true, true, true)),
         );
         let headers = HeaderMap::new();
 
@@ -215,6 +285,171 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
         assert_eq!(existing["configuration"], Value::Null);
         assert_eq!(existing["contextKey"].as_str().unwrap().len(), 64);
 
+        let read_only = alt_backend(
+            &pool,
+            actor_with(&["finance.read"], "owner-667"),
+            purchases(true, true, true),
+        );
+        let write_only = alt_backend(
+            &pool,
+            actor_with(&["finance.write", "finance.approve"], "owner-667"),
+            purchases(true, true, true),
+        );
+        let branch = alt_backend(&pool, branch_actor(), purchases(true, true, true));
+        let no_history = alt_backend(&pool, actor(), purchases(false, true, true));
+        let no_new_work = alt_backend(&pool, actor(), purchases(true, false, true));
+
+        let denied_profiles = write_only.profiles(request(&headers)).await.unwrap();
+        assert_eq!(denied_profiles["available"], false);
+        assert_eq!(
+            denied_profiles["unavailableReason"],
+            "authority-required"
+        );
+        assert_eq!(denied_profiles["contextKey"], Value::Null);
+        assert_eq!(denied_profiles["profiles"], json!([]));
+
+        let branch_profiles = branch.profiles(request(&headers)).await.unwrap();
+        assert_eq!(branch_profiles["available"], false);
+        assert_eq!(
+            branch_profiles["unavailableReason"],
+            "authority-required"
+        );
+
+        let history_profiles = no_history.profiles(request(&headers)).await.unwrap();
+        assert_eq!(history_profiles["available"], false);
+        assert_eq!(history_profiles["unavailableReason"], "purchase-required");
+
+        let denied_existing = read_only.existing(request(&headers)).await.unwrap();
+        assert_eq!(denied_existing["available"], false);
+        assert_eq!(
+            denied_existing["unavailableReason"],
+            "authority-required"
+        );
+        assert_eq!(denied_existing["contextKey"], Value::Null);
+        assert_eq!(denied_existing["configured"], Value::Null);
+
+        let branch_existing = branch.existing(request(&headers)).await.unwrap();
+        assert_eq!(branch_existing["available"], false);
+        assert_eq!(
+            branch_existing["unavailableReason"],
+            "authority-required"
+        );
+
+        let history_existing = no_history.existing(request(&headers)).await.unwrap();
+        assert_eq!(history_existing["available"], false);
+        assert_eq!(history_existing["unavailableReason"], "purchase-required");
+        assert_eq!(history_existing["contextKey"], Value::Null);
+
+        let failing = PgPostingSubtreeBackend::new(
+            pool.clone(),
+            Arc::new(TestClock),
+            Arc::new(FailingSessions),
+            Arc::new(purchases(true, true, true)),
+        );
+        let session_view = failing.profiles(request(&headers)).await.unwrap_err();
+        assert_eq!(session_view.code, "SESSION_UNRESOLVED");
+        let session_write = failing
+            .create_chart(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {"name": "Main THB", "baseCurrency": "THB"},
+                }),
+                "chart667session1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(session_write.code, "SESSION_UNRESOLVED");
+
+        let stale_chart = backend
+            .create_chart(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {"name": "Main THB", "baseCurrency": "THB"},
+                }),
+                "chart667stale1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            stale_chart.code,
+            "MANUFACTURING_POSTING_CONTEXT_CHANGED"
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_charts WHERE company_id='company-667'"
+            )
+            .await,
+            0
+        );
+
+        let fresh_key = snapshot_key(&pool, family.clone()).await;
+        let package_chart = no_new_work
+            .create_chart(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": fresh_key,
+                    "input": {"name": "Main THB", "baseCurrency": "THB"},
+                }),
+                "chart667package1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(package_chart.code, "PACKAGE_REQUIRED");
+
+        let denied_chart = read_only
+            .create_chart(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {"name": "Main THB", "baseCurrency": "THB"},
+                }),
+                "chart667denied1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied_chart.code, "PERMISSION_REQUIRED");
+        let unwritten_chart = write_only
+            .create_chart(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {"name": "Main THB", "baseCurrency": "THB"},
+                }),
+                "chart667denied2",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(unwritten_chart.code, "PERMISSION_REQUIRED");
+        let branch_chart = branch
+            .create_chart(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {"name": "Main THB", "baseCurrency": "THB"},
+                }),
+                "chart667denied3",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(branch_chart.code, "COMPANY_FINANCE_REQUIRED");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_charts WHERE company_id='company-667'"
+            )
+            .await,
+            0
+        );
+
         let chart_key = snapshot_key(&pool, family.clone()).await;
         let chart_body = json!({
             "expectedVersion": 0,
@@ -231,7 +466,36 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
             .create_chart(request(&headers), chart_body, "chart667key01")
             .await
             .unwrap();
-        assert_eq!(chart_replay["id"], chart_id);
+        assert_eq!(chart_replay, chart);
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_charts WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
+        let chart_conflict = backend
+            .create_chart(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {"name": "Other THB", "baseCurrency": "THB"},
+                }),
+                "chart667key01",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(chart_conflict.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_charts WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
 
         let inventory_id = create_account(
             &backend, &pool, &family, &headers, &chart_id,
@@ -299,6 +563,71 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
         )
         .await;
 
+        let inventory_context = snapshot_key(&pool, family.clone()).await;
+        let inventory_body = json!({
+            "expectedVersion": 0,
+            "contextKey": inventory_context,
+            "input": {
+                "chartId": chart_id,
+                "code": "1110",
+                "name": "Inventory",
+                "category": "asset",
+                "currency": "THB",
+                "controlKind": "none",
+            },
+        });
+        let inventory_replay = backend
+            .create_account(request(&headers), inventory_body.clone(), "acct667inv01")
+            .await
+            .unwrap();
+        assert_eq!(inventory_replay, json!({"id": inventory_id}));
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_accounts WHERE company_id='company-667'"
+            )
+            .await,
+            13
+        );
+        let mut inventory_conflict_body = inventory_body;
+        inventory_conflict_body["input"]["name"] = json!("Inventory moved");
+        let inventory_conflict = backend
+            .create_account(request(&headers), inventory_conflict_body, "acct667inv01")
+            .await
+            .unwrap_err();
+        assert_eq!(inventory_conflict.code, "IDEMPOTENCY_CONFLICT");
+        let stale_account = backend
+            .create_account(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {
+                        "chartId": chart_id,
+                        "code": "1150",
+                        "name": "Stale account",
+                        "category": "asset",
+                        "currency": "THB",
+                        "controlKind": "none",
+                    },
+                }),
+                "acct667stale1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            stale_account.code,
+            "MANUFACTURING_POSTING_CONTEXT_CHANGED"
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_accounts WHERE company_id='company-667'"
+            )
+            .await,
+            13
+        );
+
         sqlx::query(
             "INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES ($1,$2,'THB',$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         )
@@ -329,11 +658,38 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
         );
         let existing_key = existing["contextKey"].as_str().unwrap().to_owned();
 
+        let stale_confirm = backend
+            .confirm_existing(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "reason": "Confirm with a stale preview",
+                }),
+                "confirm667stale1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            stale_confirm.code,
+            "MANUFACTURING_POSTING_CONTEXT_CHANGED"
+        );
+
         let confirm_body = json!({
             "expectedVersion": 0,
             "contextKey": existing_key,
             "reason": "Confirm the existing mapping",
         });
+        let package_confirm = no_new_work
+            .confirm_existing(request(&headers), confirm_body.clone(), "confirm667pack01")
+            .await
+            .unwrap_err();
+        assert_eq!(package_confirm.code, "PACKAGE_REQUIRED");
+        let denied_confirm = read_only
+            .confirm_existing(request(&headers), confirm_body.clone(), "confirm667denied1")
+            .await
+            .unwrap_err();
+        assert_eq!(denied_confirm.code, "PERMISSION_REQUIRED");
         let confirmed = backend
             .confirm_existing(request(&headers), confirm_body.clone(), "confirm667key01")
             .await
@@ -342,10 +698,47 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
         assert_eq!(confirmed["status"], "confirmed-existing");
         assert_eq!(confirmed["version"], 1);
         let confirmed_replay = backend
-            .confirm_existing(request(&headers), confirm_body, "confirm667key01")
+            .confirm_existing(request(&headers), confirm_body.clone(), "confirm667key01")
             .await
             .unwrap();
-        assert_eq!(confirmed_replay["id"], "company-667");
+        assert_eq!(confirmed_replay, confirmed);
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM commerce_mfg_existing_posting_confirmations WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
+        let confirm_conflict = backend
+            .confirm_existing(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "reason": "A different confirmation reason",
+                }),
+                "confirm667key01",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            confirm_conflict.code,
+            "MANUFACTURING_POSTING_SOURCE_CHANGED"
+        );
+        let package_replay = no_history
+            .confirm_existing(request(&headers), confirm_body.clone(), "confirm667key01")
+            .await
+            .unwrap_err();
+        assert_eq!(package_replay.code, "PACKAGE_REQUIRED");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM commerce_mfg_existing_posting_confirmations WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
 
         let existing = backend.existing(request(&headers)).await.unwrap();
         assert_eq!(existing["confirmed"], true);
@@ -366,25 +759,199 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
             .unwrap_err();
         assert_eq!(stale.code, "MANUFACTURING_EXISTING_POSTING_ALREADY_CONFIRMED");
 
-        let draft = backend
-            .accounting_profile(
+        let period_context = snapshot_key(&pool, family.clone()).await;
+        let period_body = json!({
+            "expectedVersion": 0,
+            "contextKey": period_context,
+            "input": {"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"},
+        });
+        let denied_period_backend = alt_backend(
+            &pool,
+            actor_with(&["finance.read"], "owner-667"),
+            purchases(true, true, true),
+        );
+        let denied_period = denied_period_backend
+            .create_period(request(&headers), period_body.clone(), "period667denied1")
+            .await
+            .unwrap_err();
+        assert_eq!(denied_period.code, "PERMISSION_REQUIRED");
+        let period = backend
+            .create_period(request(&headers), period_body.clone(), "period667key01")
+            .await
+            .unwrap();
+        assert!(period["id"].as_str().is_some_and(|value| !value.is_empty()));
+        let period_replay = backend
+            .create_period(request(&headers), period_body.clone(), "period667key01")
+            .await
+            .unwrap();
+        assert_eq!(period_replay, period);
+        let period_conflict = backend
+            .create_period(
                 request(&headers),
-                None,
-                &json!({
-                    "chartId": chart_id,
-                    "inventoryAccountId": inventory_id,
-                    "wipAccountId": wip_id,
-                    "laborAccountId": labor_id,
-                    "overheadAccountId": overhead_id,
-                    "scrapAccountId": scrap_id,
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {
+                        "name": "2026",
+                        "startDate": "2026-01-01",
+                        "endDate": "2027-01-31",
+                    },
                 }),
-                "profile667key01",
+                "period667key01",
             )
+            .await
+            .unwrap_err();
+        assert_eq!(period_conflict.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM finance_periods WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
+
+        let rate_denied_backend = alt_backend(
+            &pool,
+            actor_with(&["finance.read", "finance.write"], "owner-667"),
+            purchases(true, true, true),
+        );
+        let denied_rate = rate_denied_backend
+            .confirm_rate(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {
+                        "currency": "EUR",
+                        "effectiveDate": "2026-01-01",
+                        "currencyPerUsd": "1.08",
+                        "note": "Opening rate",
+                    },
+                }),
+                "rate667denied1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied_rate.code, "PERMISSION_REQUIRED");
+
+        let rate_context = snapshot_key(&pool, family.clone()).await;
+        let rate_body = json!({
+            "expectedVersion": 0,
+            "contextKey": rate_context,
+            "input": {
+                "currency": "EUR",
+                "effectiveDate": "2026-01-01",
+                "currencyPerUsd": "1.08",
+                "note": "Opening rate",
+            },
+        });
+        let rate = backend
+            .confirm_rate(request(&headers), rate_body.clone(), "rate667key01")
+            .await
+            .unwrap();
+        assert!(rate["id"].as_str().is_some_and(|value| !value.is_empty()));
+        let rate_replay = backend
+            .confirm_rate(request(&headers), rate_body.clone(), "rate667key01")
+            .await
+            .unwrap();
+        assert_eq!(rate_replay, rate);
+        let rate_conflict = backend
+            .confirm_rate(
+                request(&headers),
+                json!({
+                    "expectedVersion": 0,
+                    "contextKey": "0".repeat(64),
+                    "input": {
+                        "currency": "EUR",
+                        "effectiveDate": "2026-01-01",
+                        "currencyPerUsd": "1.09",
+                        "note": "Opening rate",
+                    },
+                }),
+                "rate667key01",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(rate_conflict.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM company_fx_rates WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
+
+        let profile_body = json!({
+            "chartId": chart_id,
+            "inventoryAccountId": inventory_id,
+            "wipAccountId": wip_id,
+            "laborAccountId": labor_id,
+            "overheadAccountId": overhead_id,
+            "scrapAccountId": scrap_id,
+        });
+        let draft = backend
+            .accounting_profile(request(&headers), None, &profile_body, "profile667key01")
             .await
             .unwrap()
             .unwrap();
         assert_eq!(draft["status"], "draft");
         assert_eq!(draft["version"], 1);
+        let draft_id = draft["id"].as_str().unwrap().to_owned();
+        let draft_replay = backend
+            .accounting_profile(request(&headers), None, &profile_body, "profile667key01")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(draft_replay, draft);
+        let profile_conflict_body = json!({
+            "chartId": chart_id,
+            "inventoryAccountId": inventory_id,
+            "wipAccountId": wip_id,
+            "laborAccountId": labor_id,
+            "overheadAccountId": overhead_id,
+            "scrapAccountId": overhead_id,
+        });
+        let profile_conflict = backend
+            .accounting_profile(
+                request(&headers),
+                None,
+                &profile_conflict_body,
+                "profile667key01",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(profile_conflict.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM manufacturing_accounting_profiles WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
+        let create_denied = alt_backend(
+            &pool,
+            actor_with(&["finance.read", "finance.approve"], "owner-667"),
+            purchases(true, true, true),
+        );
+        let denied_create = create_denied
+            .accounting_profile(request(&headers), None, &profile_body, "profile667denied1")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied_create.code,
+            "MANUFACTURING_ACCOUNTING_PERMISSION_REQUIRED"
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM manufacturing_accounting_profiles WHERE company_id='company-667'"
+            )
+            .await,
+            1
+        );
 
         let profiles = backend.profiles(request(&headers)).await.unwrap();
         assert_eq!(profiles["chartId"], chart_id);
@@ -395,6 +962,95 @@ async fn posting_subtree_reads_and_writes_on_migrated_postgres() {
             profiles["profiles"][0]["id"],
             draft["id"]
         );
+
+        let review_body = json!({
+            "expectedVersion": 1,
+            "action": "approve",
+            "reason": "Independent review of the draft profile",
+        });
+        let reviewer = alt_backend(
+            &pool,
+            actor_with(
+                &["finance.read", "finance.write", "finance.approve"],
+                "reviewer-667",
+            ),
+            purchases(true, true, true),
+        );
+        let review_denied = alt_backend(
+            &pool,
+            actor_with(&["finance.read", "finance.write"], "reviewer-667"),
+            purchases(true, true, true),
+        );
+        let denied_review = review_denied
+            .accounting_profile(
+                request(&headers),
+                Some(draft_id.as_str()),
+                &review_body,
+                "review667key01",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied_review.code,
+            "MANUFACTURING_ACCOUNTING_PERMISSION_REQUIRED"
+        );
+        let self_review = backend
+            .accounting_profile(
+                request(&headers),
+                Some(draft_id.as_str()),
+                &review_body,
+                "review667self01",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(self_review.code, "CONFLICT");
+        let stale_review_body = json!({
+            "expectedVersion": 99,
+            "action": "approve",
+            "reason": "Independent review of the draft profile",
+        });
+        let stale_review = reviewer
+            .accounting_profile(
+                request(&headers),
+                Some(draft_id.as_str()),
+                &stale_review_body,
+                "review667stale1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(stale_review.code, "CONFLICT");
+        let reviewed = reviewer
+            .accounting_profile(
+                request(&headers),
+                Some(draft_id.as_str()),
+                &review_body,
+                "review667key01",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reviewed,
+            json!({"id": draft_id, "status": "approved", "version": 2})
+        );
+        let review_replay = reviewer
+            .accounting_profile(
+                request(&headers),
+                Some(draft_id.as_str()),
+                &review_body,
+                "review667key01",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(review_replay.code, "CONFLICT");
+
+        let approved_profiles = backend.profiles(request(&headers)).await.unwrap();
+        assert_eq!(
+            approved_profiles["profiles"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(approved_profiles["profiles"][0]["status"], "approved");
+        assert_eq!(approved_profiles["profiles"][0]["version"], 2);
     })
     .await;
 }
