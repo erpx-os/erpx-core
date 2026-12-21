@@ -260,6 +260,7 @@ pub struct HttpInbox<T: Transport> {
     base: String,
     slug: String,
     origin: Option<String>,
+    origin_blocked: bool,
     headers: Vec<(String, String)>,
     requested_company: Option<String>,
     context: Option<Context>,
@@ -291,6 +292,7 @@ impl<T: Transport> HttpInbox<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
             origin: None,
+            origin_blocked: false,
             headers,
             requested_company: None,
             context: None,
@@ -323,7 +325,10 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
-        self.origin = origin_of(&origin.into());
+        let origin = origin.into();
+        let parsed = origin_of(&origin);
+        self.origin_blocked = !origin.is_empty() && parsed.is_none();
+        self.origin = parsed;
         self
     }
 
@@ -508,6 +513,7 @@ impl<T: Transport> HttpInbox<T> {
         section_id: Option<&str>,
         expected_revision: u64,
     ) -> Result<Preference, HttpError> {
+        self.origin_gate()?;
         if self.conflict {
             return Err(Self::blocked());
         }
@@ -593,7 +599,15 @@ impl<T: Transport> HttpInbox<T> {
         self.probe.as_ref().is_some_and(ClientProbe::allows_writes)
     }
 
+    fn origin_gate(&self) -> Result<(), HttpError> {
+        if self.origin_blocked {
+            return Err(HttpError::Blocked("invalid configured origin".into()));
+        }
+        Ok(())
+    }
+
     fn gate(&self) -> Result<(), HttpError> {
+        self.origin_gate()?;
         if self.conflict {
             return Err(Self::blocked());
         }
@@ -830,6 +844,9 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     fn send_origin(&self) -> Option<String> {
+        if self.origin_blocked {
+            return None;
+        }
         self.origin.clone().or_else(|| origin_of(&self.base))
     }
 
@@ -3123,18 +3140,105 @@ mod tests {
     }
 
     #[test]
-    fn invalid_configured_origin_falls_back_to_the_base_origin() {
+    fn invalid_configured_origin_rejects_preference_save_without_http_requests() {
+        let (spy, seen) = Spy::new(Vec::new());
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_origin("not a url");
+        assert_eq!(
+            inbox.save_preference(Some("finance"), 1).unwrap_err(),
+            HttpError::Blocked("invalid configured origin".into())
+        );
+        assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn invalid_configured_origin_rejects_post_state_without_http_requests() {
+        let (spy, seen) = Spy::new(Vec::new());
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_origin("https://user@acme.example.test");
+        assert_eq!(
+            inbox.post_state("n-1", "erpx-client-n-1").unwrap_err(),
+            HttpError::Blocked("invalid configured origin".into())
+        );
+        assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn invalid_configured_origin_rejects_completion_without_http_requests() {
+        let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
+        let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(page)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_origin("https://user@acme.example.test");
+        inbox.refresh().unwrap();
+        let calls = seen.borrow().len();
+        assert_eq!(
+            inbox.complete(1).unwrap_err(),
+            "writes blocked: invalid configured origin"
+        );
+        assert_eq!(seen.borrow().len(), calls);
+        assert!(!inbox.items[0].done);
+        assert!(inbox.pending_completions().is_empty());
+    }
+
+    #[test]
+    fn invalid_configured_origin_rejects_flush_pending_without_http_requests() {
+        let (spy, seen) = Spy::new(Vec::new());
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_origin("not a url");
+        inbox.enqueue("n-1");
+        assert_eq!(
+            inbox.flush_pending().unwrap_err(),
+            HttpError::Blocked("invalid configured origin".into())
+        );
+        assert!(seen.borrow().is_empty());
+        assert_eq!(inbox.pending.len(), 1);
+    }
+
+    #[test]
+    fn empty_configured_origin_falls_back_to_the_base_origin() {
         let (spy, seen) = Spy::new(vec![
             ok(HEALTH),
             ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
         ]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
-            .with_origin("not a url");
+            .with_origin("");
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+    }
+
+    #[test]
+    fn explicit_lan_anchor_origin_is_sent_over_loopback_base() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("http://127.0.0.1:54993", "local", Vec::new(), spy)
+            .with_origin("https://192.168.1.20:8443/");
         inbox.save_preference(Some("finance"), 1).unwrap();
         let seen = seen.borrow();
         assert_eq!(
             header_values(&seen[1].1, "origin"),
-            vec!["https://acme.example.test"]
+            vec!["https://192.168.1.20:8443"]
+        );
+    }
+
+    #[test]
+    fn lan_base_origin_is_derived_without_an_explicit_origin() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("https://192.168.1.20:8443", "local", Vec::new(), spy);
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://192.168.1.20:8443"]
         );
     }
 
