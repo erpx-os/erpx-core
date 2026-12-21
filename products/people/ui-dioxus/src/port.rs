@@ -72,6 +72,7 @@ pub struct RunDetail {
     pub approved_by: Option<String>,
     pub posted_by: Option<String>,
     pub adjustment_of_run_id: Option<String>,
+    pub net_minor: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4708,13 +4709,15 @@ impl<T: Transport> HttpPeoplePort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
+        let strip_ctx = self.context.is_some();
         let mut out: Vec<(String, String)> = self
             .headers
             .iter()
             .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
+                !strip_ctx
+                    || !CTX_HEADERS
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(name))
             })
             .cloned()
             .collect();
@@ -5006,12 +5009,17 @@ fn person_detail_of(row: &Value) -> Option<Person> {
     }
     let legal = opt_str(row, "legal_name")?;
     let preferred = opt_str(row, "preferred_name")?;
+    let branch = match row.get("branch_name") {
+        Some(Value::String(name)) if !name.is_empty() => name.clone(),
+        Some(Value::String(_)) | Some(Value::Null) | None => opt_str(row, "branch_id")?,
+        Some(_) => return None,
+    };
     Some(Person {
         id,
         name: if legal.is_empty() { preferred } else { legal },
         email: opt_str(row, "email")?,
         job_title: opt_str(row, "job_title")?,
-        branch: opt_str(row, "branch_id")?,
+        branch,
         state: opt_str(row, "status")?,
     })
 }
@@ -5717,6 +5725,7 @@ fn run_detail_of(row: &Value) -> Option<RunDetail> {
         approved_by: opt_id_of(row, "approved_by")?,
         posted_by: opt_id_of(row, "posted_by")?,
         adjustment_of_run_id: opt_id_of(row, "adjustment_of_run_id")?,
+        net_minor: net_of(row).unwrap_or(None),
     })
 }
 
@@ -7420,6 +7429,17 @@ fn payment_batch_of(row: &Value) -> Option<PaymentBatch> {
         bank_account_id: opt_id_of(row, "bank_account_id")?,
         retry_requested_by: opt_id_of(row, "retry_requested_by")?,
     })
+}
+
+fn batch_net_of(data: &Value, run_id: &str, currency: &str) -> Option<i64> {
+    if currency.is_empty() {
+        return None;
+    }
+    let batch = payment_batch_of(data.get("paymentBatch")?)?;
+    if batch.source_type != "payroll" || batch.source_id != run_id || batch.currency != currency {
+        return None;
+    }
+    Some(batch.total_minor)
 }
 
 fn opt_num_i64(row: &Value, key: &str) -> Option<Option<i64>> {
@@ -13356,8 +13376,28 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             let raw = data
                 .get("run")
                 .ok_or_else(|| PeopleError::Unavailable("missing run".into()))?;
-            let entry =
-                run_of(raw).ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?;
+            let entry = match run_of(raw) {
+                Some(entry) if entry.net_minor.is_some() => entry,
+                Some(mut entry) => {
+                    if let Some(net) = batch_net_of(&data, id, &entry.currency) {
+                        entry.net_minor = Some(net);
+                    }
+                    entry
+                }
+                None => {
+                    let currency = req_str(raw, "currency")
+                        .ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?;
+                    let net = batch_net_of(&data, id, &currency)
+                        .ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?;
+                    let Some(object) = raw.as_object() else {
+                        return Err(PeopleError::Unavailable("malformed run".into()));
+                    };
+                    let mut patched = object.clone();
+                    patched.insert("net_payable_minor".to_owned(), Value::Number(net.into()));
+                    run_of(&Value::Object(patched))
+                        .ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?
+                }
+            };
             if entry.id != id {
                 return Err(PeopleError::Unavailable("run id mismatch".into()));
             }
@@ -13940,10 +13980,16 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             let raw = data
                 .get("run")
                 .ok_or_else(|| PeopleError::Unavailable("missing run".into()))?;
-            let entry =
-                run_detail_of(raw).ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?;
+            let mut entry = run_detail_of(raw)
+                .ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?;
             if entry.id != id {
                 return Err(PeopleError::Unavailable("run id mismatch".into()));
+            }
+            if entry.net_minor.is_none() {
+                let currency = req_str(raw, "currency").unwrap_or_default();
+                if let Some(net) = batch_net_of(&data, id, &currency) {
+                    entry.net_minor = Some(net);
+                }
             }
             Ok(Some(entry))
         })

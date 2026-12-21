@@ -883,6 +883,33 @@ fn http_get_person_parse_nested() {
 }
 
 #[test]
+fn http_get_person_prefers_branch_name_over_branch_id() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"person":{"id":"person-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","job_title":"Engineer","branch_name":"Bangkok","branch_id":"branch-1","status":"active"},"leave":[],"time":[]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let got = run(port.get_person("person-1")).expect("person");
+    assert_eq!(got.expect("some person").branch, "Bangkok");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"person":{"id":"person-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","job_title":"Engineer","branch_name":null,"branch_id":"branch-1","status":"active"},"leave":[],"time":[]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let got = run(port.get_person("person-1")).expect("person");
+    assert_eq!(got.expect("some person").branch, "branch-1");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"person":{"id":"person-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","job_title":"Engineer","branch_name":123,"branch_id":"branch-1","status":"active"},"leave":[],"time":[]},"context":{}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(
+        run(port.get_person("person-1")).expect_err("malformed branch name"),
+        PeopleError::Unavailable("malformed person".to_owned())
+    );
+}
+
+#[test]
 fn http_get_person_parse_trimmed() {
     let rec = Rec::new(
         200,
@@ -1057,6 +1084,48 @@ fn http_list_runs_net_presence_rules() {
     assert_eq!(page.items[1].net_minor, Some(0));
     assert_eq!(page.items[2].net_minor, None);
     assert_eq!(run_rows(&page)[1].amount, "0.00 THB");
+}
+
+#[test]
+fn http_get_run_payment_only_net_falls_back_to_batch() {
+    let batch = |total_minor: i64, currency: &str| {
+        format!(
+            r#"{{"id":"batch-1","source_type":"payroll","source_id":"run-1","currency":"{currency}","status":"draft","format_code":"generic-csv","file_key":null,"file_checksum":null,"total_minor":{total_minor},"version":1,"created_by":"user-1","approved_by":null,"exported_at":null,"bank_account_id":"bank-1","retry_requested_by":null}}"#
+        )
+    };
+    let body = |totals_json: &str, batch_json: &str| {
+        format!(
+            r#"{{"data":{{"run":{{"id":"run-1","pay_group_id":"group-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","mode":"production","version":3,"totals_json":{totals_json}}},"paymentBatch":{batch_json},"paymentItems":[]}},"context":{{}}}}"#
+        )
+    };
+    for totals_json in ["{}", r#""{}""#] {
+        let port = http(Rec::new(200, &body(totals_json, &batch(777, "THB"))));
+        let got = run(port.get_run("run-1")).expect("payment-only run");
+        let entry = got.expect("some run");
+        assert_eq!(entry.net_minor, Some(777));
+        assert_eq!(net_text(&entry), "7.77 THB");
+        let port = http(Rec::new(200, &body(totals_json, &batch(777, "THB"))));
+        let detail = run(port.get_run_detail("run-1")).expect("payment-only detail");
+        assert_eq!(detail.expect("some detail").net_minor, Some(777));
+    }
+    let own_net = r#"{"data":{"run":{"id":"run-1","pay_group_id":"group-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","mode":"production","version":3,"totals_json":"{\"net\":555}"},"paymentBatch":BATCH,"paymentItems":[]},"context":{}}"#;
+    let port = http(Rec::new(200, &own_net.replace("BATCH", &batch(777, "THB"))));
+    let got = run(port.get_run("run-1")).expect("run net wins");
+    assert_eq!(got.expect("some run").net_minor, Some(555));
+    let port = http(Rec::new(200, &body(r#""{}""#, &batch(777, "USD"))));
+    let got = run(port.get_run("run-1")).expect("currency mismatch keeps blank");
+    assert_eq!(got.expect("some run").net_minor, None);
+    let port = http(Rec::new(
+        200,
+        &body(
+            "{}",
+            &batch(777, "THB").replace(r#""source_id":"run-1""#, r#""source_id":"run-2""#),
+        ),
+    ));
+    assert_eq!(
+        run(port.get_run("run-1")).expect_err("foreign batch must fail closed"),
+        PeopleError::Unavailable("malformed run".to_owned())
+    );
 }
 
 #[test]
@@ -1469,6 +1538,51 @@ fn http_context_user_stamp_reaches_leave_and_roster_once() {
         header_on(&calls[0], "x-erpx-context-user"),
         Some("stale-user")
     );
+    let rec = Rec::new(200, leave_body);
+    let port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-company".to_owned(), "co-stamped".to_owned()),
+            (
+                "x-erpx-context-assignment".to_owned(),
+                "asg-stamped".to_owned(),
+            ),
+            ("x-erpx-context-revision".to_owned(), "9".to_owned()),
+            (
+                "x-erpx-context-assignment-version".to_owned(),
+                "4".to_owned(),
+            ),
+            (
+                "x-erpx-workspace-branch".to_owned(),
+                "bkk-stamped".to_owned(),
+            ),
+            ("x-erpx-context-user".to_owned(), "u-stamped".to_owned()),
+        ],
+        rec.clone(),
+    );
+    run(port.get_leave_summary()).expect("stamped leave summary");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    for (name, value) in [
+        ("x-erpx-context-company", "co-stamped"),
+        ("x-erpx-context-assignment", "asg-stamped"),
+        ("x-erpx-context-revision", "9"),
+        ("x-erpx-context-assignment-version", "4"),
+        ("x-erpx-workspace-branch", "bkk-stamped"),
+        ("x-erpx-context-user", "u-stamped"),
+    ] {
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count(),
+            1,
+            "{name} must reach the native leave read exactly once"
+        );
+        assert_eq!(header_on(&calls[0], name), Some(value));
+    }
 }
 
 #[test]
@@ -3128,6 +3242,16 @@ fn http_benefits_errors_map_honestly() {
         run(port.get_benefits(false)).expect_err("down"),
         PeopleError::Unavailable("dial refused".to_owned())
     );
+    for code in ["PACKAGE_REQUIRED", "MODULE_UNAVAILABLE"] {
+        let message = "This Benefits work requires its purchased capability or retained history.";
+        let body = format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#);
+        let port = http(Rec::new(403, &body));
+        let err = run(port.get_benefits(false)).expect_err("package required");
+        assert_eq!(err, PeopleError::Unavailable(message.to_owned()));
+        assert_eq!(error_line(&err), message);
+        assert!(!error_line(&err).contains("Sign-in required"));
+        assert!(retryable(&err));
+    }
 }
 
 #[test]

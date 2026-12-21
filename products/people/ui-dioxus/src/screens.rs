@@ -13986,6 +13986,7 @@ mod tests {
             approved_by: None,
             posted_by: None,
             adjustment_of_run_id: None,
+            net_minor: None,
         }
     }
 
