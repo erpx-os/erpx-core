@@ -591,8 +591,8 @@ async fn asset_acquisition_money_snapshots_use_acquired_date_scale_and_same_unit
         sqlx::query("INSERT INTO public.company_currency_scales(company_id,currency,scale,configured_by,configured_at) VALUES('company','XAG',4,'fixture',0)").execute(&mut *tx).await.unwrap();
         sqlx::query("INSERT INTO public.company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at) VALUES('asset-jpy','company','JPY','2026-01-01',200,'fixture',1),('asset-xag','company','XAG','2026-01-01',2,'fixture',1)").execute(&mut *tx).await.unwrap();
         let node=std::env::var("ERPX_NODE_BIN").unwrap_or_else(|_|"node".into());
-        let finance_source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../feature-finance/src/lib/company-money.ts");
-        let catalogue=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../catalogue/src/iso-4217-current.json");
+        let finance_source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../platform/contracts/src/company-money.ts");
+        let catalogue=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../platform/catalogue/src/iso-4217-current.json");
         let currency_oracle=r#"const fs=require('node:fs'),m=require('node:module');if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');const s=fs.readFileSync(process.argv[1],'utf8').replace(/^import[^\n]+\n/,'').replace(/\bexport\s+/g,''),cat=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),f=new Function('catalogue',m.stripTypeScriptTypes(s)+';return {currencyScale,convertUnits}')(cat),x=JSON.parse(process.argv[3]),scale=f.currencyScale(x.currency,x.configuredScale);process.stdout.write(JSON.stringify({scale,usd:String(f.convertUnits(x.amount,scale,2,x.rate,'1'))}));"#;
         for (currency,configured,amount,rate_value) in [("JPY",None,101_i64,"200"),("XAG",Some(4),12345_i64,"2")] {
             let params=serde_json::json!({"currency":currency,"configuredScale":configured,"amount":amount.to_string(),"rate":rate_value}).to_string();
@@ -613,7 +613,7 @@ async fn asset_acquisition_money_snapshots_use_acquired_date_scale_and_same_unit
         rate(&mut tx,"asset-e\u{301}","2026-03-01","11",40).await;
         let rows:Vec<(String,String,String,i64)>=sqlx::query_as("SELECT id,effective_date::text,currency_per_usd::text,confirmed_at FROM public.company_fx_rates WHERE company_id='company' AND currency='THB' ORDER BY effective_date DESC,confirmed_at DESC,id DESC").fetch_all(&mut *tx).await.unwrap();
         let input_rates:Vec<_>=rows.into_iter().map(|(id,date,quote,confirmed)|serde_json::json!({"id":id,"currency":"THB","effectiveDate":date,"currencyPerUsd":quote,"confirmedAt":confirmed})).collect();
-        let legacy_source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../feature-finance/src/lib/company-money.ts");
+        let legacy_source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../platform/contracts/src/company-money.ts");
         let script=r#"const fs=require('node:fs'),m=require('node:module');if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');const s=fs.readFileSync(process.argv[1],'utf8'),a=s.indexOf('export function resolveRate('),b=s.indexOf('\n}\n',a)+2;if(a<0||b<2)throw Error('SOURCE_REQUIRED');const f=new Function(m.stripTypeScriptTypes(s.slice(a,b).replace('export function','function'))+';return resolveRate')();const p=JSON.parse(process.argv[2]),r=f(p.rates,'THB',p.date);process.stdout.write(JSON.stringify({id:r.rate.id,fallback:r.usedLatestFallback}));"#;
         for date in ["2026-03-15","2025-01-01"] {
             let input=serde_json::json!({"rates":input_rates,"date":date}).to_string();

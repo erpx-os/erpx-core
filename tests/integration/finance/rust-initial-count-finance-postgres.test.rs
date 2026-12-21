@@ -342,18 +342,21 @@ fn bun_fallback(ids: &[String]) -> String {
         .to_owned()
 }
 async fn retained_finance_image(c: &mut sqlx::PgConnection) -> String {
-    // Execute the actual retained TypeScript SQL, preserving PostgreSQL jsonb
+    // Execute the registered native image SQL, preserving PostgreSQL jsonb
     // rendering rather than reproducing its property ordering in Rust.
-    let source = include_str!(
-        "../../../modules/finance/server/src/adapters/initial-physical-stock-count-sources.ts"
-    );
-    let original = source
-        .split("database.prepare(`")
-        .nth(1)
-        .unwrap()
-        .split('`')
-        .next()
-        .unwrap();
+    let plan = erpx_finance_server::public::native_finance_read::read_statement(
+        "finance_rd_initial_stock_count_image",
+    )
+    .expect("registered initial stock count image plan");
+    assert_eq!(plan.bind_count, 6, "the image plan must keep its six documented binds");
+    let adapter = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/adapters/initial-physical-stock-count-sources.ts"),
+    )
+    .unwrap();
+    assert!(adapter.contains("finance_rd_initial_stock_count_image"), "the adapter must delegate the image to the native plan");
+    assert!(!adapter.contains("database.prepare("), "the retired inline image SQL must stay retired");
+    let original = plan.sql;
     let mut index = 0;
     let sql = original
         .replace('?', "\u{1}")
