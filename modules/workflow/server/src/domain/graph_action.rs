@@ -37,14 +37,72 @@ fn valid_id(value: &str) -> bool {
         && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+fn field_norm(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn segments(value: &str) -> Vec<String> {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for (index, ch) in chars.iter().enumerate() {
+        if !ch.is_alphanumeric() {
+            if !cur.is_empty() {
+                out.push(cur.to_lowercase());
+                cur.clear();
+            }
+            continue;
+        }
+        if ch.is_uppercase() && !cur.is_empty() {
+            let prev = chars[index - 1];
+            let next_lower = chars
+                .get(index + 1)
+                .map_or(false, |next| next.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower)
+            {
+                out.push(cur.to_lowercase());
+                cur.clear();
+            }
+        }
+        cur.push(*ch);
+    }
+    if !cur.is_empty() {
+        out.push(cur.to_lowercase());
+    }
+    out
+}
+
 fn script_field(value: &str) -> bool {
-    SCRIPT_KEYS
-        .iter()
-        .any(|blocked| value.trim().eq_ignore_ascii_case(blocked))
+    let norm = field_norm(value);
+    SCRIPT_KEYS.contains(&norm.as_str())
+        || segments(value)
+            .iter()
+            .any(|part| SCRIPT_KEYS.contains(&part.as_str()))
+}
+
+fn nested_field(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| matches!(c, '.' | '/' | '\\' | '[' | ']'))
 }
 
 fn valid_field(value: &str) -> bool {
-    valid_id(value) && !script_field(value)
+    valid_id(value) && !nested_field(value) && !script_field(value)
+}
+
+fn valid_denied(value: &str) -> bool {
+    valid_id(value)
+        && !SCRIPT_KEYS
+            .iter()
+            .any(|blocked| value.trim().eq_ignore_ascii_case(blocked))
+}
+
+fn denied_set(fields: &[String]) -> HashSet<String> {
+    fields.iter().map(|field| field_norm(field)).collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -343,10 +401,11 @@ impl ActionCatalogue {
         denied_fields.sort();
         let mut denied: HashSet<&str> = HashSet::new();
         for field in denied_fields.iter() {
-            if !valid_field(field) || !denied.insert(field.as_str()) {
+            if !valid_denied(field) || !denied.insert(field.as_str()) {
                 return Err(invalid());
             }
         }
+        let denied_norm = denied_set(&denied_fields);
         if actions.is_empty() || actions.len() > MAX_ACTIONS {
             return Err(invalid());
         }
@@ -356,7 +415,7 @@ impl ActionCatalogue {
                 return Err(invalid());
             }
             for field in action.input.iter().chain(action.output.iter()) {
-                if denied.contains(field.name.as_str()) {
+                if denied_norm.contains(&field_norm(&field.name)) {
                     return Err(invalid());
                 }
             }
@@ -429,6 +488,7 @@ pub struct ActionBinding<'a> {
     pub action: &'a str,
     pub schema_version: u32,
     pub fields: &'a [&'a str],
+    pub output_fields: &'a [&'a str],
 }
 
 pub type ActionRecord = [(String, ConditionValue)];
@@ -438,6 +498,7 @@ pub struct BoundAction {
     node_id: String,
     published: PublishedAction,
     fields: Vec<String>,
+    output_fields: Vec<String>,
     denied_fields: Vec<String>,
 }
 
@@ -466,6 +527,10 @@ impl BoundAction {
         &self.fields
     }
 
+    pub fn output_fields(&self) -> &[String] {
+        &self.output_fields
+    }
+
     pub fn require_invocable(
         &self,
         granted_permissions: &[String],
@@ -473,9 +538,10 @@ impl BoundAction {
         requester_id: Option<&str>,
         input: &ActionRecord,
     ) -> Result<(), GraphActionError> {
-        require_invocable(
+        require_invocable_bound(
             &self.published,
             &self.denied_fields,
+            Some(&self.fields),
             granted_permissions,
             actor_id,
             requester_id,
@@ -484,7 +550,12 @@ impl BoundAction {
     }
 
     pub fn validate_output(&self, output: &ActionRecord) -> Result<(), GraphActionError> {
-        validate_output(&self.published, &self.denied_fields, output)
+        validate_output_bound(
+            &self.published,
+            &self.denied_fields,
+            Some(&self.output_fields),
+            output,
+        )
     }
 }
 
@@ -512,11 +583,12 @@ fn check_fields(
     denied_fields: &[String],
     present: &ActionRecord,
     input_side: bool,
+    bound: Option<&[String]>,
 ) -> Result<(), GraphActionError> {
-    let denied: HashSet<&str> = denied_fields.iter().map(String::as_str).collect();
+    let denied = denied_set(denied_fields);
     let mut seen: HashSet<&str> = HashSet::new();
     for (name, value) in present {
-        if denied.contains(name.as_str()) {
+        if denied.contains(&field_norm(name)) {
             return Err(GraphActionError::DeniedField(name.clone()));
         }
         if !valid_field(name) {
@@ -524,6 +596,9 @@ fn check_fields(
         }
         if !seen.insert(name.as_str()) {
             return Err(GraphActionError::Invalid);
+        }
+        if bound.is_some_and(|fields| !fields.iter().any(|field| field == name)) {
+            return Err(GraphActionError::UnknownField(name.clone()));
         }
         let found = if input_side {
             published.input_field(name)
@@ -538,8 +613,15 @@ fn check_fields(
     Ok(())
 }
 
-fn require_present(schema: &[FieldSchema], present: &ActionRecord) -> Result<(), GraphActionError> {
+fn require_present(
+    schema: &[FieldSchema],
+    present: &ActionRecord,
+    bound: Option<&[String]>,
+) -> Result<(), GraphActionError> {
     for field in schema {
+        if bound.is_some_and(|fields| !fields.iter().any(|name| name == &field.name)) {
+            continue;
+        }
         if field.required && !present.iter().any(|(name, _)| name == &field.name) {
             return Err(GraphActionError::MissingField(field.name.clone()));
         }
@@ -547,9 +629,10 @@ fn require_present(schema: &[FieldSchema], present: &ActionRecord) -> Result<(),
     Ok(())
 }
 
-pub fn require_invocable(
+fn require_invocable_bound(
     published: &PublishedAction,
     denied_fields: &[String],
+    bound: Option<&[String]>,
     granted_permissions: &[String],
     actor_id: &str,
     requester_id: Option<&str>,
@@ -572,17 +655,18 @@ pub fn require_invocable(
             return Err(GraphActionError::SeparationDenied);
         }
     }
-    check_fields(published, denied_fields, input, true)?;
-    require_present(&published.input, input)
+    check_fields(published, denied_fields, input, true, bound)?;
+    require_present(&published.input, input, bound)
 }
 
-pub fn validate_output(
+fn validate_output_bound(
     published: &PublishedAction,
     denied_fields: &[String],
+    bound: Option<&[String]>,
     output: &ActionRecord,
 ) -> Result<(), GraphActionError> {
-    check_fields(published, denied_fields, output, false)?;
-    require_present(&published.output, output)
+    check_fields(published, denied_fields, output, false, bound)?;
+    require_present(&published.output, output, bound)
 }
 
 pub fn compile_actions(
@@ -597,11 +681,7 @@ pub fn compile_actions(
         .map(|node| node.id.as_str())
         .collect();
     let required_set: HashSet<&str> = required.iter().copied().collect();
-    let denied: HashSet<&str> = catalogue
-        .denied_fields()
-        .iter()
-        .map(String::as_str)
-        .collect();
+    let denied = denied_set(catalogue.denied_fields());
     let mut by_node: std::collections::HashMap<&str, &ActionBinding<'_>> =
         std::collections::HashMap::with_capacity(required.len());
     for binding in bindings {
@@ -616,10 +696,19 @@ pub fn compile_actions(
         }
         let mut seen_fields: HashSet<&str> = HashSet::new();
         for field in binding.fields {
-            if denied.contains(field) {
+            if denied.contains(&field_norm(field)) {
                 return Err(GraphActionError::DeniedField(field.to_string()));
             }
             if !valid_field(field) || !seen_fields.insert(field) {
+                return Err(GraphActionError::Invalid);
+            }
+        }
+        let mut seen_output_fields: HashSet<&str> = HashSet::new();
+        for field in binding.output_fields {
+            if denied.contains(&field_norm(field)) {
+                return Err(GraphActionError::DeniedField(field.to_string()));
+            }
+            if !valid_field(field) || !seen_output_fields.insert(field) {
                 return Err(GraphActionError::Invalid);
             }
         }
@@ -646,6 +735,12 @@ pub fn compile_actions(
                 action: binding.action.to_owned(),
             }
         })?;
+        if published.owner != owner || published.name != binding.action {
+            return Err(GraphActionError::Unknown {
+                owner: binding.owner.to_owned(),
+                action: binding.action.to_owned(),
+            });
+        }
         if binding.schema_version != published.schema_version {
             return Err(GraphActionError::Stale {
                 owner: binding.owner.to_owned(),
@@ -659,6 +754,24 @@ pub fn compile_actions(
                 return Err(GraphActionError::UnknownField(field.to_string()));
             }
         }
+        for field in binding.output_fields {
+            if published.output_field(field).is_none() {
+                return Err(GraphActionError::UnknownField(field.to_string()));
+            }
+        }
+        for field in published.input.iter() {
+            if field.required && !binding.fields.iter().any(|bound| bound == &field.name) {
+                return Err(GraphActionError::MissingField(field.name.clone()));
+            }
+        }
+        if binding.output_fields.is_empty() && !published.output.is_empty() {
+            return Err(binding_error("output_fields"));
+        }
+        let output_fields = binding
+            .output_fields
+            .iter()
+            .map(|field| field.to_string())
+            .collect();
         compiled.push(BoundAction {
             node_id: node_id.to_string(),
             published: published.clone(),
@@ -667,6 +780,7 @@ pub fn compile_actions(
                 .iter()
                 .map(|field| field.to_string())
                 .collect(),
+            output_fields,
             denied_fields: denied_fields.clone(),
         });
     }
@@ -771,7 +885,41 @@ mod tests {
             action,
             schema_version: version,
             fields,
+            output_fields: &["receipt"],
         }
+    }
+
+    fn bind_out<'a>(
+        node_id: &'a str,
+        action: &'a str,
+        version: u32,
+        fields: &'a [&'a str],
+        output_fields: &'a [&'a str],
+    ) -> ActionBinding<'a> {
+        ActionBinding {
+            node_id,
+            owner: "expense",
+            action,
+            schema_version: version,
+            fields,
+            output_fields,
+        }
+    }
+
+    fn publish() -> PublishedAction {
+        PublishedAction::new(
+            FlowKind::Expense,
+            "publish",
+            1,
+            vec![field("amount", FieldKind::Integer, true)],
+            vec![
+                field("receipt", FieldKind::Text, true),
+                field("audit", FieldKind::Text, true),
+            ],
+            vec!["expense.publish".to_owned()],
+            false,
+        )
+        .unwrap()
     }
 
     fn valid_bindings<'a>() -> [ActionBinding<'a>; 2] {
@@ -794,6 +942,21 @@ mod tests {
 
     fn code(result: Result<CompiledActions, GraphActionError>) -> &'static str {
         result.unwrap_err().code()
+    }
+
+    struct SubstitutedPort {
+        published: PublishedAction,
+        denied: Vec<String>,
+    }
+
+    impl ActionCataloguePort for SubstitutedPort {
+        fn published(&self, _owner: FlowKind, _action: &str) -> Option<&PublishedAction> {
+            Some(&self.published)
+        }
+
+        fn denied_fields(&self) -> &[String] {
+            &self.denied
+        }
     }
 
     #[test]
@@ -920,6 +1083,7 @@ mod tests {
         assert_eq!(task.action(), "submit");
         assert_eq!(task.schema_version(), 1);
         assert_eq!(task.fields(), ["amount"]);
+        assert_eq!(task.output_fields(), ["receipt"]);
         assert_eq!(compiled.get("ghost"), None);
         let approval = compiled.get("a").unwrap();
         assert!(approval.published().requires_separate_approver());
@@ -1009,6 +1173,7 @@ mod tests {
                 action: "submit",
                 schema_version: 1,
                 fields: &["amount"],
+                output_fields: &[],
             },
             bind("a", "approve", 1, &["decision"]),
         ];
@@ -1166,6 +1331,460 @@ mod tests {
         assert_eq!(
             task.validate_output(&mistyped),
             Err(GraphActionError::TypeMismatch("receipt".to_owned()))
+        );
+    }
+
+    #[test]
+    fn invocation_rejects_published_field_beyond_bound_fields() {
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let task = compiled.get("t").unwrap();
+        let granted = vec!["expense.submit".to_owned()];
+        let beyond = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("note", ConditionValue::Text("memo".to_owned())),
+        ]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &beyond),
+            Err(GraphActionError::UnknownField("note".to_owned()))
+        );
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &beyond)
+                .unwrap_err()
+                .code(),
+            "GRAPH_ACTION_UNKNOWN_FIELD"
+        );
+        let denied_first = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("secret", ConditionValue::Text("x".to_owned())),
+        ]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &denied_first),
+            Err(GraphActionError::DeniedField("secret".to_owned()))
+        );
+        let unbound = [
+            bind("t", "submit", 1, &[]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&document(), &unbound, &catalogue()),
+            Err(GraphActionError::MissingField("amount".to_owned()))
+        );
+        assert_eq!(
+            task.validate_output(&record(&[
+                ("receipt", ConditionValue::Text("r-1".to_owned())),
+                ("audit", ConditionValue::Text("a-1".to_owned())),
+            ])),
+            Err(GraphActionError::UnknownField("audit".to_owned()))
+        );
+    }
+
+    #[test]
+    fn scoped_output_validation_limits_fields_and_required() {
+        let scoped_catalogue =
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![publish(), approve()]).unwrap();
+        let bindings = [
+            bind_out("t", "publish", 1, &["amount"], &["receipt"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        let compiled = compile_actions(&document(), &bindings, &scoped_catalogue).unwrap();
+        let task = compiled.get("t").unwrap();
+        assert_eq!(task.output_fields(), ["receipt"]);
+        let receipt_only = record(&[("receipt", ConditionValue::Text("r-1".to_owned()))]);
+        assert!(task.validate_output(&receipt_only).is_ok());
+        assert_eq!(
+            task.validate_output(&[]),
+            Err(GraphActionError::MissingField("receipt".to_owned()))
+        );
+        let with_audit = record(&[
+            ("receipt", ConditionValue::Text("r-1".to_owned())),
+            ("audit", ConditionValue::Text("a-1".to_owned())),
+        ]);
+        assert_eq!(
+            task.validate_output(&with_audit),
+            Err(GraphActionError::UnknownField("audit".to_owned()))
+        );
+        let mistyped = record(&[("receipt", ConditionValue::Integer(1))]);
+        assert_eq!(
+            task.validate_output(&mistyped),
+            Err(GraphActionError::TypeMismatch("receipt".to_owned()))
+        );
+        let denied = record(&[
+            ("receipt", ConditionValue::Text("r-1".to_owned())),
+            ("secret", ConditionValue::Text("x".to_owned())),
+        ]);
+        assert_eq!(
+            task.validate_output(&denied),
+            Err(GraphActionError::DeniedField("secret".to_owned()))
+        );
+        let full_bindings = [
+            bind_out("t", "publish", 1, &["amount"], &["audit", "receipt"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        let compiled = compile_actions(&document(), &full_bindings, &scoped_catalogue).unwrap();
+        let task = compiled.get("t").unwrap();
+        assert_eq!(task.output_fields(), ["audit", "receipt"]);
+        assert_eq!(
+            task.validate_output(&receipt_only),
+            Err(GraphActionError::MissingField("audit".to_owned()))
+        );
+        assert!(task.validate_output(&with_audit).is_ok());
+    }
+
+    #[test]
+    fn compile_rejects_denied_and_unknown_output_binding_fields() {
+        let doc = document();
+        let cat = catalogue();
+        let denied = [
+            bind_out("t", "submit", 1, &["amount"], &["secret"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &denied, &cat),
+            Err(GraphActionError::DeniedField("secret".to_owned()))
+        );
+        let unknown = [
+            bind_out("t", "submit", 1, &["amount"], &["bogus"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &unknown, &cat),
+            Err(GraphActionError::UnknownField("bogus".to_owned()))
+        );
+        let input_only = [
+            bind_out("t", "submit", 1, &["amount"], &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &input_only, &cat),
+            Err(GraphActionError::UnknownField("amount".to_owned()))
+        );
+    }
+
+    #[test]
+    fn compile_rejects_empty_output_fields_when_outputs_published() {
+        let bindings = [
+            bind_out("t", "submit", 1, &["amount"], &[]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&document(), &bindings, &catalogue()),
+            Err(GraphActionError::Binding("output_fields"))
+        );
+        assert_eq!(
+            code(compile_actions(&document(), &bindings, &catalogue())),
+            "GRAPH_ACTION_BINDING_INVALID"
+        );
+        let silent = PublishedAction::new(
+            FlowKind::Expense,
+            "ping",
+            1,
+            vec![field("amount", FieldKind::Integer, true)],
+            vec![],
+            vec!["expense.ping".to_owned()],
+            false,
+        )
+        .unwrap();
+        let quiet =
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![silent, approve()]).unwrap();
+        let bindings = [
+            bind_out("t", "ping", 1, &["amount"], &[]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        let compiled = compile_actions(&document(), &bindings, &quiet).unwrap();
+        let task = compiled.get("t").unwrap();
+        assert!(task.output_fields().is_empty());
+        assert!(task.validate_output(&[]).is_ok());
+        assert_eq!(
+            task.validate_output(&record(&[(
+                "receipt",
+                ConditionValue::Text("r-1".to_owned())
+            )])),
+            Err(GraphActionError::UnknownField("receipt".to_owned()))
+        );
+    }
+
+    #[test]
+    fn compile_rejects_binding_omitting_required_input() {
+        let doc = document();
+        let cat = catalogue();
+        let cases: [&[&str]; 2] = [&[], &["note"]];
+        for fields in cases {
+            let bindings = [
+                bind("t", "submit", 1, fields),
+                bind("a", "approve", 1, &["decision"]),
+            ];
+            assert_eq!(
+                compile_actions(&doc, &bindings, &cat),
+                Err(GraphActionError::MissingField("amount".to_owned()))
+            );
+        }
+        let bindings = [
+            bind("t", "submit", 1, &["amount"]),
+            bind("a", "approve", 1, &[]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &bindings, &cat),
+            Err(GraphActionError::MissingField("decision".to_owned()))
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &bindings, &cat)),
+            "GRAPH_ACTION_MISSING_FIELD"
+        );
+    }
+
+    #[test]
+    fn compile_rejects_nested_and_script_binding_fields() {
+        let doc = document();
+        let cat = catalogue();
+        let cases: [&[&str]; 5] = [
+            &["amount.value"],
+            &["meta.amount"],
+            &["amount[0]"],
+            &["scriptValue"],
+            &["amount", "evalMode"],
+        ];
+        for fields in cases {
+            let bindings = [
+                bind("t", "submit", 1, fields),
+                bind("a", "approve", 1, &["decision"]),
+            ];
+            assert_eq!(
+                compile_actions(&doc, &bindings, &cat),
+                Err(GraphActionError::Invalid)
+            );
+        }
+        let nested_output = [
+            bind_out("t", "submit", 1, &["amount"], &["receipt.value"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &nested_output, &cat),
+            Err(GraphActionError::Invalid)
+        );
+        assert_eq!(
+            FieldSchema::new("meta.amount", FieldKind::Text, true)
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+        assert_eq!(
+            FieldSchema::new("scriptValue", FieldKind::Text, true)
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+        let nested_schema = FieldSchema {
+            name: "meta.amount".to_owned(),
+            kind: FieldKind::Text,
+            required: true,
+        };
+        assert!(PublishedAction::new(
+            FlowKind::Expense,
+            "nested",
+            1,
+            vec![nested_schema],
+            vec![],
+            vec!["expense.nested".to_owned()],
+            false,
+        )
+        .is_err());
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&doc, &bindings, &cat).unwrap();
+        let task = compiled.get("t").unwrap();
+        let granted = vec!["expense.submit".to_owned()];
+        let nested_input = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("amount.value", ConditionValue::Integer(1)),
+        ]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &nested_input),
+            Err(GraphActionError::Invalid)
+        );
+    }
+
+    #[test]
+    fn denied_fields_match_case_insensitively() {
+        let doc = document();
+        let cat = catalogue();
+        let binding = [
+            bind("t", "submit", 1, &["Secret"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &binding, &cat),
+            Err(GraphActionError::DeniedField("Secret".to_owned()))
+        );
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&doc, &bindings, &cat).unwrap();
+        let task = compiled.get("t").unwrap();
+        let granted = vec!["expense.submit".to_owned()];
+        let input = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("SECRET", ConditionValue::Text("x".to_owned())),
+        ]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &input),
+            Err(GraphActionError::DeniedField("SECRET".to_owned()))
+        );
+        let peek = PublishedAction::new(
+            FlowKind::Expense,
+            "peek",
+            1,
+            vec![field("Secret", FieldKind::Text, true)],
+            vec![],
+            vec!["expense.peek".to_owned()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![peek])
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+    }
+
+    #[test]
+    fn explicitly_bound_custom_field_is_preserved() {
+        let bindings = [
+            bind("t", "submit", 1, &["amount", "note"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let task = compiled.get("t").unwrap();
+        assert_eq!(task.fields(), ["amount", "note"]);
+        let granted = vec!["expense.submit".to_owned()];
+        let with_note = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("note", ConditionValue::Text("memo".to_owned())),
+        ]);
+        assert!(task
+            .require_invocable(&granted, "user-1", None, &with_note)
+            .is_ok());
+        assert!(task
+            .require_invocable(&granted, "user-1", None, &amount(42))
+            .is_ok());
+    }
+
+    #[test]
+    fn unknown_action_revision_is_unknown_not_stale() {
+        let doc = document();
+        let cat = catalogue();
+        let unknown_stale = [
+            bind("t", "explode", 99, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &unknown_stale, &cat),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "explode".to_owned(),
+            })
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &unknown_stale, &cat)),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+        let known_stale = [
+            bind("t", "submit", 99, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            code(compile_actions(&doc, &known_stale, &cat)),
+            "GRAPH_ACTION_STALE"
+        );
+    }
+
+    #[test]
+    fn stale_grant_rejected_at_invocation() {
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let approval = compiled.get("a").unwrap();
+        let input = record(&[("decision", ConditionValue::Boolean(true))]);
+        assert_eq!(
+            approval.require_invocable(
+                &["expense.submit".to_owned()],
+                "user-2",
+                Some("user-1"),
+                &input,
+            ),
+            Err(GraphActionError::PermissionDenied {
+                permission: "expense.approve".to_owned(),
+            })
+        );
+        assert!(
+            approval
+                .require_invocable(
+                    &["expense.approve".to_owned()],
+                    "user-2",
+                    Some("user-1"),
+                    &input
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn compile_rejects_port_substituted_owner_and_action() {
+        let doc = document();
+        let foreign = PublishedAction::new(
+            FlowKind::Leave,
+            "submit",
+            1,
+            vec![field("amount", FieldKind::Integer, true)],
+            vec![field("receipt", FieldKind::Text, true)],
+            vec!["leave.submit".to_owned()],
+            false,
+        )
+        .unwrap();
+        let port = SubstitutedPort {
+            published: foreign,
+            denied: vec!["secret".to_owned()],
+        };
+        let bindings = valid_bindings();
+        assert_eq!(
+            compile_actions(&doc, &bindings, &port),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+            })
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &bindings, &port)),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+        let renamed = PublishedAction::new(
+            FlowKind::Expense,
+            "approve",
+            1,
+            vec![field("amount", FieldKind::Integer, true)],
+            vec![field("receipt", FieldKind::Text, true)],
+            vec!["expense.approve".to_owned()],
+            false,
+        )
+        .unwrap();
+        let port = SubstitutedPort {
+            published: renamed,
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            code(compile_actions(&doc, &bindings, &port)),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+        let compiled = compile_actions(&doc, &bindings, &catalogue()).unwrap();
+        let task = compiled.get("t").unwrap();
+        assert_eq!(task.owner(), FlowKind::Expense);
+        assert_eq!(task.action(), "submit");
+        assert_eq!(task.schema_version(), 1);
+        assert!(task
+            .require_invocable(&["expense.submit".to_owned()], "user-1", None, &amount(42),)
+            .is_ok());
+        assert_eq!(
+            task.require_invocable(&["leave.submit".to_owned()], "user-1", None, &amount(42),),
+            Err(GraphActionError::PermissionDenied {
+                permission: "expense.submit".to_owned(),
+            })
         );
     }
 }

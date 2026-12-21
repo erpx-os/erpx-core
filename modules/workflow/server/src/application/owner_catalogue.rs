@@ -76,7 +76,11 @@ pub fn journal_post_action() -> Result<PublishedAction, BusinessError> {
             field("status", FieldKind::Text, true)?,
             field("version", FieldKind::Integer, true)?,
         ],
-        vec!["finance.approve".to_owned(), "finance.write".to_owned()],
+        vec![
+            "finance.approve".to_owned(),
+            "finance.read".to_owned(),
+            "finance.write".to_owned(),
+        ],
         true,
     )
 }
@@ -127,8 +131,12 @@ pub fn invoice_settle_action() -> Result<PublishedAction, BusinessError> {
             field("outstandingMinor", FieldKind::Integer, true)?,
             field("paymentId", FieldKind::Text, true)?,
         ],
-        vec!["finance.write".to_owned()],
-        false,
+        vec![
+            "finance.approve".to_owned(),
+            "finance.read".to_owned(),
+            "finance.write".to_owned(),
+        ],
+        true,
     )
 }
 
@@ -144,15 +152,6 @@ pub fn owner_catalogue() -> Result<ActionCatalogue, BusinessError> {
     ActionCatalogue::new(Vec::new(), owner_actions()?)
 }
 
-pub fn installed_owner_actions(catalogue: &ActionCatalogue) -> InstalledActions {
-    InstalledActions::new(
-        catalogue
-            .actions()
-            .iter()
-            .map(|action| (action.owner(), action.name().to_owned())),
-    )
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnerActionBinding<'a> {
     pub node_id: &'a str,
@@ -160,6 +159,7 @@ pub struct OwnerActionBinding<'a> {
     pub record_id: &'a str,
     pub schema_version: u32,
     pub fields: &'a [&'a str],
+    pub output_fields: &'a [&'a str],
 }
 
 fn unknown(operation: &str) -> GraphActionError {
@@ -172,6 +172,47 @@ fn unknown(operation: &str) -> GraphActionError {
     }
 }
 
+fn unknown_action(kind: FlowKind, action: &str) -> GraphActionError {
+    GraphActionError::Unknown {
+        owner: kind.as_str().to_owned(),
+        action: action.to_owned(),
+    }
+}
+
+fn stale_action(kind: FlowKind, action: &str, bound: u32, published: u32) -> GraphActionError {
+    GraphActionError::Stale {
+        owner: kind.as_str().to_owned(),
+        action: action.to_owned(),
+        bound,
+        published,
+    }
+}
+
+fn canonical_action(kind: FlowKind, action: &str) -> Result<PublishedAction, GraphActionError> {
+    let catalogue = owner_catalogue().map_err(|_| GraphActionError::Invalid)?;
+    catalogue
+        .get(kind, action)
+        .cloned()
+        .ok_or_else(|| unknown_action(kind, action))
+}
+
+fn require_published_action(
+    kind: FlowKind,
+    action: &str,
+    supplied: &PublishedAction,
+) -> Result<PublishedAction, GraphActionError> {
+    let published = canonical_action(kind, action)?;
+    if supplied != &published {
+        return Err(stale_action(
+            kind,
+            action,
+            supplied.schema_version(),
+            published.schema_version(),
+        ));
+    }
+    Ok(published)
+}
+
 pub fn compile_owner_actions(
     document: &GraphDocument,
     bindings: &[OwnerActionBinding<'_>],
@@ -182,10 +223,19 @@ pub fn compile_owner_actions(
         let (kind, action) = owner_action(binding.operation, binding.record_id, None)
             .ok_or_else(|| unknown(binding.operation))?;
         if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
-            return Err(GraphActionError::Unknown {
-                owner: kind.as_str().to_owned(),
-                action,
-            });
+            return Err(unknown_action(kind, &action));
+        }
+        let supplied = catalogue
+            .get(kind, &action)
+            .ok_or_else(|| unknown_action(kind, &action))?;
+        let published = require_published_action(kind, &action, supplied)?;
+        if binding.schema_version != published.schema_version() {
+            return Err(stale_action(
+                kind,
+                &action,
+                binding.schema_version,
+                published.schema_version(),
+            ));
         }
         resolved.push((kind, action));
     }
@@ -198,9 +248,33 @@ pub fn compile_owner_actions(
             action,
             schema_version: binding.schema_version,
             fields: binding.fields,
+            output_fields: binding.output_fields,
         })
         .collect();
     compile_actions(document, &actions, catalogue)
+}
+
+pub fn compile_owner_actions_for_install(
+    document: &GraphDocument,
+    bindings: &[OwnerActionBinding<'_>],
+    catalogue: &ActionCatalogue,
+    installed: &InstalledActions,
+) -> Result<CompiledActions, OwnerActionError> {
+    for binding in bindings {
+        let (kind, action) = owner_action(binding.operation, binding.record_id, None)
+            .ok_or_else(|| OwnerActionError::Gate(unknown(binding.operation)))?;
+        if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
+            return Err(OwnerActionError::Gate(unknown_action(kind, &action)));
+        }
+        if !installed.contains(kind, &action) {
+            return Err(OwnerActionError::Eligibility(BusinessError::new(
+                FailureKind::Unavailable,
+                "FLOW_ACTION_NOT_INSTALLED",
+                "This workflow action is not installed for the target kind.",
+            )));
+        }
+    }
+    Ok(compile_owner_actions(document, bindings, catalogue)?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -220,6 +294,7 @@ pub fn require_owner_action_invocable(
         action: bound.action().to_owned(),
     };
     require_target_eligible(actor, scope, installed, &target)?;
+    require_published_action(bound.owner(), bound.action(), bound.published())?;
     bound.require_invocable(
         granted_permissions,
         actor.user_id.as_str(),
@@ -319,6 +394,7 @@ mod tests {
                 record_id: "journal-1",
                 schema_version: SCHEMA_VERSION,
                 fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
             }],
             &catalogue,
         )
@@ -336,13 +412,24 @@ mod tests {
         ]
     }
 
+    fn deployment() -> InstalledActions {
+        InstalledActions::new([
+            (FlowKind::Journal, "post".to_owned()),
+            (FlowKind::Invoice, "post".to_owned()),
+            (FlowKind::Invoice, "settle".to_owned()),
+        ])
+    }
+
     #[test]
     fn catalogue_registers_real_journal_and_invoice_actions() {
         let catalogue = owner_catalogue().unwrap();
         assert_eq!(catalogue.version(), SCHEMA_VERSION);
         assert_eq!(catalogue.actions().len(), 3);
         let journal = catalogue.get(FlowKind::Journal, "post").unwrap();
-        assert_eq!(journal.permissions(), ["finance.approve", "finance.write"]);
+        assert_eq!(
+            journal.permissions(),
+            ["finance.approve", "finance.read", "finance.write"]
+        );
         assert!(journal.requires_separate_approver());
         assert_eq!(journal.input().len(), 1);
         assert_eq!(journal.input()[0].name(), "expectedVersion");
@@ -355,14 +442,18 @@ mod tests {
         );
         assert!(invoice.requires_separate_approver());
         let settle = catalogue.get(FlowKind::Invoice, "settle").unwrap();
-        assert_eq!(settle.permissions(), ["finance.write"]);
-        assert!(!settle.requires_separate_approver());
+        assert_eq!(
+            settle.permissions(),
+            ["finance.approve", "finance.read", "finance.write"]
+        );
+        assert!(settle.requires_separate_approver());
         assert!(catalogue.get(FlowKind::Expense, "submit").is_none());
-        let installed = installed_owner_actions(&catalogue);
+        let installed = deployment();
         assert!(installed.contains(FlowKind::Journal, "post"));
         assert!(installed.contains(FlowKind::Invoice, "post"));
         assert!(installed.contains(FlowKind::Invoice, "settle"));
         assert!(!installed.contains(FlowKind::Expense, "submit"));
+        assert!(!InstalledActions::default().contains(FlowKind::Invoice, "settle"));
     }
 
     #[test]
@@ -377,6 +468,7 @@ mod tests {
                     record_id: "journal-1",
                     schema_version: SCHEMA_VERSION,
                     fields: &["expectedVersion"],
+                    output_fields: &["id", "status", "version"],
                 },
                 OwnerActionBinding {
                     node_id: "i",
@@ -384,6 +476,7 @@ mod tests {
                     record_id: "invoice-1",
                     schema_version: SCHEMA_VERSION,
                     fields: &["periodId", "entryDate"],
+                    output_fields: &["id", "journalId", "status"],
                 },
                 OwnerActionBinding {
                     node_id: "x",
@@ -391,6 +484,7 @@ mod tests {
                     record_id: "invoice-2",
                     schema_version: SCHEMA_VERSION,
                     fields: &["expectedVersion", "date", "amount", "reference"],
+                    output_fields: &["id", "outstandingMinor", "paymentId"],
                 },
             ],
             &catalogue,
@@ -400,6 +494,18 @@ mod tests {
         assert_eq!(compiled.get("j").unwrap().owner(), FlowKind::Journal);
         assert_eq!(compiled.get("i").unwrap().action(), "post");
         assert_eq!(compiled.get("x").unwrap().action(), "settle");
+        assert_eq!(
+            compiled.get("j").unwrap().output_fields(),
+            ["id", "status", "version"]
+        );
+        assert_eq!(
+            compiled.get("i").unwrap().output_fields(),
+            ["id", "journalId", "status"]
+        );
+        assert_eq!(
+            compiled.get("x").unwrap().output_fields(),
+            ["id", "outstandingMinor", "paymentId"]
+        );
         for operation in ["expense.submit", "finance.journal.reverse", "bogus.op"] {
             let error = compile_owner_actions(
                 &document(&["t"]),
@@ -409,6 +515,7 @@ mod tests {
                     record_id: "record-1",
                     schema_version: SCHEMA_VERSION,
                     fields: &[],
+                    output_fields: &["id"],
                 }],
                 &catalogue,
             )
@@ -428,6 +535,7 @@ mod tests {
                 record_id: "journal-1",
                 schema_version: 99,
                 fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
             }],
             &catalogue,
         )
@@ -441,6 +549,7 @@ mod tests {
                 record_id: "invoice-1",
                 schema_version: SCHEMA_VERSION,
                 fields: &["periodId", "bogus"],
+                output_fields: &["id", "journalId", "status"],
             }],
             &catalogue,
         )
@@ -450,8 +559,7 @@ mod tests {
 
     #[test]
     fn invocable_preserves_eligibility_then_permission_and_separation() {
-        let catalogue = owner_catalogue().unwrap();
-        let installed = installed_owner_actions(&catalogue);
+        let installed = deployment();
         let bound = journal_bound();
         let input = record(&[("expectedVersion", ConditionValue::Integer(2))]);
         assert!(
@@ -519,9 +627,131 @@ mod tests {
     }
 
     #[test]
+    fn stale_catalogue_and_tenant_scope_are_rejected() {
+        fn binding(schema_version: u32) -> OwnerActionBinding<'static> {
+            OwnerActionBinding {
+                node_id: "t",
+                operation: JOURNAL_POST_OPERATION,
+                record_id: "journal-1",
+                schema_version,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
+            }
+        }
+        fn forged(version: u32, permissions: &[&str], separate: bool) -> ActionCatalogue {
+            ActionCatalogue::new(
+                Vec::new(),
+                vec![PublishedAction::new(
+                    FlowKind::Journal,
+                    "post",
+                    version,
+                    vec![field("expectedVersion", FieldKind::Integer, true).unwrap()],
+                    vec![
+                        field("id", FieldKind::Text, true).unwrap(),
+                        field("status", FieldKind::Text, true).unwrap(),
+                        field("version", FieldKind::Integer, true).unwrap(),
+                    ],
+                    permissions.iter().map(|permission| (*permission).to_owned()).collect(),
+                    separate,
+                )
+                .unwrap()],
+            )
+            .unwrap()
+        }
+        for (catalogue, bound_binding) in [
+            (forged(1, &["finance.write"], false), binding(1)),
+            (
+                forged(
+                    99,
+                    &["finance.approve", "finance.read", "finance.write"],
+                    true,
+                ),
+                binding(99),
+            ),
+        ] {
+            let error = compile_owner_actions(
+                &document(&["t"]),
+                &[bound_binding],
+                &catalogue,
+            )
+            .unwrap_err();
+            assert_eq!(error.code(), "GRAPH_ACTION_STALE");
+        }
+        let bound = compile_actions(
+            &document(&["t"]),
+            &[ActionBinding {
+                node_id: "t",
+                owner: "journal",
+                action: "post",
+                schema_version: 1,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
+            }],
+            &forged(1, &["finance.write"], false),
+        )
+        .unwrap()
+        .get("t")
+        .unwrap()
+        .clone();
+        let input = record(&[("expectedVersion", ConditionValue::Integer(2))]);
+        let error = require_owner_action_invocable(
+            &bound,
+            "journal-1",
+            &actor(),
+            &scope(),
+            &deployment(),
+            &["finance.write".to_owned()],
+            Some("user-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_STALE");
+        assert_eq!(error.business().kind, FailureKind::Conflict);
+        let bound = journal_bound();
+        let foreign = CommandEventScope {
+            company_id: CompanyId::new("company-2").unwrap(),
+            branch_id: CommandField::Omitted,
+            department_id: CommandField::Omitted,
+        };
+        let error = require_owner_action_invocable(
+            &bound,
+            "journal-1",
+            &actor(),
+            &foreign,
+            &deployment(),
+            &granted(),
+            Some("requester-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "FLOW_ACTION_SCOPE_MISMATCH");
+        assert_eq!(error.business().kind, FailureKind::Forbidden);
+        let mut branch_actor = actor();
+        branch_actor.assignment_scope_kind = "branch".to_owned();
+        branch_actor.assignment_scope_node_id = Some("branch-2".to_owned());
+        let branch_scope = CommandEventScope {
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: CommandField::Value("branch-1".to_owned()),
+            department_id: CommandField::Omitted,
+        };
+        let error = require_owner_action_invocable(
+            &bound,
+            "journal-1",
+            &branch_actor,
+            &branch_scope,
+            &deployment(),
+            &granted(),
+            Some("requester-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "FLOW_ACTION_SCOPE_MISMATCH");
+    }
+
+    #[test]
     fn invoice_post_and_settle_invocable_inputs() {
         let catalogue = owner_catalogue().unwrap();
-        let installed = installed_owner_actions(&catalogue);
+        let installed = deployment();
         let post = compile_owner_actions(
             &document(&["t"]),
             &[OwnerActionBinding {
@@ -530,6 +760,7 @@ mod tests {
                 record_id: "invoice-1",
                 schema_version: SCHEMA_VERSION,
                 fields: &["periodId", "entryDate"],
+                output_fields: &["id", "journalId", "status"],
             }],
             &catalogue,
         )
@@ -562,6 +793,7 @@ mod tests {
                 record_id: "invoice-1",
                 schema_version: SCHEMA_VERSION,
                 fields: &["expectedVersion", "date", "amount", "reference"],
+                output_fields: &["id", "outstandingMinor", "paymentId"],
             }],
             &catalogue,
         )
@@ -582,12 +814,275 @@ mod tests {
                 &actor(),
                 &scope(),
                 &installed,
-                &["finance.write".to_owned()],
-                None,
+                &granted(),
+                Some("requester-1"),
                 &settle_input,
             )
             .is_ok()
         );
+        let error = require_owner_action_invocable(
+            &settle,
+            "invoice-1",
+            &actor(),
+            &scope(),
+            &installed,
+            &["finance.write".to_owned()],
+            Some("requester-1"),
+            &settle_input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_PERMISSION_DENIED");
+        let error = require_owner_action_invocable(
+            &settle,
+            "invoice-1",
+            &actor(),
+            &scope(),
+            &installed,
+            &granted(),
+            Some("user-1"),
+            &settle_input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_SEPARATION_DENIED");
+        let error = require_owner_action_invocable(
+            &settle,
+            "invoice-1",
+            &actor(),
+            &scope(),
+            &InstalledActions::default(),
+            &granted(),
+            Some("requester-1"),
+            &settle_input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "FLOW_ACTION_NOT_INSTALLED");
         assert!(catalogue.published(FlowKind::Invoice, "settle").is_some());
+    }
+
+    #[test]
+    fn wrong_version_and_unpublished_cannot_execute_after_new_publication() {
+        let catalogue = owner_catalogue().unwrap();
+        let pin = SCHEMA_VERSION + 1;
+        let error = compile_owner_actions(
+            &document(&["t"]),
+            &[OwnerActionBinding {
+                node_id: "t",
+                operation: JOURNAL_POST_OPERATION,
+                record_id: "journal-1",
+                schema_version: pin,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
+            }],
+            &catalogue,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_STALE");
+        assert!(matches!(
+            &error,
+            GraphActionError::Stale {
+                owner,
+                action,
+                bound,
+                published
+            } if owner == "journal"
+                && action == "post"
+                && *bound == pin
+                && *published == SCHEMA_VERSION
+        ));
+        fn old_journal(version: u32) -> ActionCatalogue {
+            ActionCatalogue::new(
+                Vec::new(),
+                vec![PublishedAction::new(
+                    FlowKind::Journal,
+                    "post",
+                    version,
+                    vec![field("expectedVersion", FieldKind::Integer, true).unwrap()],
+                    vec![
+                        field("id", FieldKind::Text, true).unwrap(),
+                        field("status", FieldKind::Text, true).unwrap(),
+                        field("version", FieldKind::Integer, true).unwrap(),
+                    ],
+                    granted(),
+                    true,
+                )
+                .unwrap()],
+            )
+            .unwrap()
+        }
+        let old_catalogue = old_journal(pin);
+        let old_bound = compile_actions(
+            &document(&["t"]),
+            &[ActionBinding {
+                node_id: "t",
+                owner: "journal",
+                action: "post",
+                schema_version: pin,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
+            }],
+            &old_catalogue,
+        )
+        .unwrap()
+        .get("t")
+        .unwrap()
+        .clone();
+        let input = record(&[("expectedVersion", ConditionValue::Integer(2))]);
+        let error = require_owner_action_invocable(
+            &old_bound,
+            "journal-1",
+            &actor(),
+            &scope(),
+            &deployment(),
+            &granted(),
+            Some("requester-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_STALE");
+        assert_eq!(error.business().kind, FailureKind::Conflict);
+        assert!(matches!(
+            &error,
+            OwnerActionError::Gate(GraphActionError::Stale {
+                owner,
+                action,
+                bound,
+                published
+            }) if owner == "journal"
+                && action == "post"
+                && *bound == pin
+                && *published == SCHEMA_VERSION
+        ));
+        let old_unpublished = ActionCatalogue::new(
+            Vec::new(),
+            vec![PublishedAction::new(
+                FlowKind::Journal,
+                "reverse",
+                SCHEMA_VERSION,
+                vec![field("expectedVersion", FieldKind::Integer, true).unwrap()],
+                vec![field("id", FieldKind::Text, true).unwrap()],
+                vec!["finance.write".to_owned()],
+                false,
+            )
+            .unwrap()],
+        )
+        .unwrap();
+        let unpublished = compile_actions(
+            &document(&["t"]),
+            &[ActionBinding {
+                node_id: "t",
+                owner: "journal",
+                action: "reverse",
+                schema_version: SCHEMA_VERSION,
+                fields: &["expectedVersion"],
+                output_fields: &["id"],
+            }],
+            &old_unpublished,
+        )
+        .unwrap()
+        .get("t")
+        .unwrap()
+        .clone();
+        let installed = InstalledActions::new([(FlowKind::Journal, "reverse".to_owned())]);
+        let error = require_owner_action_invocable(
+            &unpublished,
+            "journal-1",
+            &actor(),
+            &scope(),
+            &installed,
+            &granted(),
+            Some("requester-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_UNKNOWN");
+        assert_eq!(error.business().kind, FailureKind::NotFound);
+    }
+
+    #[test]
+    fn default_install_rejects_missing_optional_action_before_activation() {
+        let catalogue = owner_catalogue().unwrap();
+        assert_eq!(catalogue.version(), SCHEMA_VERSION);
+        for action in catalogue.actions() {
+            assert_eq!(action.schema_version(), SCHEMA_VERSION);
+        }
+        assert_eq!(JOURNAL_POST_OPERATION, "finance.journal.post");
+        assert_eq!(INVOICE_POST_OPERATION, "finance.invoice.post");
+        assert_eq!(INVOICE_SETTLE_OPERATION, "commerce.invoice.settle");
+        let settle = OwnerActionBinding {
+            node_id: "x",
+            operation: INVOICE_SETTLE_OPERATION,
+            record_id: "invoice-1",
+            schema_version: SCHEMA_VERSION,
+            fields: &["expectedVersion", "date", "amount", "reference"],
+            output_fields: &["id", "outstandingMinor", "paymentId"],
+        };
+        let error = compile_owner_actions_for_install(
+            &document(&["x"]),
+            &[settle],
+            &catalogue,
+            &InstalledActions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.business().kind, FailureKind::Unavailable);
+        let journal = OwnerActionBinding {
+            node_id: "j",
+            operation: JOURNAL_POST_OPERATION,
+            record_id: "journal-1",
+            schema_version: SCHEMA_VERSION,
+            fields: &["expectedVersion"],
+            output_fields: &["id", "status", "version"],
+        };
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let error = compile_owner_actions_for_install(
+            &document(&["j", "x"]),
+            &[journal, settle],
+            &catalogue,
+            &journal_only,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "FLOW_ACTION_NOT_INSTALLED");
+        assert!(
+            compile_owner_actions_for_install(
+                &document(&["j"]),
+                &[journal],
+                &catalogue,
+                &journal_only,
+            )
+            .is_ok()
+        );
+        assert!(
+            compile_owner_actions_for_install(
+                &document(&["x"]),
+                &[settle],
+                &catalogue,
+                &deployment(),
+            )
+            .is_ok()
+        );
+        let canonical = journal_post_action().unwrap();
+        let forged = ActionCatalogue::new(
+            Vec::new(),
+            vec![PublishedAction::new(
+                FlowKind::Journal,
+                "post",
+                SCHEMA_VERSION,
+                canonical.input().to_vec(),
+                canonical.output().to_vec(),
+                vec!["finance.write".to_owned()],
+                false,
+            )
+            .unwrap()],
+        )
+        .unwrap();
+        let error = compile_owner_actions_for_install(
+            &document(&["j"]),
+            &[journal],
+            &forged,
+            &deployment(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_STALE");
+        assert_eq!(error.business().kind, FailureKind::Conflict);
     }
 }

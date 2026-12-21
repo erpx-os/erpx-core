@@ -1,12 +1,13 @@
 use super::graph_action::{
-    compile_actions, ActionBinding, ActionCataloguePort, CompiledActions, GraphActionError,
+    ActionBinding, ActionCataloguePort, CompiledActions, GraphActionError, MAX_PERMISSIONS,
+    compile_actions,
 };
 use super::graph_document::{GraphDocument, NodeKind};
 use super::routing_attention::FlowKind;
 use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 512 * 1024;
@@ -46,14 +47,19 @@ const SECRET_EXACT: [&str; 28] = [
     "connectionstring",
     "auth",
 ];
-const SECRET_PARTS: [&str; 7] = [
+const SECRET_PARTS: [&str; 12] = [
     "secret",
     "password",
     "passwd",
+    "pwd",
+    "passphrase",
     "credential",
     "privatekey",
     "apikey",
     "connectionstring",
+    "encryptionkey",
+    "signingkey",
+    "databaseurl",
 ];
 const ACTIVATION_KEYS: [&str; 20] = [
     "active",
@@ -76,6 +82,135 @@ const ACTIVATION_KEYS: [&str; 20] = [
     "currentnode",
     "resumetoken",
     "startedat",
+];
+const TOKEN_OK: &[&str] = &[
+    "count",
+    "total",
+    "limit",
+    "usage",
+    "used",
+    "max",
+    "min",
+    "number",
+    "qty",
+    "quantity",
+    "amount",
+    "counter",
+    "size",
+    "length",
+    "available",
+    "remaining",
+    "budget",
+    "expires",
+    "expiry",
+    "expiration",
+    "ttl",
+];
+const PAYLOAD: &[&str] = &[
+    "text",
+    "body",
+    "content",
+    "source",
+    "value",
+    "data",
+    "string",
+    "raw",
+    "payload",
+    "code",
+    "script",
+    "expression",
+    "eval",
+    "javascript",
+    "js",
+    "sql",
+    "html",
+    "xml",
+    "css",
+    "template",
+    "query",
+    "command",
+    "program",
+    "file",
+    "blob",
+    "snippet",
+    "formula",
+    "logic",
+    "handler",
+];
+const BENIGN_TAIL: &[&str] = &[
+    "id",
+    "identifier",
+    "name",
+    "title",
+    "label",
+    "count",
+    "total",
+    "number",
+    "qty",
+    "quantity",
+    "amount",
+    "counter",
+    "size",
+    "length",
+    "type",
+    "kind",
+    "category",
+    "group",
+    "status",
+    "state",
+    "mode",
+    "version",
+    "ref",
+    "reference",
+    "url",
+    "uri",
+    "path",
+    "key",
+    "hash",
+    "digest",
+    "fingerprint",
+    "format",
+    "lang",
+    "language",
+    "locale",
+    "enabled",
+    "disabled",
+    "active",
+    "valid",
+    "date",
+    "time",
+    "at",
+    "max",
+    "min",
+    "limit",
+    "usage",
+    "used",
+    "available",
+    "remaining",
+    "budget",
+    "expiry",
+    "expires",
+    "ttl",
+    "description",
+    "desc",
+];
+const VALUE_MARKERS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "apikey",
+    "accesstoken",
+    "refreshtoken",
+    "sessiontoken",
+    "bearertoken",
+    "authtoken",
+    "privatekey",
+    "clientsecret",
+    "connectionstring",
+    "databaseurl",
+    "signingsecret",
+    "encryptionkey",
 ];
 
 fn invalid() -> BusinessError {
@@ -140,23 +275,160 @@ fn valid_name(value: &str) -> bool {
 }
 
 fn valid_field(value: &str) -> bool {
-    valid_id(value)
-        && !SCRIPT_KEYS
-            .iter()
-            .any(|blocked| value.trim().eq_ignore_ascii_case(blocked))
+    valid_id(value) && !exec_key(value)
 }
 
 fn key_norm(key: &str) -> String {
     key.trim()
         .to_lowercase()
         .chars()
-        .filter(|c| *c != '_' && *c != '-')
+        .filter(|c| c.is_alphanumeric())
         .collect()
+}
+
+fn benign_word(word: &str) -> bool {
+    BENIGN_TAIL.contains(&word)
+        || word
+            .strip_suffix('s')
+            .map_or(false, |stem| BENIGN_TAIL.contains(&stem))
+}
+
+fn token_key(norm: &str) -> bool {
+    let mut at = 0;
+    while let Some(pos) = norm[at..].find("token") {
+        let start = at + pos;
+        let tail = &norm[start + 5..];
+        let before = &norm[..start];
+        let stem = tail.strip_suffix('s').unwrap_or(tail);
+        let benign = TOKEN_OK.contains(&tail)
+            || TOKEN_OK.contains(&stem)
+            || (tail == "s" && (before.ends_with("total") || before.ends_with("count")));
+        if !benign {
+            return true;
+        }
+        at = start + 5;
+    }
+    false
+}
+
+fn parts(key: &str) -> Vec<String> {
+    let chars: Vec<char> = key.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for (index, ch) in chars.iter().enumerate() {
+        if !ch.is_alphanumeric() {
+            if !cur.is_empty() {
+                out.push(cur.to_lowercase());
+                cur.clear();
+            }
+            continue;
+        }
+        if ch.is_uppercase() && !cur.is_empty() {
+            let prev = chars[index - 1];
+            let next_lower = chars
+                .get(index + 1)
+                .map_or(false, |next| next.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+                out.push(cur.to_lowercase());
+                cur.clear();
+            }
+        }
+        cur.push(*ch);
+    }
+    if !cur.is_empty() {
+        out.push(cur.to_lowercase());
+    }
+    out
+}
+
+fn exec_key(key: &str) -> bool {
+    let norm = key_norm(key);
+    if SCRIPT_KEYS.contains(&norm.as_str()) {
+        return true;
+    }
+    let segs = parts(key);
+    let mut found = false;
+    for (index, seg) in segs.iter().enumerate() {
+        let exec = SCRIPT_KEYS[..3].contains(&seg.as_str())
+            || seg == "javascript"
+            || seg == "js"
+            || seg == "sql"
+            || seg == "html";
+        let code = seg == "code";
+        if !exec && !code {
+            continue;
+        }
+        found = true;
+        let rest = &segs[index + 1..];
+        if exec && rest.is_empty() {
+            return true;
+        }
+        for next in rest {
+            if PAYLOAD.contains(&next.as_str()) || !benign_word(next) {
+                return true;
+            }
+        }
+    }
+    if found {
+        return false;
+    }
+    for prefix in [
+        "script",
+        "expression",
+        "eval",
+        "code",
+        "javascript",
+        "sql",
+        "html",
+    ] {
+        let Some(tail) = norm.strip_prefix(prefix) else {
+            continue;
+        };
+        if tail.is_empty() || PAYLOAD.contains(&tail) || !benign_word(tail) {
+            return true;
+        }
+    }
+    false
 }
 
 fn secret_key(key: &str) -> bool {
     let norm = key_norm(key);
-    SECRET_EXACT.contains(&norm.as_str()) || SECRET_PARTS.iter().any(|part| norm.contains(part))
+    SECRET_EXACT.contains(&norm.as_str())
+        || SECRET_PARTS.iter().any(|part| norm.contains(part))
+        || token_key(&norm)
+        || exec_key(key)
+}
+
+fn secret_value(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if lower.contains("-----begin") || lower.contains("bearer ") {
+        return true;
+    }
+    let trimmed = lower.trim();
+    if trimmed.starts_with("sk-") || trimmed.starts_with("sk_") {
+        return true;
+    }
+    let flat = key_norm(value);
+    if VALUE_MARKERS.iter().any(|marker| flat.contains(marker)) {
+        return true;
+    }
+    if let Some(scheme) = lower.find("://") {
+        let rest = &lower[scheme + 3..];
+        if let Some(at) = rest.find('@') {
+            if rest[..at].contains(':') {
+                return true;
+            }
+        }
+    }
+    let text = value.trim();
+    text.chars().count() >= 48
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_' | '.'))
+        && text.chars().any(|c| c.is_ascii_digit())
+        && text.chars().any(|c| c.is_ascii_lowercase())
+        && text.chars().any(|c| c.is_ascii_uppercase())
+        && !text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 fn activation_key(key: &str) -> bool {
@@ -187,9 +459,139 @@ fn check_activation(value: &Value, depth: usize) -> Result<(), BusinessError> {
     }
 }
 
+enum KeyFrame {
+    Array,
+    Object {
+        keys: HashSet<String>,
+        expecting: bool,
+    },
+}
+
+fn decode_key(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 1;
+                match *bytes.get(i)? {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let hex = |at: usize| -> Option<u32> {
+                            u32::from_str_radix(std::str::from_utf8(bytes.get(at..at + 4)?).ok()?, 16)
+                                .ok()
+                        };
+                        let code = hex(i + 1)?;
+                        i += 4;
+                        if (0xd800..0xdc00).contains(&code) {
+                            if bytes.get(i + 1) != Some(&b'\\')
+                                || bytes.get(i + 2) != Some(&b'u')
+                            {
+                                return None;
+                            }
+                            let low = hex(i + 3)?;
+                            if !(0xdc00..0xe000).contains(&low) {
+                                return None;
+                            }
+                            i += 6;
+                            let combined =
+                                0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                            out.push(char::from_u32(combined)?);
+                        } else if (0xdc00..0xe000).contains(&code) {
+                            return None;
+                        } else {
+                            out.push(char::from_u32(code)?);
+                        }
+                    }
+                    _ => return None,
+                }
+                i += 1;
+            }
+            b'"' => return None,
+            _ => {
+                let ch = raw.get(i..)?.chars().next()?;
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    Some(out)
+}
+
+fn check_unique_keys(text: &str) -> Result<(), BusinessError> {
+    let bytes = text.as_bytes();
+    let mut stack: Vec<KeyFrame> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let start = i + 1;
+                let mut end = start;
+                loop {
+                    if end >= bytes.len() {
+                        return Err(invalid());
+                    }
+                    match bytes[end] {
+                        b'\\' => end += 2,
+                        b'"' => break,
+                        _ => end += 1,
+                    }
+                }
+                if let Some(KeyFrame::Object { keys, expecting }) = stack.last_mut() {
+                    if *expecting {
+                        let key = decode_key(&text[start..end]).ok_or_else(invalid)?;
+                        if !keys.insert(key) {
+                            return Err(invalid());
+                        }
+                        *expecting = false;
+                    }
+                }
+                i = end + 1;
+            }
+            b'{' => {
+                if stack.len() >= 128 {
+                    return Err(invalid());
+                }
+                stack.push(KeyFrame::Object {
+                    keys: HashSet::new(),
+                    expecting: true,
+                });
+                i += 1;
+            }
+            b'[' => {
+                if stack.len() >= 128 {
+                    return Err(invalid());
+                }
+                stack.push(KeyFrame::Array);
+                i += 1;
+            }
+            b'}' | b']' => {
+                stack.pop();
+                i += 1;
+            }
+            b',' => {
+                if let Some(KeyFrame::Object { expecting, .. }) = stack.last_mut() {
+                    *expecting = true;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
 fn check_config_keys(
     value: &Value,
-    denied: &HashSet<&str>,
+    denied: &HashSet<String>,
     depth: usize,
 ) -> Result<(), BusinessError> {
     if depth > MAX_SCAN_DEPTH {
@@ -204,13 +606,19 @@ fn check_config_keys(
         }
         Value::Object(fields) => {
             for (key, item) in fields {
-                if secret_key(key) || denied.contains(key.as_str()) {
-                    return Err(secret());
-                }
                 if activation_key(key) {
                     return Err(activation());
                 }
+                if secret_key(key) || denied.contains(&key_norm(key)) {
+                    return Err(secret());
+                }
                 check_config_keys(item, denied, depth + 1)?;
+            }
+            Ok(())
+        }
+        Value::String(text) => {
+            if secret_value(text) {
+                return Err(secret());
             }
             Ok(())
         }
@@ -222,14 +630,15 @@ fn check_document_configs(
     document: &GraphDocument,
     denied: &HashSet<&str>,
 ) -> Result<(), BusinessError> {
+    let denied: HashSet<String> = denied.iter().map(|field| key_norm(field)).collect();
     for node in &document.nodes {
         if let Some(config) = &node.config {
-            check_config_keys(config, denied, 0)?;
+            check_config_keys(config, &denied, 0)?;
         }
     }
     for edge in &document.edges {
         if let Some(config) = &edge.config {
-            check_config_keys(config, denied, 0)?;
+            check_config_keys(config, &denied, 0)?;
         }
     }
     Ok(())
@@ -242,7 +651,10 @@ pub struct TemplateCapability {
     owner: String,
     action: String,
     schema_version: u32,
+    permissions: Vec<String>,
+    separate_approver: bool,
     fields: Vec<String>,
+    output_fields: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -252,18 +664,35 @@ struct RawCapability {
     owner: String,
     action: String,
     schema_version: u32,
+    permissions: Vec<String>,
+    separate_approver: bool,
     fields: Vec<String>,
+    output_fields: Vec<String>,
 }
 
 fn canonical_fields(mut fields: Vec<String>) -> Result<Vec<String>, BusinessError> {
     let mut seen: HashSet<&str> = HashSet::with_capacity(fields.len());
     for field in fields.iter() {
-        if !valid_field(field) || !seen.insert(field.as_str()) {
+        if !valid_field(field) || secret_key(field) || !seen.insert(field.as_str()) {
             return Err(invalid());
         }
     }
     fields.sort();
     Ok(fields)
+}
+
+fn canonical_permissions(mut permissions: Vec<String>) -> Result<Vec<String>, BusinessError> {
+    if permissions.is_empty() || permissions.len() > MAX_PERMISSIONS {
+        return Err(invalid());
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(permissions.len());
+    for permission in permissions.iter() {
+        if !valid_id(permission) || !seen.insert(permission.as_str()) {
+            return Err(invalid());
+        }
+    }
+    permissions.sort();
+    Ok(permissions)
 }
 
 impl TemplateCapability {
@@ -272,7 +701,10 @@ impl TemplateCapability {
         owner: FlowKind,
         action: &str,
         schema_version: u32,
+        permissions: Vec<String>,
+        separate_approver: bool,
         fields: Vec<String>,
+        output_fields: Vec<String>,
     ) -> Result<Self, BusinessError> {
         if !valid_id(node_id) || !valid_id(action) || schema_version == 0 {
             return Err(invalid());
@@ -282,7 +714,10 @@ impl TemplateCapability {
             owner: owner.as_str().to_owned(),
             action: action.to_owned(),
             schema_version,
+            permissions: canonical_permissions(permissions)?,
+            separate_approver,
             fields: canonical_fields(fields)?,
+            output_fields: canonical_fields(output_fields)?,
         })
     }
 
@@ -302,8 +737,20 @@ impl TemplateCapability {
         self.schema_version
     }
 
+    pub fn permissions(&self) -> &[String] {
+        &self.permissions
+    }
+
+    pub fn requires_separate_approver(&self) -> bool {
+        self.separate_approver
+    }
+
     pub fn fields(&self) -> &[String] {
         &self.fields
+    }
+
+    pub fn output_fields(&self) -> &[String] {
+        &self.output_fields
     }
 }
 
@@ -317,7 +764,10 @@ impl TryFrom<RawCapability> for TemplateCapability {
             owner,
             &raw.action,
             raw.schema_version,
+            raw.permissions,
+            raw.separate_approver,
             raw.fields,
+            raw.output_fields,
         )
     }
 }
@@ -329,6 +779,7 @@ pub struct CapabilityRemap {
     pub to_action: String,
     pub to_schema_version: u32,
     pub fields: Vec<String>,
+    pub output_fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -377,6 +828,7 @@ impl GraphTemplate {
         if json.len() > MAX_BYTES {
             return Err(invalid());
         }
+        check_unique_keys(json)?;
         let value: Value = serde_json::from_str(json).map_err(|_| invalid())?;
         check_activation(&value, 0)?;
         let raw: RawGraphTemplate = serde_json::from_str(json).map_err(|_| invalid())?;
@@ -433,6 +885,32 @@ impl GraphTemplate {
                 }
             }
             if capability.fields.iter().any(|field| !valid_field(field)) {
+                return Err(invalid());
+            }
+            for window in capability.permissions.windows(2) {
+                if window[0] >= window[1] {
+                    return Err(invalid());
+                }
+            }
+            if capability.permissions.is_empty()
+                || capability.permissions.len() > MAX_PERMISSIONS
+                || capability
+                    .permissions
+                    .iter()
+                    .any(|permission| !valid_id(permission))
+            {
+                return Err(invalid());
+            }
+            for window in capability.output_fields.windows(2) {
+                if window[0] >= window[1] {
+                    return Err(invalid());
+                }
+            }
+            if capability
+                .output_fields
+                .iter()
+                .any(|field| !valid_field(field))
+            {
                 return Err(invalid());
             }
         }
@@ -504,7 +982,10 @@ pub fn export_template(
             action.owner(),
             action.action(),
             action.schema_version(),
+            action.published().permissions().to_vec(),
+            action.published().requires_separate_approver(),
             action.fields().to_vec(),
+            action.output_fields().to_vec(),
         )?);
     }
     capabilities.sort_by(|left, right| left.node_id.cmp(&right.node_id));
@@ -551,6 +1032,7 @@ struct StagedRemap {
     action: String,
     schema_version: u32,
     fields: Vec<String>,
+    output_fields: Vec<String>,
 }
 
 pub fn import_template(
@@ -565,19 +1047,25 @@ pub fn import_template(
         .map(String::as_str)
         .collect();
     check_document_configs(&template.document, &denied)?;
+    let denied_norm: HashSet<String> = denied.iter().map(|field| key_norm(field)).collect();
     if remaps.len() != template.capabilities.len() {
         return Err(remap_invalid());
     }
-    let mut known: HashSet<&str> = HashSet::with_capacity(template.capabilities.len());
+    let mut known: HashMap<&str, &TemplateCapability> =
+        HashMap::with_capacity(template.capabilities.len());
     for capability in &template.capabilities {
-        known.insert(capability.node_id.as_str());
+        known.insert(capability.node_id.as_str(), capability);
     }
     let mut seen: HashSet<&str> = HashSet::with_capacity(remaps.len());
     let mut staged: Vec<StagedRemap> = Vec::with_capacity(remaps.len());
     for remap in remaps {
-        if !known.contains(remap.node_id.as_str()) || !seen.insert(remap.node_id.as_str()) {
+        if !seen.insert(remap.node_id.as_str()) {
             return Err(remap_invalid());
         }
+        let capability = known
+            .get(remap.node_id.as_str())
+            .copied()
+            .ok_or_else(remap_invalid)?;
         let owner = FlowKind::parse(&remap.to_owner).ok_or_else(untrusted)?;
         let published = catalogue
             .published(owner, &remap.to_action)
@@ -585,9 +1073,63 @@ pub fn import_template(
         if remap.to_schema_version != published.schema_version() {
             return Err(stale());
         }
+        let claimed_owner = FlowKind::parse(capability.owner()).ok_or_else(invalid)?;
+        let identity = owner == claimed_owner
+            && remap.to_action == capability.action()
+            && remap.to_schema_version == capability.schema_version();
+        if let Some(source) = catalogue.published(claimed_owner, capability.action()) {
+            let permissions_match = source.permissions().len()
+                == capability.permissions().len()
+                && capability
+                    .permissions()
+                    .iter()
+                    .all(|permission| source.permissions().contains(permission));
+            if !permissions_match
+                || source.requires_separate_approver() != capability.requires_separate_approver()
+            {
+                return Err(remap_invalid());
+            }
+            let version_matches = source.schema_version() == capability.schema_version();
+            for field in capability.fields() {
+                if denied_norm.contains(&key_norm(field)) || secret_key(field) {
+                    return Err(secret());
+                }
+                if version_matches
+                    && !source
+                        .input()
+                        .iter()
+                        .any(|schema| schema.name() == field.as_str())
+                {
+                    return Err(remap_invalid());
+                }
+            }
+            for field in capability.output_fields() {
+                if denied_norm.contains(&key_norm(field)) || secret_key(field) {
+                    return Err(secret());
+                }
+                if version_matches
+                    && !source
+                        .output()
+                        .iter()
+                        .any(|schema| schema.name() == field.as_str())
+                {
+                    return Err(remap_invalid());
+                }
+            }
+        }
+        if capability
+            .permissions()
+            .iter()
+            .any(|permission| !published.permissions().contains(permission))
+        {
+            return Err(remap_invalid());
+        }
+        if capability.requires_separate_approver() && !published.requires_separate_approver() {
+            return Err(remap_invalid());
+        }
         let mut seen_fields: HashSet<&str> = HashSet::with_capacity(remap.fields.len());
         for field in remap.fields.iter() {
-            if denied.contains(field.as_str()) {
+            if denied_norm.contains(&key_norm(field)) || secret_key(field) {
                 return Err(secret());
             }
             if !valid_field(field) || !seen_fields.insert(field.as_str()) {
@@ -603,27 +1145,74 @@ pub fn import_template(
         }
         let mut fields = remap.fields.clone();
         fields.sort();
+        let mut seen_outputs: HashSet<&str> = HashSet::with_capacity(remap.output_fields.len());
+        for field in remap.output_fields.iter() {
+            if denied_norm.contains(&key_norm(field)) || secret_key(field) {
+                return Err(secret());
+            }
+            if !valid_field(field) || !seen_outputs.insert(field.as_str()) {
+                return Err(remap_invalid());
+            }
+            if !published
+                .output()
+                .iter()
+                .any(|schema| schema.name() == field.as_str())
+            {
+                return Err(remap_invalid());
+            }
+        }
+        if remap.output_fields.len() > capability.output_fields().len()
+            || (remap.output_fields.is_empty() && !published.output().is_empty())
+        {
+            return Err(remap_invalid());
+        }
+        if identity
+            && (remap
+                .fields
+                .iter()
+                .any(|field| !capability.fields().contains(field))
+                || remap
+                    .output_fields
+                    .iter()
+                    .any(|field| !capability.output_fields().contains(field)))
+        {
+            return Err(remap_invalid());
+        }
+        let mut output_fields = remap.output_fields.clone();
+        output_fields.sort();
         staged.push(StagedRemap {
             node_id: remap.node_id.clone(),
             owner,
             action: remap.to_action.clone(),
             schema_version: remap.to_schema_version,
             fields,
+            output_fields,
         });
     }
     let refs: Vec<Vec<&str>> = staged
         .iter()
         .map(|item| item.fields.iter().map(String::as_str).collect())
         .collect();
+    let out_refs: Vec<Vec<&str>> = staged
+        .iter()
+        .map(|item| {
+            item.output_fields
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<&str>>()
+        })
+        .collect();
     let bindings: Vec<ActionBinding<'_>> = staged
         .iter()
         .zip(refs.iter())
-        .map(|(item, fields)| ActionBinding {
+        .zip(out_refs.iter())
+        .map(|((item, fields), output_fields)| ActionBinding {
             node_id: &item.node_id,
             owner: item.owner.as_str(),
             action: &item.action,
             schema_version: item.schema_version,
             fields,
+            output_fields,
         })
         .collect();
     let compiled = compile_actions(&template.document, &bindings, catalogue)
@@ -674,6 +1263,22 @@ mod tests {
         .unwrap()
     }
 
+    fn publish() -> PublishedAction {
+        PublishedAction::new(
+            FlowKind::Expense,
+            "publish",
+            1,
+            vec![field("amount", FieldKind::Integer, true)],
+            vec![
+                field("receipt", FieldKind::Text, true),
+                field("audit", FieldKind::Text, true),
+            ],
+            vec!["expense.publish".to_owned()],
+            false,
+        )
+        .unwrap()
+    }
+
     fn catalogue_named(denied: &str) -> ActionCatalogue {
         ActionCatalogue::new(vec![denied.to_owned()], vec![submit(), approve()]).unwrap()
     }
@@ -707,6 +1312,45 @@ mod tests {
             vec![field("receipt", FieldKind::Text, true)],
             vec!["expense.approve".to_owned()],
             true,
+        )
+        .unwrap()
+    }
+
+    fn downgraded_approve() -> PublishedAction {
+        PublishedAction::new(
+            FlowKind::Expense,
+            "approve_expense",
+            1,
+            vec![field("decision", FieldKind::Bool, true)],
+            vec![field("receipt", FieldKind::Text, true)],
+            vec!["expense.write".to_owned()],
+            false,
+        )
+        .unwrap()
+    }
+
+    fn unseparated_approve() -> PublishedAction {
+        PublishedAction::new(
+            FlowKind::Expense,
+            "approve_expense",
+            1,
+            vec![field("decision", FieldKind::Bool, true)],
+            vec![field("receipt", FieldKind::Text, true)],
+            vec!["expense.approve".to_owned()],
+            false,
+        )
+        .unwrap()
+    }
+
+    fn renamed_publish() -> PublishedAction {
+        PublishedAction::new(
+            FlowKind::Expense,
+            "publish_report",
+            2,
+            vec![field("amount_cents", FieldKind::Integer, true)],
+            vec![field("receipt_ref", FieldKind::Text, true)],
+            vec!["expense.publish".to_owned()],
+            false,
         )
         .unwrap()
     }
@@ -774,6 +1418,24 @@ mod tests {
             action,
             schema_version: version,
             fields,
+            output_fields: &["receipt"],
+        }
+    }
+
+    fn bind_out<'a>(
+        node_id: &'a str,
+        action: &'a str,
+        version: u32,
+        fields: &'a [&'a str],
+        output_fields: &'a [&'a str],
+    ) -> ActionBinding<'a> {
+        ActionBinding {
+            node_id,
+            owner: "expense",
+            action,
+            schema_version: version,
+            fields,
+            output_fields,
         }
     }
 
@@ -802,12 +1464,34 @@ mod tests {
         to_schema_version: u32,
         fields: &[&str],
     ) -> CapabilityRemap {
+        remap_out(
+            node_id,
+            to_owner,
+            to_action,
+            to_schema_version,
+            fields,
+            &["receipt"],
+        )
+    }
+
+    fn remap_out(
+        node_id: &str,
+        to_owner: &str,
+        to_action: &str,
+        to_schema_version: u32,
+        fields: &[&str],
+        output_fields: &[&str],
+    ) -> CapabilityRemap {
         CapabilityRemap {
             node_id: node_id.to_owned(),
             to_owner: to_owner.to_owned(),
             to_action: to_action.to_owned(),
             to_schema_version,
             fields: fields.iter().map(|field| field.to_string()).collect(),
+            output_fields: output_fields
+                .iter()
+                .map(|field| field.to_string())
+                .collect(),
         }
     }
 
@@ -821,6 +1505,7 @@ mod tests {
                 to_action: capability.action().to_owned(),
                 to_schema_version: capability.schema_version(),
                 fields: capability.fields().to_vec(),
+                output_fields: capability.output_fields().to_vec(),
             })
             .collect()
     }
@@ -861,7 +1546,14 @@ mod tests {
         assert_eq!(approval.owner(), "expense");
         assert_eq!(approval.action(), "approve");
         assert_eq!(approval.schema_version(), 1);
+        assert_eq!(approval.permissions(), ["expense.approve"]);
+        assert!(approval.requires_separate_approver());
         assert_eq!(approval.fields(), ["decision"]);
+        assert_eq!(approval.output_fields(), ["receipt"]);
+        let task_capability = &parsed.capabilities()[1];
+        assert_eq!(task_capability.permissions(), ["expense.submit"]);
+        assert!(!task_capability.requires_separate_approver());
+        assert_eq!(task_capability.output_fields(), ["receipt"]);
         let imported = import_template(&encoded, &catalogue(), &identity_remaps(&parsed)).unwrap();
         assert_eq!(imported.document(), &document());
         let task = imported.compiled().get("t").unwrap();
@@ -869,8 +1561,10 @@ mod tests {
         assert_eq!(task.action(), "submit");
         assert_eq!(task.schema_version(), 1);
         assert_eq!(task.fields(), ["amount"]);
+        assert_eq!(task.output_fields(), ["receipt"]);
         let gate = imported.compiled().get("a").unwrap();
         assert_eq!(gate.action(), "approve");
+        assert_eq!(gate.output_fields(), ["receipt"]);
         assert!(gate.published().requires_separate_approver());
     }
 
@@ -907,6 +1601,63 @@ mod tests {
         let mut doc = document();
         doc.nodes[1].config = Some(json!({ "tokenCount": 3 }));
         assert!(export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok());
+    }
+
+    #[test]
+    fn export_rejects_token_and_executable_config_aliases() {
+        for config in [
+            json!({ "apiToken": "x" }),
+            json!({ "outer": { "apiToken": "x" } }),
+            json!({ "items": [{ "scriptText": "x" }] }),
+            json!({ "deep": { "list": [{ "evalCode": "x" }] } }),
+            json!({ "scriptBody": "x" }),
+            json!({ "codeText": "x" }),
+            json!({ "expressionText": "x" }),
+            json!({ "userToken": "x" }),
+            json!({ "tokenValue": "x" }),
+            json!({ "customExpression": "x" }),
+            json!({ "tokenCountValue": 3 }),
+            json!({ "codeIdPayload": "x" }),
+            json!({ "scriptIdPayload": "x" }),
+            json!({ "jsText": "x" }),
+            json!({ "sqlQuery": "x" }),
+            json!({ "htmlText": "x" }),
+        ] {
+            let mut doc = document();
+            doc.nodes[1].config = Some(config);
+            assert_eq!(
+                export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow")
+                    .unwrap_err()
+                    .code,
+                "GRAPH_TEMPLATE_SECRET_REJECTED"
+            );
+        }
+        let mut doc = document();
+        doc.edges[0].config = Some(json!({ "nested": { "apiToken": "x" } }));
+        assert_eq!(
+            export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow")
+                .unwrap_err()
+                .code,
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+    }
+
+    #[test]
+    fn export_retains_benign_config_names() {
+        for config in [
+            json!({ "tokenCount": 3 }),
+            json!({ "nested": { "tokenCount": 3, "tokenLimit": 9, "tokenUsage": 2 } }),
+            json!({ "description": "x", "codeId": "c1", "zipCode": "10110", "promoCode": "P1" }),
+            json!({ "items": [{ "totalTokens": 4, "codeName": "n" }] }),
+            json!({ "tokenCounts": 3, "codeIds": ["c1"], "scriptIdType": "x" }),
+            json!({ "jsonData": { "format": "json" } }),
+        ] {
+            let mut doc = document();
+            doc.nodes[1].config = Some(config);
+            assert!(
+                export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok()
+            );
+        }
     }
 
     #[test]
@@ -1104,6 +1855,7 @@ mod tests {
         assert_eq!(task.action(), "submit_expense");
         assert_eq!(task.schema_version(), 2);
         assert_eq!(task.fields(), ["amount_cents"]);
+        assert_eq!(task.output_fields(), ["receipt"]);
         assert_eq!(task.owner(), FlowKind::Expense);
         let gate = imported.compiled().get("a").unwrap();
         assert_eq!(gate.action(), "approve_expense");
@@ -1242,6 +1994,82 @@ mod tests {
     }
 
     #[test]
+    fn import_rejects_nested_token_and_executable_config() {
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        for config in [
+            json!({ "outer": { "apiToken": "x" } }),
+            json!({ "items": [{ "scriptText": "x" }] }),
+            json!({ "deep": { "evalCode": "x" } }),
+        ] {
+            let mut value = value_of(&template);
+            value["document"]["nodes"][1]
+                .as_object_mut()
+                .unwrap()
+                .insert("config".to_owned(), config);
+            assert_eq!(
+                import_code(&text_of(&value), &cat, &remaps),
+                "GRAPH_TEMPLATE_SECRET_REJECTED"
+            );
+        }
+        let mut value = value_of(&template);
+        value["document"]["edges"][0]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "config".to_owned(),
+                json!({ "nested": { "codeText": "x" } }),
+            );
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "config".to_owned(),
+                json!({ "nested": { "tokenCount": 3 } }),
+            );
+        assert!(import_template(&text_of(&value), &cat, &remaps).is_ok());
+    }
+
+    #[test]
+    fn import_rejects_sensitive_and_executable_field_aliases() {
+        let template = exported();
+        let encoded = template.encode().unwrap();
+        let cat = catalogue();
+        let approve_part = remap("a", "expense", "approve", 1, &["decision"]);
+        let script_fields = [
+            remap("t", "expense", "submit", 1, &["scriptText"]),
+            approve_part.clone(),
+        ];
+        assert_eq!(
+            import_code(&encoded, &cat, &script_fields),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let token_fields = [
+            remap("t", "expense", "submit", 1, &["apiToken"]),
+            approve_part,
+        ];
+        assert_eq!(
+            import_code(&encoded, &cat, &token_fields),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]["fields"] = json!(["scriptText"]);
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]["fields"] = json!(["tokenCount"]);
+        assert!(GraphTemplate::parse(&text_of(&value)).is_ok());
+    }
+
+    #[test]
     fn import_rejects_secret_config_in_payload() {
         let template = exported();
         let cat = catalogue();
@@ -1254,6 +2082,473 @@ mod tests {
         assert_eq!(
             import_code(&text_of(&value), &cat, &remaps),
             "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+    }
+
+    #[test]
+    fn scoped_export_keeps_output_scope_on_import() {
+        let scoped =
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![publish(), approve()]).unwrap();
+        let scoped_bindings = [
+            bind_out("t", "publish", 1, &["amount"], &["receipt"]),
+            bind_out("a", "approve", 1, &["decision"], &["receipt"]),
+        ];
+        let template = export_template(
+            &document(),
+            &scoped_bindings,
+            &scoped,
+            "tpl1",
+            "Expense flow",
+        )
+        .unwrap();
+        let task_capability = template
+            .capabilities()
+            .iter()
+            .find(|item| item.node_id() == "t")
+            .unwrap();
+        assert_eq!(task_capability.output_fields(), ["receipt"]);
+        assert_eq!(task_capability.permissions(), ["expense.publish"]);
+        let encoded = template.encode().unwrap();
+        let approve_part = remap("a", "expense", "approve", 1, &["decision"]);
+        let widened = [
+            remap_out(
+                "t",
+                "expense",
+                "publish",
+                1,
+                &["amount"],
+                &["receipt", "audit"],
+            ),
+            approve_part.clone(),
+        ];
+        assert_eq!(
+            import_code(&encoded, &scoped, &widened),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let empty = [
+            remap_out("t", "expense", "publish", 1, &["amount"], &[]),
+            approve_part.clone(),
+        ];
+        assert_eq!(
+            import_code(&encoded, &scoped, &empty),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let unknown = [
+            remap_out("t", "expense", "publish", 1, &["amount"], &["nope"]),
+            approve_part.clone(),
+        ];
+        assert_eq!(
+            import_code(&encoded, &scoped, &unknown),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let secret_output = [
+            remap_out("t", "expense", "publish", 1, &["amount"], &["secret"]),
+            approve_part,
+        ];
+        assert_eq!(
+            import_code(&encoded, &scoped, &secret_output),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let exact = [
+            remap_out("t", "expense", "publish", 1, &["amount"], &["receipt"]),
+            remap("a", "expense", "approve", 1, &["decision"]),
+        ];
+        let imported = import_template(&encoded, &scoped, &exact).unwrap();
+        assert_eq!(
+            imported.compiled().get("t").unwrap().output_fields(),
+            ["receipt"]
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("outputFields");
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn import_rejects_permission_and_separation_downgrades() {
+        let template = exported();
+        let encoded = template.encode().unwrap();
+        let submit_part = remap("t", "expense", "submit_expense", 2, &["amount_cents"]);
+        let approve_part = remap("a", "expense", "approve_expense", 1, &["decision"]);
+        let downgraded = ActionCatalogue::new(
+            vec!["secret".to_owned()],
+            vec![renamed_submit(), downgraded_approve()],
+        )
+        .unwrap();
+        assert_eq!(
+            import_code(
+                &encoded,
+                &downgraded,
+                &[submit_part.clone(), approve_part.clone()]
+            ),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let unseparated = ActionCatalogue::new(
+            vec!["secret".to_owned()],
+            vec![renamed_submit(), unseparated_approve()],
+        )
+        .unwrap();
+        assert_eq!(
+            import_code(&encoded, &unseparated, &[submit_part, approve_part]),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]["permissions"] = json!([]);
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn export_and_import_reject_secret_config_values() {
+        for config in [
+            json!({ "description": "password=hunter2" }),
+            json!({ "note": "Bearer abcdefghijklmnop" }),
+            json!({ "description": "-----BEGIN PRIVATE KEY-----\nabc" }),
+            json!({ "endpoint": "postgres://user:pass@db.internal/app" }),
+            json!({ "description": "Ab3dEf6hIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOp" }),
+        ] {
+            let mut doc = document();
+            doc.nodes[1].config = Some(config);
+            assert_eq!(
+                export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow")
+                    .unwrap_err()
+                    .code,
+                "GRAPH_TEMPLATE_SECRET_REJECTED"
+            );
+        }
+        let mut doc = document();
+        doc.nodes[1].config = Some(json!({
+            "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "homepage": "https://example.com/docs"
+        }));
+        assert!(export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok());
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "config".to_owned(),
+                json!({ "description": "api_key=abc123" }),
+            );
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+    }
+
+    #[test]
+    fn import_rejects_forged_claims_that_contradict_the_catalogue() {
+        let template = exported();
+        let encoded = template.encode().unwrap();
+        let cat = ActionCatalogue::new(
+            vec!["secret".to_owned()],
+            vec![submit(), approve(), downgraded_approve()],
+        )
+        .unwrap();
+        let identity = identity_remaps(&template);
+        assert!(import_template(&encoded, &cat, &identity).is_ok());
+        let mut value = value_of(&template);
+        value["capabilities"][0]["permissions"] = json!(["expense.write"]);
+        value["capabilities"][0]["separateApprover"] = json!(false);
+        let forged = [
+            remap("t", "expense", "submit", 1, &["amount"]),
+            remap("a", "expense", "approve_expense", 1, &["decision"]),
+        ];
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &forged),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]["separateApprover"] = json!(false);
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &identity),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][1]["fields"] = json!(["nope"]);
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &identity),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][1]["outputFields"] = json!(["nope"]);
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &identity),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+    }
+
+    #[test]
+    fn import_rejects_same_action_output_and_field_substitution() {
+        let template = exported();
+        let encoded = template.encode().unwrap();
+        let cat = catalogue();
+        let approve_part = remap("a", "expense", "approve", 1, &["decision"]);
+        let widened_fields = [
+            remap("t", "expense", "submit", 1, &["amount", "note"]),
+            approve_part.clone(),
+        ];
+        assert_eq!(
+            import_code(&encoded, &cat, &widened_fields),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let scoped =
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![publish(), approve()]).unwrap();
+        let scoped_bindings = [
+            bind_out("t", "publish", 1, &["amount"], &["receipt"]),
+            bind_out("a", "approve", 1, &["decision"], &["receipt"]),
+        ];
+        let scoped_template = export_template(
+            &document(),
+            &scoped_bindings,
+            &scoped,
+            "tpl1",
+            "Expense flow",
+        )
+        .unwrap();
+        let scoped_encoded = scoped_template.encode().unwrap();
+        let substituted = [
+            remap_out("t", "expense", "publish", 1, &["amount"], &["audit"]),
+            remap("a", "expense", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            import_code(&scoped_encoded, &scoped, &substituted),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let renamed = ActionCatalogue::new(
+            vec!["secret".to_owned()],
+            vec![renamed_publish(), approve()],
+        )
+        .unwrap();
+        let renamed_remaps = [
+            remap_out(
+                "t",
+                "expense",
+                "publish_report",
+                2,
+                &["amount_cents"],
+                &["receipt_ref"],
+            ),
+            remap("a", "expense", "approve", 1, &["decision"]),
+        ];
+        let imported = import_template(&scoped_encoded, &renamed, &renamed_remaps).unwrap();
+        assert_eq!(
+            imported.compiled().get("t").unwrap().output_fields(),
+            ["receipt_ref"]
+        );
+    }
+
+    #[test]
+    fn export_and_import_reject_separator_secret_aliases() {
+        for config in [
+            json!({ "api key": "x" }),
+            json!({ "pass.word": "x" }),
+            json!({ "api.key": "x" }),
+            json!({ "description": "api key = abc123" }),
+        ] {
+            let mut doc = document();
+            doc.nodes[1].config = Some(config);
+            assert_eq!(
+                export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow")
+                    .unwrap_err()
+                    .code,
+                "GRAPH_TEMPLATE_SECRET_REJECTED"
+            );
+        }
+        let mut doc = document();
+        doc.nodes[1].config = Some(json!({ "error.code": "E1", "api-version": "2" }));
+        assert!(export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok());
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert("config".to_owned(), json!({ "pass.word": "x" }));
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+    }
+
+    #[test]
+    fn parse_rejects_secret_capability_fields() {
+        let template = exported();
+        let mut value = value_of(&template);
+        value["capabilities"][0]["fields"] = json!(["apiToken"]);
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]["fields"] = json!(["api.key"]);
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]["outputFields"] = json!(["secret"]);
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn import_rejects_version_bumped_forged_claims() {
+        let template = exported();
+        let cat = ActionCatalogue::new(
+            vec!["secret".to_owned()],
+            vec![submit(), approve(), downgraded_approve()],
+        )
+        .unwrap();
+        let mut value = value_of(&template);
+        value["capabilities"][0]["permissions"] = json!(["expense.write"]);
+        value["capabilities"][0]["separateApprover"] = json!(false);
+        value["capabilities"][0]["schemaVersion"] = json!(99);
+        let forged = [
+            remap("t", "expense", "submit", 1, &["amount"]),
+            remap("a", "expense", "approve_expense", 1, &["decision"]),
+        ];
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &forged),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+    }
+
+    #[test]
+    fn export_and_import_reject_secret_key_compound_aliases() {
+        for config in [
+            json!({ "passphrase": "x" }),
+            json!({ "dbPwd": "x" }),
+            json!({ "encryptionKeyValue": "x" }),
+            json!({ "signingKeyValue": "x" }),
+            json!({ "databaseUrlValue": "x" }),
+            json!({ "outer": { "userPassphrase": "x" } }),
+        ] {
+            let mut doc = document();
+            doc.nodes[1].config = Some(config);
+            assert_eq!(
+                export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow")
+                    .unwrap_err()
+                    .code,
+                "GRAPH_TEMPLATE_SECRET_REJECTED"
+            );
+        }
+        let mut doc = document();
+        doc.nodes[1].config = Some(json!({ "passageCount": 1 }));
+        assert!(export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok());
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert("config".to_owned(), json!({ "passphrase": "x" }));
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+    }
+
+    #[test]
+    fn parse_rejects_duplicate_keys_and_ids_before_normalization() {
+        let template = exported();
+        let encoded = template.encode().unwrap();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        let duplicated = encoded.replace(
+            "\"conditionId\":\"route-1\"",
+            "\"conditionId\":\"route-1\",\"conditionId\":\"route-2\"",
+        );
+        assert_eq!(
+            GraphTemplate::parse(&duplicated).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        assert_eq!(
+            import_code(&duplicated, &cat, &remaps),
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let escaped = encoded.replace(
+            "\"conditionId\":\"route-1\"",
+            "\"conditionId\":\"route-1\",\"condition\\u0049d\":\"route-2\"",
+        );
+        assert_eq!(
+            GraphTemplate::parse(&escaped).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["capabilities"][0]["nodeId"] = json!("t");
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let mut value = value_of(&template);
+        let duplicate_node = value["document"]["nodes"][1].clone();
+        value["document"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate_node);
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_DOCUMENT_INVALID"
+        );
+    }
+
+    #[test]
+    fn import_never_preserves_foreign_authority_claims() {
+        let template = exported();
+        let cat = target_catalogue();
+        let remaps = [
+            remap("t", "expense", "submit_expense", 2, &["amount_cents"]),
+            remap("a", "expense", "approve_expense", 1, &["decision"]),
+        ];
+        let mut value = value_of(&template);
+        value["capabilities"][0]["owner"] = json!("leave");
+        value["capabilities"][0]["action"] = json!("approve");
+        value["capabilities"][0]["permissions"] = json!(["expense.approve"]);
+        value["capabilities"][0]["separateApprover"] = json!(false);
+        let imported = import_template(&text_of(&value), &cat, &remaps).unwrap();
+        let gate = imported.compiled().get("a").unwrap();
+        assert_eq!(gate.owner(), FlowKind::Expense);
+        assert_eq!(gate.action(), "approve_expense");
+        assert_eq!(gate.published().permissions(), ["expense.approve"]);
+        assert!(gate.published().requires_separate_approver());
+        let mut value = value_of(&template);
+        value["capabilities"][0]["owner"] = json!("leave");
+        value["capabilities"][0]["action"] = json!("approve");
+        value["capabilities"][0]["permissions"] =
+            json!(["expense.approve", "expense.audit"]);
+        value["capabilities"][0]["separateApprover"] = json!(false);
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
+        );
+        let unseparated = ActionCatalogue::new(
+            vec!["secret".to_owned()],
+            vec![renamed_submit(), unseparated_approve()],
+        )
+        .unwrap();
+        let mut value = value_of(&template);
+        value["capabilities"][0]["owner"] = json!("leave");
+        value["capabilities"][0]["action"] = json!("approve");
+        value["capabilities"][0]["permissions"] = json!(["expense.approve"]);
+        value["capabilities"][0]["separateApprover"] = json!(true);
+        assert_eq!(
+            import_code(&text_of(&value), &unseparated, &remaps),
+            "GRAPH_TEMPLATE_REMAP_INVALID"
         );
     }
 }
