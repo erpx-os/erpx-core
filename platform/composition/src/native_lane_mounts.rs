@@ -3516,25 +3516,45 @@ pub fn mount(
     );
 
     // Inventory: native stock-transfer detail.
-    router = router.merge(
-        erpx_inventory_server::public::native_transfer_detail::router_for_holdings(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                erpx_inventory_server::public::native_transfer_detail::TransferDetailTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                },
-                pools[i + 1].clone(),
+    let mut transfer_detail_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let Ok(authorizer) = HoldingWorkAuthorizer::new(
+            pools[0].clone(),
+            pools[i + 1].clone(),
+            holding.registration.holding_id.clone(),
+            (*config.account_policy()).clone(),
+            Arc::new(SystemAccountClock),
+            config.configured_holdings(),
+        ) else {
+            continue;
+        };
+        let authorizer = Arc::new(authorizer);
+        transfer_detail_targets.push((
+            erpx_inventory_server::public::native_transfer_detail::TransferDetailTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+            },
+            pools[i + 1].clone(),
+            Arc::new(crate::private_development_api::InventoryReadAuthority::new(
+                config.account_policy().clone(),
+                authorizer,
+                holding.registration.holding_id.clone(),
+                Arc::new(crate::field_service_reservation_read_http::FieldServiceReadScopeHeaders),
+                "inventory/transfer",
+                "INVENTORY_TRANSFER_DETAIL_SCOPE_REQUIRED",
+                "INVENTORY_TRANSFER_DETAIL_READ_UNAVAILABLE",
+                "The native Inventory transfer detail reader is unavailable.",
+            )) as Arc<dyn erpx_inventory_server::public::native_transfer_detail::TransferDetailAuthority>,
+        ));
+    }
+    if !transfer_detail_targets.is_empty() {
+        router = router.merge(
+            erpx_inventory_server::public::native_transfer_detail::router_for_holdings_with_authority(
+                transfer_detail_targets,
             )
-                })
-                .collect(),
-        )
-        .map_err(|_| "PRIVATE_API_INVENTORY_TRANSFER_DETAIL_INVALID")?,
-    );
+            .map_err(|_| "PRIVATE_API_INVENTORY_TRANSFER_DETAIL_INVALID")?,
+        );
+    }
 
     // Maintenance: organization-node options.
     router = router.merge(

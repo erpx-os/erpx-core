@@ -3650,6 +3650,13 @@ fn local_web_bundle_router(root: std::path::PathBuf) -> Result<Router, &'static 
         )
         .with_state(Arc::clone(&dom_dir));
     router = router.merge(support);
+    let forms = Router::new()
+        .route(
+            "/forms/{holding}/{form}",
+            axum::routing::get(local_web_bundle_forms_file),
+        )
+        .with_state(Arc::clone(&dom_dir));
+    router = router.merge(forms);
     Ok(router)
 }
 
@@ -3675,6 +3682,32 @@ async fn local_web_bundle_support_file(
     } else {
         local_web_bundle_serve(&dir, &path).await
     }
+}
+
+async fn local_web_bundle_forms_file(
+    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
+    axum::extract::Path((holding, form)): axum::extract::Path<(String, String)>,
+) -> Response {
+    if local_web_bundle_forms_entry(&holding, &form) {
+        local_web_bundle_serve(&dir, "").await
+    } else {
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
+    }
+}
+
+fn local_web_bundle_forms_entry(holding: &str, form: &str) -> bool {
+    !holding.is_empty()
+        && holding.len() <= 128
+        && holding.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+        && !form.is_empty()
+        && form.len() <= 200
+        && form != "."
+        && form != ".."
+        && form.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')
+        })
 }
 
 fn local_web_bundle_support_entry(path: &str) -> bool {
@@ -24360,10 +24393,11 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         if !talent_targets.is_empty() {
             router = router.merge(
-                erpx_talent_server::public::requisition_http::talent_requisition_http_router(
+                (erpx_talent_server::public::requisition_http::talent_requisition_http_router(
                     talent_targets,
                 )
-                .map_err(|_| "PRIVATE_API_TALENT_CONFIGURATION_INVALID")?,
+                .map_err(|_| "PRIVATE_API_TALENT_CONFIGURATION_INVALID")?)
+                .layer(middleware::from_fn(block_talent_command_plan)),
             );
         }
         // Talent owner-read execution (W1 allow-list, r10w36).
@@ -24453,10 +24487,11 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         if !sales_documents_targets.is_empty() {
             router = router.merge(
-                erpx_sales_server::public::sales_documents_http::sales_documents_router(
+                (erpx_sales_server::public::sales_documents_http::sales_documents_router(
                     sales_documents_targets,
                 )
-                .map_err(|_| "PRIVATE_API_SALES_CONFIGURATION_INVALID")?,
+                .map_err(|_| "PRIVATE_API_SALES_CONFIGURATION_INVALID")?)
+                .layer(middleware::from_fn(block_sales_command_plan)),
             );
         }
         #[cfg(feature = "existing-business")]
@@ -33250,7 +33285,7 @@ async fn boundary(State(state): State<Arc<Boundary>>, request: Request, next: Ne
         )
     }))
 }
-struct InventoryReadAuthority {
+pub(crate) struct InventoryReadAuthority {
     policy: Arc<AccountPolicy>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     holding_id: HoldingId,
@@ -33297,7 +33332,7 @@ fn inventory_read_business(
 }
 
 impl InventoryReadAuthority {
-    fn new(
+    pub(crate) fn new(
         policy: Arc<AccountPolicy>,
         authorizer: Arc<HoldingWorkAuthorizer>,
         holding_id: HoldingId,
@@ -33428,6 +33463,216 @@ impl erpx_inventory_server::public::native_transfer_list::TransferListAuthority
         headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
     ) -> erpx_inventory_server::public::native_transfer_list::TransferListAuthorityFuture<'a> {
         Box::pin(async move { self.resolve_actor(host, headers).await })
+    }
+}
+
+impl erpx_inventory_server::public::native_transfer_detail::TransferDetailAuthority
+    for InventoryReadAuthority
+{
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> erpx_inventory_server::public::native_transfer_detail::TransferDetailAuthorityFuture<'a> {
+        Box::pin(async move { self.resolve_actor(host, headers).await })
+    }
+}
+
+fn owner_command_plan_path(path: &str, tail: &'static str) -> bool {
+    path.strip_prefix("/api/v1/holdings/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(slug, rest)| !slug.is_empty() && rest == tail)
+}
+
+async fn block_sales_command_plan(request: Request, next: Next) -> Response {
+    if owner_command_plan_path(request.uri().path(), "sales/command-plan") {
+        return rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SALES_PLAN_EXECUTION_UNAVAILABLE",
+        );
+    }
+    next.run(request).await
+}
+
+async fn block_talent_command_plan(request: Request, next: Next) -> Response {
+    if owner_command_plan_path(request.uri().path(), "talent/command-plan") {
+        return rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TALENT_COMMAND_PLAN_UNAVAILABLE",
+        );
+    }
+    next.run(request).await
+}
+
+#[cfg(test)]
+mod sales_talent_command_plan_mount_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    async fn ok() -> &'static str {
+        "ok"
+    }
+
+    fn gated_sales_router() -> Router {
+        Router::new()
+            .route(
+                "/api/v1/holdings/{holding_slug}/sales/documents",
+                axum::routing::get(ok),
+            )
+            .route(
+                "/api/v1/holdings/{holding_slug}/sales/command-plan",
+                axum::routing::post(ok),
+            )
+            .layer(middleware::from_fn(block_sales_command_plan))
+    }
+
+    fn gated_talent_router() -> Router {
+        Router::new()
+            .route(
+                "/api/v1/holdings/{holding_slug}/talent/requisitions",
+                axum::routing::get(ok),
+            )
+            .route(
+                "/api/v1/holdings/{holding_slug}/talent/command-plan",
+                axum::routing::post(ok),
+            )
+            .layer(middleware::from_fn(block_talent_command_plan))
+    }
+
+    async fn request(
+        router: &Router,
+        method: &str,
+        uri: &str,
+    ) -> (StatusCode, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("host", "acme.example.test")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[test]
+    fn command_plan_paths_match_exact_owner_routes_only() {
+        assert!(owner_command_plan_path(
+            "/api/v1/holdings/acme/sales/command-plan",
+            "sales/command-plan"
+        ));
+        assert!(owner_command_plan_path(
+            "/api/v1/holdings/acme/talent/command-plan",
+            "talent/command-plan"
+        ));
+        assert!(!owner_command_plan_path(
+            "/api/v1/holdings/acme/sales/command-plan",
+            "talent/command-plan"
+        ));
+        assert!(!owner_command_plan_path(
+            "/api/v1/holdings/acme/talent/command-plan",
+            "sales/command-plan"
+        ));
+        for path in [
+            "/api/v1/holdings/acme/sales/documents",
+            "/api/v1/holdings/acme/talent/requisitions",
+            "/api/v1/holdings/acme/sales/command-plan/extra",
+            "/api/v1/holdings/acme/sales/command-planx",
+            "/api/v1/holdings//sales/command-plan",
+            "/api/v1/holdings/acme",
+            "/api/v1/holdings/",
+            "/holdings/acme/sales/command-plan",
+        ] {
+            assert!(
+                !owner_command_plan_path(path, "sales/command-plan"),
+                "{path}"
+            );
+            assert!(
+                !owner_command_plan_path(path, "talent/command-plan"),
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sales_command_plan_is_blocked_and_documents_pass_through() {
+        let router = gated_sales_router();
+        let (status, body) = request(
+            &router,
+            "POST",
+            "/api/v1/holdings/acme/sales/command-plan",
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("SALES_PLAN_EXECUTION_UNAVAILABLE"), "{body}");
+        assert!(!body.contains("statements"), "{body}");
+        let (status, body) = request(
+            &router,
+            "GET",
+            "/api/v1/holdings/acme/sales/documents",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn talent_command_plan_is_blocked_and_requisitions_pass_through() {
+        let router = gated_talent_router();
+        let (status, body) = request(
+            &router,
+            "POST",
+            "/api/v1/holdings/acme/talent/command-plan",
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("TALENT_COMMAND_PLAN_UNAVAILABLE"), "{body}");
+        assert!(!body.contains("statements"), "{body}");
+        let (status, body) = request(
+            &router,
+            "GET",
+            "/api/v1/holdings/acme/talent/requisitions",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "ok");
+    }
+
+    #[test]
+    fn shared_api_binds_no_sales_or_talent_plan_execution() {
+        let source = include_str!("private_development_api.rs");
+        for banned in [
+            concat!("PgSales", "PlanExecutor"),
+            concat!("TalentPlan", "OnlyBackend"),
+            concat!("sales_documents_router_with", "_plan_executors"),
+            concat!("sales_plan", "_executors"),
+        ] {
+            assert!(!source.contains(banned), "{banned}");
+        }
+        let normalized: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            normalized.contains(concat!(
+                "sales_documents_router",
+                "(sales_documents_targets)"
+            )) || normalized.contains(concat!(
+                "sales_documents_router",
+                "(sales_documents_targets,)"
+            ))
+        );
+        assert!(normalized.contains(concat!(
+            "backend:talent_requisition_backend",
+            ".clone()"
+        )));
+        assert!(source.contains("block_sales_command_plan"));
+        assert!(source.contains("block_talent_command_plan"));
     }
 }
 
@@ -37761,6 +38006,49 @@ mod local_web_bundle_tests {
             assert!(content_type.starts_with("text/html"), "{uri} {content_type}");
             assert!(body.contains("dom index"), "{uri} {body}");
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn local_web_bundle_serves_forms_document_for_valid_entry_only() {
+        let root = bundle_root();
+        let router = local_web_bundle_router(root.clone()).unwrap();
+        for uri in [
+            "/forms/acme/form-1",
+            "/forms/acme/form-1?renderer=self",
+            "/forms/h001/form.2:3",
+        ] {
+            let (status, content_type, body) = get(&router, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(content_type.starts_with("text/html"), "{uri} {content_type}");
+            assert!(body.contains("dom index"), "{uri} {body}");
+        }
+        for uri in [
+            "/forms",
+            "/forms/acme",
+            "/forms/acme/form-1/",
+            "/forms/acme/form-1/extra",
+            "/forms/Acme/form-1",
+            "/forms/acme/form%201",
+            "/forms/%2e%2e/form-1",
+            "/forms/acme/%2e%2e",
+            "/forms//form-1",
+            "/formsx/acme/form-1",
+        ] {
+            let (status, _, _) = get(&router, uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/forms/acme/form-1")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         let _ = fs::remove_dir_all(&root);
     }
 
