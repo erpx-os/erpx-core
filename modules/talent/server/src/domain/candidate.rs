@@ -591,7 +591,7 @@ pub fn privacy_plan(
         privacy_requested_by,
         reason: input.reason.clone(),
         action: input.action,
-        erased_email: format!("{}@erased.invalid", row.id),
+        erased_email: erased_email(&row.id),
         event_id: format!("candidate-privacy-{key}"),
         now,
     })
@@ -709,4 +709,65 @@ pub fn privacy_view_with_purchase(
         view["purchase"] = privacy_purchase_json(purchase);
     }
     Ok(view)
+}
+
+pub const ERASED_NAME: &str = "Erased recruitment contact";
+
+pub fn erased_email(candidate_id: &str) -> String {
+    format!("{candidate_id}@erased.invalid")
+}
+
+pub fn is_erased(status: &str) -> bool {
+    status == "erased"
+}
+
+pub fn redact_identity(
+    status: &str,
+    candidate_id: &str,
+    legal_name: &mut String,
+    email: &mut String,
+    phone: &mut Option<String>,
+) {
+    if is_erased(status) {
+        *legal_name = ERASED_NAME.to_owned();
+        *email = erased_email(candidate_id);
+        *phone = None;
+    }
+}
+
+pub fn redacted_name(status: &str, candidate_name: &str) -> String {
+    if is_erased(status) {
+        ERASED_NAME.to_owned()
+    } else {
+        candidate_name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erased_identity_is_replaced_and_active_identity_is_preserved() {
+        let mut name = "Real Person".to_owned();
+        let mut email = "real@example.test".to_owned();
+        let mut phone = Some("+66000000000".to_owned());
+        redact_identity("erased", "cand-1", &mut name, &mut email, &mut phone);
+        assert_eq!(name, ERASED_NAME);
+        assert_eq!(email, "cand-1@erased.invalid");
+        assert_eq!(phone, None);
+
+        let mut name = "Real Person".to_owned();
+        let mut email = "real@example.test".to_owned();
+        let mut phone = Some("+66000000000".to_owned());
+        redact_identity("active", "cand-1", &mut name, &mut email, &mut phone);
+        assert_eq!(name, "Real Person");
+        assert_eq!(email, "real@example.test");
+        assert_eq!(phone.as_deref(), Some("+66000000000"));
+
+        redact_identity("withdrawn", "cand-1", &mut name, &mut email, &mut phone);
+        assert_eq!(name, "Real Person");
+        assert_eq!(redacted_name("erased", "Real Person"), ERASED_NAME);
+        assert_eq!(redacted_name("active", "Real Person"), "Real Person");
+    }
 }

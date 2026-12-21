@@ -11,7 +11,7 @@ use crate::application::native_talent_detail::{
 use crate::domain::native_talent_detail::{
     DETAIL_APPLICATION_SQL, DETAIL_HANDOFF_SQL, DETAIL_HISTORY_SQL, DETAIL_OFFER_RECEIPT_SQL,
     DETAIL_OFFER_SQL, DETAIL_OWNERS_SQL, DETAIL_PROPOSAL_SQL, TalentDetail, application_not_found,
-    unavailable,
+    redact_erased_application, unavailable,
 };
 use crate::domain::talent_purchase::{TalentCapability, TalentPurchaseControl};
 use erpx_platform_runtime_server::public::postgres::{
@@ -125,10 +125,12 @@ impl TalentDetailRead for PgTalentDetailRead {
                                 .fetch_one(&mut *connection)
                                 .await
                                 .map_err(|_| unavailable_error())?;
-                        let application = parse_row(application_text)?;
+                        let mut application = parse_row(application_text)?;
                         if application.is_null() {
                             return Err(application_not_found().into());
                         }
+                        redact_erased_application(&mut application)
+                            .map_err(|_| unavailable_error())?;
 
                         let history_text =
                             sqlx::query_scalar::<_, Option<String>>(DETAIL_HISTORY_SQL)

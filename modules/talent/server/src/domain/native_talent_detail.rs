@@ -14,6 +14,7 @@
 //! resolver port (wire null while no resolver is bound); no TypeScript
 //! fallback appears in this owner.
 
+use super::candidate::{ERASED_NAME, erased_email, is_erased};
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
 use serde_json::Value;
@@ -92,6 +93,7 @@ pub const DETAIL_APPLICATION_SQL: &str = concat!(
     "'candidate_email',c.email,",
     "'retention_until',c.retention_until,",
     "'candidate_version',c.version,",
+    "'candidate_status',c.status,",
     "'owner_eligible',CASE WHEN EXISTS(SELECT 1 FROM (SELECT id,user_id,role,company_id,scope_kind,scope_node_id,revoked_at FROM assignments) x ",
     "WHERE x.company_id=a.company_id AND x.user_id=a.owner_id ",
     "AND iam_assignment_active(x.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) ",
@@ -99,8 +101,8 @@ pub const DETAIL_APPLICATION_SQL: &str = concat!(
     "AND (x.scope_kind='holding' OR (x.scope_kind='branch' AND x.scope_node_id=r.branch_id) ",
     "OR (x.scope_kind='department' AND x.scope_node_id=r.department_id))) THEN 1 ELSE 0 END",
     ") FROM talent_applications a ",
-    "JOIN talent_requisitions r ON r.id=a.requisition_id ",
-    "JOIN talent_candidates c ON c.id=a.candidate_id ",
+    "JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id ",
+    "JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id ",
     "WHERE a.id=$1 AND a.company_id=$2 ",
     "AND ($3::text IS NULL OR r.branch_id=$3) ",
     "AND ($4::text IS NULL OR r.department_id=$4)",
@@ -176,6 +178,27 @@ pub struct TalentDetail {
     pub purchases: Option<Value>,
 }
 
+pub fn redact_erased_application(application: &mut Value) -> Result<(), BusinessError> {
+    let status = application
+        .get("candidate_status")
+        .and_then(Value::as_str)
+        .ok_or_else(unavailable)?;
+    if !matches!(status, "active" | "withdrawn" | "erased") {
+        return Err(unavailable());
+    }
+    if !is_erased(status) {
+        return Ok(());
+    }
+    let candidate_id = application
+        .get("candidate_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    application["candidate_name"] = Value::String(ERASED_NAME.to_owned());
+    application["candidate_email"] = Value::String(erased_email(&candidate_id));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +259,56 @@ mod tests {
         assert!(DETAIL_OWNERS_SQL.contains("iam_assignment_active"));
         assert_eq!(DETAIL_OFFER_RECEIPT_SQL.matches("$1").count(), 1);
         assert_eq!(DETAIL_OFFER_RECEIPT_SQL.matches("$2").count(), 1);
+        assert!(DETAIL_APPLICATION_SQL.contains("'candidate_status',c.status"));
+        assert!(DETAIL_APPLICATION_SQL
+            .contains("JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id"));
+    }
+
+    #[test]
+    fn erased_application_identity_is_redacted_and_other_fields_survive() {
+        let mut application = serde_json::json!({
+            "id": "app-1",
+            "candidate_id": "cand-1",
+            "candidate_name": "Real Person",
+            "candidate_email": "real@example.test",
+            "candidate_status": "erased",
+            "status": "rejected",
+            "version": 3,
+        });
+        redact_erased_application(&mut application).expect("known erased status");
+        assert_eq!(application["candidate_name"], "Erased recruitment contact");
+        assert_eq!(application["candidate_email"], "cand-1@erased.invalid");
+        assert_eq!(application["candidate_id"], "cand-1");
+        assert_eq!(application["candidate_status"], "erased");
+        assert_eq!(application["status"], "rejected");
+        assert_eq!(application["version"], 3);
+
+        let mut active = serde_json::json!({
+            "candidate_id": "cand-1",
+            "candidate_name": "Real Person",
+            "candidate_email": "real@example.test",
+            "candidate_status": "active",
+        });
+        redact_erased_application(&mut active).expect("known active status");
+        assert_eq!(active["candidate_name"], "Real Person");
+        assert_eq!(active["candidate_email"], "real@example.test");
+
+        let mut missing = serde_json::json!({
+            "candidate_id": "cand-1",
+            "candidate_name": "Real Person",
+            "candidate_email": "real@example.test",
+        });
+        assert_eq!(
+            redact_erased_application(&mut missing),
+            Err(unavailable())
+        );
+
+        let mut unknown = serde_json::json!({
+            "candidate_id": "cand-1",
+            "candidate_name": "Real Person",
+            "candidate_email": "real@example.test",
+            "candidate_status": "pending",
+        });
+        assert_eq!(redact_erased_application(&mut unknown), Err(unavailable()));
     }
 }

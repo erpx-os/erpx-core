@@ -174,6 +174,7 @@ mod tests {
             updated_at: 300,
             job_title: "Service specialist".into(),
             candidate_name: "Anong Candidate".into(),
+            candidate_status: "active".into(),
             owner_eligible: true,
         }
     }

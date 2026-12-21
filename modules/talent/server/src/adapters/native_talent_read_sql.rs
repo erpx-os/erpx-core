@@ -132,7 +132,7 @@ const READ_HIRE_SOURCE_ROW: NativeTalentReadStatement = NativeTalentReadStatemen
 /// Native successor of the TypeScript `peopleHireHandoffFacts` hire queue read.
 /// The caller binds `[company_id]` on its unit.
 pub const RD_HIRE_HANDOFF_QUEUE: &str = "talent_rd_hire_handoff_queue";
-const SQL_RD_HIRE_HANDOFF_QUEUE: &str = "SELECT h.*,o.application_id,o.currency,o.base_amount_minor,o.start_date,o.version offer_version,c.legal_name,c.version candidate_version,c.status candidate_status,r.job_title,x.id receipt_id,x.person_id,x.engagement_id FROM talent_hire_handoffs h JOIN talent_offers o ON o.id=h.offer_id JOIN talent_candidates c ON c.id=h.candidate_id JOIN talent_applications a ON a.id=o.application_id JOIN talent_requisitions r ON r.id=a.requisition_id LEFT JOIN talent_hire_consumption_receipts x ON x.handoff_id=h.id WHERE h.company_id=? ORDER BY h.created_at,h.id";
+const SQL_RD_HIRE_HANDOFF_QUEUE: &str = "SELECT h.*,o.application_id,o.currency,o.base_amount_minor,o.start_date,o.version offer_version,c.legal_name,c.version candidate_version,c.status candidate_status,r.job_title,x.id receipt_id,x.person_id,x.engagement_id FROM talent_hire_handoffs h JOIN talent_offers o ON o.id=h.offer_id AND o.company_id=h.company_id JOIN talent_candidates c ON c.id=h.candidate_id AND c.company_id=h.company_id JOIN talent_applications a ON a.id=o.application_id AND a.company_id=h.company_id AND a.candidate_id=c.id JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=h.company_id AND r.branch_id=h.branch_id AND r.department_id IS NOT DISTINCT FROM h.department_id LEFT JOIN talent_hire_consumption_receipts x ON x.handoff_id=h.id AND x.company_id=h.company_id WHERE h.company_id=? ORDER BY h.created_at,h.id";
 const READ_HIRE_HANDOFF_QUEUE: NativeTalentReadStatement = NativeTalentReadStatement {
     kind: RD_HIRE_HANDOFF_QUEUE,
     sql: SQL_RD_HIRE_HANDOFF_QUEUE,
@@ -374,7 +374,7 @@ const READ_ASSIGNMENT_VERSION: NativeTalentReadStatement = NativeTalentReadState
 };
 /// Workspace application list. Binds `[company_id, branch_id, branch_id, department_id, department_id]`.
 pub const RD_WORKSPACE_APPLICATIONS: &str = "talent_rd_workspace_applications";
-const SQL_RD_WORKSPACE_APPLICATIONS: &str = "SELECT a.*,r.job_title,c.legal_name candidate_name,CASE WHEN EXISTS(SELECT 1 FROM (SELECT \"id\", \"user_id\", \"role\", \"modules_json\", \"company_id\", \"branch_id\", \"valid_from\", \"valid_until\", \"revoked_at\", \"version\", \"scope_kind\", \"scope_node_id\", \"parent_id\", \"source\", \"source_id\" FROM assignments) x WHERE x.company_id=a.company_id AND x.user_id=a.owner_id AND iam_assignment_active(x.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(x.user_id,x.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (x.scope_kind='holding' OR (x.scope_kind='branch' AND x.scope_node_id=r.branch_id) OR (x.scope_kind='department' AND x.scope_node_id=r.department_id))) THEN 1 ELSE 0 END owner_eligible FROM talent_applications a JOIN talent_requisitions r ON r.id=a.requisition_id JOIN talent_candidates c ON c.id=a.candidate_id WHERE a.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) ORDER BY a.updated_at DESC";
+const SQL_RD_WORKSPACE_APPLICATIONS: &str = "SELECT a.*,r.job_title,c.legal_name candidate_name,c.status candidate_status,CASE WHEN EXISTS(SELECT 1 FROM (SELECT \"id\", \"user_id\", \"role\", \"modules_json\", \"company_id\", \"branch_id\", \"valid_from\", \"valid_until\", \"revoked_at\", \"version\", \"scope_kind\", \"scope_node_id\", \"parent_id\", \"source\", \"source_id\" FROM assignments) x WHERE x.company_id=a.company_id AND x.user_id=a.owner_id AND iam_assignment_active(x.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(x.user_id,x.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (x.scope_kind='holding' OR (x.scope_kind='branch' AND x.scope_node_id=r.branch_id) OR (x.scope_kind='department' AND x.scope_node_id=r.department_id))) THEN 1 ELSE 0 END owner_eligible FROM talent_applications a JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id WHERE a.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) ORDER BY a.updated_at DESC";
 const READ_WORKSPACE_APPLICATIONS: NativeTalentReadStatement = NativeTalentReadStatement {
     kind: RD_WORKSPACE_APPLICATIONS,
     sql: SQL_RD_WORKSPACE_APPLICATIONS,
@@ -382,7 +382,7 @@ const READ_WORKSPACE_APPLICATIONS: NativeTalentReadStatement = NativeTalentReadS
 };
 /// Open Talent work list. Binds `[company_id, branch_id, branch_id, department_id, department_id]`.
 pub const RD_WORK_APPLICATIONS: &str = "talent_rd_work_applications";
-const SQL_RD_WORK_APPLICATIONS: &str = "SELECT a.*,r.job_title,c.legal_name candidate_name,CASE WHEN EXISTS(SELECT 1 FROM (SELECT \"id\", \"user_id\", \"role\", \"modules_json\", \"company_id\", \"branch_id\", \"valid_from\", \"valid_until\", \"revoked_at\", \"version\", \"scope_kind\", \"scope_node_id\", \"parent_id\", \"source\", \"source_id\" FROM assignments) x WHERE x.company_id=a.company_id AND x.user_id=a.owner_id AND iam_assignment_active(x.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(x.user_id,x.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (x.scope_kind='holding' OR (x.scope_kind='branch' AND x.scope_node_id=r.branch_id) OR (x.scope_kind='department' AND x.scope_node_id=r.department_id))) THEN 1 ELSE 0 END owner_eligible FROM talent_applications a JOIN talent_requisitions r ON r.id=a.requisition_id JOIN talent_candidates c ON c.id=a.candidate_id WHERE a.company_id=? AND a.status NOT IN ('accepted','rejected','withdrawn') AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) ORDER BY a.updated_at DESC";
+const SQL_RD_WORK_APPLICATIONS: &str = "SELECT a.*,r.job_title,c.legal_name candidate_name,c.status candidate_status,CASE WHEN EXISTS(SELECT 1 FROM (SELECT \"id\", \"user_id\", \"role\", \"modules_json\", \"company_id\", \"branch_id\", \"valid_from\", \"valid_until\", \"revoked_at\", \"version\", \"scope_kind\", \"scope_node_id\", \"parent_id\", \"source\", \"source_id\" FROM assignments) x WHERE x.company_id=a.company_id AND x.user_id=a.owner_id AND iam_assignment_active(x.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(x.user_id,x.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (x.scope_kind='holding' OR (x.scope_kind='branch' AND x.scope_node_id=r.branch_id) OR (x.scope_kind='department' AND x.scope_node_id=r.department_id))) THEN 1 ELSE 0 END owner_eligible FROM talent_applications a JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id WHERE a.company_id=? AND a.status NOT IN ('accepted','rejected','withdrawn') AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) ORDER BY a.updated_at DESC";
 const READ_WORK_APPLICATIONS: NativeTalentReadStatement = NativeTalentReadStatement {
     kind: RD_WORK_APPLICATIONS,
     sql: SQL_RD_WORK_APPLICATIONS,
@@ -1833,6 +1833,13 @@ mod tests {
             }
             assert_eq!(sql.matches('?').count(), binds);
         }
+        assert!(SQL_RD_HIRE_HANDOFF_QUEUE.contains("o.company_id=h.company_id"));
+        assert!(SQL_RD_HIRE_HANDOFF_QUEUE.contains("c.company_id=h.company_id"));
+        assert!(SQL_RD_HIRE_HANDOFF_QUEUE.contains("a.company_id=h.company_id"));
+        assert!(SQL_RD_HIRE_HANDOFF_QUEUE.contains("x.company_id=h.company_id"));
+        assert!(SQL_RD_WORK_APPLICATIONS.contains("c.company_id=a.company_id"));
+        assert!(SQL_RD_WORKSPACE_APPLICATIONS.contains("c.status candidate_status"));
+        assert!(SQL_RD_WORKSPACE_APPLICATIONS.contains("c.company_id=a.company_id"));
     }
 
     #[test]

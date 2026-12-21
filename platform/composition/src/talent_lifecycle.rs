@@ -33,7 +33,7 @@ use erpx_talent_server::public::candidate::{
     PrivacyEventRow, PrivacyRequest, TalentActor, TalentCandidateReadRepository,
     candidate_not_found, candidate_privacy_workspace, candidate_privacy_workspace_with_purchase,
     change_candidate_privacy_with_legacy_session,
-    create_candidate,
+    create_candidate, erased_email, is_erased, redacted_name,
     require_privacy_permission, require_privacy_scope,
 };
 use erpx_talent_server::public::offer::{
@@ -401,9 +401,9 @@ fn talent_workspace_value(
         })).collect::<Vec<_>>(),
         "candidates": workspace.candidates.iter().map(|row| serde_json::json!({
             "id": row.id,
-            "legal_name": row.legal_name,
-            "email": row.email,
-            "phone": row.phone,
+            "legal_name": redacted_name(&row.status, &row.legal_name),
+            "email": if is_erased(&row.status) { erased_email(&row.id) } else { row.email.clone() },
+            "phone": if is_erased(&row.status) { None } else { row.phone.clone() },
             "retention_until": row.retention_until,
             "status": row.status,
             "version": row.version,
@@ -422,7 +422,8 @@ fn talent_workspace_value(
             "created_at": row.created_at,
             "updated_at": row.updated_at,
             "job_title": row.job_title,
-            "candidate_name": row.candidate_name,
+            "candidate_name": redacted_name(&row.candidate_status, &row.candidate_name),
+            "candidate_status": row.candidate_status,
             "owner_eligible": row.owner_eligible,
         })).collect::<Vec<_>>(),
         "people": workspace.people.iter().map(|row| serde_json::json!({

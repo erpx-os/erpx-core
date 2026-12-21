@@ -455,6 +455,32 @@ impl Fake {
         fake.applications.clear();
         fake
     }
+
+    fn with_erased_candidate(mut self) -> Self {
+        if let Some(workspace) = &mut self.workspace {
+            for candidate in &mut workspace.candidates {
+                if candidate.id == "cand1" {
+                    candidate.status = "erased".to_owned();
+                }
+            }
+        }
+        self
+    }
+
+    fn with_erased_handoffs(mut self) -> Self {
+        for row in &mut self.handoffs {
+            if row.candidate_id == "cand1" {
+                row.candidate_status = "erased".to_owned();
+            }
+        }
+        if let Some(handoff) = &mut self.handoff {
+            if handoff.candidate_id == "cand1" {
+                handoff.candidate_status = "erased".to_owned();
+                handoff.phone = Some("081-555-0100".to_owned());
+            }
+        }
+        self
+    }
 }
 
 impl RecruitPort for Fake {
@@ -835,6 +861,31 @@ fn candidate_record_renders_facts() {
 }
 
 #[test]
+fn candidate_record_erased_hides_contact_details() {
+    let rendered = render(
+        candidate_record_root,
+        props(Fake::sample().with_erased_candidate(), "cand1"),
+    );
+    assert_has(&rendered, "contact has been erased");
+    assert_has(&rendered, "Erased");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "081-555-0100");
+    assert_lacks(&rendered, "Candidate not found");
+}
+
+#[test]
+fn home_erased_candidate_hides_contact_in_lists() {
+    let fake = Fake::sample().with_erased_candidate().with_erased_handoffs();
+    let rendered = render(home_root, props(fake, ""));
+    assert_has(&rendered, "Erased candidate");
+    assert_has(&rendered, "Erased");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "081-555-0100");
+}
+
+#[test]
 fn candidate_record_missing_shows_not_found() {
     let rendered = render(candidate_record_root, props(Fake::sample(), "gone"));
     assert_has(&rendered, "Candidate not found");
@@ -1152,6 +1203,30 @@ fn hire_handoff_record_renders_detail() {
     assert_has(&rendered, "Open");
     assert_has(&rendered, "Company HR completes onboarding in People.");
     assert_lacks(&rendered, "Hire handoff not found");
+}
+
+#[test]
+fn hire_handoff_record_erased_hides_contact_details() {
+    let rendered = render(
+        hire_handoff_record_root,
+        props(Fake::sample().with_erased_handoffs(), "hire1"),
+    );
+    assert_has(&rendered, "contact has been erased");
+    assert_has(&rendered, "Engineer");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "081-555-0100");
+    assert_lacks(&rendered, "Hire handoff not found");
+}
+
+#[test]
+fn hire_handoff_queue_erased_hides_candidate_name() {
+    let rendered = render(
+        hire_handoff_queue_root,
+        props(Fake::sample().with_erased_handoffs(), ""),
+    );
+    assert_has(&rendered, "Erased candidate");
+    assert_lacks(&rendered, "Jane Doe");
 }
 
 #[test]

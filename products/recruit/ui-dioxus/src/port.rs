@@ -373,6 +373,8 @@ pub const HIRE_PAY_GROUP_FREQUENCIES: [&str; 4] =
 
 pub const HIRE_PRORATION_METHODS: [&str; 2] = ["calendar_days", "none"];
 
+pub const ERASED_CANDIDATE_LABEL: &str = "Erased candidate";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirePayGroupCreate {
     pub handoff_id: String,
@@ -2039,10 +2041,15 @@ fn requisition_detail_of(data: &Value, id: &str) -> Result<RequisitionDetail, Re
 }
 
 fn application_of(row: &Value) -> Option<Application> {
+    let erased = req_text(row, "candidate_status").as_deref() == Some("erased");
     Some(Application {
         id: req_text(row, "id")?,
         title: req_text(row, "job_title")?,
-        candidate: req_text(row, "candidate_name")?,
+        candidate: if erased {
+            ERASED_CANDIDATE_LABEL.to_owned()
+        } else {
+            req_text(row, "candidate_name")?
+        },
         state: req_text(row, "status")?,
     })
 }
@@ -2375,7 +2382,14 @@ fn hire_handoff_queue_row_of(row: &Value) -> Option<HireHandoffQueueRow> {
         base_amount_minor,
         start_date,
         job_title: req_text(row, "job_title")?,
-        legal_name: req_text(row, "legal_name")?,
+        legal_name: {
+            let status = req_text(row, "candidate_status")?;
+            if status == "erased" {
+                ERASED_CANDIDATE_LABEL.to_owned()
+            } else {
+                req_text(row, "legal_name")?
+            }
+        },
         candidate_status: req_text(row, "candidate_status")?,
         consumed: row.get("consumed").and_then(Value::as_bool)?,
         created_at,
@@ -2409,21 +2423,37 @@ fn hire_handoff_detail_of(data: &Value, id: &str) -> Result<HireHandoffDetail, R
     let accepted_evidence = opt_text(&row, "accepted_evidence").map_err(|_| malformed())?;
     let department_id = opt_text(&row, "department_id").map_err(|_| malformed())?;
     let phone = opt_text(&row, "phone").map_err(|_| malformed())?;
+    let candidate_status = req_text(&row, "candidate_status").ok_or_else(malformed)?;
+    let erased = candidate_status == "erased";
     let detail_id = req_text(&row, "id").ok_or_else(malformed)?;
     if detail_id != id
         || status != "open"
-        || offer_status != "accepted"
-        || source_offer_version != offer_version
-        || !email.contains('@')
+        || (!erased && offer_status != "accepted")
+        || (!erased && source_offer_version != offer_version)
+        || (!erased && !email.contains('@'))
         || consent_evidence.trim().is_empty()
-        || accepted_evidence
-            .as_deref()
-            .is_none_or(|value| value.trim().is_empty())
+        || (!erased
+            && accepted_evidence
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty()))
         || !valid_date(&start_date)
         || !valid_date(&retention_until)
     {
         return Err(malformed());
     }
+    let (legal_name, email, phone) = if erased {
+        (
+            ERASED_CANDIDATE_LABEL.to_owned(),
+            String::new(),
+            None,
+        )
+    } else {
+        (
+            req_text(&row, "legal_name").ok_or_else(malformed)?,
+            email,
+            phone,
+        )
+    };
     Ok(HireHandoffDetail {
         id: detail_id,
         company_id: req_text(&row, "company_id").ok_or_else(malformed)?,
@@ -2436,9 +2466,9 @@ fn hire_handoff_detail_of(data: &Value, id: &str) -> Result<HireHandoffDetail, R
         application_id: req_text(&row, "application_id").ok_or_else(malformed)?,
         candidate_id: req_text(&row, "candidate_id").ok_or_else(malformed)?,
         candidate_version,
-        candidate_status: req_text(&row, "candidate_status").ok_or_else(malformed)?,
+        candidate_status,
         retention_until,
-        legal_name: req_text(&row, "legal_name").ok_or_else(malformed)?,
+        legal_name,
         email,
         phone,
         consent_evidence,
@@ -2562,8 +2592,8 @@ fn hire_workspace_of(data: &Value, want_id: &str) -> Option<HireWorkspace> {
     let offer_version = req_int(row, "offerVersion")?;
     let candidate_version = req_int(row, "candidateVersion")?;
     let base_amount_minor = req_int(row, "baseAmountMinor")?;
-    let legal_name = hire_opt_text(row, "legalName")??;
-    let email = hire_opt_text(row, "email")??;
+    let mut legal_name = hire_opt_text(row, "legalName")??;
+    let mut email = hire_opt_text(row, "email")??;
     let job_title = hire_opt_text(row, "jobTitle")??;
     if req_text(row, "id")? != want_id
         || offer_version < 1
@@ -2576,6 +2606,12 @@ fn hire_workspace_of(data: &Value, want_id: &str) -> Option<HireWorkspace> {
         || job_title.trim().is_empty()
     {
         return None;
+    }
+    if req_text(row, "candidateStatus").as_deref() == Some("erased")
+        || req_text(row, "candidate_status").as_deref() == Some("erased")
+    {
+        legal_name = ERASED_CANDIDATE_LABEL.to_owned();
+        email = String::new();
     }
     let handoff = HireWorkspaceHandoff {
         id: want_id.to_owned(),
@@ -2838,10 +2874,15 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
         Some(parent) => handoff_of(parent, offer.as_ref())?,
         None => None,
     };
+    let erased = req_text(row, "candidate_status").as_deref() == Some("erased");
     Ok(ApplicationDetail {
         application,
         requisition_id: opt_text(row, "requisition_id")?,
-        candidate_email: opt_text(row, "candidate_email")?,
+        candidate_email: if erased {
+            None
+        } else {
+            opt_text(row, "candidate_email")?
+        },
         retention_until: opt_text(row, "retention_until")?,
         owner_eligible: opt_owner_eligible(row)?,
         version: opt_version(row)?,
@@ -3565,11 +3606,20 @@ fn candidate_of(row: &Value) -> Option<Candidate> {
         Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
         _ => return None,
     };
+    let erased = status == "erased";
     Some(Candidate {
         id: req_text(row, "id")?,
-        name: req_text(row, "legal_name")?,
-        email: req_text(row, "email")?,
-        phone,
+        name: if erased {
+            ERASED_CANDIDATE_LABEL.to_owned()
+        } else {
+            req_text(row, "legal_name")?
+        },
+        email: if erased {
+            String::new()
+        } else {
+            req_text(row, "email")?
+        },
+        phone: if erased { None } else { phone },
         retention_until,
         status,
         version,
@@ -4453,9 +4503,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ApplicationAction, OfferAction, PrivacyAction, ProposalAction, Recommendation,
+        ApplicationAction, ERASED_CANDIDATE_LABEL, OfferAction, PrivacyAction, ProposalAction,
+        Recommendation,
         RecruitError, RequisitionAction, application_create_body, application_create_receipt_of,
-        candidate_body, candidate_receipt_of, change_body, detail_full,
+        candidate_body, candidate_of, candidate_receipt_of, change_body, detail_full,
         hire_handoff_detail_of, hire_handoff_queue_row_of, offer_body,
         offer_change_body, offer_change_receipt_of, offer_create_receipt_of, privacy_change_body,
         privacy_of, privacy_receipt_of, proposal_body, proposal_change_body,
@@ -4580,6 +4631,21 @@ mod tests {
         let detail = detail_full(&json!({"application": row})).expect("detail");
         assert_eq!(detail.owner_eligible, Some(false));
         assert_eq!(detail.requisition_id, None);
+    }
+
+    #[test]
+    fn detail_hides_erased_candidate_contact() {
+        let row = json!({
+            "id": "app1",
+            "job_title": "Engineer",
+            "candidate_name": "Jane Doe",
+            "status": "interview",
+            "candidate_email": "jane@example.test",
+            "candidate_status": "erased"
+        });
+        let detail = detail_full(&json!({"application": row})).expect("detail");
+        assert_eq!(detail.application.candidate, ERASED_CANDIDATE_LABEL);
+        assert_eq!(detail.candidate_email, None);
     }
 
     #[test]
@@ -5862,6 +5928,57 @@ mod tests {
     }
 
     #[test]
+    fn erased_candidate_and_handoff_rows_do_not_retain_raw_contact() {
+        let candidate = candidate_of(&json!({
+            "id": "cand1", "legal_name": "Jane Doe",
+            "email": "jane.doe@example.com", "phone": "081-555-0100",
+            "retention_until": "2028-01-01", "status": "erased",
+            "version": 3, "updated_at": 5
+        }))
+        .expect("erased candidate");
+        assert_eq!(candidate.name, ERASED_CANDIDATE_LABEL);
+        assert_eq!(candidate.email, "");
+        assert_eq!(candidate.phone, None);
+
+        let queue = hire_handoff_queue_row_of(&json!({
+            "id": "hire1", "offer_id": "offer1", "application_id": "app1",
+            "candidate_id": "cand1", "candidate_version": 3, "offer_version": 4,
+            "currency": "THB", "base_amount_minor": 1,
+            "start_date": "2027-03-01", "job_title": "Engineer",
+            "legal_name": "Jane Doe", "candidate_status": "erased",
+            "consumed": false, "created_at": 42
+        }))
+        .expect("erased queue row");
+        assert_eq!(queue.legal_name, ERASED_CANDIDATE_LABEL);
+        assert_eq!(queue.candidate_status, "erased");
+
+        let mut data = json!({"handoff": {
+            "id": "hire1", "company_id": "co1", "branch_id": "br1",
+            "department_id": null, "offer_id": "offer1", "offer_version": 4,
+            "offer_status": "approved", "source_offer_version": 3,
+            "application_id": "app1", "candidate_id": "cand1",
+            "candidate_version": 3, "candidate_status": "erased",
+            "retention_until": "2028-03-01", "legal_name": "Jane Doe",
+            "email": "jane.doe@example.com", "phone": "081-555-0100",
+            "consent_evidence": "consent-form-1",
+            "accepted_evidence": null, "currency": "THB",
+            "base_amount_minor": 6500000, "start_date": "2027-03-01",
+            "job_title": "Engineer", "status": "open", "created_at": 42
+        }});
+        let parsed = hire_handoff_detail_of(&data, "hire1").expect("erased detail");
+        assert_eq!(parsed.legal_name, ERASED_CANDIDATE_LABEL);
+        assert_eq!(parsed.email, "");
+        assert_eq!(parsed.phone, None);
+        assert_eq!(parsed.base_amount_minor, 6500000);
+
+        data["handoff"]["candidate_status"] = json!("active");
+        assert!(matches!(
+            hire_handoff_detail_of(&data, "hire1"),
+            Err(RecruitError::Unavailable(_))
+        ));
+    }
+
+    #[test]
     fn document_context_parses_candidate_and_purchase_facts() {
         let data = json!({
             "application": {
@@ -6068,6 +6185,15 @@ mod tests {
         let mut bad = hire_workspace_body();
         bad["canConsume"] = json!("yes");
         assert!(hire_workspace_of(&bad, "hand-1").is_none());
+    }
+
+    #[test]
+    fn hire_workspace_hides_erased_candidate_contact() {
+        let mut body = hire_workspace_body();
+        body["handoff"]["candidateStatus"] = json!("erased");
+        let parsed = hire_workspace_of(&body, "hand-1").expect("workspace");
+        assert_eq!(parsed.handoff.legal_name, ERASED_CANDIDATE_LABEL);
+        assert_eq!(parsed.handoff.email, "");
     }
 
     fn hire_consume_req() -> HireConsume {

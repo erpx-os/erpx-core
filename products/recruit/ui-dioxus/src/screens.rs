@@ -11,7 +11,8 @@ use crate::port::{
     PrivacyAction, PrivacyEvent,
     PrivacyReceipt, ProposalAction, ProposalReceipt, Recommendation, RecruitError, RecruitPort,
     Requisition, RequisitionAction, RequisitionDetail, RequisitionEvent, RequisitionPage,
-    RequisitionReceipt, UploadFile, Workspace, upload_file_ok, upload_media_type,
+    ERASED_CANDIDATE_LABEL, RequisitionReceipt, UploadFile, Workspace, upload_file_ok,
+    upload_media_type,
 };
 
 const CSS: &str = include_str!("recruit.css");
@@ -55,6 +56,52 @@ pub fn hire_handoff_view<'a>(
             let stale = option
                 .as_ref()
                 .is_some_and(|detail| want != Some(detail.id.as_str()));
+            if stale {
+                View::Wait
+            } else {
+                View::Ready(option)
+            }
+        }
+        other => other,
+    }
+}
+
+pub fn candidate_view<'a>(
+    pending: bool,
+    value: Option<&'a Result<Option<Candidate>, RecruitError>>,
+    want: Option<&str>,
+) -> View<'a, Option<Candidate>> {
+    if pending {
+        return View::Wait;
+    }
+    match view(value) {
+        View::Ready(option) => {
+            let stale = option
+                .as_ref()
+                .is_some_and(|candidate| want != Some(candidate.id.as_str()));
+            if stale {
+                View::Wait
+            } else {
+                View::Ready(option)
+            }
+        }
+        other => other,
+    }
+}
+
+pub fn application_view<'a>(
+    pending: bool,
+    value: Option<&'a Result<Option<ApplicationDetail>, RecruitError>>,
+    want: Option<&str>,
+) -> View<'a, Option<ApplicationDetail>> {
+    if pending {
+        return View::Wait;
+    }
+    match view(value) {
+        View::Ready(option) => {
+            let stale = option
+                .as_ref()
+                .is_some_and(|detail| want != Some(detail.application.id.as_str()));
             if stale {
                 View::Wait
             } else {
@@ -788,7 +835,11 @@ pub fn hire_handoff_consumed_label(consumed: bool) -> &'static str {
 pub fn hire_handoff_row(row: &HireHandoffQueueRow) -> Row {
     Row {
         id: row.id.clone(),
-        title: row.legal_name.clone(),
+        title: if row.candidate_status == "erased" {
+            ERASED_CANDIDATE_LABEL.to_owned()
+        } else {
+            row.legal_name.clone()
+        },
         sub: join_bits(&[
             &row.job_title,
             &hire_handoff_consumed_label(row.consumed).to_owned(),
@@ -912,6 +963,14 @@ pub fn hire_delivery_notice(
 }
 
 pub fn candidate_row(candidate: &Candidate) -> Row {
+    if candidate.status == "erased" {
+        return Row {
+            id: candidate.id.clone(),
+            title: ERASED_CANDIDATE_LABEL.to_owned(),
+            sub: privacy_status_label(&candidate.status),
+            amount: candidate.retention_until.clone(),
+        };
+    }
     Row {
         id: candidate.id.clone(),
         title: candidate.name.clone(),
@@ -1783,10 +1842,12 @@ fn candidate_detail(candidate: &Candidate) -> Element {
             }
         }
         dl { class: "rec-fields",
-            div { class: "rec-field", dt { "Candidate" } dd { "{candidate.name}" } }
-            div { class: "rec-field", dt { "Email" } dd { "{candidate.email}" } }
-            if let Some(phone) = &candidate.phone {
-                div { class: "rec-field", dt { "Phone" } dd { "{phone}" } }
+            if candidate.status != "erased" {
+                div { class: "rec-field", dt { "Candidate" } dd { "{candidate.name}" } }
+                div { class: "rec-field", dt { "Email" } dd { "{candidate.email}" } }
+                if let Some(phone) = &candidate.phone {
+                    div { class: "rec-field", dt { "Phone" } dd { "{phone}" } }
+                }
             }
             div { class: "rec-field", dt { "Status" } dd { "{privacy_status_label(&candidate.status)}" } }
             div { class: "rec-field", dt { "Retained until" } dd { "{candidate.retention_until}" } }
@@ -1827,11 +1888,18 @@ fn candidate_privacy_detail(view: &CandidatePrivacy) -> Element {
 
 fn hire_handoff_detail_view(detail: &HireHandoffDetail) -> Element {
     rsx! {
+        if detail.candidate_status == "erased" {
+            p { class: "rec-blocker", role: "alert",
+                "This candidate contact has been erased. Original decisions and audit evidence remain."
+            }
+        }
         dl { class: "rec-fields",
-            div { class: "rec-field", dt { "Candidate" } dd { "{detail.legal_name}" } }
-            div { class: "rec-field", dt { "Email" } dd { "{detail.email}" } }
-            if let Some(phone) = &detail.phone {
-                div { class: "rec-field", dt { "Phone" } dd { "{phone}" } }
+            if detail.candidate_status != "erased" {
+                div { class: "rec-field", dt { "Candidate" } dd { "{detail.legal_name}" } }
+                div { class: "rec-field", dt { "Email" } dd { "{detail.email}" } }
+                if let Some(phone) = &detail.phone {
+                    div { class: "rec-field", dt { "Phone" } dd { "{phone}" } }
+                }
             }
             div { class: "rec-field", dt { "Job title" } dd { "{detail.job_title}" } }
             div { class: "rec-field", dt { "Start date" } dd { "{detail.start_date}" } }
@@ -5749,11 +5817,14 @@ pub fn ApplicationList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
 #[allow(non_snake_case)]
 pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
-    let want = id.clone();
+    let mut want_pick = use_signal(|| id.clone());
+    if want_pick.read().as_str() != id.as_str() {
+        want_pick.set(id.clone());
+    }
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
         async move {
+            let want = want_pick.read().clone();
             if want.is_empty() {
                 Ok(None)
             } else {
@@ -5762,11 +5833,10 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         }
     });
     let doc_port = port.clone();
-    let doc_want = id.clone();
     let doc_context = use_resource(move || {
         let p = doc_port.clone();
-        let want = doc_want.clone();
         async move {
+            let want = want_pick.read().clone();
             if want.is_empty() {
                 Ok(None)
             } else {
@@ -5902,19 +5972,27 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             }
         }
     });
+    let record_pending = *record.state().read() == UseResourceState::Pending;
+    let doc_pending = *doc_context.state().read() == UseResourceState::Pending;
+    let want_now = want_pick.read().clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
-    let detail_now = match view((*got).as_ref()) {
-        View::Ready(Some(detail)) => Some(detail.clone()),
-        _ => None,
-    };
+    let detail_now =
+        match application_view(record_pending, (*got).as_ref(), Some(want_now.as_str())) {
+            View::Ready(Some(detail)) => Some(detail.clone()),
+            _ => None,
+        };
     let got_doc_context = doc_context.read();
-    let document_context = match view((*got_doc_context).as_ref()) {
-        View::Ready(Some(ctx)) => Some(ctx.clone()),
-        _ => None,
+    let document_context = if record_pending || doc_pending {
+        None
+    } else {
+        match view((*got_doc_context).as_ref()) {
+            View::Ready(Some(ctx)) => Some(ctx.clone()),
+            _ => None,
+        }
     };
     let got_change = change.read();
     let saved = match view((*got_change).as_ref()) {
@@ -6479,7 +6557,7 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             style { "{CSS}" }
             {head("Application", &holding_slug)}
             section { class: "rec-card", aria_label: "Application record",
-                match view((*got).as_ref()) {
+                match application_view(record_pending, (*got).as_ref(), Some(want_now.as_str())) {
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -6574,11 +6652,14 @@ pub fn ApplicationRecordPaneSection(
 #[allow(non_snake_case)]
 pub fn CandidateRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
-    let want = id.clone();
+    let mut want_pick = use_signal(|| id.clone());
+    if want_pick.read().as_str() != id.as_str() {
+        want_pick.set(id.clone());
+    }
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
         async move {
+            let want = want_pick.read().clone();
             if want.is_empty() {
                 Ok(None)
             } else {
@@ -6586,6 +6667,8 @@ pub fn CandidateRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: Str
             }
         }
     });
+    let record_pending = *record.state().read() == UseResourceState::Pending;
+    let want = want_pick.read().clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -6596,7 +6679,7 @@ pub fn CandidateRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: Str
             style { "{CSS}" }
             {head("Candidate", &holding_slug)}
             section { class: "rec-card", aria_label: "Candidate record",
-                match view((*got).as_ref()) {
+                match candidate_view(record_pending, (*got).as_ref(), Some(want.as_str())) {
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(candidate)) => rsx! {
@@ -7445,11 +7528,14 @@ pub fn HireHandoffQueue(port: Arc<dyn RecruitPort>, holding_slug: String) -> Ele
 #[allow(non_snake_case)]
 pub fn HireHandoffRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
-    let want = id.clone();
+    let mut want_pick = use_signal(|| id.clone());
+    if want_pick.read().as_str() != id.as_str() {
+        want_pick.set(id.clone());
+    }
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
         async move {
+            let want = want_pick.read().clone();
             if want.is_empty() {
                 Ok(None)
             } else {
@@ -7457,6 +7543,8 @@ pub fn HireHandoffRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             }
         }
     });
+    let record_pending = *record.state().read() == UseResourceState::Pending;
+    let want = want_pick.read().clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -7467,7 +7555,7 @@ pub fn HireHandoffRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             style { "{CSS}" }
             {head("Hire handoff", &holding_slug)}
             section { class: "rec-card", aria_label: "Hire handoff",
-                match view((*got).as_ref()) {
+                match hire_handoff_view(record_pending, (*got).as_ref(), Some(want.as_str())) {
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -7542,7 +7630,8 @@ mod tests {
         amount_label, amount_minor_of, application_change_key, application_event_line,
         can_draft_offer, can_reject,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
-        candidate_privacy_record_section_ok, filter_applications, handoff_line,
+        application_view, candidate_privacy_record_section_ok, candidate_view,
+        filter_applications, handoff_line,
         handoff_status_label, hire_handoff_consumed_label, hire_handoff_record_section_ok,
         hire_handoff_row, hire_handoff_rows, legal_actions,
         legal_actions_for, legal_offer_actions,
@@ -7941,6 +8030,13 @@ mod tests {
         assert_eq!(rendered.title, "Jane Doe");
         assert_eq!(rendered.sub, "Engineer · Waiting for People");
         assert_eq!(rendered.amount, "THB 65000.00");
+        let erased = HireHandoffQueueRow {
+            candidate_status: "erased".to_owned(),
+            ..row.clone()
+        };
+        let rendered = hire_handoff_row(&erased);
+        assert_eq!(rendered.title, "Erased candidate");
+        assert_eq!(rendered.sub, "Engineer · Waiting for People");
         assert_eq!(hire_handoff_rows(&[row]).len(), 1);
         assert_eq!(hire_handoff_consumed_label(true), "Consumed by People");
         assert_eq!(hire_handoff_consumed_label(false), "Waiting for People");
@@ -8515,6 +8611,99 @@ mod tests {
         ));
     }
 
+    fn candidate_row_for(id: &str) -> Candidate {
+        Candidate {
+            id: id.to_owned(),
+            name: "Jane Doe".to_owned(),
+            email: "jane@example.com".to_owned(),
+            phone: Some("0812345678".to_owned()),
+            retention_until: "2028-01-01".to_owned(),
+            status: "active".to_owned(),
+            version: 3,
+            updated_at: 5,
+        }
+    }
+
+    #[test]
+    fn candidate_view_hides_pending_and_stale_candidate() {
+        use super::View;
+        use crate::port::RecruitError;
+        let matching = Ok(Some(candidate_row_for("cand1")));
+        let stale = Ok(Some(candidate_row_for("cand2")));
+        assert!(matches!(
+            candidate_view(true, Some(&matching), Some("cand1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_view(true, Some(&Ok(None)), Some("cand1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_view(false, Some(&stale), Some("cand1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_view(false, Some(&matching), None),
+            View::Wait
+        ));
+        match candidate_view(false, Some(&matching), Some("cand1")) {
+            View::Ready(Some(candidate)) => assert_eq!(candidate.id, "cand1"),
+            View::Ready(None) => panic!("matching candidate must be ready"),
+            View::Wait => panic!("matching candidate must not wait"),
+            View::Fail(_) => panic!("matching candidate must not fail"),
+        }
+        assert!(matches!(
+            candidate_view(false, Some(&Ok(None)), Some("cand9")),
+            View::Ready(None)
+        ));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            candidate_view(false, Some(&failed), Some("cand1")),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            candidate_view(false, None, Some("cand1")),
+            View::Wait
+        ));
+    }
+
+    #[test]
+    fn application_view_hides_pending_and_stale_application() {
+        use super::View;
+        use crate::port::RecruitError;
+        let matching = Ok(Some(detail("applied", None, Some(true), None, None)));
+        let mut stale_detail = detail("applied", None, Some(true), None, None);
+        stale_detail.application.id = "a2".to_owned();
+        let stale = Ok(Some(stale_detail));
+        assert!(matches!(
+            application_view(true, Some(&matching), Some("a1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            application_view(false, Some(&stale), Some("a1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            application_view(false, Some(&matching), None),
+            View::Wait
+        ));
+        match application_view(false, Some(&matching), Some("a1")) {
+            View::Ready(Some(found)) => assert_eq!(found.application.id, "a1"),
+            View::Ready(None) => panic!("matching application must be ready"),
+            View::Wait => panic!("matching application must not wait"),
+            View::Fail(_) => panic!("matching application must not fail"),
+        }
+        assert!(matches!(
+            application_view(false, Some(&Ok(None)), Some("a9")),
+            View::Ready(None)
+        ));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            application_view(false, Some(&failed), Some("a1")),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+    }
+
     #[test]
     fn voluntary_reassign_needs_a_listed_owner() {
         let mut seen = detail("offered", None, Some(true), Some("user-2"), Some("user-1"));
@@ -8925,6 +9114,15 @@ mod tests {
         assert_eq!(row.id, "cand1");
         assert_eq!(row.title, "Jane Doe");
         assert_eq!(row.sub, "Active · jane.doe@example.com");
+        assert_eq!(row.amount, "2028-01-01");
+        let erased = Candidate {
+            status: "erased".to_owned(),
+            ..candidate
+        };
+        let row = candidate_row(&erased);
+        assert_eq!(row.id, "cand1");
+        assert_eq!(row.title, "Erased candidate");
+        assert_eq!(row.sub, "Erased");
         assert_eq!(row.amount, "2028-01-01");
     }
 

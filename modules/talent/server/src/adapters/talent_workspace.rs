@@ -117,6 +117,7 @@ fn map_application(row: sqlx::postgres::PgRow) -> Result<WorkspaceApplicationRow
             updated_at: row.try_get("updated_at")?,
             job_title: row.try_get("job_title")?,
             candidate_name: row.try_get("candidate_name")?,
+            candidate_status: row.try_get("candidate_status")?,
             owner_eligible: owner_eligible(&row)?,
         })
     })();
@@ -326,6 +327,10 @@ mod tests {
         assert_eq!(applications.bind_count, 5);
         assert_eq!(applications.sql.matches('?').count(), 5);
         assert!(applications.sql.contains("candidate_name"));
+        assert!(applications.sql.contains("c.status candidate_status"));
+        assert!(applications
+            .sql
+            .contains("JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id"));
         assert!(applications.sql.contains("owner_eligible"));
         assert!(applications.sql.contains("ORDER BY a.updated_at DESC"));
         // No status filter: terminal rows belong to the workspace read.

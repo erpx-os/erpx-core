@@ -9,6 +9,7 @@
 //! instead of inventing an amount.
 pub use super::requisition::TalentActor;
 use super::requisition::{chars_len, normalize_text, valid_date};
+use super::candidate::{is_erased, redact_identity, redacted_name};
 use super::talent_application::{CandidateFact, RequisitionFact, candidate_processing_blocked};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -778,7 +779,7 @@ pub struct HireHandoffSource {
 }
 
 impl HireHandoffSource {
-    pub fn validate(&self) -> Result<(), BusinessError> {
+    pub fn validate_structure(&self) -> Result<(), BusinessError> {
         if self.id.is_empty()
             || self.company_id.is_empty()
             || self.branch_id.is_empty()
@@ -797,9 +798,34 @@ impl HireHandoffSource {
             || !valid_date(&self.start_date)
             || !valid_date(&self.retention_until)
             || self.status != "open"
+            || !matches!(
+                self.candidate_status.as_str(),
+                "active" | "withdrawn" | "erased"
+            )
             || self.department_id.as_ref().is_some_and(String::is_empty)
         {
             return Err(handoff_source_invalid());
+        }
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        self.validate_structure()?;
+        if self.offer_status != "accepted"
+            || self.source_offer_version != self.offer_version
+            || is_erased(&self.candidate_status)
+            || self
+                .accepted_evidence
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err(candidate_processing_blocked());
+        }
+        Ok(())
+    }
+    pub fn validate_read(&self) -> Result<(), BusinessError> {
+        self.validate_structure()?;
+        if is_erased(&self.candidate_status) {
+            return Ok(());
         }
         if self.offer_status != "accepted"
             || self.source_offer_version != self.offer_version
@@ -813,6 +839,16 @@ impl HireHandoffSource {
         Ok(())
     }
     pub fn to_json(&self) -> Value {
+        let mut legal_name = self.legal_name.clone();
+        let mut email = self.email.clone();
+        let mut phone = self.phone.clone();
+        redact_identity(
+            &self.candidate_status,
+            &self.candidate_id,
+            &mut legal_name,
+            &mut email,
+            &mut phone,
+        );
         json!({
             "id": self.id,
             "company_id": self.company_id,
@@ -827,9 +863,9 @@ impl HireHandoffSource {
             "candidate_version": self.candidate_version,
             "candidate_status": self.candidate_status,
             "retention_until": self.retention_until,
-            "legal_name": self.legal_name,
-            "email": self.email,
-            "phone": self.phone,
+            "legal_name": legal_name,
+            "email": email,
+            "phone": phone,
             "consent_evidence": self.consent_evidence,
             "accepted_evidence": self.accepted_evidence,
             "currency": self.currency,
@@ -854,7 +890,7 @@ pub fn handoff_queue_row(row: &HireHandoffSource, consumed: bool) -> Value {
         "base_amount_minor": row.base_amount_minor,
         "start_date": row.start_date,
         "job_title": row.job_title,
-        "legal_name": row.legal_name,
+        "legal_name": redacted_name(&row.candidate_status, &row.legal_name),
         "candidate_status": row.candidate_status,
         "consumed": consumed,
         "created_at": row.created_at,
@@ -863,4 +899,76 @@ pub fn handoff_queue_row(row: &HireHandoffSource, consumed: bool) -> Value {
 
 pub fn require_handoff_acceptance(source: &HireHandoffSource) -> Result<(), BusinessError> {
     source.validate()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handoff() -> HireHandoffSource {
+        HireHandoffSource {
+            id: "talent-hire-1".into(),
+            company_id: "company".into(),
+            branch_id: "branch".into(),
+            department_id: None,
+            offer_id: "talent-offer-1".into(),
+            offer_version: 4,
+            offer_status: "accepted".into(),
+            source_offer_version: 4,
+            application_id: "talent-application-1".into(),
+            candidate_id: "talent-candidate-1".into(),
+            candidate_version: 2,
+            candidate_status: "active".into(),
+            retention_until: "2027-01-01".into(),
+            legal_name: "Real Person".into(),
+            email: "real@example.test".into(),
+            phone: Some("+66000000000".into()),
+            consent_evidence: "Signed recruitment consent form".into(),
+            accepted_evidence: Some("Signed offer acceptance".into()),
+            currency: "THB".into(),
+            base_amount_minor: 4_500_050,
+            start_date: "2026-12-01".into(),
+            job_title: "Service specialist".into(),
+            status: "open".into(),
+            created_at: 100,
+        }
+    }
+
+    #[test]
+    fn erased_handoff_redacts_identity_blocks_acceptance_and_preserves_facts() {
+        let mut source = handoff();
+        source.candidate_status = "erased".into();
+        assert!(source.validate_structure().is_ok());
+        assert!(source.validate_read().is_ok());
+        assert_eq!(source.validate(), Err(candidate_processing_blocked()));
+        assert_eq!(
+            require_handoff_acceptance(&source),
+            Err(candidate_processing_blocked())
+        );
+        let json = source.to_json();
+        assert_eq!(json["legal_name"], "Erased recruitment contact");
+        assert_eq!(json["email"], "talent-candidate-1@erased.invalid");
+        assert!(json["phone"].is_null());
+        assert_eq!(json["candidate_id"], "talent-candidate-1");
+        assert_eq!(json["candidate_status"], "erased");
+        assert_eq!(json["base_amount_minor"], 4_500_050);
+        assert_eq!(json["consent_evidence"], "Signed recruitment consent form");
+        assert_eq!(json["accepted_evidence"], "Signed offer acceptance");
+        let queue = handoff_queue_row(&source, false);
+        assert_eq!(queue["legal_name"], "Erased recruitment contact");
+        assert_eq!(queue["candidate_status"], "erased");
+        assert_eq!(queue["offer_id"], "talent-offer-1");
+
+        let mut unknown = handoff();
+        unknown.candidate_status = "pending".into();
+        assert_eq!(unknown.validate_structure(), Err(handoff_source_invalid()));
+        assert_eq!(unknown.validate_read(), Err(handoff_source_invalid()));
+
+        let active = handoff();
+        assert!(active.validate().is_ok());
+        assert!(active.validate_read().is_ok());
+        assert_eq!(active.to_json()["legal_name"], "Real Person");
+        assert_eq!(active.to_json()["email"], "real@example.test");
+        assert_eq!(handoff_queue_row(&active, true)["legal_name"], "Real Person");
+    }
 }

@@ -261,7 +261,7 @@ pub async fn hire_handoff_source<R: TalentHireHandoffReadRepository>(
         .handoff(actor, id)
         .await?
         .ok_or_else(handoff_not_found)?;
-    source.validate()?;
+    source.validate_read()?;
     Ok(serde_json::json!({"handoff": source.to_json()}))
 }
 
@@ -280,7 +280,7 @@ pub async fn hire_handoff_queue<R: TalentHireHandoffReadRepository>(
     }
     let mut out = Vec::with_capacity(rows.len());
     for (row, consumed) in rows {
-        row.validate()?;
+        row.validate_read()?;
         out.push(handoff_queue_row(&row, consumed));
     }
     Ok(serde_json::json!({"handoffs": out}))
