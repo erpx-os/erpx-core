@@ -326,3 +326,7 @@ Workarounds recorded (no tracked edits in-lane): `first_admin_endpoint` still pi
 #### Browser drive on live config (lane 539, 2026-12-21)
 
 Lane 539 drove Support on the lane 524 bundles: signed-out denied PASS; Shell tile and standalone mount and fire all traced calls, but tickets/incidents/sessions/SLA/policy legs are plain `404` on the live PDA config (routes unmounted there; lane 464 proved them on a test-profile instance), rendering fail-closed `!` tiles with 0 pageerrors. Portal tab typed-denied `403 PACKAGE_REQUIRED`; Service teams read renders `200`. Lane 550 traces the config mount population (maintenance-pattern); lane 551 wires the foundation host-live context-user seam. Evidence: `.scratch/dev/ember-native/lane539/REPORT.md`.
+
+#### Write round-trip on live config (lane 578, 2026-12-21)
+
+Lane 578 proved the browser write path on the live dev config: UI ticket create `200` + independent re-read PASS (detail/history render), in-session held-key verbatim replay PASS (identical receipt, no duplicate), stale-version and bogus-source refusals typed PASS. One defect: after `Reload tickets` the UI clears the held idempotency key/intent, so an identical resubmit mints a fresh key and creates a duplicate (lane 585 fixing UI retention). `-04` witnessed now includes the browser create round-trip on the mounted config. Evidence: `.scratch/dev/ember-native/lane578/REPORT.md`.
