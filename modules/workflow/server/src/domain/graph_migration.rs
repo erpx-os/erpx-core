@@ -157,7 +157,13 @@ fn reachable<'a>(
     seen
 }
 
-fn bypasses(document: &GraphDocument, from: &str, skip: &str, full: bool) -> bool {
+fn reaches_avoiding(
+    document: &GraphDocument,
+    from: &str,
+    skip: &str,
+    full: bool,
+    targets: &HashSet<&str>,
+) -> bool {
     let adjacency = if full {
         full_adjacency(document)
     } else {
@@ -170,15 +176,63 @@ fn bypasses(document: &GraphDocument, from: &str, skip: &str, full: bool) -> boo
         queue.push_back(from);
     }
     while let Some(current) = queue.pop_front() {
-        if document
-            .node(current)
-            .is_some_and(|node| node.kind == NodeKind::End)
-        {
+        if targets.contains(current) {
             return true;
         }
         if let Some(next) = adjacency.get(current) {
             for &node in next {
                 if node != skip && seen.insert(node) {
+                    queue.push_back(node);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn end_ids<'a>(document: &'a GraphDocument) -> HashSet<&'a str> {
+    document
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::End)
+        .map(|node| node.id.as_str())
+        .collect()
+}
+
+fn pred_ids<'a>(document: &'a GraphDocument, node_id: &str) -> Vec<&'a str> {
+    document
+        .edges
+        .iter()
+        .filter(|edge| edge.to == node_id)
+        .map(|edge| edge.from.as_str())
+        .collect()
+}
+
+fn routes_via_new<'a>(
+    adjacency: &HashMap<&'a str, Vec<&'a str>>,
+    old_document: &GraphDocument,
+    from: &str,
+    to: &str,
+) -> bool {
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    let mut queue: VecDeque<&'a str> = VecDeque::new();
+    if let Some(next) = adjacency.get(from) {
+        for &node in next {
+            if node == to {
+                return true;
+            }
+            if old_document.node(node).is_none() && seen.insert(node) {
+                queue.push_back(node);
+            }
+        }
+    }
+    while let Some(current) = queue.pop_front() {
+        if let Some(next) = adjacency.get(current) {
+            for &node in next {
+                if node == to {
+                    return true;
+                }
+                if old_document.node(node).is_none() && seen.insert(node) {
                     queue.push_back(node);
                 }
             }
@@ -211,6 +265,20 @@ fn split_join<'a>(document: &'a GraphDocument, node_id: &str) -> Option<&'a str>
         .as_ref()?
         .get("join")?
         .as_str()
+}
+
+fn subflow_pin_matches(
+    old_document: &GraphDocument,
+    new_document: &GraphDocument,
+    id: &str,
+) -> bool {
+    match (
+        old_document.subflow_pin(id),
+        new_document.subflow_pin(id),
+    ) {
+        (Some(old_pin), Some(new_pin)) => old_pin == new_pin,
+        _ => false,
+    }
 }
 
 fn next_targets<'a>(document: &'a GraphDocument, node_id: &str) -> HashSet<&'a str> {
@@ -603,6 +671,41 @@ pub fn plan_migration(
     let mut new_all = reachable(&new_full_adjacency, &[current.as_str()]);
     new_all.remove(current.as_str());
     new_all.retain(|node| !completed.contains(node));
+    let old_ends = end_ids(old_document);
+    let new_ends = end_ids(new_document);
+    let old_reach_full_raw = reachable(&old_full_adjacency, &[current.as_str()]);
+    let old_next_raw = reachable(&old_adjacency, &[current.as_str()]);
+    let new_next_raw = reachable(&future_adjacency, &[current.as_str()]);
+    let new_full_raw = reachable(&new_full_adjacency, &[current.as_str()]);
+    for done in &completed {
+        if *done == current.as_str() {
+            continue;
+        }
+        if new_next_raw.contains(done) && !old_next_raw.contains(done) {
+            return Err(incompatible());
+        }
+        if new_full_raw.contains(done) && !old_reach_full_raw.contains(done) {
+            return Err(incompatible());
+        }
+    }
+    if old_current.kind == NodeKind::Approval {
+        for node in &old_next_raw {
+            if *node != current.as_str()
+                && !completed.contains(node)
+                && !new_next_raw.contains(node)
+            {
+                return Err(incompatible());
+            }
+        }
+        for node in &old_reach_full_raw {
+            if *node != current.as_str()
+                && !completed.contains(node)
+                && !new_full_raw.contains(node)
+            {
+                return Err(incompatible());
+            }
+        }
+    }
     for node in &old_document.nodes {
         let id = node.id.as_str();
         if node.kind != NodeKind::Approval || completed.contains(id) || id == current.as_str() {
@@ -621,15 +724,75 @@ pub fn plan_migration(
             return Err(incompatible());
         }
         if old_future.contains(id)
-            && !bypasses(old_document, &current, id, false)
-            && bypasses(new_document, &current, id, false)
+            && !reaches_avoiding(old_document, &current, id, false, &old_ends)
+            && reaches_avoiding(new_document, &current, id, false, &new_ends)
         {
             return Err(incompatible());
         }
         if old_all.contains(id)
-            && !bypasses(old_document, &current, id, true)
-            && bypasses(new_document, &current, id, true)
+            && !reaches_avoiding(old_document, &current, id, true, &old_ends)
+            && reaches_avoiding(new_document, &current, id, true, &new_ends)
         {
+            return Err(incompatible());
+        }
+        let post_next: HashSet<&str> = reachable(&old_adjacency, &[id])
+            .into_iter()
+            .filter(|node| *node != id)
+            .collect();
+        if old_future.contains(id)
+            && !reaches_avoiding(old_document, &current, id, false, &post_next)
+            && reaches_avoiding(new_document, &current, id, false, &post_next)
+        {
+            return Err(incompatible());
+        }
+        let post_all: HashSet<&str> = reachable(&old_full_adjacency, &[id])
+            .into_iter()
+            .filter(|node| *node != id)
+            .collect();
+        if old_all.contains(id)
+            && !reaches_avoiding(old_document, &current, id, true, &post_all)
+            && reaches_avoiding(new_document, &current, id, true, &post_all)
+        {
+            return Err(incompatible());
+        }
+        for pred in pred_ids(old_document, id) {
+            if pred == id || !old_reach_full_raw.contains(pred) {
+                continue;
+            }
+            if new_document.node(pred).is_none() {
+                continue;
+            }
+            if !routes_via_new(&new_full_adjacency, old_document, pred, id) {
+                return Err(incompatible());
+            }
+        }
+    }
+    for node in &old_document.nodes {
+        if node.kind != NodeKind::Subflow {
+            continue;
+        }
+        let id = node.id.as_str();
+        if completed.contains(id) || id == current.as_str() {
+            if !subflow_pin_matches(old_document, new_document, id) {
+                return Err(incompatible());
+            }
+            continue;
+        }
+        if old_future.contains(id) {
+            continue;
+        }
+        match new_document.node(id) {
+            Some(new_node)
+                if new_node.kind == NodeKind::Subflow
+                    && subflow_pin_matches(old_document, new_document, id) => {}
+            _ => return Err(incompatible()),
+        }
+    }
+    for node in &new_document.nodes {
+        if node.kind != NodeKind::Subflow || old_document.node(node.id.as_str()).is_some() {
+            continue;
+        }
+        if !future.contains(node.id.as_str()) {
             return Err(incompatible());
         }
     }
@@ -1198,6 +1361,80 @@ mod tests {
                 &linear_relaxed(),
                 8,
                 "mig-relax"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn protects_pending_approval_scope_when_inserting_future_steps() {
+        let scope = scope();
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "appr"),
+                edge("e3", "appr", "x"),
+                edge("e4", "x", "e"),
+            ],
+        );
+        let state = CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("appr"))
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap();
+        assert_eq!(state.current_node(), Some("appr"));
+        let inserted_kept = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("n", NodeKind::Task),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "appr"),
+                edge("e3", "appr", "n"),
+                edge("e4", "n", "x"),
+                edge("e5", "x", "e"),
+            ],
+        );
+        let plan = plan_migration(&state, &old, &inserted_kept, 8, "mig-pending-scope").unwrap();
+        assert!(plan.added_approvals().is_empty());
+        assert_eq!(plan.current_node(), Some("appr"));
+        let inserted_dropped = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("n", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "appr"),
+                edge("e3", "appr", "n"),
+                edge("e4", "n", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &old,
+                &inserted_dropped,
+                8,
+                "mig-pending-scope"
             )),
             "GRAPH_MIGRATION_INCOMPATIBLE"
         );
@@ -2154,5 +2391,507 @@ mod tests {
             .unwrap();
         assert_eq!(plan.added_approvals(), ["appr"]);
         assert_eq!(plan.current_node(), Some("b"));
+    }
+
+    fn subflow_node(id: &str, workflow: &str, version: u32, digest: char) -> GraphNode {
+        let mut gate = node(id, NodeKind::Subflow);
+        gate.config = Some(serde_json::json!({
+            "workflowId": workflow,
+            "version": version,
+            "digest": digest.to_string().repeat(64),
+        }));
+        gate
+    }
+
+    fn subflow_doc(workflow: &str, version: u32, digest: char, approval: bool) -> GraphDocument {
+        let mut nodes = vec![
+            node("s", NodeKind::Start),
+            node("a", NodeKind::Task),
+            subflow_node("sf", workflow, version, digest),
+            node("b", NodeKind::Task),
+        ];
+        let mut edges = vec![
+            edge("e1", "s", "a"),
+            edge("e2", "a", "sf"),
+            edge("e3", "sf", "b"),
+        ];
+        if approval {
+            nodes.push(node("appr", NodeKind::Approval));
+            edges.push(edge("e4", "b", "appr"));
+            edges.push(edge("e5", "appr", "e"));
+        } else {
+            edges.push(edge("e4", "b", "e"));
+        }
+        nodes.push(node("e", NodeKind::End));
+        doc(nodes, edges)
+    }
+
+    fn subflow_completed_state() -> CheckpointState {
+        let scope = scope();
+        CheckpointState::for_document(
+            scope.clone(),
+            "graph-1",
+            7,
+            &subflow_doc("w-child", 1, '0', false),
+            "a",
+        )
+        .unwrap()
+        .acquire_lease(0, &scope)
+        .unwrap()
+        .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("sf"))
+        .unwrap()
+        .complete_step(2, &scope, 1, "sf", "ksf", "out-sf", Some("b"))
+        .unwrap()
+        .release_lease(3, &scope, 1)
+        .unwrap()
+    }
+
+    fn subflow_current_state() -> CheckpointState {
+        let scope = scope();
+        CheckpointState::for_document(
+            scope.clone(),
+            "graph-1",
+            7,
+            &subflow_doc("w-child", 1, '0', false),
+            "a",
+        )
+        .unwrap()
+        .acquire_lease(0, &scope)
+        .unwrap()
+        .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("sf"))
+        .unwrap()
+        .release_lease(2, &scope, 1)
+        .unwrap()
+    }
+
+    #[test]
+    fn denies_changed_child_reference_on_completed_and_current_subflow() {
+        let completed = subflow_completed_state();
+        let unchanged = plan_migration(
+            &completed,
+            &subflow_doc("w-child", 1, '0', false),
+            &subflow_doc("w-child", 1, '0', true),
+            8,
+            "mig-subflow",
+        )
+        .unwrap();
+        assert_eq!(unchanged.added_approvals(), ["appr"]);
+        assert_eq!(unchanged.current_node(), Some("b"));
+        assert_eq!(unchanged.steps(), completed.steps());
+        for changed in [
+            subflow_doc("w-other", 1, '0', false),
+            subflow_doc("w-child", 2, '0', false),
+            subflow_doc("w-child", 1, '1', false),
+        ] {
+            assert_eq!(
+                code(plan_migration(
+                    &completed,
+                    &subflow_doc("w-child", 1, '0', false),
+                    &changed,
+                    8,
+                    "mig-subflow"
+                )),
+                "GRAPH_MIGRATION_INCOMPATIBLE"
+            );
+        }
+        let current = subflow_current_state();
+        let unchanged_current = plan_migration(
+            &current,
+            &subflow_doc("w-child", 1, '0', false),
+            &subflow_doc("w-child", 1, '0', true),
+            8,
+            "mig-subflow",
+        )
+        .unwrap();
+        assert_eq!(unchanged_current.current_node(), Some("sf"));
+        assert_eq!(
+            code(plan_migration(
+                &current,
+                &subflow_doc("w-child", 1, '0', false),
+                &subflow_doc("w-child", 1, '1', false),
+                8,
+                "mig-subflow"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_changed_child_reference_on_unresolved_subflow_frame() {
+        let scope = scope();
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("b", NodeKind::Task),
+                subflow_node("sf", "w-child", 1, '0'),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "b"),
+                edge("e3", "c", "sf"),
+                edge("e4", "b", "e"),
+                edge("e5", "sf", "e"),
+            ],
+        );
+        let state = CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "c")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "c", "kc", "out-c", Some("b"))
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap();
+        let unchanged = plan_migration(&state, &old, &old.clone(), 8, "mig-subflow").unwrap();
+        assert_eq!(unchanged.steps(), state.steps());
+        assert_eq!(unchanged.current_node(), Some("b"));
+        let changed = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("b", NodeKind::Task),
+                subflow_node("sf", "w-child", 1, '1'),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "b"),
+                edge("e3", "c", "sf"),
+                edge("e4", "b", "e"),
+                edge("e5", "sf", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &changed, 8, "mig-subflow")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let sibling = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("b", NodeKind::Task),
+                subflow_node("sf", "w-child", 1, '0'),
+                subflow_node("sf2", "w-child", 1, '0'),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "b"),
+                edge("e3", "c", "sf"),
+                edge("e4", "c", "sf2"),
+                edge("e5", "b", "e"),
+                edge("e6", "sf", "e"),
+                edge("e7", "sf2", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &sibling, 8, "mig-subflow")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn permits_safe_future_subflow_nodes() {
+        let state = linear_state();
+        let future_old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                subflow_node("sf", "w-child", 1, '0'),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sf"),
+                edge("e4", "sf", "e"),
+            ],
+        );
+        let future_new = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                subflow_node("sf", "w-other", 2, '1'),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sf"),
+                edge("e4", "sf", "e"),
+            ],
+        );
+        let plan = plan_migration(&state, &future_old, &future_new, 8, "mig-subflow").unwrap();
+        assert_eq!(plan.current_node(), Some("b"));
+        assert_eq!(plan.steps(), state.steps());
+        assert!(plan.added_approvals().is_empty());
+        let inserted = plan_migration(&state, &linear(), &future_old, 8, "mig-subflow").unwrap();
+        assert_eq!(inserted.current_node(), Some("b"));
+        assert!(inserted.added_approvals().is_empty());
+        let past_new = doc(
+            vec![
+                node("s", NodeKind::Start),
+                subflow_node("sf", "w-child", 1, '0'),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sf"),
+                edge("e2", "sf", "a"),
+                edge("e3", "a", "b"),
+                edge("e4", "b", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &linear(), &past_new, 8, "mig-subflow")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    fn approval_route_state(old: &GraphDocument) -> CheckpointState {
+        let scope = scope();
+        CheckpointState::for_document(scope.clone(), "graph-1", 7, old, "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap()
+    }
+
+    fn approval_route_old() -> GraphDocument {
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                cond("c"),
+                node("x", NodeKind::Task),
+                node("y", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "x"),
+                edge("e5", "c", "y"),
+                edge("e6", "x", "appr"),
+                edge("e7", "y", "e"),
+                edge("e8", "appr", "e"),
+            ],
+        )
+    }
+
+    #[test]
+    fn denies_rewiring_live_predecessor_around_existing_approval() {
+        let old = approval_route_old();
+        let state = approval_route_state(&old);
+        let same = plan_migration(&state, &old, &old.clone(), 8, "mig-route").unwrap();
+        assert!(same.added_approvals().is_empty());
+        assert_eq!(same.current_node(), Some("b"));
+        assert_eq!(same.steps(), state.steps());
+        let inserted = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                cond("c"),
+                node("x", NodeKind::Task),
+                node("n", NodeKind::Task),
+                node("y", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "x"),
+                edge("e5", "c", "y"),
+                edge("e6", "x", "n"),
+                edge("e7", "n", "appr"),
+                edge("e8", "y", "e"),
+                edge("e9", "appr", "e"),
+            ],
+        );
+        let plan = plan_migration(&state, &old, &inserted, 8, "mig-route").unwrap();
+        assert!(plan.added_approvals().is_empty());
+        assert_eq!(plan.current_node(), Some("b"));
+        assert_eq!(plan.steps(), state.steps());
+        let rewired = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                cond("c"),
+                node("x", NodeKind::Task),
+                node("y", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "x"),
+                edge("e5", "c", "y"),
+                edge("e6", "x", "e"),
+                edge("e7", "y", "appr"),
+                edge("e8", "appr", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &rewired, 8, "mig-route")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_bypass_into_post_approval_work_without_approval() {
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                cond("c"),
+                node("y", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "appr"),
+                edge("e5", "c", "y"),
+                edge("e6", "y", "appr"),
+                edge("e7", "appr", "x"),
+                edge("e8", "x", "e"),
+            ],
+        );
+        let state = approval_route_state(&old);
+        let same = plan_migration(&state, &old, &old.clone(), 8, "mig-post").unwrap();
+        assert!(same.added_approvals().is_empty());
+        assert_eq!(same.steps(), state.steps());
+        let inserted = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                cond("c"),
+                node("y", NodeKind::Task),
+                node("n", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "appr"),
+                edge("e5", "c", "y"),
+                edge("e6", "y", "n"),
+                edge("e7", "n", "appr"),
+                edge("e8", "appr", "x"),
+                edge("e9", "x", "e"),
+            ],
+        );
+        let plan = plan_migration(&state, &old, &inserted, 8, "mig-post").unwrap();
+        assert!(plan.added_approvals().is_empty());
+        assert_eq!(plan.current_node(), Some("b"));
+        let rewired = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                cond("c"),
+                node("y", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("x", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "appr"),
+                edge("e5", "c", "y"),
+                edge("e6", "y", "x"),
+                edge("e7", "x", "appr"),
+                edge("e8", "appr", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &rewired, 8, "mig-post")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_completed_replay_and_approval_routed_through_completed_node() {
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("x", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "a"),
+                edge("e3", "c", "b"),
+                edge("e4", "a", "appr"),
+                edge("e5", "b", "x"),
+                edge("e6", "x", "appr"),
+                edge("e7", "appr", "e"),
+            ],
+        );
+        let scope = scope();
+        let state = CheckpointState::for_document(scope.clone(), "graph-1", 7, &old, "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap();
+        let same = plan_migration(&state, &old, &old.clone(), 8, "mig-replay").unwrap();
+        assert!(same.added_approvals().is_empty());
+        assert_eq!(same.current_node(), Some("b"));
+        assert_eq!(same.steps(), state.steps());
+        let rewired = doc(
+            vec![
+                node("s", NodeKind::Start),
+                cond("c"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "a"),
+                edge("e3", "c", "b"),
+                edge("e4", "b", "a"),
+                edge("e5", "a", "appr"),
+                edge("e6", "appr", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &old, &rewired, 8, "mig-replay")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
     }
 }

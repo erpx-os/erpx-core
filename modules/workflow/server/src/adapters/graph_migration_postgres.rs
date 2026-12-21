@@ -1,6 +1,8 @@
 use crate::domain::default_workflow::MAX_VERSION;
-use crate::domain::graph_checkpoint::{CheckpointState, CheckpointStatus};
+use crate::domain::graph_checkpoint::{CheckpointState, CheckpointStatus, StepReceipt};
+use crate::domain::graph_document::{GraphDocument, NodeKind};
 use crate::domain::graph_migration::{MigrationPlan, apply_migration, plan_migration};
+use crate::domain::graph_subflow::{SubflowOperation, SubflowStack};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
 use serde_json::Value;
@@ -16,6 +18,8 @@ const RUN_VERSION: &str = "SELECT version FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
 const STEPS_BY_RUN: &str = "SELECT seq,step_key,node_id,next_node,status,output,lease_fence,created_at \
  FROM workflow_graph_run_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY seq";
+const SUBFLOW_STEPS_BY_RUN: &str = "SELECT seq,step_key,node_id,next_node,status,output,lease_fence,created_at \
+ FROM workflow_graph_subflow_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY seq";
 const REVISION_FOR_SHARE: &str = "SELECT company_id,product,workflow,version,schema_version,graph_doc::text AS graph_doc,created_by,created_at \
  FROM workflow_graph_revisions WHERE company_id=$1 AND product=$2 AND workflow=$3 AND version=$4 FOR SHARE";
 const MIGRATION_BY_KEY: &str = "SELECT company_id,product,workflow,run_key,migration_key,from_version,to_version,from_schema_version,to_schema_version,base_revision,plan,migrated_output,created_by,created_at \
@@ -72,6 +76,13 @@ fn approval_bypass() -> BusinessError {
     BusinessError::invalid(
         "GRAPH_MIGRATION_APPROVAL_BYPASS",
         "The migration plan does not preserve the approvals required by the target graph.",
+    )
+}
+
+fn subflow_active() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_SUBFLOW_ACTIVE",
+        "Finish or compatibly pin the active subflow child before migrating this parent.",
     )
 }
 
@@ -277,6 +288,7 @@ impl GraphMigration {
             && self.to_schema_version == i64::from(self.plan.to_schema_version())
             && revision_i64(self.plan.base_revision()).ok() == Some(self.base_revision)
             && self.plan.base_revision() == self.base_revision.max(0) as u64
+            && self.migrated.scope() == self.plan.scope()
             && self.migrated.pin().graph_id() == self.workflow
             && version_u64(self.to_version).ok() == Some(self.migrated.pin().graph_revision())
             && self.to_schema_version == i64::from(self.migrated.pin().graph_schema_version())
@@ -365,6 +377,94 @@ fn steps_coherent(
     chain_valid && start_provable && tail_valid
 }
 
+fn latest_subflow_stack(steps: &[StoredStep]) -> Result<Option<SubflowStack>, BusinessError> {
+    let Some(step) = steps.iter().max_by_key(|stored| stored.seq) else {
+        return Ok(None);
+    };
+    let kind = step.output.get("kind").and_then(Value::as_str);
+    if !matches!(kind, Some("graphSubflowInvoke" | "graphSubflowComplete")) {
+        return Ok(None);
+    }
+    if step.status != "completed" || step.lease_fence < 1 {
+        return Err(source_invalid());
+    }
+    let stack_value = step.output.get("stack").ok_or_else(source_invalid)?;
+    let stack = SubflowStack::parse(&stack_value.to_string()).map_err(|_| source_invalid())?;
+    let paired = matches!(
+        (kind, stack.last_operation()),
+        (
+            Some("graphSubflowInvoke"),
+            Some(SubflowOperation::Invoke)
+        ) | (
+            Some("graphSubflowComplete"),
+            Some(SubflowOperation::Complete)
+        )
+    );
+    if !paired {
+        return Err(source_invalid());
+    }
+    Ok(Some(stack))
+}
+
+fn subflow_migration_ok(
+    checkpoint: &CheckpointState,
+    from_document: &GraphDocument,
+    to_document: &GraphDocument,
+    subflow_steps: &[StoredStep],
+) -> Result<(), BusinessError> {
+    let Some(stack) = latest_subflow_stack(subflow_steps)? else {
+        return Ok(());
+    };
+    if stack.last_operation() != Some(SubflowOperation::Invoke) {
+        return Ok(());
+    }
+    let root_ok = stack.frames().first().is_some_and(|root| {
+        root.workflow_id() == checkpoint.pin().graph_id()
+    });
+    if stack.depth() < 2
+        || stack.tenant_id() != checkpoint.scope().tenant_id()
+        || !root_ok
+    {
+        return Err(source_invalid());
+    }
+    let Some(top) = stack.top() else {
+        return Err(source_invalid());
+    };
+    let Some(caller) = top.caller_node() else {
+        return Err(source_invalid());
+    };
+    if checkpoint.current_node() != Some(caller) {
+        return Err(subflow_active());
+    }
+    let (Some(old_pin), Some(new_pin)) = (
+        from_document.subflow_pin(caller),
+        to_document.subflow_pin(caller),
+    ) else {
+        return Err(subflow_active());
+    };
+    let compatible = old_pin == new_pin
+        && top.workflow_id() == new_pin.workflow_id.as_str()
+        && top.version() == new_pin.version
+        && top.digest() == new_pin.digest.as_str();
+    if compatible {
+        Ok(())
+    } else {
+        Err(subflow_active())
+    }
+}
+
+fn snapshot_steps_safe(steps: &[StepReceipt], document: &GraphDocument) -> bool {
+    steps.iter().all(|step| {
+        if document.node(step.node_id()).map(|node| node.kind) != Some(NodeKind::Subflow) {
+            return true;
+        }
+        let Some(pin) = document.subflow_pin(step.node_id()) else {
+            return false;
+        };
+        step.output() == format!("subflow:{}:{}", pin.digest, step.key()).as_str()
+    })
+}
+
 fn plan_matches(expected: &MigrationPlan, supplied: &MigrationPlan) -> Result<(), BusinessError> {
     if expected.added_approvals() != supplied.added_approvals() {
         return Err(approval_bypass());
@@ -373,6 +473,78 @@ fn plan_matches(expected: &MigrationPlan, supplied: &MigrationPlan) -> Result<()
         return Err(plan_mismatch());
     }
     Ok(())
+}
+
+fn receipt_stale(
+    checkpoint: &CheckpointState,
+    migrated: &CheckpointState,
+    plan: &MigrationPlan,
+) -> bool {
+    let coherent = checkpoint.scope() == migrated.scope()
+        && migrated.scope() == plan.scope()
+        && checkpoint.pin() == migrated.pin()
+        && checkpoint.revision() >= migrated.revision()
+        && checkpoint.preserves_history_of(migrated);
+    let plan_on_receipt = plan.base_revision() == migrated.revision()
+        && plan.steps() == migrated.steps()
+        && plan.loops() == migrated.loops()
+        && plan.current_node() == migrated.current_node();
+    let moved_on = checkpoint.revision() != migrated.revision()
+        || checkpoint.steps() != migrated.steps()
+        || checkpoint.loops() != migrated.loops()
+        || checkpoint.current_node() != migrated.current_node();
+    !coherent || (moved_on && plan_on_receipt)
+}
+
+fn replay_stale(checkpoint: &CheckpointState, existing: &GraphMigration) -> bool {
+    version_u64(existing.to_version).ok() == Some(checkpoint.pin().graph_revision())
+        && checkpoint != &existing.migrated
+}
+
+fn pre_migration_state(
+    migrated: &CheckpointState,
+    from_revision: u64,
+    from_schema_version: u32,
+    base_revision: u64,
+) -> Result<CheckpointState, BusinessError> {
+    let encoded = migrated.encode().map_err(|_| source_invalid())?;
+    let mut value: Value = serde_json::from_str(&encoded).map_err(|_| source_invalid())?;
+    let pin = value
+        .get_mut("pin")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(source_invalid)?;
+    pin.insert("graphRevision".to_owned(), Value::from(from_revision));
+    pin.insert(
+        "graphSchemaVersion".to_owned(),
+        Value::from(from_schema_version),
+    );
+    let root = value.as_object_mut().ok_or_else(source_invalid)?;
+    root.insert("revision".to_owned(), Value::from(base_revision));
+    CheckpointState::parse(&value.to_string()).map_err(|_| source_invalid())
+}
+
+fn verify_stored_plan(
+    existing: &GraphMigration,
+    from_document: &crate::domain::graph_document::GraphDocument,
+    to_document: &crate::domain::graph_document::GraphDocument,
+) -> Result<(), BusinessError> {
+    let pre = pre_migration_state(
+        &existing.migrated,
+        existing.plan.from_revision(),
+        existing.plan.from_schema_version(),
+        existing.plan.base_revision(),
+    )?;
+    let expected = plan_migration(
+        &pre,
+        from_document,
+        to_document,
+        existing.plan.to_revision(),
+        existing.plan.key(),
+    )?;
+    if !snapshot_steps_safe(existing.plan.steps(), from_document) {
+        return Err(source_invalid());
+    }
+    plan_matches(&expected, &existing.plan)
 }
 
 fn migrated_status(run_status: &str, base_revision: u64) -> &'static str {
@@ -591,6 +763,20 @@ async fn fetch_steps(
     rows.iter().map(step_from_row).collect()
 }
 
+async fn fetch_subflow_steps(
+    connection: &mut PgConnection,
+    scope: &GraphMigrationScope,
+) -> Result<Vec<StoredStep>, Error> {
+    let rows = sqlx::query(SUBFLOW_STEPS_BY_RUN)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_all(&mut *connection)
+        .await?;
+    rows.iter().map(step_from_row).collect()
+}
+
 async fn fetch_revision_document(
     connection: &mut PgConnection,
     scope: &GraphMigrationScope,
@@ -673,23 +859,23 @@ async fn fetch_migration_by_from(
     migration_from_row(scope, &row).map(Some)
 }
 
-async fn chain_reaches(
+async fn chain_tail(
     connection: &mut PgConnection,
     scope: &GraphMigrationScope,
     original: i64,
     target: i64,
-) -> Result<bool, Error> {
+) -> Result<Option<GraphMigration>, Error> {
     let mut current = original;
     let mut visited: HashSet<i64> = HashSet::from([current]);
     loop {
-        if current == target {
-            return Ok(true);
-        }
         let Some(record) = fetch_migration_by_from(connection, scope, current).await? else {
-            return Ok(false);
+            return Ok(None);
         };
         if record.to_version <= current || !visited.insert(record.to_version) {
-            return Ok(false);
+            return Ok(None);
+        }
+        if record.to_version == target {
+            return Ok(Some(record));
         }
         current = record.to_version;
     }
@@ -745,6 +931,21 @@ impl PgGraphMigrationStore {
             if !supplied {
                 return Err(concurrent().into());
             }
+            if replay_stale(&run.checkpoint, &existing) {
+                return Err(stale_version().into());
+            }
+            if version_u64(existing.to_version).ok()
+                != Some(run.checkpoint.pin().graph_revision())
+            {
+                return Err(stale_version().into());
+            }
+            let from_document =
+                fetch_revision_document(connection, scope, existing.from_version, false).await?;
+            let to_document =
+                fetch_revision_document(connection, scope, existing.to_version, true).await?;
+            verify_stored_plan(&existing, &from_document, &to_document)?;
+            let subflow_steps = fetch_subflow_steps(connection, scope).await?;
+            subflow_migration_ok(&run.checkpoint, &from_document, &to_document, &subflow_steps)?;
             let migrated = apply_migration(&run.checkpoint, plan)?;
             if migrated != existing.migrated {
                 return Err(revision_conflict().into());
@@ -761,10 +962,15 @@ impl PgGraphMigrationStore {
         let pin_at_from = pin.graph_revision() == plan.from_revision()
             && pin.graph_schema_version() == plan.from_schema_version();
         let original_at_from = run.version == from_version;
-        if !pin_at_from
-            || (!original_at_from
-                && !chain_reaches(connection, scope, run.version, from_version).await?)
-        {
+        let chain_stale = if original_at_from {
+            false
+        } else {
+            match chain_tail(connection, scope, run.version, from_version).await? {
+                Some(existing) => receipt_stale(&run.checkpoint, &existing.migrated, plan),
+                None => true,
+            }
+        };
+        if !pin_at_from || chain_stale {
             return Err(stale_version().into());
         }
         if matches!(run.status.as_str(), "completed" | "failed" | "cancelled")
@@ -790,6 +996,11 @@ impl PgGraphMigrationStore {
             plan.key(),
         )?;
         plan_matches(&expected, plan)?;
+        let subflow_steps = fetch_subflow_steps(connection, scope).await?;
+        subflow_migration_ok(&run.checkpoint, &from_document, &to_document, &subflow_steps)?;
+        if !snapshot_steps_safe(run.checkpoint.steps(), &from_document) {
+            return Err(source_invalid().into());
+        }
         let migrated = apply_migration(&run.checkpoint, plan)?;
         let record = GraphMigration {
             company: scope.company.clone(),
@@ -931,6 +1142,7 @@ mod tests {
     use super::*;
     use crate::domain::graph_checkpoint::CheckpointScope;
     use crate::domain::graph_document::{EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind};
+    use crate::domain::graph_loop::LoopStatus;
 
     fn company() -> CompanyId {
         CompanyId::new("company-1").unwrap()
@@ -1273,6 +1485,237 @@ mod tests {
     }
 
     #[test]
+    fn receipt_stale_rejects_moved_on_and_dropped_receipts() {
+        let migrated = record().migrated;
+        let on_receipt =
+            plan_migration(&migrated, &linear_approval(), &linear_approval(), 9, "mig-2").unwrap();
+        assert!(!receipt_stale(&migrated, &migrated, &on_receipt));
+        let scope = checkpoint_scope();
+        let advanced = CheckpointState::for_document(scope.clone(), "graph-1", 8, &linear_approval(), "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .unwrap()
+            .complete_step(2, &scope, 1, "b", "kb", "out-b", Some("appr"))
+            .unwrap()
+            .release_lease(3, &scope, 1)
+            .unwrap();
+        assert!(receipt_stale(&advanced, &migrated, &on_receipt));
+        let fresh =
+            plan_migration(&advanced, &linear_approval(), &linear_approval(), 9, "mig-2").unwrap();
+        assert!(receipt_stale(&advanced, &migrated, &fresh));
+        let dropped = CheckpointState::for_document(scope.clone(), "graph-1", 8, &linear_approval(), "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "changed", Some("b"))
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap();
+        let dropped_plan =
+            plan_migration(&dropped, &linear_approval(), &linear_approval(), 9, "mig-3").unwrap();
+        assert!(receipt_stale(&dropped, &migrated, &dropped_plan));
+        let prior = CheckpointState::for_document(scope.clone(), "graph-1", 8, &linear_approval(), "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("s"))
+            .unwrap()
+            .complete_step(2, &scope, 1, "s", "ks", "out-s", Some("b"))
+            .unwrap()
+            .release_lease(3, &scope, 1)
+            .unwrap();
+        let later = prior
+            .acquire_lease(4, &scope)
+            .unwrap()
+            .complete_step(5, &scope, 2, "b", "kb", "out-b", Some("appr"))
+            .unwrap()
+            .release_lease(6, &scope, 2)
+            .unwrap();
+        let later_plan =
+            plan_migration(&later, &linear_approval(), &linear_approval(), 9, "mig-4").unwrap();
+        assert!(!receipt_stale(&later, &prior, &later_plan));
+        let prior_plan =
+            plan_migration(&prior, &linear_approval(), &linear_approval(), 9, "mig-4").unwrap();
+        assert!(receipt_stale(&later, &prior, &prior_plan));
+    }
+
+    fn loop_doc() -> GraphDocument {
+        let mut gate = node("c", NodeKind::Condition);
+        gate.config = Some(serde_json::json!({ "conditionId": "route-1" }));
+        let mut loop_node = node("loop-1", NodeKind::Loop);
+        loop_node.config = Some(serde_json::json!({ "maxIterations": 3 }));
+        let mut back_edge = edge("e3", "a", "loop-1");
+        back_edge.kind = EdgeKind::Back;
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                gate,
+                node("a", NodeKind::Task),
+                loop_node,
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "a"),
+                back_edge,
+                edge("e4", "c", "loop-1"),
+                edge("e5", "loop-1", "e"),
+            ],
+        )
+    }
+
+    fn loop_receipt() -> CheckpointState {
+        let scope = checkpoint_scope();
+        let document = loop_doc();
+        let state = CheckpointState::for_document(scope.clone(), "graph-1", 7, &document, "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("loop-1"))
+            .unwrap()
+            .add_loop(2, &scope, 1, "loop-1", 3)
+            .unwrap()
+            .advance_loop(3, &scope, 1, "loop-1", "adv-1")
+            .unwrap()
+            .release_lease(4, &scope, 1)
+            .unwrap();
+        let plan = plan_migration(&state, &document, &document, 8, "mig-loop-1").unwrap();
+        apply_migration(&state, &plan).unwrap()
+    }
+
+    fn loop_completed(receipt: &CheckpointState) -> CheckpointState {
+        let scope = checkpoint_scope();
+        receipt
+            .acquire_lease(6, &scope)
+            .unwrap()
+            .advance_loop(7, &scope, 2, "loop-1", "adv-2")
+            .unwrap()
+            .complete_loop(8, &scope, 2, "loop-1", "done-1")
+            .unwrap()
+            .release_lease(9, &scope, 2)
+            .unwrap()
+    }
+
+    fn tampered_checkpoint(state: &CheckpointState, edit: impl Fn(&mut Value)) -> CheckpointState {
+        let mut value: Value = serde_json::from_str(&state.encode().unwrap()).unwrap();
+        edit(&mut value);
+        CheckpointState::parse(&value.to_string()).unwrap()
+    }
+
+    #[test]
+    fn receipt_stale_allows_valid_loop_advancement_and_completion() {
+        let document = loop_doc();
+        let receipt = loop_receipt();
+        let completed = loop_completed(&receipt);
+        assert_eq!(completed.loop_state("loop-1").unwrap().iteration(), 2);
+        assert_eq!(
+            completed.loop_state("loop-1").unwrap().status(),
+            LoopStatus::Completed
+        );
+        let fresh =
+            plan_migration(&completed, &document, &document, 9, "mig-loop-2").unwrap();
+        assert!(!receipt_stale(&completed, &receipt, &fresh));
+        let on_receipt =
+            plan_migration(&receipt, &document, &document, 9, "mig-loop-2").unwrap();
+        assert!(receipt_stale(&completed, &receipt, &on_receipt));
+    }
+
+    #[test]
+    fn receipt_stale_rejects_scope_and_loop_tampering() {
+        let document = loop_doc();
+        let receipt = loop_receipt();
+        let on_receipt =
+            plan_migration(&receipt, &document, &document, 9, "mig-loop-2").unwrap();
+        for checkpoint in [
+            tampered_checkpoint(&receipt, |value| {
+                value["scope"]["runId"] = Value::String("run-2".into());
+            }),
+            tampered_checkpoint(&receipt, |value| {
+                value["loops"] = Value::Array(vec![]);
+            }),
+            tampered_checkpoint(&receipt, |value| {
+                value["loops"][0]["iteration"] = Value::from(0_u32);
+            }),
+            tampered_checkpoint(&receipt, |value| {
+                value["loops"][0]["revision"] = Value::from(0_u64);
+            }),
+            tampered_checkpoint(&receipt, |value| {
+                value["loops"][0]["limit"] = Value::from(2_u32);
+            }),
+        ] {
+            assert!(receipt_stale(&checkpoint, &receipt, &on_receipt), "{checkpoint:?}");
+        }
+    }
+
+    #[test]
+    fn record_validation_rejects_foreign_migrated_scope() {
+        let mut value = record();
+        value.migrated = tampered_checkpoint(&value.migrated, |json| {
+            json["scope"]["runId"] = Value::String("run-2".into());
+        });
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "GRAPH_MIGRATION_INVALID"
+        );
+    }
+
+    #[test]
+    fn replay_stale_only_when_checkpoint_left_receipt() {
+        let receipt = record();
+        assert!(!replay_stale(&receipt.migrated, &receipt));
+        assert!(!replay_stale(&linear_state(), &receipt));
+        let scope = checkpoint_scope();
+        let advanced = CheckpointState::for_document(scope.clone(), "graph-1", 8, &linear_approval(), "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .unwrap()
+            .complete_step(2, &scope, 1, "b", "kb", "out-b", Some("appr"))
+            .unwrap()
+            .release_lease(3, &scope, 1)
+            .unwrap();
+        assert!(replay_stale(&advanced, &receipt));
+    }
+
+    #[test]
+    fn stored_plan_reverification_rejects_tampered_documents() {
+        let value = record();
+        assert_eq!(
+            verify_stored_plan(&value, &linear(), &linear_approval()),
+            Ok(())
+        );
+        assert_eq!(
+            verify_stored_plan(&value, &linear(), &linear_extra_task())
+                .unwrap_err()
+                .code,
+            "GRAPH_MIGRATION_APPROVAL_BYPASS"
+        );
+        let mut source = linear();
+        source
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "a")
+            .unwrap()
+            .config = Some(serde_json::json!({ "amount": 100 }));
+        let mut target = linear_approval();
+        target
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "a")
+            .unwrap()
+            .config = Some(serde_json::json!({ "amount": 200 }));
+        assert_eq!(
+            verify_stored_plan(&value, &source, &target)
+                .unwrap_err()
+                .code,
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
     fn stored_migration_maps_exactly_and_rejects_other_scope() {
         let value = record();
         let plan_json: Value = serde_json::from_str(&value.plan.encode().unwrap()).unwrap();
@@ -1355,6 +1798,154 @@ mod tests {
             UPDATE_RUN_MIGRATED.contains("updated_at<=$9"),
             "{UPDATE_RUN_MIGRATED}"
         );
+    }
+
+    fn subflow_node(id: &str, version: u64, digest: &str) -> GraphNode {
+        let mut value = node(id, NodeKind::Subflow);
+        value.config = Some(serde_json::json!({
+            "workflowId": "w-sub",
+            "version": version,
+            "digest": digest,
+        }));
+        value
+    }
+
+    fn subflow_parent(version: u64, digest: &str, future_approval: bool) -> GraphDocument {
+        if future_approval {
+            doc(
+                vec![
+                    node("s", NodeKind::Start),
+                    subflow_node("sub", version, digest),
+                    node("appr", NodeKind::Approval),
+                    node("e", NodeKind::End),
+                ],
+                vec![
+                    edge("e1", "s", "sub"),
+                    edge("e2", "sub", "appr"),
+                    edge("e3", "appr", "e"),
+                ],
+            )
+        } else {
+            doc(
+                vec![
+                    node("s", NodeKind::Start),
+                    subflow_node("sub", version, digest),
+                    node("e", NodeKind::End),
+                ],
+                vec![edge("e1", "s", "sub"), edge("e2", "sub", "e")],
+            )
+        }
+    }
+
+    fn invoked_subflow(version: u32, digest: &str) -> (SubflowStack, SubflowStack) {
+        use crate::domain::graph_subflow::{
+            InputBinding, OutputBinding, Port, Privilege, SubflowContract, SubflowInvocation,
+            ValueKind,
+        };
+        use std::collections::BTreeMap;
+        let contract = SubflowContract::new(
+            "w-sub",
+            version,
+            digest,
+            "company-1",
+            Privilege::Operator,
+            vec![Port::new("title", ValueKind::Text, true).unwrap()],
+            vec![Port::new("result", ValueKind::Text, true).unwrap()],
+        )
+        .unwrap();
+        let invocation = SubflowInvocation {
+            workflow_id: "w-sub".into(),
+            version,
+            digest: digest.to_owned(),
+            tenant_id: "company-1".into(),
+            privilege: Privilege::Viewer,
+            caller_node: "sub".into(),
+            input_bindings: vec![InputBinding {
+                from: "title".into(),
+                to: "title".into(),
+            }],
+            output_bindings: vec![OutputBinding {
+                from: "result".into(),
+                to: "outcome".into(),
+            }],
+        };
+        let root = SubflowStack::new(
+            "company-1",
+            "graph-1",
+            7,
+            &"0".repeat(64),
+            Privilege::Administrator,
+        )
+        .unwrap();
+        let values = BTreeMap::from([("title".to_owned(), Value::String("typed-secret".into()))]);
+        let invoked = root.invoke(0, "k-invoke", &contract, &invocation, &values).unwrap();
+        let outputs = BTreeMap::from([("result".to_owned(), Value::String("child-ok".into()))]);
+        let (completed, _) = invoked.complete(1, "k-complete", &contract, &outputs).unwrap();
+        (invoked, completed)
+    }
+
+    fn subflow_step(seq: i64, kind: &str, stack: &SubflowStack) -> StoredStep {
+        let stack_value: Value = serde_json::from_str(&stack.encode().unwrap()).unwrap();
+        StoredStep {
+            seq,
+            step_key: format!("k-{seq}"),
+            node_id: format!("subflow-{}", stack.revision()),
+            next_node: None,
+            status: "completed".into(),
+            output: serde_json::json!({ "kind": kind, "stack": stack_value }),
+            lease_fence: 1,
+        }
+    }
+
+    #[test]
+    fn subflow_gate_preserves_active_frame_and_hides_typed_payload() {
+        let digest_a = "a".repeat(64);
+        let digest_b = "b".repeat(64);
+        let from = subflow_parent(3, &digest_a, false);
+        let state = CheckpointState::for_document(checkpoint_scope(), "graph-1", 7, &from, "sub")
+            .unwrap();
+        let (invoked, completed) = invoked_subflow(3, &digest_a);
+        let invoked_step = subflow_step(1, "graphSubflowInvoke", &invoked);
+        let compatible_future = subflow_parent(3, &digest_a, true);
+        assert_eq!(
+            subflow_migration_ok(&state, &from, &compatible_future, &[invoked_step.clone()]),
+            Ok(())
+        );
+        let repinned = subflow_parent(4, &digest_b, false);
+        assert_eq!(
+            subflow_migration_ok(&state, &from, &repinned, &[invoked_step.clone()])
+                .unwrap_err()
+                .code,
+            "GRAPH_MIGRATION_SUBFLOW_ACTIVE"
+        );
+        let (invoked_b, _) = invoked_subflow(4, &digest_b);
+        let forged_step = subflow_step(1, "graphSubflowInvoke", &invoked_b);
+        assert_eq!(
+            subflow_migration_ok(&state, &from, &compatible_future, &[forged_step])
+                .unwrap_err()
+                .code,
+            "GRAPH_MIGRATION_SUBFLOW_ACTIVE"
+        );
+        let completed_step = subflow_step(2, "graphSubflowComplete", &completed);
+        assert_eq!(
+            subflow_migration_ok(&state, &from, &repinned, &[invoked_step, completed_step]),
+            Ok(())
+        );
+        let safe: StepReceipt = serde_json::from_value(serde_json::json!({
+            "nodeId": "sub",
+            "key": "k1",
+            "output": format!("subflow:{digest_a}:k1"),
+        }))
+        .unwrap();
+        assert!(snapshot_steps_safe(&[safe], &from));
+        let leaking: StepReceipt = serde_json::from_value(serde_json::json!({
+            "nodeId": "sub",
+            "key": "k1",
+            "output": invoked.encode().unwrap(),
+        }))
+        .unwrap();
+        assert!(!snapshot_steps_safe(&[leaking], &from));
+        assert!(SUBFLOW_STEPS_BY_RUN.contains("workflow_graph_subflow_steps"));
     }
 
     #[test]

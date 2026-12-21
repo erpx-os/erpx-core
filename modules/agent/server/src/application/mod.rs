@@ -11,3 +11,5 @@ pub mod supplementary_menu;
 pub mod workspace_projection;
 pub mod workspace_form;
 pub mod workspace_generation;
+pub mod workspace_relation;
+pub mod workspace_collection;

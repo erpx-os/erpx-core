@@ -193,7 +193,7 @@ pub fn named_authority(
     pool: &[String],
     requester: &str,
     assignee: Option<&str>,
-    _phase: &str,
+    phase: &str,
 ) -> TaskDecisionAuthority {
     let eligible = decider == approver || pool.iter().any(|id| id == decider);
     if !eligible {
@@ -208,7 +208,7 @@ pub fn named_authority(
             blocked_reason: Some("This approval would be a self-approval.".into()),
         };
     }
-    if decider == requester {
+    if phase != "completion" && decider == requester {
         return TaskDecisionAuthority {
             can_decide: false,
             blocked_reason: Some("This approval would be a self-approval.".into()),
@@ -387,7 +387,7 @@ impl ApprovalState {
         let decider_ok = self.decided_by.as_deref().is_some_and(|id| {
             (id == self.approver_user_id || self.approver_pool.iter().any(|pool| pool == id))
                 && self.assignee_user_id.as_deref() != Some(id)
-                && id != self.requester_user_id
+                && (id != self.requester_user_id || self.phase == "completion")
         });
         let decided = match self.status {
             ApprovalStatus::Pending | ApprovalStatus::Expired => {
@@ -540,6 +540,42 @@ impl ApprovalState {
         key: &str,
         now: i64,
     ) -> Result<Self, BusinessError> {
+        let replay_note = if note.trim().is_empty() {
+            None
+        } else {
+            Some(note)
+        };
+        let delegated_replay = now >= self.suspended_at
+            && self.decision_key.as_deref() == Some(key)
+            && self.decided_by.as_deref() == Some(decider_user_id)
+            && self.decision == Some(action)
+            && self.note.as_deref() == replay_note
+            && decider_user_id != self.approver_user_id
+            && self.approver_pool.iter().any(|id| id == decider_user_id);
+        if delegated_replay {
+            if now >= self.expires_at {
+                return Err(expired());
+            }
+            if self.assignee_user_id.as_deref() == Some(decider_user_id)
+                || (self.phase != "completion" && decider_user_id == self.requester_user_id)
+            {
+                return Err(self_decision());
+            }
+            let expected = named_authority(
+                decider_user_id,
+                &self.approver_user_id,
+                &self.approver_pool,
+                &self.requester_user_id,
+                self.assignee_user_id.as_deref(),
+                &self.phase,
+            );
+            if !expected.can_decide
+                || authority.can_decide != expected.can_decide
+                || authority.blocked_reason != expected.blocked_reason
+            {
+                return Err(not_current());
+            }
+        }
         let state = self.resume_at(now)?;
         if !valid_id(decider_user_id) || !valid_id(key) || !valid_note(note) {
             return Err(invalid_input());
@@ -575,7 +611,7 @@ impl ApprovalState {
         if state.assignee_user_id.as_deref() == Some(decider_user_id) {
             return Err(self_decision());
         }
-        if decider_user_id == state.requester_user_id {
+        if state.phase != "completion" && decider_user_id == state.requester_user_id {
             return Err(self_decision());
         }
         let expected = named_authority(
@@ -1141,8 +1177,8 @@ mod tests {
         );
         let requester_completion =
             enter_with("requester-1", &[], "requester-1", None, "completion");
-        assert_eq!(
-            code(requester_completion.decide(
+        let completion_approved = requester_completion
+            .decide(
                 0,
                 &approval_scope(),
                 "requester-1",
@@ -1151,9 +1187,10 @@ mod tests {
                 "",
                 "k1",
                 150,
-            )),
-            "GRAPH_APPROVAL_SELF_DECISION"
-        );
+            )
+            .unwrap();
+        assert_eq!(completion_approved.status(), ApprovalStatus::Approved);
+        assert_eq!(completion_approved.decided_by(), Some("requester-1"));
         assert_eq!(
             code(requester_completion.decide(
                 0,
@@ -1165,7 +1202,7 @@ mod tests {
                 "k1",
                 150,
             )),
-            "GRAPH_APPROVAL_SELF_DECISION"
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
         let requester_pool_completion = enter_with(
             "approver-1",
@@ -1174,19 +1211,20 @@ mod tests {
             None,
             "completion",
         );
-        assert_eq!(
-            code(requester_pool_completion.decide(
+        let pool_completion_rejected = requester_pool_completion
+            .decide(
                 0,
                 &approval_scope(),
                 "requester-1",
                 &allow(),
-                ApprovalDecision::Approve,
-                "",
+                ApprovalDecision::Reject,
+                "cancel completion",
                 "k1",
                 150,
-            )),
-            "GRAPH_APPROVAL_SELF_DECISION"
-        );
+            )
+            .unwrap();
+        assert_eq!(pool_completion_rejected.status(), ApprovalStatus::Rejected);
+        assert_eq!(pool_completion_rejected.decided_by(), Some("requester-1"));
         let assignee_pool_completion = enter_with(
             "approver-1",
             &["assignee-1"],
@@ -1230,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn named_authority_excludes_requester_and_assignee_at_every_phase() {
+    fn named_authority_blocks_assignee_always_and_requester_outside_completion() {
         let pool = vec!["pool-1".to_string()];
         assert!(
             !named_authority(
@@ -1289,15 +1327,12 @@ mod tests {
             None,
             "completion",
         );
-        assert!(!requester_completion.can_decide);
-        assert_eq!(
-            requester_completion.blocked_reason.as_deref(),
-            Some("This approval would be a self-approval.")
-        );
+        assert!(requester_completion.can_decide);
+        assert_eq!(requester_completion.blocked_reason, None);
         let pool_with_both = vec!["assignee-1".to_string(), "requester-1".to_string()];
         for phase in ["start", "completion"] {
-            assert!(
-                !named_authority(
+            assert_eq!(
+                named_authority(
                     "requester-1",
                     "approver-1",
                     &pool_with_both,
@@ -1306,6 +1341,7 @@ mod tests {
                     phase,
                 )
                 .can_decide,
+                phase == "completion",
                 "{phase}"
             );
             assert!(
@@ -1415,13 +1451,13 @@ mod tests {
                 0,
                 &approval_scope(),
                 "requester-1",
-                &allow(),
+                &deny(),
                 ApprovalDecision::Approve,
                 "",
                 "k1",
                 150,
             )),
-            "GRAPH_APPROVAL_SELF_DECISION"
+            "GRAPH_APPROVAL_NOT_CURRENT_APPROVER"
         );
     }
 
@@ -1535,6 +1571,119 @@ mod tests {
             )
             .unwrap();
         assert_eq!(late_replay, applied);
+    }
+
+    #[test]
+    fn delegated_replay_rechecks_authority_expiry_and_self() {
+        let applied = suspended()
+            .decide(
+                0,
+                &approval_scope(),
+                "pool-1",
+                &allow(),
+                ApprovalDecision::Approve,
+                "",
+                "k1",
+                150,
+            )
+            .unwrap();
+        assert_eq!(
+            applied
+                .decide(
+                    1,
+                    &approval_scope(),
+                    "pool-1",
+                    &allow(),
+                    ApprovalDecision::Approve,
+                    "",
+                    "k1",
+                    150,
+                )
+                .unwrap(),
+            applied
+        );
+        let denied = applied
+            .decide(
+                1,
+                &approval_scope(),
+                "pool-1",
+                &deny(),
+                ApprovalDecision::Approve,
+                "",
+                "k1",
+                150,
+            )
+            .unwrap_err();
+        assert_eq!(denied.code, "GRAPH_APPROVAL_NOT_CURRENT_APPROVER");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        for now in [200, 9_999] {
+            assert_eq!(
+                code(applied.decide(
+                    1,
+                    &approval_scope(),
+                    "pool-1",
+                    &allow(),
+                    ApprovalDecision::Approve,
+                    "",
+                    "k1",
+                    now,
+                )),
+                "GRAPH_APPROVAL_EXPIRED",
+                "{now}"
+            );
+        }
+        let mut requester_pool = enter_with(
+            "approver-1",
+            &["requester-1"],
+            "requester-1",
+            None,
+            "start",
+        );
+        requester_pool.status = ApprovalStatus::Approved;
+        requester_pool.decision = Some(ApprovalDecision::Approve);
+        requester_pool.decided_by = Some("requester-1".into());
+        requester_pool.decision_key = Some("k1".into());
+        requester_pool.decided_at = Some(150);
+        requester_pool.revision = 1;
+        assert_eq!(
+            code(requester_pool.decide(
+                1,
+                &approval_scope(),
+                "requester-1",
+                &allow(),
+                ApprovalDecision::Approve,
+                "",
+                "k1",
+                150,
+            )),
+            "GRAPH_APPROVAL_SELF_DECISION"
+        );
+        let mut assignee_pool = enter_with(
+            "approver-1",
+            &["assignee-1"],
+            "requester-1",
+            Some("assignee-1"),
+            "start",
+        );
+        assignee_pool.status = ApprovalStatus::Approved;
+        assignee_pool.decision = Some(ApprovalDecision::Approve);
+        assignee_pool.decided_by = Some("assignee-1".into());
+        assignee_pool.decision_key = Some("k1".into());
+        assignee_pool.decided_at = Some(150);
+        assignee_pool.revision = 1;
+        assert_eq!(
+            code(assignee_pool.decide(
+                1,
+                &approval_scope(),
+                "assignee-1",
+                &allow(),
+                ApprovalDecision::Approve,
+                "",
+                "k1",
+                150,
+            )),
+            "GRAPH_APPROVAL_SELF_DECISION"
+        );
     }
 
     #[test]
@@ -1966,7 +2115,7 @@ mod tests {
             .unwrap();
         let encoded = approved.encode().unwrap();
         assert_eq!(ApprovalState::parse(&encoded).unwrap(), approved);
-        for forged in ["requester-1", "assignee-1"] {
+        for forged in ["assignee-1"] {
             let tampered = encoded.replace(
                 "\"decidedBy\":\"approver-1\"",
                 &format!("\"decidedBy\":\"{forged}\""),
@@ -1990,10 +2139,16 @@ mod tests {
                 "{forged}"
             );
         }
+        let requester_tampered = encoded.replace(
+            "\"decidedBy\":\"approver-1\"",
+            "\"decidedBy\":\"requester-1\"",
+        );
+        assert_ne!(requester_tampered, encoded);
+        assert!(ApprovalState::parse(&requester_tampered).is_ok());
     }
 
     #[test]
-    fn completion_self_approval_cannot_resume_checkpoint() {
+    fn completion_requester_approval_resumes_checkpoint() {
         let checkpoint = running();
         let pending = ApprovalState::enter(
             approval_scope(),
@@ -2007,24 +2162,11 @@ mod tests {
             200,
         )
         .unwrap();
-        assert_eq!(
-            code(pending.decide(
-                0,
-                &approval_scope(),
-                "requester-1",
-                &allow(),
-                ApprovalDecision::Approve,
-                "",
-                "k1",
-                150,
-            )),
-            "GRAPH_APPROVAL_SELF_DECISION"
-        );
         let approved = pending
             .decide(
                 0,
                 &approval_scope(),
-                "pool-1",
+                "requester-1",
                 &allow(),
                 ApprovalDecision::Approve,
                 "",
@@ -2038,7 +2180,7 @@ mod tests {
         assert!(resumed.is_completed("a"));
         assert_eq!(resumed.current_node(), Some("e"));
         let mut forged = approved;
-        forged.decided_by = Some("requester-1".into());
+        forged.decided_by = Some("stranger-1".into());
         assert_eq!(
             code(forged.complete_checkpoint(
                 &checkpoint,

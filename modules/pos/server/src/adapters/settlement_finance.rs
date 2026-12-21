@@ -34,6 +34,58 @@ fn source_required() -> BusinessError {
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettlementFinanceMode {
+    LegacySharedDb,
+    Isolated,
+}
+
+fn mode_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_SETTLEMENT_FINANCE_MODE_INVALID",
+        "The POS settlement Finance source is unavailable.",
+    )
+}
+
+fn settlement_finance_mode_from(
+    value: Option<&str>,
+) -> Result<SettlementFinanceMode, BusinessError> {
+    match value {
+        None | Some("legacy-shared-db") => Ok(SettlementFinanceMode::LegacySharedDb),
+        Some("isolated") => Ok(SettlementFinanceMode::Isolated),
+        Some(_) => Err(mode_invalid()),
+    }
+}
+
+fn settlement_finance_mode_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Result<SettlementFinanceMode, BusinessError> {
+    match value {
+        Ok(value) => settlement_finance_mode_from(Some(&value)),
+        Err(std::env::VarError::NotPresent) => settlement_finance_mode_from(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(mode_invalid()),
+    }
+}
+
+pub fn settlement_finance_mode() -> Result<SettlementFinanceMode, BusinessError> {
+    settlement_finance_mode_from_var(std::env::var("ERPX_POS_FINANCE_FACTS_MODE"))
+}
+
+fn require_mode(error: &Option<BusinessError>) -> Result<(), BusinessError> {
+    match error {
+        Some(error) => Err(error.clone()),
+        None => Ok(()),
+    }
+}
+
+fn require_facts(mode: SettlementFinanceMode, supplied: bool) -> Result<(), BusinessError> {
+    if mode == SettlementFinanceMode::Isolated && !supplied {
+        return Err(source_required());
+    }
+    Ok(())
+}
+
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.chars().count() <= 200
 }
@@ -105,17 +157,119 @@ fn provider_stripe_account(accounts_json: &str) -> Result<(String, String), Busi
     Ok((chart, stripe))
 }
 
+pub trait SettlementFinanceFactsPort: Send {
+    fn setup_accounts_valid<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        chart: &'a str,
+        currency: &'a str,
+        account_ids: &'a [String],
+    ) -> PosFuture<'a, bool>;
+    fn service_charge_account_valid<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        chart: &'a str,
+        currency: &'a str,
+        account: &'a str,
+    ) -> PosFuture<'a, bool>;
+    fn commerce_currency<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+    ) -> PosFuture<'a, Option<String>>;
+    fn open_period<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        date: &'a str,
+    ) -> PosFuture<'a, Option<String>>;
+    fn bank_transaction<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        id: &'a str,
+    ) -> PosFuture<'a, Option<PosBankTransaction>>;
+    fn manual_journal_net<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        journal_id: &'a str,
+        currency: &'a str,
+        stripe_account: &'a str,
+    ) -> PosFuture<'a, Option<i64>>;
+    fn journal_line_net<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        journal_id: &'a str,
+        account: &'a str,
+    ) -> PosFuture<'a, i64>;
+    fn bank_match_target_exists<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        journal_id: &'a str,
+    ) -> PosFuture<'a, bool>;
+    fn match_bank_payout<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        bank_transaction_id: &'a str,
+        settlement_id: &'a str,
+    ) -> PosFuture<'a, ()>;
+}
+
 pub struct PgPosSettlementFinance<'c> {
     connection: &'c mut PgConnection,
     company: CompanyId,
+    mode: SettlementFinanceMode,
+    mode_error: Option<BusinessError>,
+    facts: Option<Box<dyn SettlementFinanceFactsPort>>,
 }
 
 impl<'c> PgPosSettlementFinance<'c> {
     pub fn new(connection: &'c mut PgConnection, company: CompanyId) -> Self {
-        Self { connection, company }
+        let (mode, mode_error) = match settlement_finance_mode() {
+            Ok(mode) => (mode, None),
+            Err(error) => (SettlementFinanceMode::Isolated, Some(error)),
+        };
+        Self {
+            connection,
+            company,
+            mode,
+            mode_error,
+            facts: None,
+        }
+    }
+
+    pub fn legacy(connection: &'c mut PgConnection, company: CompanyId) -> Self {
+        Self {
+            connection,
+            company,
+            mode: SettlementFinanceMode::LegacySharedDb,
+            mode_error: None,
+            facts: None,
+        }
+    }
+
+    pub fn with_facts(
+        connection: &'c mut PgConnection,
+        company: CompanyId,
+        facts: Box<dyn SettlementFinanceFactsPort>,
+    ) -> Self {
+        Self {
+            connection,
+            company,
+            mode: SettlementFinanceMode::Isolated,
+            mode_error: None,
+            facts: Some(facts),
+        }
     }
 
     async fn ready(&mut self) -> Result<(), BusinessError> {
+        require_mode(&self.mode_error)?;
         if !self.connection.is_in_transaction()
             || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
                 .fetch_one(&mut *self.connection)
@@ -139,6 +293,13 @@ impl<'c> PgPosSettlementFinance<'c> {
         currency: &str,
         account_ids: &[String],
     ) -> Result<bool, BusinessError> {
+        if self.mode == SettlementFinanceMode::Isolated {
+            require_facts(self.mode, self.facts.is_some())?;
+            let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+            return facts
+                .setup_accounts_valid(&mut *self.connection, company, chart, currency, account_ids)
+                .await;
+        }
         if account_ids.is_empty() {
             return Ok(false);
         }
@@ -189,11 +350,17 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
                 ));
             }
             let commerce_currency: Option<String> =
-                sqlx::query_scalar(COMMERCE_CURRENCY_SQL)
-                    .bind(company.as_str())
-                    .fetch_optional(&mut *self.connection)
-                    .await
-                    .map_err(|_| unavailable())?;
+                if self.mode == SettlementFinanceMode::Isolated {
+                    require_facts(self.mode, self.facts.is_some())?;
+                    let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                    facts.commerce_currency(&mut *self.connection, company).await?
+                } else {
+                    sqlx::query_scalar(COMMERCE_CURRENCY_SQL)
+                        .bind(company.as_str())
+                        .fetch_optional(&mut *self.connection)
+                        .await
+                        .map_err(|_| unavailable())?
+                };
             if commerce_currency.as_deref() != Some(input.currency.as_str()) {
                 return Err(BusinessError::invalid(
                     "POS_CURRENCY_MISMATCH",
@@ -217,14 +384,22 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
             if !valid_id(chart) || !valid_id(currency) || !valid_id(account) {
                 return Err(source_invalid());
             }
-            let valid: bool = sqlx::query_scalar(SERVICE_CHARGE_ACCOUNT_SQL)
-                .bind(account)
-                .bind(company.as_str())
-                .bind(chart)
-                .bind(currency)
-                .fetch_one(&mut *self.connection)
-                .await
-                .map_err(|_| unavailable())?;
+            let valid: bool = if self.mode == SettlementFinanceMode::Isolated {
+                require_facts(self.mode, self.facts.is_some())?;
+                let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                facts
+                    .service_charge_account_valid(&mut *self.connection, company, chart, currency, account)
+                    .await?
+            } else {
+                sqlx::query_scalar(SERVICE_CHARGE_ACCOUNT_SQL)
+                    .bind(account)
+                    .bind(company.as_str())
+                    .bind(chart)
+                    .bind(currency)
+                    .fetch_one(&mut *self.connection)
+                    .await
+                    .map_err(|_| unavailable())?
+            };
             if !valid {
                 return Err(BusinessError::invalid(
                     "POS_SERVICE_CHARGE_ACCOUNT_INVALID",
@@ -271,12 +446,18 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
             if date.chars().count() != 10 {
                 return Err(source_invalid());
             }
-            let period: Option<String> = sqlx::query_scalar(OPEN_PERIOD_SQL)
-                .bind(company.as_str())
-                .bind(date)
-                .fetch_optional(&mut *self.connection)
-                .await
-                .map_err(|_| unavailable())?;
+            let period: Option<String> = if self.mode == SettlementFinanceMode::Isolated {
+                require_facts(self.mode, self.facts.is_some())?;
+                let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                facts.open_period(&mut *self.connection, company, date).await?
+            } else {
+                sqlx::query_scalar(OPEN_PERIOD_SQL)
+                    .bind(company.as_str())
+                    .bind(date)
+                    .fetch_optional(&mut *self.connection)
+                    .await
+                    .map_err(|_| unavailable())?
+            };
             if period.is_none() {
                 return Err(period_closed());
             }
@@ -324,6 +505,11 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
             if !valid_id(id) {
                 return Err(source_invalid());
             }
+            if self.mode == SettlementFinanceMode::Isolated {
+                require_facts(self.mode, self.facts.is_some())?;
+                let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                return facts.bank_transaction(&mut *self.connection, company, id).await;
+            }
             let row = sqlx::query(BANK_TRANSACTION_SQL)
                 .bind(id)
                 .bind(company.as_str())
@@ -368,6 +554,13 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
             if !valid_id(journal_id) || !valid_id(currency) || !valid_id(stripe_account) {
                 return Err(source_invalid());
             }
+            if self.mode == SettlementFinanceMode::Isolated {
+                require_facts(self.mode, self.facts.is_some())?;
+                let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                return facts
+                    .manual_journal_net(&mut *self.connection, company, journal_id, currency, stripe_account)
+                    .await;
+            }
             let row: Option<(String, Option<i64>)> =
                 sqlx::query_as(MANUAL_JOURNAL_NET_SQL)
                     .bind(journal_id)
@@ -391,6 +584,13 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
             if !valid_id(journal_id) || !valid_id(account) {
                 return Err(source_invalid());
             }
+            if self.mode == SettlementFinanceMode::Isolated {
+                require_facts(self.mode, self.facts.is_some())?;
+                let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                return facts
+                    .journal_line_net(&mut *self.connection, &self.company, journal_id, account)
+                    .await;
+            }
             sqlx::query_scalar(JOURNAL_LINE_NET_SQL)
                 .bind(journal_id)
                 .bind(account)
@@ -409,6 +609,13 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
             self.ready().await?;
             if !valid_id(journal_id) {
                 return Err(source_invalid());
+            }
+            if self.mode == SettlementFinanceMode::Isolated {
+                require_facts(self.mode, self.facts.is_some())?;
+                let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                return facts
+                    .bank_match_target_exists(&mut *self.connection, &self.company, journal_id)
+                    .await;
             }
             let row: Option<String> = sqlx::query_scalar(BANK_MATCH_TARGET_SQL)
                 .bind(journal_id)
@@ -429,6 +636,13 @@ impl PosFinancePort for PgPosSettlementFinance<'_> {
             self.ready().await?;
             if !valid_id(bank_transaction_id) || !valid_id(settlement_id) {
                 return Err(source_invalid());
+            }
+            if self.mode == SettlementFinanceMode::Isolated {
+                require_facts(self.mode, self.facts.is_some())?;
+                let facts = self.facts.as_deref_mut().ok_or_else(source_required)?;
+                return facts
+                    .match_bank_payout(&mut *self.connection, &self.company, bank_transaction_id, settlement_id)
+                    .await;
             }
             let rows = sqlx::query(MATCH_BANK_PAYOUT_SQL)
                 .bind(settlement_id)
@@ -659,6 +873,63 @@ mod tests {
         assert!(SETUP_ACCOUNTS_SQL.contains("(currency IS NULL OR currency=$4)"));
         assert!(SERVICE_CHARGE_ACCOUNT_SQL.contains("a.category='revenue'"));
         assert!(SERVICE_CHARGE_ACCOUNT_SQL.contains("c.base_currency=$4"));
+    }
+
+    #[test]
+    fn settlement_finance_mode_parses_explicit_values() {
+        assert_eq!(
+            settlement_finance_mode_from(None).unwrap(),
+            SettlementFinanceMode::LegacySharedDb
+        );
+        assert_eq!(
+            settlement_finance_mode_from(Some("legacy-shared-db")).unwrap(),
+            SettlementFinanceMode::LegacySharedDb
+        );
+        assert_eq!(
+            settlement_finance_mode_from(Some("isolated")).unwrap(),
+            SettlementFinanceMode::Isolated
+        );
+        let error = settlement_finance_mode_from(Some("shared")).unwrap_err();
+        assert_eq!(error.code, "POS_SETTLEMENT_FINANCE_MODE_INVALID");
+    }
+
+    #[test]
+    fn settlement_finance_mode_from_var_rejects_invalid_and_non_unicode() {
+        assert_eq!(
+            settlement_finance_mode_from_var(Err(std::env::VarError::NotPresent)).unwrap(),
+            SettlementFinanceMode::LegacySharedDb
+        );
+        assert_eq!(
+            settlement_finance_mode_from_var(Ok("isolated".to_owned())).unwrap(),
+            SettlementFinanceMode::Isolated
+        );
+        let error = settlement_finance_mode_from_var(Ok("shared".to_owned())).unwrap_err();
+        assert_eq!(error.code, "POS_SETTLEMENT_FINANCE_MODE_INVALID");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let value = std::ffi::OsString::from_vec(vec![0xff]);
+            let error =
+                settlement_finance_mode_from_var(Err(std::env::VarError::NotUnicode(value)))
+                    .unwrap_err();
+            assert_eq!(error.code, "POS_SETTLEMENT_FINANCE_MODE_INVALID");
+        }
+    }
+
+    #[test]
+    fn ready_mode_guard_surfaces_stored_mode_error() {
+        assert!(require_mode(&None).is_ok());
+        let error = require_mode(&Some(mode_invalid())).unwrap_err();
+        assert_eq!(error.code, "POS_SETTLEMENT_FINANCE_MODE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn isolated_without_facts_fails_closed() {
+        assert!(require_facts(SettlementFinanceMode::LegacySharedDb, false).is_ok());
+        assert!(require_facts(SettlementFinanceMode::Isolated, true).is_ok());
+        let error = require_facts(SettlementFinanceMode::Isolated, false).unwrap_err();
+        assert_eq!(error.code, "POS_SETTLEMENT_FINANCE_SOURCE_REQUIRED");
     }
 }
 

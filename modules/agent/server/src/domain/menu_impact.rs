@@ -1,5 +1,5 @@
 use super::supplementary_menu::{core_reference, MenuDefinition, MenuField, MenuFieldKind};
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +32,7 @@ impl MenuImpactLevel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MenuImpactReason {
     NoChange,
@@ -158,6 +158,39 @@ impl MenuImpact {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuApprovalRouteKind {
+    Organization,
+    Role,
+}
+
+impl MenuApprovalRouteKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Organization => "organization",
+            Self::Role => "role",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuApprovalRoute {
+    pub kind: MenuApprovalRouteKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub reasons: Vec<MenuImpactReason>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuApprover {
+    pub actor_id: String,
+    pub company_id: String,
+    pub roles: BTreeSet<String>,
+    pub organization_approver: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MenuImpactAssessment {
@@ -168,9 +201,33 @@ pub struct MenuImpactAssessment {
     pub impact: MenuImpact,
     #[serde(default)]
     pub content_hash: String,
+    #[serde(default)]
+    pub routes: Vec<MenuApprovalRoute>,
+    #[serde(default)]
+    pub requires_reapproval: bool,
 }
 
 impl MenuImpactAssessment {
+    pub fn initial(draft: &MenuDefinition) -> Self {
+        Self {
+            menu_id: draft.id.clone(),
+            company_id: draft.company_id.clone(),
+            published_version: 0,
+            draft_version: draft.version,
+            impact: MenuImpact {
+                level: MenuImpactLevel::Unknown,
+                reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
+            },
+            content_hash: draft.content_hash(),
+            routes: vec![MenuApprovalRoute {
+                kind: MenuApprovalRouteKind::Organization,
+                role: None,
+                reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
+            }],
+            requires_reapproval: false,
+        }
+    }
+
     pub fn decide(
         self,
         decision: MenuHumanDecision,
@@ -193,6 +250,181 @@ pub struct MenuImpactDecision {
     pub decision: MenuHumanDecision,
     pub actor_id: Option<String>,
     pub version_in_use: i64,
+}
+
+fn approval_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MENU_APPROVAL_STALE_DECISION",
+        "Re-review the current menu revision; the approval was made against an earlier assessment.",
+    )
+}
+
+fn approval_untrusted() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_APPROVAL_UNTRUSTED_APPROVER",
+        "Approve menu changes only as the trusted actor for the menu Company.",
+    )
+}
+
+fn approval_route_not_satisfied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_APPROVAL_ROUTE_NOT_SATISFIED",
+        "Approval requires the organization or role approver routed for this change.",
+    )
+}
+
+fn approval_separation() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_APPROVAL_SEPARATION_OF_DUTIES",
+        "Material menu changes require an approver distinct from the draft author.",
+    )
+}
+
+fn approval_invalid_routes() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MENU_APPROVAL_INVALID_ROUTES",
+        "Re-review the current menu revision; its approval routes do not match its impact.",
+    )
+}
+
+fn organization_reason(reason: MenuImpactReason) -> bool {
+    matches!(
+        reason,
+        MenuImpactReason::CoreStorageBinding
+            | MenuImpactReason::CoreFieldBinding
+            | MenuImpactReason::FieldRemoved
+            | MenuImpactReason::FieldKindChanged
+            | MenuImpactReason::MoneyFieldChanged
+            | MenuImpactReason::FieldRequiredChanged
+            | MenuImpactReason::FieldValidationChanged
+            | MenuImpactReason::FieldDefaultChanged
+            | MenuImpactReason::FieldBindingChanged
+            | MenuImpactReason::StorageChanged
+            | MenuImpactReason::MenuMismatch
+            | MenuImpactReason::CompanyMismatch
+            | MenuImpactReason::VersionNotAdvancing
+            | MenuImpactReason::MalformedDefinition
+            | MenuImpactReason::InitialPublicationNoBaseline
+            | MenuImpactReason::AudienceWidenedToUniversal
+    )
+}
+
+pub fn verify_menu_approval(
+    assessment: &MenuImpactAssessment,
+    decision: &MenuImpactDecision,
+    approver: &MenuApprover,
+    author_id: Option<&str>,
+) -> Result<(), BusinessError> {
+    if decision.decision != MenuHumanDecision::PublishApproved {
+        return Ok(());
+    }
+    if decision.assessment != *assessment || decision.version_in_use != assessment.published_version
+    {
+        return Err(approval_stale());
+    }
+    let approver_id = approver.actor_id.trim();
+    if approver_id.is_empty()
+        || blank(&approver.company_id)
+        || approver.company_id != assessment.company_id
+        || decision.actor_id.as_deref() != Some(approver_id)
+    {
+        return Err(approval_untrusted());
+    }
+    if !assessment.impact.reasons.is_empty() {
+        let expected_level = assessment
+            .impact
+            .reasons
+            .iter()
+            .map(|reason| reason.level())
+            .max_by_key(|level| level.rank())
+            .unwrap_or(MenuImpactLevel::Low);
+        if assessment.impact.level != expected_level {
+            return Err(approval_invalid_routes());
+        }
+    }
+    let mut seen: BTreeSet<(MenuApprovalRouteKind, Option<String>)> = BTreeSet::new();
+    let mut has_organization = false;
+    for route in &assessment.routes {
+        if route.reasons.is_empty() {
+            return Err(approval_invalid_routes());
+        }
+        match route.kind {
+            MenuApprovalRouteKind::Organization => {
+                if route.role.is_some() {
+                    return Err(approval_invalid_routes());
+                }
+                has_organization = true;
+            }
+            MenuApprovalRouteKind::Role => {
+                if route
+                    .role
+                    .as_deref()
+                    .is_none_or(|role| role.trim().is_empty())
+                {
+                    return Err(approval_invalid_routes());
+                }
+            }
+        }
+        if !seen.insert((route.kind, route.role.clone())) {
+            return Err(approval_invalid_routes());
+        }
+    }
+    if assessment
+        .impact
+        .reasons
+        .iter()
+        .any(|reason| organization_reason(*reason))
+        && !has_organization
+    {
+        return Err(approval_invalid_routes());
+    }
+    if assessment
+        .impact
+        .contains(MenuImpactReason::AudienceNarrowed)
+        && assessment.routes.is_empty()
+    {
+        return Err(approval_invalid_routes());
+    }
+    if assessment
+        .impact
+        .contains(MenuImpactReason::FieldAdded)
+        && assessment.routes.is_empty()
+    {
+        return Err(approval_invalid_routes());
+    }
+    if assessment
+        .impact
+        .contains(MenuImpactReason::AudienceWidened)
+        && !assessment.requires_reapproval
+    {
+        return Err(approval_invalid_routes());
+    }
+    if assessment.requires_reapproval && assessment.routes.is_empty() {
+        return Err(approval_invalid_routes());
+    }
+    for route in &assessment.routes {
+        let satisfied = match route.kind {
+            MenuApprovalRouteKind::Organization => approver.organization_approver,
+            MenuApprovalRouteKind::Role => approver
+                .roles
+                .contains(route.role.as_deref().unwrap_or_default()),
+        };
+        if !satisfied {
+            return Err(approval_route_not_satisfied());
+        }
+    }
+    if assessment.requires_reapproval || !assessment.routes.is_empty() {
+        let author = author_id.map(str::trim).filter(|author| !author.is_empty());
+        if author.is_none() || author == Some(approver_id) {
+            return Err(approval_separation());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,6 +678,124 @@ fn malformed(definition: &MenuDefinition) -> bool {
     false
 }
 
+type RouteMap = BTreeMap<(MenuApprovalRouteKind, Option<String>), BTreeSet<MenuImpactReason>>;
+
+fn add_route(
+    routes: &mut RouteMap,
+    kind: MenuApprovalRouteKind,
+    role: Option<String>,
+    reason: MenuImpactReason,
+) {
+    routes.entry((kind, role)).or_default().insert(reason);
+}
+
+fn approval_routes(
+    published_by_name: &BTreeMap<&str, &MenuField>,
+    draft_by_name: &BTreeMap<&str, &MenuField>,
+    reasons: &[MenuImpactReason],
+) -> (Vec<MenuApprovalRoute>, bool) {
+    let mut routes: RouteMap = BTreeMap::new();
+    let mut widened = reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            MenuImpactReason::CoreStorageBinding
+                | MenuImpactReason::CoreFieldBinding
+                | MenuImpactReason::FieldBindingChanged
+                | MenuImpactReason::StorageChanged
+        )
+    });
+    for reason in reasons {
+        if organization_reason(*reason) {
+            add_route(
+                &mut routes,
+                MenuApprovalRouteKind::Organization,
+                None,
+                *reason,
+            );
+        }
+    }
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    names.extend(published_by_name.keys());
+    names.extend(draft_by_name.keys());
+    for name in names {
+        let before = published_by_name.get(name).copied();
+        let after = draft_by_name.get(name).copied();
+        let pairs: [(BTreeSet<String>, BTreeSet<String>); 3] = [
+            (
+                before
+                    .map(|f| audience_set(&f.audience))
+                    .unwrap_or_default(),
+                after.map(|f| audience_set(&f.audience)).unwrap_or_default(),
+            ),
+            (
+                before
+                    .map(|f| audience_set(&f.read_audience))
+                    .unwrap_or_default(),
+                after
+                    .map(|f| audience_set(&f.read_audience))
+                    .unwrap_or_default(),
+            ),
+            (
+                before
+                    .map(|f| audience_set(&f.export_audience))
+                    .unwrap_or_default(),
+                after
+                    .map(|f| audience_set(&f.export_audience))
+                    .unwrap_or_default(),
+            ),
+        ];
+        for (before_set, after_set) in &pairs {
+            for tag in after_set.difference(before_set) {
+                if tag == "*" {
+                    widened = true;
+                    add_route(
+                        &mut routes,
+                        MenuApprovalRouteKind::Organization,
+                        None,
+                        MenuImpactReason::AudienceWidenedToUniversal,
+                    );
+                } else if !before_set.contains("*") {
+                    widened = true;
+                    add_route(
+                        &mut routes,
+                        MenuApprovalRouteKind::Role,
+                        Some(tag.clone()),
+                        MenuImpactReason::AudienceWidened,
+                    );
+                }
+            }
+            for tag in before_set.difference(after_set) {
+                if tag == "*" {
+                    add_route(
+                        &mut routes,
+                        MenuApprovalRouteKind::Organization,
+                        None,
+                        MenuImpactReason::AudienceNarrowed,
+                    );
+                } else {
+                    add_route(
+                        &mut routes,
+                        MenuApprovalRouteKind::Role,
+                        Some(tag.clone()),
+                        MenuImpactReason::AudienceNarrowed,
+                    );
+                }
+            }
+        }
+    }
+    (
+        routes
+            .into_iter()
+            .map(|((kind, role), route_reasons)| MenuApprovalRoute {
+                kind,
+                role,
+                reasons: route_reasons.into_iter().collect(),
+            })
+            .collect(),
+        widened,
+    )
+}
+
 pub fn classify_menu_impact(
     published: &MenuDefinition,
     draft: &MenuDefinition,
@@ -506,7 +856,9 @@ pub fn classify_menu_impact(
     let mut published_by_name: BTreeMap<&str, &super::supplementary_menu::MenuField> =
         BTreeMap::new();
     for field in &published.fields {
-        published_by_name.entry(field.name.as_str()).or_insert(field);
+        published_by_name
+            .entry(field.name.as_str())
+            .or_insert(field);
     }
     let mut draft_by_name: BTreeMap<&str, &super::supplementary_menu::MenuField> = BTreeMap::new();
     for field in &draft.fields {
@@ -555,8 +907,7 @@ pub fn classify_menu_impact(
             (&before.read_audience, &after.read_audience),
             (&before.export_audience, &after.export_audience),
         ] {
-            let before_audience: BTreeSet<&str> =
-                before_tags.iter().map(String::as_str).collect();
+            let before_audience: BTreeSet<&str> = before_tags.iter().map(String::as_str).collect();
             let after_audience: BTreeSet<&str> = after_tags.iter().map(String::as_str).collect();
             if before_audience.is_empty() && !after_audience.is_empty() {
                 push(&mut reasons, MenuImpactReason::AudienceNarrowed);
@@ -575,18 +926,26 @@ pub fn classify_menu_impact(
             }
         }
     }
-    let before_names: Vec<&str> = published.fields.iter().map(|field| field.name.as_str()).collect();
-    let after_names: Vec<&str> = draft.fields.iter().map(|field| field.name.as_str()).collect();
+    let before_names: Vec<&str> = published
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    let after_names: Vec<&str> = draft
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
     let same_name_set = before_names.len() == after_names.len()
-        && before_names
-            .iter()
-            .all(|name| after_names.contains(name));
+        && before_names.iter().all(|name| after_names.contains(name));
     if same_name_set && before_names != after_names {
         push(&mut reasons, MenuImpactReason::FieldOrderChanged);
     }
     if reasons.is_empty() {
         push(&mut reasons, MenuImpactReason::NoChange);
     }
+    let (routes, requires_reapproval) =
+        approval_routes(&published_by_name, &draft_by_name, &reasons);
     MenuImpactAssessment {
         menu_id: draft.id.clone(),
         company_id: draft.company_id.clone(),
@@ -594,6 +953,8 @@ pub fn classify_menu_impact(
         draft_version: draft.version,
         impact: MenuImpact::from_reasons(reasons),
         content_hash: hash,
+        routes,
+        requires_reapproval,
     }
 }
 
@@ -908,6 +1269,101 @@ mod tests {
     }
 
     #[test]
+    fn menu_impact_binding_only_change_requires_reapproval() {
+        let mut rebound = draft();
+        rebound.fields[1].extension_field = "shift.other_hours".to_owned();
+        let assessment = classify(&rebound);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment.requires_reapproval);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Organization
+                && route.role.is_none()
+                && route
+                    .reasons
+                    .contains(&MenuImpactReason::FieldBindingChanged)
+        }));
+        let mut swapped = draft();
+        swapped.fields[0].extension_field = "shift.hours".to_owned();
+        swapped.fields[1].extension_field = "shift.note".to_owned();
+        let assessment = classify(&swapped);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment.requires_reapproval);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::FieldBindingChanged));
+        let mut storage = draft();
+        storage.storage.collection = "ext_shift_notes".to_owned();
+        let assessment = classify(&storage);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment.requires_reapproval);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Organization
+                && route.reasons.contains(&MenuImpactReason::StorageChanged)
+        }));
+        let mut core = draft();
+        core.fields[0].extension_field = "core.shift.note".to_owned();
+        let assessment = classify(&core);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::High);
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn menu_impact_binding_and_permission_change_escalates_and_requires_reapproval() {
+        let mut title = draft();
+        title.title = "Shift notes".to_owned();
+        let assessment = classify(&title);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Low);
+        assert!(!assessment.requires_reapproval);
+        assert!(assessment.routes.is_empty());
+        let mut changed = draft();
+        changed.fields[0].extension_field = "shift.other_note".to_owned();
+        changed.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::FieldBindingChanged));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
+        assert!(assessment.requires_reapproval);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Organization
+                && route
+                    .reasons
+                    .contains(&MenuImpactReason::FieldBindingChanged)
+        }));
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Role
+                && route.role.as_deref() == Some("auditors")
+                && route.reasons.contains(&MenuImpactReason::AudienceWidened)
+        }));
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &assessment,
+                &decision,
+                &approver("approver-1", &["auditors"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_ROUTE_NOT_SATISFIED"
+        );
+        verify_menu_approval(
+            &assessment,
+            &decision,
+            &approver("approver-1", &["auditors"], true),
+            Some("editor-1"),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn menu_impact_storage_change_is_unknown() {
         let mut changed = draft();
         changed.storage.collection = "ext_shift_notes".to_owned();
@@ -1073,8 +1529,7 @@ mod tests {
             .impact
             .contains(MenuImpactReason::MalformedDefinition));
         let mut duplicate_audience = draft();
-        duplicate_audience.fields[0].audience =
-            vec!["managers".to_owned(), "managers".to_owned()];
+        duplicate_audience.fields[0].audience = vec!["managers".to_owned(), "managers".to_owned()];
         let assessment = classify(&duplicate_audience);
         assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
         assert!(assessment
@@ -1151,22 +1606,14 @@ mod tests {
     #[test]
     fn menu_impact_decision_record_carries_contract_facts() {
         let assessment = classify(&draft());
-        let record = assessment.decide(
-            MenuHumanDecision::Pending,
-            Some("editor-1".to_owned()),
-            1,
-        );
+        let record = assessment.decide(MenuHumanDecision::Pending, Some("editor-1".to_owned()), 1);
         assert_eq!(record.decision, MenuHumanDecision::Pending);
         assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
         assert_eq!(record.version_in_use, 1);
         assert_eq!(record.assessment.published_version, 1);
         assert_eq!(record.assessment.draft_version, 2);
         assert_eq!(record.assessment.impact.level, MenuImpactLevel::Low);
-        let reviewed = classify(&draft()).decide(
-            MenuHumanDecision::SentForReview,
-            None,
-            1,
-        );
+        let reviewed = classify(&draft()).decide(MenuHumanDecision::SentForReview, None, 1);
         assert_eq!(reviewed.decision, MenuHumanDecision::SentForReview);
         assert_eq!(reviewed.actor_id, None);
     }
@@ -1193,10 +1640,7 @@ mod tests {
             "publish-approved"
         );
         assert_eq!(MenuHumanDecision::PublishDenied.as_str(), "publish-denied");
-        assert_eq!(
-            MenuHumanDecision::SentForReview.as_str(),
-            "sent-for-review"
-        );
+        assert_eq!(MenuHumanDecision::SentForReview.as_str(), "sent-for-review");
         assert_eq!(MenuImpactReason::NoChange.level(), MenuImpactLevel::Low);
         assert_eq!(
             MenuImpactReason::FieldAdded.level(),
@@ -1235,7 +1679,9 @@ mod tests {
         changed.fields[1].audience = vec!["auditors".to_owned()];
         let assessment = classify(&changed);
         assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
-        assert!(assessment.impact.contains(MenuImpactReason::AudienceWidened));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
         assert!(assessment
             .impact
             .contains(MenuImpactReason::AudienceWidenedToUniversal));
@@ -1248,7 +1694,9 @@ mod tests {
         partial_and_narrowed.fields[2].audience = vec!["auditors".to_owned()];
         let assessment = classify(&partial_and_narrowed);
         assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
-        assert!(assessment.impact.contains(MenuImpactReason::AudienceWidened));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
         assert!(assessment
             .impact
             .contains(MenuImpactReason::AudienceNarrowed));
@@ -1461,10 +1909,8 @@ mod tests {
         base.fields[0].read_audience = vec!["auditors".to_owned()];
         base.fields[0].export_audience = vec!["directors".to_owned()];
         let mut duplicated = draft();
-        duplicated.fields[0].read_audience =
-            vec!["auditors".to_owned(), "auditors".to_owned()];
-        duplicated.fields[0].export_audience =
-            vec!["directors".to_owned(), "directors".to_owned()];
+        duplicated.fields[0].read_audience = vec!["auditors".to_owned(), "auditors".to_owned()];
+        duplicated.fields[0].export_audience = vec!["directors".to_owned(), "directors".to_owned()];
         let assessment = classify_menu_impact(&base, &duplicated);
         assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
         assert!(assessment
@@ -1529,6 +1975,664 @@ mod tests {
                 .unwrap_err()
                 .code,
             "MENU_PERMISSION_IMPACT_INVALID_TARGET"
+        );
+    }
+
+    fn approver(actor: &str, roles: &[&str], organization: bool) -> MenuApprover {
+        MenuApprover {
+            actor_id: actor.to_owned(),
+            company_id: "company".to_owned(),
+            roles: roles.iter().map(|role| role.to_string()).collect(),
+            organization_approver: organization,
+        }
+    }
+
+    fn widened_assessment() -> MenuImpactAssessment {
+        let mut changed = draft();
+        changed.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        classify(&changed)
+    }
+
+    #[test]
+    fn menu_approval_widening_routes_to_gained_role_and_requires_reapproval() {
+        let assessment = widened_assessment();
+        assert!(assessment.requires_reapproval);
+        assert_eq!(
+            assessment.routes,
+            vec![MenuApprovalRoute {
+                kind: MenuApprovalRouteKind::Role,
+                role: Some("auditors".to_owned()),
+                reasons: vec![MenuImpactReason::AudienceWidened],
+            }]
+        );
+    }
+
+    #[test]
+    fn menu_approval_universal_widening_routes_to_organization_and_lost_role() {
+        let mut changed = draft();
+        changed.fields[0].audience = Vec::new();
+        let assessment = classify(&changed);
+        assert!(assessment.requires_reapproval);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Organization
+                && route.role.is_none()
+                && route
+                    .reasons
+                    .contains(&MenuImpactReason::AudienceWidenedToUniversal)
+        }));
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Role
+                && route.role.as_deref() == Some("managers")
+                && route.reasons.contains(&MenuImpactReason::AudienceNarrowed)
+        }));
+    }
+
+    #[test]
+    fn menu_approval_narrowing_routes_to_lost_role_without_reapproval() {
+        let mut base = published();
+        base.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut subset = draft();
+        subset.fields[0].audience = vec!["managers".to_owned()];
+        let assessment = classify_menu_impact(&base, &subset);
+        assert!(!assessment.requires_reapproval);
+        assert_eq!(
+            assessment.routes,
+            vec![MenuApprovalRoute {
+                kind: MenuApprovalRouteKind::Role,
+                role: Some("auditors".to_owned()),
+                reasons: vec![MenuImpactReason::AudienceNarrowed],
+            }]
+        );
+    }
+
+    #[test]
+    fn menu_approval_added_field_routes_by_gained_audience() {
+        let mut universal = draft();
+        universal.fields.push(MenuField {
+            name: "extra".to_owned(),
+            label: "Extra".to_owned(),
+            kind: MenuFieldKind::Text,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.extra".to_owned(),
+        });
+        let assessment = classify(&universal);
+        assert!(assessment.requires_reapproval);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Organization
+                && route
+                    .reasons
+                    .contains(&MenuImpactReason::AudienceWidenedToUniversal)
+        }));
+        let mut named = draft();
+        named.fields.push(MenuField {
+            name: "extra".to_owned(),
+            label: "Extra".to_owned(),
+            kind: MenuFieldKind::Text,
+            required: false,
+            validation: None,
+            default: None,
+            audience: vec!["auditors".to_owned()],
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.extra".to_owned(),
+        });
+        let assessment = classify(&named);
+        assert!(assessment.requires_reapproval);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Role && route.role.as_deref() == Some("auditors")
+        }));
+    }
+
+    #[test]
+    fn menu_approval_material_and_low_changes_route_organization_or_nowhere() {
+        let mut storage = draft();
+        storage.storage.collection = "ext_shift_notes".to_owned();
+        let assessment = classify(&storage);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Organization
+                && route.reasons.contains(&MenuImpactReason::StorageChanged)
+        }));
+        let mut title = draft();
+        title.title = "Shift notes".to_owned();
+        let assessment = classify(&title);
+        assert!(assessment.routes.is_empty());
+        assert!(!assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn menu_approval_initial_routes_to_organization() {
+        let assessment = MenuImpactAssessment::initial(&draft());
+        assert_eq!(assessment.published_version, 0);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert_eq!(
+            assessment.routes,
+            vec![MenuApprovalRoute {
+                kind: MenuApprovalRouteKind::Organization,
+                role: None,
+                reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
+            }]
+        );
+    }
+
+    #[test]
+    fn menu_impact_assessment_without_routes_deserializes_with_defaults() {
+        let value = json!({
+            "menuId": "menu-shift-record",
+            "companyId": "company",
+            "publishedVersion": 1,
+            "draftVersion": 2,
+            "impact": {"level": "low", "reasons": ["title-changed"]},
+            "contentHash": "abc"
+        });
+        let assessment: MenuImpactAssessment = serde_json::from_value(value).unwrap();
+        assert!(assessment.routes.is_empty());
+        assert!(!assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn menu_approval_verify_accepts_trusted_distinct_role_approver() {
+        let assessment = widened_assessment();
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        verify_menu_approval(
+            &assessment,
+            &decision,
+            &approver("approver-1", &["auditors"], false),
+            Some("editor-1"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn menu_approval_verify_rejects_self_and_unknown_author_for_widening() {
+        let assessment = widened_assessment();
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("editor-1".to_owned()),
+            1,
+        );
+        let trusted = approver("editor-1", &["auditors"], false);
+        assert_eq!(
+            verify_menu_approval(&assessment, &decision, &trusted, Some("editor-1"))
+                .unwrap_err()
+                .code,
+            "MENU_APPROVAL_SEPARATION_OF_DUTIES"
+        );
+        assert_eq!(
+            verify_menu_approval(&assessment, &decision, &trusted, None)
+                .unwrap_err()
+                .code,
+            "MENU_APPROVAL_SEPARATION_OF_DUTIES"
+        );
+        assert_eq!(
+            verify_menu_approval(&assessment, &decision, &trusted, Some(" "))
+                .unwrap_err()
+                .code,
+            "MENU_APPROVAL_SEPARATION_OF_DUTIES"
+        );
+    }
+
+    #[test]
+    fn menu_approval_verify_rejects_untrusted_actor_and_company() {
+        let assessment = widened_assessment();
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &assessment,
+                &decision,
+                &approver("approver-2", &["auditors"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_UNTRUSTED_APPROVER"
+        );
+        let mut other_company = approver("approver-1", &["auditors"], false);
+        other_company.company_id = "company-two".to_owned();
+        assert_eq!(
+            verify_menu_approval(&assessment, &decision, &other_company, Some("editor-1"))
+                .unwrap_err()
+                .code,
+            "MENU_APPROVAL_UNTRUSTED_APPROVER"
+        );
+        let mut blank = approver("approver-1", &["auditors"], false);
+        blank.actor_id = " ".to_owned();
+        assert_eq!(
+            verify_menu_approval(&assessment, &decision, &blank, Some("editor-1"))
+                .unwrap_err()
+                .code,
+            "MENU_APPROVAL_UNTRUSTED_APPROVER"
+        );
+    }
+
+    #[test]
+    fn menu_approval_verify_rejects_approver_without_routed_role() {
+        let assessment = widened_assessment();
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &assessment,
+                &decision,
+                &approver("approver-1", &["managers"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_ROUTE_NOT_SATISFIED"
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &assessment,
+                &decision,
+                &approver("approver-1", &[], true),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_ROUTE_NOT_SATISFIED"
+        );
+    }
+
+    #[test]
+    fn menu_approval_verify_universal_widening_needs_organization_approver() {
+        let mut changed = draft();
+        changed.fields[0].audience = Vec::new();
+        let assessment = classify(&changed);
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &assessment,
+                &decision,
+                &approver("approver-1", &["managers"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_ROUTE_NOT_SATISFIED"
+        );
+        verify_menu_approval(
+            &assessment,
+            &decision,
+            &approver("approver-1", &["managers"], true),
+            Some("editor-1"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn menu_approval_verify_rejects_stale_decision_after_widening() {
+        let mut title = draft();
+        title.title = "Shift notes".to_owned();
+        let low = classify(&title);
+        let stale = low.decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        let widened = widened_assessment();
+        assert_eq!(
+            verify_menu_approval(
+                &widened,
+                &stale,
+                &approver("approver-1", &["auditors"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_STALE_DECISION"
+        );
+        let fresh = widened.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            2,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &widened,
+                &fresh,
+                &approver("approver-1", &["auditors"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_STALE_DECISION"
+        );
+    }
+
+    #[test]
+    fn menu_approval_verify_rejects_forged_under_routed_widening() {
+        let mut forged = widened_assessment();
+        forged.routes.clear();
+        forged.requires_reapproval = false;
+        let decision = forged.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &forged,
+                &decision,
+                &approver("approver-1", &["auditors"], true),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_INVALID_ROUTES"
+        );
+    }
+
+    #[test]
+    fn menu_approval_verify_low_change_allows_unknown_author_with_trusted_approver() {
+        let mut title = draft();
+        title.title = "Shift notes".to_owned();
+        let assessment = classify(&title);
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("editor-1".to_owned()),
+            1,
+        );
+        verify_menu_approval(
+            &assessment,
+            &decision,
+            &approver("editor-1", &[], false),
+            None,
+        )
+        .unwrap();
+        let pending =
+            assessment
+                .clone()
+                .decide(MenuHumanDecision::Pending, Some("editor-1".to_owned()), 1);
+        verify_menu_approval(
+            &assessment,
+            &pending,
+            &approver("someone-else", &[], false),
+            None,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn menu_approval_verify_rejects_impact_level_inconsistent_with_reasons() {
+        let mut downgraded = widened_assessment();
+        downgraded.impact.level = MenuImpactLevel::Low;
+        let decision = downgraded.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &downgraded,
+                &decision,
+                &approver("approver-1", &["auditors"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_INVALID_ROUTES"
+        );
+        let mut title = draft();
+        title.title = "Shift notes".to_owned();
+        let mut upgraded = classify(&title);
+        upgraded.impact.level = MenuImpactLevel::Unknown;
+        let decision = upgraded.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &upgraded,
+                &decision,
+                &approver("approver-1", &[], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_INVALID_ROUTES"
+        );
+    }
+
+    #[test]
+    fn menu_impact_reordered_fields_do_not_downgrade_widening() {
+        let mut changed = draft();
+        changed.fields.swap(1, 2);
+        changed.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Medium);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::FieldOrderChanged));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
+        assert!(assessment.requires_reapproval);
+        assert!(assessment.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Role && route.role.as_deref() == Some("auditors")
+        }));
+    }
+
+    #[test]
+    fn menu_approval_universal_to_named_write_routes_organization_without_spurious_widening() {
+        let mut changed = draft();
+        changed.fields[1].audience = vec!["managers".to_owned()];
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert_eq!(
+            assessment.impact.reasons,
+            vec![MenuImpactReason::AudienceNarrowed]
+        );
+        assert!(!assessment.requires_reapproval);
+        assert_eq!(
+            assessment.routes,
+            vec![MenuApprovalRoute {
+                kind: MenuApprovalRouteKind::Organization,
+                role: None,
+                reasons: vec![MenuImpactReason::AudienceNarrowed],
+            }]
+        );
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &assessment,
+                &decision,
+                &approver("approver-1", &["managers"], false),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_ROUTE_NOT_SATISFIED"
+        );
+        verify_menu_approval(
+            &assessment,
+            &decision,
+            &approver("approver-1", &[], true),
+            Some("editor-1"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn menu_approval_universal_to_named_read_routes_organization_without_role_widening() {
+        let mut changed = draft();
+        changed.fields[1].read_audience = vec!["auditors".to_owned()];
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        assert!(!assessment
+            .impact
+            .contains(MenuImpactReason::AudienceWidened));
+        assert!(!assessment.requires_reapproval);
+        assert_eq!(
+            assessment.routes,
+            vec![MenuApprovalRoute {
+                kind: MenuApprovalRouteKind::Organization,
+                role: None,
+                reasons: vec![MenuImpactReason::AudienceNarrowed],
+            }]
+        );
+    }
+
+    #[test]
+    fn menu_approval_write_only_widening_routes_to_gained_role() {
+        let mut base = published();
+        base.fields[0].read_audience = vec!["managers".to_owned()];
+        base.fields[0].export_audience = vec!["managers".to_owned()];
+        let mut changed = draft();
+        changed.fields[0].read_audience = vec!["managers".to_owned()];
+        changed.fields[0].export_audience = vec!["managers".to_owned()];
+        changed.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let assessment = classify_menu_impact(&base, &changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Medium);
+        assert_eq!(
+            assessment.impact.reasons,
+            vec![MenuImpactReason::AudienceWidened]
+        );
+        assert!(assessment.requires_reapproval);
+        assert_eq!(
+            assessment.routes,
+            vec![MenuApprovalRoute {
+                kind: MenuApprovalRouteKind::Role,
+                role: Some("auditors".to_owned()),
+                reasons: vec![MenuImpactReason::AudienceWidened],
+            }]
+        );
+    }
+
+    #[test]
+    fn menu_impact_cosmetic_edits_stay_low_without_approval_routes() {
+        let mut base = published();
+        base.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        base.fields[0].read_audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        base.fields[0].export_audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut changed = draft();
+        changed.title = "Shift notes".to_owned();
+        changed.fields[0].label = "Shift note".to_owned();
+        changed.fields[0].audience = vec!["auditors".to_owned(), "managers".to_owned()];
+        changed.fields[0].read_audience = vec!["auditors".to_owned(), "managers".to_owned()];
+        changed.fields[0].export_audience = vec!["auditors".to_owned(), "managers".to_owned()];
+        changed.fields.swap(0, 1);
+        let assessment = classify_menu_impact(&base, &changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Low);
+        assert!(assessment.impact.contains(MenuImpactReason::TitleChanged));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::FieldLabelChanged));
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::FieldOrderChanged));
+        assert!(!assessment.requires_reapproval);
+        assert!(assessment.routes.is_empty());
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("editor-1".to_owned()),
+            1,
+        );
+        verify_menu_approval(
+            &assessment,
+            &decision,
+            &approver("editor-1", &[], false),
+            None,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn menu_approval_verify_added_field_requires_routed_approval() {
+        let mut changed = draft();
+        changed.fields.push(MenuField {
+            name: "extra".to_owned(),
+            label: "Extra".to_owned(),
+            kind: MenuFieldKind::Text,
+            required: false,
+            validation: None,
+            default: None,
+            audience: vec!["auditors".to_owned()],
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.extra".to_owned(),
+        });
+        let assessment = classify(&changed);
+        assert!(assessment.requires_reapproval);
+        let decision = assessment.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        verify_menu_approval(
+            &assessment,
+            &decision,
+            &approver("approver-1", &["auditors"], false),
+            Some("editor-1"),
+        )
+        .unwrap();
+        let mut forged = assessment.clone();
+        forged.routes.clear();
+        forged.requires_reapproval = false;
+        let forged_decision = forged.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &forged,
+                &forged_decision,
+                &approver("approver-1", &["auditors"], true),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_INVALID_ROUTES"
+        );
+    }
+
+    #[test]
+    fn menu_approval_verify_rejects_route_without_reasons() {
+        let mut forged = widened_assessment();
+        forged.routes[0].reasons.clear();
+        let decision = forged.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        assert_eq!(
+            verify_menu_approval(
+                &forged,
+                &decision,
+                &approver("approver-1", &["auditors"], true),
+                Some("editor-1"),
+            )
+            .unwrap_err()
+            .code,
+            "MENU_APPROVAL_INVALID_ROUTES"
         );
     }
 }

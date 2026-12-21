@@ -10,7 +10,10 @@
 //! purchases, owner reference/state reads, final authority compare,
 //! purchase `history` rechecks. Cross-owner SQL executes here from
 //! the registered literals already mirrored in
-//! [`super::startup_port_facts`] / [`super::startup_workspace_facts`];
+//! [`super::startup_port_facts`] / [`super::startup_workspace_facts`],
+//! except `finance_periods`, which a split-bound port supplies
+//! through [`FinancePeriodsPort`] (legacy [`PgStartupPrerequisitesPort::new`]
+//! keeps the registered literal);
 //! the `contextKey` preimages are byte-identical to the Finance and
 //! Commerce Rust assemblers (`pos_startup_context_key`,
 //! Commerce `context_key`). The workspace read stays in
@@ -237,14 +240,19 @@ pub(crate) struct AccountRow {
     pub(crate) source: String,
 }
 
-pub(crate) struct PeriodRow {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) start_date: String,
-    pub(crate) end_date: String,
-    pub(crate) state: String,
-    pub(crate) version: i64,
-    pub(crate) source: String,
+#[derive(Clone, PartialEq, Eq)]
+pub struct PeriodRow {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+    pub source: String,
+}
+
+pub trait FinancePeriodsPort: Send + Sync {
+    fn periods<'a>(&'a self, company_id: &'a str) -> StartupPortFuture<'a, Vec<PeriodRow>>;
 }
 
 pub(crate) struct RateRow {
@@ -277,6 +285,14 @@ fn array_json(rows: &[String]) -> String {
 pub(crate) async fn load_references(
     c: &mut PgConnection,
     company: &str,
+) -> Result<References, BusinessError> {
+    load_references_with_periods(c, company, None).await
+}
+
+pub(crate) async fn load_references_with_periods(
+    c: &mut PgConnection,
+    company: &str,
+    supplied_periods: Option<Vec<PeriodRow>>,
 ) -> Result<References, BusinessError> {
     let mut refs = References {
         charts: Vec::new(),
@@ -320,21 +336,26 @@ pub(crate) async fn load_references(
             source: text(&row, "source")?,
         });
     }
-    for row in sqlx::query(PREREQ_PERIODS_SQL)
-        .bind(company)
-        .fetch_all(&mut *c)
-        .await
-        .map_err(|_| unavailable())?
-    {
-        refs.periods.push(PeriodRow {
-            id: text(&row, "id")?,
-            name: text(&row, "name")?,
-            start_date: text(&row, "start_date")?,
-            end_date: text(&row, "end_date")?,
-            state: text(&row, "state")?,
-            version: integer(&row, "version")?,
-            source: text(&row, "source")?,
-        });
+    match supplied_periods {
+        Some(periods) => refs.periods = periods,
+        None => {
+            for row in sqlx::query(PREREQ_PERIODS_SQL)
+                .bind(company)
+                .fetch_all(&mut *c)
+                .await
+                .map_err(|_| unavailable())?
+            {
+                refs.periods.push(PeriodRow {
+                    id: text(&row, "id")?,
+                    name: text(&row, "name")?,
+                    start_date: text(&row, "start_date")?,
+                    end_date: text(&row, "end_date")?,
+                    state: text(&row, "state")?,
+                    version: integer(&row, "version")?,
+                    source: text(&row, "source")?,
+                });
+            }
+        }
     }
     for row in sqlx::query(PREREQ_RATES_SQL)
         .bind(company)
@@ -530,11 +551,37 @@ pub(crate) fn prereq_context_key(
     sha256_hex(&preimage)
 }
 
+async fn bound_periods(
+    finance_periods: Option<&dyn FinancePeriodsPort>,
+    company: &str,
+) -> Result<Option<Vec<PeriodRow>>, BusinessError> {
+    match finance_periods {
+        Some(port) => Ok(Some(port.periods(company).await?)),
+        None => Ok(None),
+    }
+}
+
+fn assert_periods_unchanged(
+    original: &[PeriodRow],
+    again: &[PeriodRow],
+) -> Result<(), BusinessError> {
+    if original == again {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Conflict,
+            "POS_POSTING_CONTEXT_CHANGED",
+            "The Finance periods changed during prerequisite discovery.",
+        ))
+    }
+}
+
 async fn prerequisites_unit(
     c: &mut PgConnection,
     holding_id: &str,
     actor: &StartupWorkspaceActor,
     permission: &str,
+    finance_periods: Option<&dyn FinancePeriodsPort>,
 ) -> Result<PrerequisitesView, BusinessError> {
     acquire_read_leases(c).await?;
     let current = require_finance_authority(c, actor, permission).await?;
@@ -546,7 +593,8 @@ async fn prerequisites_unit(
             PrerequisitesUnavailable::PurchaseRequired,
         ));
     }
-    let refs = load_references(c, &company).await?;
+    let supplied_periods = bound_periods(finance_periods, &company).await?;
+    let refs = load_references_with_periods(c, &company, supplied_periods).await?;
     let mapping = finance_commerce_mapping(c, &company).await?;
     let documents = document_state(c, &company).await?;
     let production = pos_source_state(c, &company).await?;
@@ -608,6 +656,9 @@ async fn prerequisites_unit(
     }
     for capability in CAPABILITIES {
         check_purchased_capability(c, &company, capability, "history").await?;
+    }
+    if let Some(again) = bound_periods(finance_periods, &company).await? {
+        assert_periods_unchanged(&refs.periods, &again)?;
     }
     let can_write = current.has("finance.write");
     let initial = !configured && !history;
@@ -683,6 +734,7 @@ async fn prerequisites_unit(
 pub struct PgStartupPrerequisitesPort {
     pool: DatabasePool,
     holding_id: String,
+    finance_periods: Option<Arc<dyn FinancePeriodsPort>>,
 }
 
 impl PgStartupPrerequisitesPort {
@@ -690,6 +742,19 @@ impl PgStartupPrerequisitesPort {
         Self {
             pool,
             holding_id: holding_id.into(),
+            finance_periods: None,
+        }
+    }
+
+    pub fn with_finance_periods(
+        pool: DatabasePool,
+        holding_id: impl Into<String>,
+        finance_periods: Arc<dyn FinancePeriodsPort>,
+    ) -> Self {
+        Self {
+            pool,
+            holding_id: holding_id.into(),
+            finance_periods: Some(finance_periods),
         }
     }
 }
@@ -716,15 +781,23 @@ impl StartupPrerequisitesPort for PgStartupPrerequisitesPort {
                 ));
             }
             let holding_id = self.holding_id.clone();
+            let finance_periods = self.finance_periods.clone();
             let actor = Arc::new(actor.clone());
             PgUnitOfWork::new(self.pool.clone())
                 .run(TransactionOptions::default(), move |connection| {
                     let actor = actor.clone();
                     let holding_id = holding_id.clone();
+                    let finance_periods = finance_periods.clone();
                     Box::pin(async move {
-                        prerequisites_unit(&mut *connection, &holding_id, &actor, permission)
-                            .await
-                            .map_err(PgTransactionError::Business)
+                        prerequisites_unit(
+                            &mut *connection,
+                            &holding_id,
+                            &actor,
+                            permission,
+                            finance_periods.as_deref(),
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)
                     })
                 })
                 .await
@@ -914,10 +987,8 @@ impl StartupMappingPort for PgStartupMappingPort {
         actor: &'a StartupWorkspaceActor,
     ) -> StartupPortFuture<'a, PostingSetupView> {
         Box::pin(async move {
-            let present =
-                |value: &Option<String>| value.as_deref().is_some_and(|text| !text.is_empty());
-            if present(&actor.branch_id)
-                || present(&actor.department_id)
+            if actor.branch_id.is_some()
+                || actor.department_id.is_some()
                 || !actor.has("finance.read")
                 || !actor.has("finance.write")
             {
@@ -1039,5 +1110,173 @@ mod tests {
              \"cogsAccountId\":\"cogs\",\"inputTaxAccountId\":\"it\",\
              \"outputTaxAccountId\":\"ot\",\"cashAccountId\":\"cash\"}"
         );
+    }
+
+    #[derive(Clone, Default)]
+    struct PeriodsFake {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        error: Option<BusinessError>,
+    }
+
+    impl PeriodsFake {
+        fn row() -> PeriodRow {
+            PeriodRow {
+                id: "p1".to_owned(),
+                name: "January".to_owned(),
+                start_date: "2026-01-01".to_owned(),
+                end_date: "2026-01-31".to_owned(),
+                state: "open".to_owned(),
+                version: 0,
+                source: "{}".to_owned(),
+            }
+        }
+    }
+
+    impl FinancePeriodsPort for PeriodsFake {
+        fn periods<'a>(
+            &'a self,
+            company_id: &'a str,
+        ) -> StartupPortFuture<'a, Vec<PeriodRow>> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(company_id.to_owned());
+                match &self.error {
+                    Some(error) => Err(error.clone()),
+                    None => Ok(vec![Self::row()]),
+                }
+            })
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://127.0.0.1:1/erpx_unused").unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn legacy_prerequisites_port_leaves_periods_unbound() {
+        let port = PgStartupPrerequisitesPort::new(lazy_pool(), "holding-1");
+        assert!(port.finance_periods.is_none());
+    }
+
+    #[tokio::test]
+    async fn bound_periods_calls_port_once_with_current_company() {
+        let fake = PeriodsFake::default();
+        let seen = Arc::clone(&fake.seen);
+        let supplied = bound_periods(Some(&fake), "co").await.unwrap();
+        let rows = supplied.expect("split binding supplies periods");
+        assert_eq!(*seen.lock().unwrap(), vec!["co".to_owned()]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "p1");
+        assert_eq!(rows[0].start_date, "2026-01-01");
+        assert_eq!(rows[0].version, 0);
+        assert_eq!(rows[0].source, "{}");
+    }
+
+    #[tokio::test]
+    async fn bound_periods_propagates_port_error_without_sql_fallback() {
+        let error = BusinessError::new(
+            FailureKind::Unavailable,
+            "FINANCE_PERIODS_UNAVAILABLE",
+            "The Finance periods service is unavailable.",
+        );
+        let fake = PeriodsFake {
+            seen: Arc::default(),
+            error: Some(error.clone()),
+        };
+        let seen = Arc::clone(&fake.seen);
+        let propagated = match bound_periods(Some(&fake), "co").await {
+            Ok(_) => panic!("split port error must propagate"),
+            Err(error) => error,
+        };
+        assert_eq!(propagated, error);
+        assert_eq!(*seen.lock().unwrap(), vec!["co".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn unbound_periods_selects_sql_branch() {
+        let supplied = bound_periods(None, "co").await.unwrap();
+        assert!(supplied.is_none());
+    }
+
+    #[tokio::test]
+    async fn prerequisites_guard_never_calls_periods_port() {
+        let fake = PeriodsFake::default();
+        let seen = Arc::clone(&fake.seen);
+        let port = PgStartupPrerequisitesPort::with_finance_periods(
+            lazy_pool(),
+            "holding-1",
+            Arc::new(fake),
+        );
+        let mut guarded = actor();
+        guarded.branch_id = Some("b1".to_owned());
+        let view = port.prerequisites(&guarded).await.unwrap();
+        assert!(!view.available);
+        assert_eq!(
+            view.unavailable_reason,
+            Some(PrerequisitesUnavailable::AuthorityRequired)
+        );
+        assert_eq!(view.company_id, "co");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn periods_unchanged_passes_when_identical() {
+        let row = PeriodsFake::row();
+        assert_periods_unchanged(
+            std::slice::from_ref(&row),
+            std::slice::from_ref(&row),
+        )
+        .unwrap();
+        assert_periods_unchanged(&[], &[]).unwrap();
+    }
+
+    #[test]
+    fn periods_drift_conflicts_on_version_change_and_removal() {
+        let row = PeriodsFake::row();
+        let mut changed = row.clone();
+        changed.version = 1;
+        let expected = BusinessError::new(
+            FailureKind::Conflict,
+            "POS_POSTING_CONTEXT_CHANGED",
+            "The Finance periods changed during prerequisite discovery.",
+        );
+        assert_eq!(
+            assert_periods_unchanged(
+                std::slice::from_ref(&row),
+                std::slice::from_ref(&changed),
+            )
+            .unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            assert_periods_unchanged(std::slice::from_ref(&row), &[]).unwrap_err(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn mapping_empty_scope_is_unavailable_without_db() {
+        let port = PgStartupMappingPort::new(lazy_pool(), "holding-1");
+        let mut guarded = actor();
+        guarded.branch_id = Some(String::new());
+        let view = port.mapping(&guarded).await.unwrap();
+        assert!(!view.available);
+        assert_eq!(
+            view.unavailable_reason,
+            Some(MappingUnavailable::AuthorityRequired)
+        );
+        assert_eq!(view.company_id, "co");
+        let mut guarded = actor();
+        guarded.department_id = Some(String::new());
+        let view = port.mapping(&guarded).await.unwrap();
+        assert!(!view.available);
+        assert_eq!(
+            view.unavailable_reason,
+            Some(MappingUnavailable::AuthorityRequired)
+        );
+        assert_eq!(view.company_id, "co");
     }
 }

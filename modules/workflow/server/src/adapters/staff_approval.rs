@@ -207,6 +207,41 @@ fn self_approval() -> BusinessError {
     BusinessError::invalid("SELF_APPROVAL", SELF_APPROVAL_MESSAGE)
 }
 
+const CURRENT_ASSIGNMENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments \
+    WHERE user_id=$1 AND company_id=$2 AND revoked_at IS NULL \
+    AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+    AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+    AND valid_from<=$3 AND valid_until>$4 \
+    AND ($5::text IS NULL OR iam_role_allows(role,company_id,'workflow.'||$5)))";
+
+fn require_current_assignment(authorized: bool) -> Result<(), BusinessError> {
+    if authorized {
+        Ok(())
+    } else {
+        Err(current_approver_required())
+    }
+}
+
+async fn check_current_assignment(
+    connection: &mut PgConnection,
+    company_id: &str,
+    user_id: &str,
+    now: i64,
+    required_role: Option<&str>,
+) -> Result<(), BusinessError> {
+    let authorized: bool = persistence(
+        sqlx::query_scalar(CURRENT_ASSIGNMENT_SQL)
+            .bind(user_id)
+            .bind(company_id)
+            .bind(now)
+            .bind(now)
+            .bind(required_role)
+            .fetch_one(&mut *connection)
+            .await,
+    )?;
+    require_current_assignment(authorized)
+}
+
 fn reason_required() -> BusinessError {
     BusinessError::invalid(
         "REASON_REQUIRED",
@@ -1528,6 +1563,12 @@ async fn prepare_decision_inner(
             return Err(current_approver_required());
         }
     }
+    let required_role = if mode.is_override() {
+        None
+    } else {
+        step.required_role.as_deref()
+    };
+    check_current_assignment(connection, company.as_str(), user_id, now, required_role).await?;
 
     let action = if mode.is_override() {
         "override"
@@ -2050,5 +2091,27 @@ mod tests {
             approval_step_block(&instance(), &named, &[named.clone()], &clear_facts()),
             None
         );
+    }
+
+    #[test]
+    fn current_assignment_guard_denies_revoked_assignee() {
+        assert!(require_current_assignment(true).is_ok());
+        let error = require_current_assignment(false).unwrap_err();
+        assert_eq!(error.code, "CURRENT_APPROVER_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn current_assignment_sql_requires_unrevoked_active_assignment() {
+        for needle in [
+            "revoked_at IS NULL",
+            "iam_assignment_active",
+            "iam_principal_active",
+            "valid_from<=$3",
+            "valid_until>$4",
+            "iam_role_allows",
+        ] {
+            assert!(CURRENT_ASSIGNMENT_SQL.contains(needle), "{needle}");
+        }
     }
 }

@@ -2552,6 +2552,53 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeReadStatement> {
     READS.iter().find(|statement| statement.kind == kind)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PmsReadMode {
+    LegacyShared,
+    Split,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PmsForeignOwner {
+    Finance,
+    Inventory,
+    Marketing,
+}
+
+pub fn foreign_owner(kind: &str) -> Option<PmsForeignOwner> {
+    match kind {
+        PMS_RD_COMMAND_INVENTORY_LEDGER => Some(PmsForeignOwner::Inventory),
+        PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_CURSOR
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY_CURSOR
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_READ => {
+            Some(PmsForeignOwner::Finance)
+        }
+        PMS_RD_COMMAND_FX_RATE | PMS_RD_COMMAND_MONEY_SNAPSHOT => {
+            Some(PmsForeignOwner::Finance)
+        }
+        PMS_RD_COMMAND_MARKETING_CAMPAIGN => Some(PmsForeignOwner::Marketing),
+        _ => None,
+    }
+}
+
+pub fn read_statement_for_mode(
+    kind: &str,
+    mode: PmsReadMode,
+) -> Option<&'static NativeReadStatement> {
+    match mode {
+        PmsReadMode::LegacyShared => read_statement(kind),
+        PmsReadMode::Split => {
+            if foreign_owner(kind).is_some() {
+                None
+            } else {
+                read_statement(kind)
+            }
+        }
+    }
+}
+
 /// Whether a kind is an allow-listed caller-unit guard condition.
 #[cfg(test)]
 pub fn is_guard(kind: &str) -> bool {
@@ -2591,6 +2638,69 @@ mod tests {
         assert!(is_read(PMS_RD_INVENTORY_COMMAND));
         assert!(!is_read("pms_stmt_1"));
         assert!(read_statement("not_a_native_read").is_none());
+    }
+
+    #[test]
+    fn split_mode_blocks_foreign_reads_and_legacy_keeps_exact_sql() {
+        let inventory = [
+            PMS_RD_COMMAND_INVENTORY_LEDGER,
+        ];
+        let finance = [
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_CURSOR,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY_CURSOR,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_READ,
+        ];
+        for kind in inventory {
+            assert_eq!(foreign_owner(kind), Some(PmsForeignOwner::Inventory));
+            let legacy = read_statement_for_mode(kind, PmsReadMode::LegacyShared)
+                .expect("legacy inventory ledger read");
+            assert!(legacy.sql.contains("inventory_ledger"), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_none(), "{kind}");
+        }
+        for kind in finance {
+            assert_eq!(foreign_owner(kind), Some(PmsForeignOwner::Finance));
+            let legacy = read_statement_for_mode(kind, PmsReadMode::LegacyShared)
+                .expect("legacy guest account balance read");
+            assert!(legacy.sql.contains("finance_journals"), "{kind}");
+            assert!(legacy.sql.contains("finance_journal_lines"), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_none(), "{kind}");
+        }
+        for (kind, table, owner) in [
+            (
+                PMS_RD_COMMAND_FX_RATE,
+                "company_fx_rates",
+                PmsForeignOwner::Finance,
+            ),
+            (
+                PMS_RD_COMMAND_MARKETING_CAMPAIGN,
+                "marketing_campaigns",
+                PmsForeignOwner::Marketing,
+            ),
+            (
+                PMS_RD_COMMAND_MONEY_SNAPSHOT,
+                "money_transaction_snapshots",
+                PmsForeignOwner::Finance,
+            ),
+        ] {
+            assert_eq!(foreign_owner(kind), Some(owner), "{kind}");
+            let legacy = read_statement_for_mode(kind, PmsReadMode::LegacyShared)
+                .expect("legacy foreign read");
+            assert!(legacy.sql.contains(table), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_none(), "{kind}");
+        }
+        for kind in [
+            PMS_RD_INVENTORY_COMMAND,
+            PMS_RD_SECTION_RELATED_RECORDS,
+            PMS_RD_BOOKING_CHANGE,
+        ] {
+            assert_eq!(foreign_owner(kind), None, "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_some(), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::LegacyShared).is_some(), "{kind}");
+        }
+        assert!(read_statement_for_mode("pms_rd_unknown", PmsReadMode::Split).is_none());
+        assert!(read_statement_for_mode("pms_rd_unknown", PmsReadMode::LegacyShared).is_none());
     }
 
     #[test]

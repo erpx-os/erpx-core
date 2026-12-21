@@ -848,6 +848,45 @@ mod tests {
     }
 
     #[test]
+    fn approval_audience_change_suppresses_revoked_role() {
+        let mut legacy = menu();
+        legacy.fields[0].audience = vec!["managers".to_owned()];
+        legacy.fields[0].read_audience = Vec::new();
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document(), &legacy, &input).unwrap();
+        assert!(find(&view, "node-note").is_none());
+        assert!(!wire(&view).contains("hello-note"));
+        let mut changed = legacy.clone();
+        changed.fields[0].audience = vec!["auditors".to_owned()];
+        changed.materialize_audiences();
+        let view = project_workspace_view(&document(), &changed, &base_input()).unwrap();
+        assert!(find(&view, "node-note").is_none());
+        let text = wire(&view);
+        assert!(!text.contains("hello-note"), "{text}");
+        assert!(!text.contains("Restricted"), "{text}");
+        let mut input = base_input();
+        input.actor_roles = ["auditors".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document(), &changed, &input).unwrap();
+        assert!(matches!(
+            find(&view, "node-note"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Text(text)),
+                ..
+            }) if text == "hello-note"
+        ));
+        let mut changed = legacy.clone();
+        changed.fields[1].audience = vec!["auditors".to_owned()];
+        changed.materialize_audiences();
+        let error = project_approved_chart(&changed, &base_input(), &["hours".to_owned()])
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert!(!error.message.contains("987"), "{}", error.message);
+        let chart = project_approved_chart(&changed, &input, &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, 987);
+    }
+
+    #[test]
     fn revoked_authorized_field_omits_only_that_field() {
         let mut input = base_input();
         input.authorized_fields.remove("hours");
@@ -1627,5 +1666,206 @@ mod tests {
                 .code,
             "WORKSPACE_PROJECTION_INVALID"
         );
+    }
+
+    fn restricted_page() -> PageDocument {
+        let mut section = node("node-restricted-section", "section");
+        section.label = Some("Restricted".to_owned());
+        section.children = vec![bound(
+            "node-restricted-note",
+            "menu_field_value",
+            "note",
+            "Restricted note heading",
+        )];
+        PageDocument {
+            id: "page-restricted".to_owned(),
+            title: "Restricted".to_owned(),
+            route: "ext/shift-restricted".to_owned(),
+            children: vec![section],
+        }
+    }
+
+    fn navigable_document() -> WorkspaceDocument {
+        let mut document = document();
+        document.pages.push(restricted_page());
+        document
+    }
+
+    #[test]
+    fn revoked_role_suppresses_denied_page_title_and_route() {
+        let granted =
+            project_workspace_view(&navigable_document(), &menu(), &base_input()).unwrap();
+        assert_eq!(granted.pages.len(), 2);
+        assert_eq!(granted.pages[1].id, "page-restricted");
+        let granted_wire = wire(&granted);
+        assert!(granted_wire.contains("ext/shift-restricted"), "{granted_wire}");
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&navigable_document(), &menu(), &input).unwrap();
+        assert_eq!(view.pages.len(), 1);
+        assert_eq!(view.pages[0].id, "page-main");
+        let text = wire(&view);
+        for denied in ["page-restricted", "ext/shift-restricted", "Restricted"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+        assert!(text.contains("ext/shift-record"), "{text}");
+        assert_eq!(parse_projected_document(&text).unwrap(), view);
+    }
+
+    #[test]
+    fn lost_default_page_falls_to_next_authorized_and_stale_default_is_rejected() {
+        let mut document = navigable_document();
+        document.pages.reverse();
+        let granted = project_workspace_view(&document, &menu(), &base_input()).unwrap();
+        assert_eq!(granted.pages[0].id, "page-restricted");
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert_eq!(view.pages.len(), 1);
+        assert_eq!(view.pages[0].id, "page-main");
+        let text = wire(&view);
+        for denied in ["page-restricted", "ext/shift-restricted", "Restricted"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+        let error =
+            project_published_workspace(&document, &menu(), &input, "page-restricted")
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PROJECTION_NOT_FOUND");
+        assert!(!error.message.contains("Restricted"), "{}", error.message);
+        assert!(!error.message.contains("ext/shift-restricted"), "{}", error.message);
+        let published =
+            project_published_workspace(&document, &menu(), &input, "page-main").unwrap();
+        assert_eq!(published.page_id, "page-main");
+        assert_eq!(published.document.pages.len(), 1);
+        assert_eq!(published.document.pages[0].id, "page-main");
+    }
+
+    #[test]
+    fn losing_every_page_leaves_empty_navigation() {
+        let mut document = document();
+        document.pages[0].children = vec![bound(
+            "node-only-note",
+            "menu_field_value",
+            "note",
+            "Restricted note heading",
+        )];
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert!(view.pages.is_empty());
+        let text = wire(&view);
+        for denied in ["page-main", "ext/shift-record", "Restricted"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+        let error = project_published_workspace(&document, &menu(), &input, "page-main")
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PROJECTION_NOT_FOUND");
+        assert!(!error.message.contains("ext/shift-record"), "{}", error.message);
+    }
+
+    #[test]
+    fn denied_field_nested_under_link_and_field_parents_is_removed() {
+        let mut document = document();
+        let link = &mut document.pages[0].children[0].children[4];
+        link.children = vec![bound(
+            "node-link-note",
+            "menu_field_value",
+            "note",
+            "Restricted note heading",
+        )];
+        let hours = &mut document.pages[0].children[0].children[1];
+        hours.children = vec![bound(
+            "node-hours-note",
+            "menu_field_value",
+            "note",
+            "Restricted note heading",
+        )];
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert!(matches!(
+            find(&view, "node-open"),
+            Some(ProjectedWorkspaceNode::Link { url, .. }) if url == "/menus/shift"
+        ));
+        assert!(matches!(
+            find(&view, "node-hours"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(987)),
+                ..
+            })
+        ));
+        assert!(find(&view, "node-link-note").is_none());
+        assert!(find(&view, "node-hours-note").is_none());
+        let text = wire(&view);
+        for denied in ["node-link-note", "node-hours-note", "hello-note", "Restricted"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+        assert_eq!(parse_projected_document(&text).unwrap(), view);
+    }
+
+    #[test]
+    fn denied_form_inside_text_wrapper_is_removed() {
+        let mut form = node("node-form", "menu_form");
+        form.label = Some("Shift form".to_owned());
+        form.props
+            .insert("label".to_owned(), NodePropValue::Text("Shift form".to_owned()));
+        form.children = vec![
+            bound("node-form-hours", "menu_field_value", "hours", "Form hours label"),
+            bound("node-form-note", "menu_field_value", "note", "Form note label"),
+        ];
+        let mut wrapper = node("node-wrap", "text");
+        wrapper.children = vec![form];
+        let mut section = node("node-form-section", "section");
+        section.label = Some("Form section".to_owned());
+        section.children = vec![wrapper];
+        let mut document = document();
+        document.pages[0].children = vec![section];
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert!(view.pages.is_empty());
+        assert_form_absent(&view);
+        assert!(find(&view, "node-wrap").is_none());
+        let text = wire(&view);
+        assert!(!text.contains("987"), "{text}");
+    }
+
+    #[test]
+    fn deeply_nested_denied_wrappers_are_suppressed() {
+        let mut notes = bound(
+            "node-deep-notes",
+            "menu_field_list",
+            "note",
+            "Restricted notes",
+        );
+        notes
+            .props
+            .insert("max_items".to_owned(), NodePropValue::Number(2));
+        let mut wrapper = node("node-deep-wrap", "text");
+        wrapper.children = vec![notes];
+        let mut inner = node("node-deep-inner", "section");
+        inner.label = Some("Inner restricted".to_owned());
+        inner.children = vec![wrapper];
+        let mut outer = node("node-deep-outer", "section");
+        outer.label = Some("Outer restricted".to_owned());
+        outer.children = vec![inner];
+        let mut document = document();
+        document.pages[0].children = vec![outer];
+        let mut input = base_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let view = project_workspace_view(&document, &menu(), &input).unwrap();
+        assert!(view.pages.is_empty());
+        for id in [
+            "node-deep-outer",
+            "node-deep-inner",
+            "node-deep-wrap",
+            "node-deep-notes",
+        ] {
+            assert!(find(&view, id).is_none(), "{id}");
+        }
+        let text = wire(&view);
+        for denied in ["Outer restricted", "Inner restricted", "Restricted", "hello-note"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
     }
 }

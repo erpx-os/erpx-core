@@ -28,7 +28,7 @@ pub const FLOW_ADVANCE_KIND: &str = "wf_flow_flowaftereffects";
 pub fn flow_advance_sql(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "expense" => {
-            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END) ->> 'primaryUserId') FROM finance_expenses d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND i.id=(SELECT id FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1) AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND i.id=(SELECT id FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1) AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END) ->> 'primaryUserId') FROM finance_expenses d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
         }
         "invoice" => {
             r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END) ->> 'primaryUserId') FROM finance_invoices d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
@@ -79,8 +79,13 @@ pub fn flow_state_sql(
     let index = super::read_fragments::fragment("approvalIndex")?;
     Some(match kind {
         "expense" => {
-            let policy =
-                super::read_fragments::fragment("expensePolicyExists")?.replace("{index}", index);
+            let index = "(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1)";
+            let policy = super::read_fragments::fragment("expensePolicyExists")?
+                .replace("{index}", index)
+                .replace(
+                    "i.company_id=d.company_id",
+                    "i.company_id=d.company_id AND i.id=(SELECT id FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1)",
+                );
             format!("CASE WHEN d.workflow_stage='department_approval' AND {policy} THEN 'department_approval_' || ({index})::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END")
         }
         "leave" => {
@@ -144,6 +149,23 @@ mod tests {
         assert_eq!(flow_advance_sql("unknown"), None);
     }
 
+    #[test]
+    fn expense_policy_is_pinned_to_latest_expense_instance() {
+        let sql = flow_advance_sql("expense").expect("expense");
+        let pin = "i.id=(SELECT id FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1)";
+        assert_eq!(sql.matches(pin).count(), 2);
+        let scalar = "(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id AND record_type='expense' ORDER BY insertion_order DESC LIMIT 1)";
+        assert_eq!(sql.matches(scalar).count(), 4);
+        assert_eq!(
+            sql.matches("(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY")
+                .count(),
+            0
+        );
+        let state = flow_state_sql("expense", "", "", "").expect("expense");
+        assert_eq!(state.matches(pin).count(), 1);
+        assert_eq!(state.matches(scalar).count(), 2);
+    }
+
     fn digest(value: &str) -> (String, usize, usize) {
         (
             format!("{:x}", Sha256::digest(value.as_bytes())),
@@ -160,8 +182,8 @@ mod tests {
             (
                 "expense",
                 (
-                    "8b9ee60aae80b276c3a1cc81a14bc40fbfc91df6ede353f60632011b1b3249cf",
-                    1933,
+                    "bae77ed0222f0f8878c4c2b21bb42074c0c11137746136837bcaf11e8ffca3c1",
+                    2353,
                     4,
                 ),
             ),
@@ -264,8 +286,8 @@ mod tests {
             (
                 "expense",
                 (
-                    "7ec7288830d4a9df50dd3b1bd13dd789a61945934eea428502fdd99ca22ca5a7",
-                    882,
+                    "8ba5180635085f8786bb5d95368e90846d7014a00fb7916338f5c582fb242698",
+                    1092,
                     0,
                 ),
             ),

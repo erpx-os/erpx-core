@@ -37,6 +37,14 @@ fn plan_invalid() -> BusinessError {
     )
 }
 
+fn durable_intent_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "GRAPH_COMPENSATION_DURABLE_INTENT_REQUIRED",
+        "Compensation dispatch requires a durable ledger intent; this layer plans only.",
+    )
+}
+
 fn ok_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_ID_CHARS
@@ -163,8 +171,16 @@ pub fn plan(
     {
         return Err(plan_invalid());
     }
+    if state
+        .records()
+        .iter()
+        .any(|record| record.outcome() == Outcome::Unknown)
+    {
+        return Err(plan_invalid());
+    }
     let mut seen: HashSet<String> = HashSet::new();
     let mut steps = Vec::new();
+    let mut prefix_settled = true;
     for step in plan.steps() {
         if step.action_key() == plan.failed_key()
             || step.compensation_key() != format!("comp:{}", step.action_key())
@@ -178,6 +194,28 @@ pub fn plan(
             || !record.reversible()
         {
             return Err(plan_invalid());
+        }
+        if let Some(receipt) = state.record(step.compensation_key()) {
+            if receipt.node_id() != step.node_id() {
+                return Err(plan_invalid());
+            }
+            match receipt.outcome() {
+                Outcome::ConfirmedSuccess => {
+                    if !prefix_settled {
+                        return Err(plan_invalid());
+                    }
+                    continue;
+                }
+                Outcome::Unknown => return Err(plan_invalid()),
+                Outcome::ConfirmedFailure => {
+                    if !prefix_settled || receipt.attempts() >= state.policy().max_attempts() {
+                        return Err(plan_invalid());
+                    }
+                    prefix_settled = false;
+                }
+            }
+        } else {
+            prefix_settled = false;
         }
         steps.push(step);
     }
@@ -263,44 +301,30 @@ pub fn manual_items(
 }
 
 pub async fn dispatch_reviews<P: CompensationPorts>(
-    ports: &mut P,
+    _ports: &mut P,
     reviews: &[ManualReview],
 ) -> Result<(), BusinessError> {
-    let mut seen: Vec<(&str, &str, ManualItemReason)> = Vec::new();
     for review in reviews {
         review.validate()?;
-        let key = (
-            review.action_key.as_str(),
-            review.node_id.as_str(),
-            review.reason,
-        );
-        if !seen.contains(&key) {
-            seen.push(key);
-            ports.dispatch_manual_review(review).await?;
-        }
     }
-    Ok(())
+    Err(durable_intent_required())
 }
 
 pub async fn run<P: CompensationPorts>(
-    ports: &mut P,
+    _ports: &mut P,
     state: &mut RecoveryState,
     scope: &CompensationScope,
     expected_revision: u64,
     limit: usize,
 ) -> Result<CompensationOutcome, BusinessError> {
-    let outcome = plan(state, scope, expected_revision, limit)?;
-    for command in &outcome.commands {
-        ports.execute_compensation(command).await?;
-    }
-    dispatch_reviews(ports, &outcome.reviews).await?;
-    Ok(outcome)
+    plan(state, scope, expected_revision, limit)?;
+    Err(durable_intent_required())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::graph_recovery::RetryPolicy;
+    use crate::domain::graph_recovery::{ProbeResult, RetryPolicy};
     use std::collections::HashSet;
 
     fn scope() -> CompensationScope {
@@ -372,13 +396,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_reverses_in_reverse_order_and_reviews_irreversible_and_failed() {
+    async fn plan_reverses_in_reverse_order_and_run_refuses_without_durable_intent() {
         let mut flow = partial();
         let revision = flow.revision();
-        let mut ports = Scripted::default();
-        let outcome = run(&mut ports, &mut flow, &scope(), revision, 10)
-            .await
-            .unwrap();
+        let outcome = plan(&mut flow, &scope(), revision, 10).unwrap();
         assert_eq!(outcome.failed_key, "d");
         let keys: Vec<&str> = outcome
             .commands
@@ -393,22 +414,23 @@ mod tests {
         assert_eq!(outcome.remaining, 0);
         assert!(!outcome.complete);
         assert_eq!(
-            ports.calls.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
-            ["comp:c", "comp:a"]
-        );
-        assert_eq!(ports.done.len(), 2);
-        assert!(!ports.done.contains("comp:b"));
-        assert_eq!(
-            ports
+            outcome
                 .reviews
                 .iter()
-                .map(|item| (item.0.as_str(), item.1))
+                .map(|item| (item.action_key.as_str(), item.reason))
                 .collect::<Vec<_>>(),
             [
                 ("d", ManualItemReason::RetriesExhausted),
                 ("b", ManualItemReason::UncompensableIrreversible),
             ]
         );
+        let mut ports = Scripted::default();
+        let revision = flow.revision();
+        let error = run(&mut ports, &mut flow, &scope(), revision, 10).await;
+        assert_eq!(code(error), "GRAPH_COMPENSATION_DURABLE_INTENT_REQUIRED");
+        assert!(ports.calls.is_empty());
+        assert!(ports.done.is_empty());
+        assert!(ports.reviews.is_empty());
     }
 
     #[tokio::test]
@@ -480,21 +502,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replay_reuses_stable_keys_without_double_undo() {
+    async fn replay_plans_identical_keys_and_run_never_dispatches() {
         let mut flow = partial();
         let mut ports = Scripted::default();
         let revision = flow.revision();
-        run(&mut ports, &mut flow, &scope(), revision, 10)
-            .await
-            .unwrap();
-        assert_eq!(ports.done.len(), 2);
-        assert_eq!(ports.calls.len(), 2);
+        let first = plan(&mut flow, &scope(), revision, 10).unwrap();
         let revision = flow.revision();
-        run(&mut ports, &mut flow, &scope(), revision, 10)
-            .await
-            .unwrap();
-        assert_eq!(ports.calls.len(), 4);
-        assert_eq!(ports.done.len(), 2);
+        let error = run(&mut ports, &mut flow, &scope(), revision, 10).await;
+        assert_eq!(code(error), "GRAPH_COMPENSATION_DURABLE_INTENT_REQUIRED");
+        let revision = flow.revision();
+        let second = plan(&mut flow, &scope(), revision, 10).unwrap();
+        assert_eq!(first.commands, second.commands);
+        assert_eq!(first.reviews, second.reviews);
+        let revision = flow.revision();
+        let error = run(&mut ports, &mut flow, &scope(), revision, 10).await;
+        assert_eq!(code(error), "GRAPH_COMPENSATION_DURABLE_INTENT_REQUIRED");
+        assert!(ports.calls.is_empty());
+        assert!(ports.done.is_empty());
         assert!(
             flow.inbox()
                 .iter()
@@ -505,7 +529,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatch_error_stops_before_manual_reviews() {
+    async fn run_refuses_before_any_port_invocation() {
         let mut flow = partial();
         let mut ports = Scripted {
             fail_key: Some("comp:c".to_string()),
@@ -513,13 +537,14 @@ mod tests {
         };
         let revision = flow.revision();
         let error = run(&mut ports, &mut flow, &scope(), revision, 10).await;
-        assert_eq!(code(error), "OWNER_COMPENSATION_DOWN");
+        assert_eq!(code(error), "GRAPH_COMPENSATION_DURABLE_INTENT_REQUIRED");
+        assert!(ports.calls.is_empty());
         assert!(ports.done.is_empty());
         assert!(ports.reviews.is_empty());
     }
 
     #[tokio::test]
-    async fn manual_items_are_scoped_and_dispatch_once() {
+    async fn manual_items_are_scoped_and_dispatch_refused() {
         let mut flow = partial();
         let revision = flow.revision();
         plan(&mut flow, &scope(), revision, 10).unwrap();
@@ -548,57 +573,268 @@ mod tests {
         let mut duplicated = items.clone();
         duplicated.push(items[0].clone());
         let mut ports = Scripted::default();
-        dispatch_reviews(&mut ports, &duplicated).await.unwrap();
-        assert_eq!(ports.reviews.len(), 2);
+        let error = dispatch_reviews(&mut ports, &duplicated).await;
+        assert_eq!(code(error), "GRAPH_COMPENSATION_DURABLE_INTENT_REQUIRED");
+        assert!(ports.calls.is_empty());
+        assert!(ports.reviews.is_empty());
     }
 
     #[tokio::test]
-    async fn mid_batch_failure_retry_reuses_stable_keys() {
-        let mut flow = partial();
-        let mut ports = Scripted {
-            fail_key: Some("comp:a".to_string()),
-            ..Scripted::default()
-        };
-        let revision = flow.revision();
-        let error = run(&mut ports, &mut flow, &scope(), revision, 10).await;
-        assert_eq!(code(error), "OWNER_COMPENSATION_DOWN");
-        let first_keys: Vec<String> = ports.calls.clone();
-        assert_eq!(
-            first_keys.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
-            ["comp:c", "comp:a"]
-        );
-        assert_eq!(ports.done.len(), 1);
-        assert!(ports.done.contains("comp:c"));
+    async fn dispatch_reviews_refuses_forged_reviews_without_state_binding() {
+        let forged = [
+            ManualReview {
+                tenant_id: "tenant-2".to_string(),
+                flow_id: "flow-1".to_string(),
+                action_key: "a".to_string(),
+                node_id: "na".to_string(),
+                reason: ManualItemReason::RetriesExhausted,
+                revision: 1,
+            },
+            ManualReview {
+                tenant_id: "tenant-1".to_string(),
+                flow_id: "flow-1".to_string(),
+                action_key: "a".to_string(),
+                node_id: "na".to_string(),
+                reason: ManualItemReason::RetriesExhausted,
+                revision: 1,
+            },
+        ];
+        let mut ports = Scripted::default();
+        let error = dispatch_reviews(&mut ports, &forged).await;
+        assert_eq!(code(error), "GRAPH_COMPENSATION_DURABLE_INTENT_REQUIRED");
+        assert!(ports.calls.is_empty());
         assert!(ports.reviews.is_empty());
-        ports.fail_key = None;
+    }
+
+    #[tokio::test]
+    async fn duplicate_receipt_after_restart_does_not_repeat_compensated_step() {
+        let mut flow = partial();
         let revision = flow.revision();
-        let retry = run(&mut ports, &mut flow, &scope(), revision, 10)
-            .await
+        let outcome = plan(&mut flow, &scope(), revision, 10).unwrap();
+        assert_eq!(outcome.commands[0].compensation_key, "comp:c");
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::ConfirmedSuccess)
             .unwrap();
-        let retry_keys: Vec<&str> = retry
+        let revision = flow.revision();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        assert_eq!(flow.revision(), revision);
+        let mut restarted = RecoveryState::parse(&flow.encode().unwrap()).unwrap();
+        let revision = restarted.revision();
+        let outcome = plan(&mut restarted, &scope(), revision, 10).unwrap();
+        let keys: Vec<&str> = outcome
             .commands
             .iter()
             .map(|c| c.compensation_key.as_str())
             .collect();
+        assert_eq!(keys, ["comp:a"]);
+        assert_eq!(outcome.remaining, 0);
+        assert!(!outcome.complete);
+    }
+
+    #[tokio::test]
+    async fn unknown_compensation_receipt_blocks_remaining_reversals() {
+        let mut flow = partial();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::Unknown)
+            .unwrap();
+        let revision = flow.revision();
         assert_eq!(
-            retry_keys,
-            first_keys.iter().map(|k| k.as_str()).collect::<Vec<_>>()
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
         );
+    }
+
+    #[tokio::test]
+    async fn confirmed_failure_receipt_reemits_until_success_receipt() {
+        let mut flow = state(2);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let revision = flow.revision();
+        let outcome = plan(&mut flow, &scope(), revision, 10).unwrap();
+        let keys: Vec<&str> = outcome
+            .commands
+            .iter()
+            .map(|c| c.compensation_key.as_str())
+            .collect();
+        assert_eq!(keys, ["comp:c", "comp:a"]);
+        flow.record_attempt("comp:c", "nc", true, 2, Outcome::ConfirmedSuccess)
+            .unwrap();
+        let revision = flow.revision();
+        let outcome = plan(&mut flow, &scope(), revision, 10).unwrap();
+        let keys: Vec<&str> = outcome
+            .commands
+            .iter()
+            .map(|c| c.compensation_key.as_str())
+            .collect();
+        assert_eq!(keys, ["comp:a"]);
+        assert!(outcome.complete);
+    }
+
+    #[tokio::test]
+    async fn unknown_compensation_receipt_blocks_reemit_until_probe_confirms_failure() {
+        let mut flow = state(2);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::Unknown)
+            .unwrap();
+        let mut ports = Scripted::default();
+        let revision = flow.revision();
         assert_eq!(
-            ports.calls.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
-            ["comp:c", "comp:a", "comp:c", "comp:a"]
+            code(run(&mut ports, &mut flow, &scope(), revision, 10).await),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
         );
-        assert_eq!(ports.done.len(), 2);
+        assert!(ports.calls.is_empty());
+        flow.record_probe("comp:c", ProbeResult::Inconclusive)
+            .unwrap();
+        let items = manual_items(&flow, &scope()).unwrap();
+        let keys: Vec<(&str, ManualItemReason)> = items
+            .iter()
+            .map(|item| (item.action_key.as_str(), item.reason))
+            .collect();
         assert_eq!(
-            ports
-                .reviews
-                .iter()
-                .map(|item| (item.0.as_str(), item.1))
-                .collect::<Vec<_>>(),
+            keys,
             [
                 ("d", ManualItemReason::RetriesExhausted),
-                ("b", ManualItemReason::UncompensableIrreversible),
+                ("comp:c", ManualItemReason::UnknownOutcome),
             ]
         );
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        flow.record_probe("comp:c", ProbeResult::ConfirmedFailure)
+            .unwrap();
+        let revision = flow.revision();
+        let outcome = plan(&mut flow, &scope(), revision, 10).unwrap();
+        let keys: Vec<&str> = outcome
+            .commands
+            .iter()
+            .map(|c| c.compensation_key.as_str())
+            .collect();
+        assert_eq!(keys, ["comp:c", "comp:a"]);
+        flow.record_attempt("comp:c", "nc", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        assert!(ports.calls.is_empty());
+        assert!(ports.done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_outcome_after_failure_blocks_plan_and_run() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("x", "nx", true, 1, Outcome::Unknown)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        let mut ports = Scripted::default();
+        let revision = flow.revision();
+        assert_eq!(
+            code(run(&mut ports, &mut flow, &scope(), revision, 10).await),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        assert!(ports.calls.is_empty());
+        assert!(ports.done.is_empty());
+        assert!(ports.reviews.is_empty());
+    }
+
+    #[tokio::test]
+    async fn later_step_success_without_previous_receipt_blocks_replay() {
+        let mut flow = partial();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        let mut ports = Scripted::default();
+        let revision = flow.revision();
+        assert_eq!(
+            code(run(&mut ports, &mut flow, &scope(), revision, 10).await),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        assert!(ports.calls.is_empty());
+        assert!(ports.done.is_empty());
+        assert!(ports.reviews.is_empty());
+        let mut flow = state(2);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn later_step_failure_or_unknown_without_previous_receipt_blocks_replay() {
+        let mut flow = state(2);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        let mut flow = partial();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::Unknown)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        let mut ports = Scripted::default();
+        let revision = flow.revision();
+        assert_eq!(
+            code(run(&mut ports, &mut flow, &scope(), revision, 10).await),
+            "GRAPH_COMPENSATION_PLAN_INVALID"
+        );
+        assert!(ports.calls.is_empty());
+        assert!(ports.done.is_empty());
+        assert!(ports.reviews.is_empty());
     }
 }

@@ -400,7 +400,7 @@ fn assemble_finance(
 /// sales-defaults fallback, in parallel with the money-settings image
 /// (binds `[chart_id, company, company, company, currency, company,
 /// currency]`), then the retained `[effective, reference]` image.
-pub async fn finance_master_source(
+pub async fn finance_master_source_legacy(
     c: &mut PgConnection,
     company: &str,
     chart_id: &str,
@@ -444,9 +444,29 @@ pub async fn finance_master_source(
     ))
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FinanceMasterFacts {
+    pub effective: Option<serde_json::Value>,
+    pub effective_json: Option<String>,
+    pub reference: Option<String>,
+}
+
+pub fn finance_master_source_from_facts(facts: FinanceMasterFacts) -> FinanceMasterSource {
+    assemble_finance(facts.effective, facts.effective_json, facts.reference)
+}
+
+pub async fn finance_master_source(
+    c: &mut PgConnection,
+    company: &str,
+    chart_id: &str,
+    currency: &str,
+) -> Result<FinanceMasterSource, BusinessError> {
+    finance_master_source_legacy(c, company, chart_id, currency).await
+}
+
 /// Decoded `finance_rd_pos_startup_chart` row (bootstrap derivation input).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct BootstrapChart {
+pub struct BootstrapChart {
     pub base_currency: String,
     pub status: String,
     pub source: String,
@@ -454,7 +474,7 @@ pub(crate) struct BootstrapChart {
 
 /// Decoded `finance_rd_pos_startup_accounts` row (bootstrap derivation input).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct BootstrapAccount {
+pub struct BootstrapAccount {
     pub id: String,
     pub code: String,
     pub name: String,
@@ -530,7 +550,7 @@ fn assemble_bootstrap(
 /// Conditional bootstrap Finance references on the caller's unit (mapping
 /// present only): chart binds `[mapping.chart_id, company]`, accounts bind
 /// `[company, mapping.chart_id]`.
-pub async fn bootstrap_refs(
+pub async fn bootstrap_refs_legacy(
     c: &mut PgConnection,
     company: &str,
     mapping: &PostingConfiguration,
@@ -570,6 +590,25 @@ pub async fn bootstrap_refs(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(assemble_bootstrap(chart, &accounts, mapping))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BootstrapFacts {
+    pub chart: Option<BootstrapChart>,
+    pub accounts: Vec<BootstrapAccount>,
+}
+
+pub fn bootstrap_refs_from_facts(facts: BootstrapFacts, mapping: &PostingConfiguration) -> BootstrapRefs {
+    let BootstrapFacts { chart, accounts } = facts;
+    assemble_bootstrap(chart, &accounts, mapping)
+}
+
+pub async fn bootstrap_refs(
+    c: &mut PgConnection,
+    company: &str,
+    mapping: &PostingConfiguration,
+) -> Result<BootstrapRefs, BusinessError> {
+    bootstrap_refs_legacy(c, company, mapping).await
 }
 
 /// Pool-backed twin of the reads above, mirroring `PgStartupFactsRead`:
@@ -624,7 +663,14 @@ impl PgStartupWorkspaceFactsRead {
         currency: &str,
     ) -> Result<FinanceMasterSource, BusinessError> {
         let mut conn = self.conn().await?;
-        finance_master_source(&mut conn, company, chart_id, currency).await
+        finance_master_source_legacy(&mut conn, company, chart_id, currency).await
+    }
+
+    pub fn finance_master_source_from_facts(
+        &self,
+        facts: FinanceMasterFacts,
+    ) -> FinanceMasterSource {
+        finance_master_source_from_facts(facts)
     }
 
     pub async fn bootstrap_refs(
@@ -633,7 +679,15 @@ impl PgStartupWorkspaceFactsRead {
         mapping: &PostingConfiguration,
     ) -> Result<BootstrapRefs, BusinessError> {
         let mut conn = self.conn().await?;
-        bootstrap_refs(&mut conn, company, mapping).await
+        bootstrap_refs_legacy(&mut conn, company, mapping).await
+    }
+
+    pub fn bootstrap_refs_from_facts(
+        &self,
+        facts: BootstrapFacts,
+        mapping: &PostingConfiguration,
+    ) -> BootstrapRefs {
+        bootstrap_refs_from_facts(facts, mapping)
     }
 }
 
@@ -837,5 +891,59 @@ mod tests {
         let refs = assemble_bootstrap(Some(chart("active", "THB")), &inactive_bank, &mapping());
         assert!(!refs.ready);
         assert!(refs.bank_accounts.is_empty());
+    }
+
+    #[test]
+    fn supplied_finance_facts_assemble_without_sql() {
+        let source = finance_master_source_from_facts(FinanceMasterFacts {
+            effective: Some(serde_json::json!({
+                "chart_id": "chart-1",
+                "currency": "THB",
+                "base_currency": "THB",
+            })),
+            effective_json: Some("{\"chart_id\":\"chart-1\"}".into()),
+            reference: None,
+        });
+        assert_eq!(
+            source.effective,
+            Some(EffectiveFinance {
+                chart_id: "chart-1".into(),
+                currency: "THB".into(),
+                base_currency: "THB".into(),
+            })
+        );
+        assert_eq!(source.image, "[{\"chart_id\":\"chart-1\"},null]");
+
+        let empty = finance_master_source_from_facts(FinanceMasterFacts {
+            effective: None,
+            effective_json: None,
+            reference: None,
+        });
+        assert_eq!(empty.effective, None);
+        assert_eq!(empty.image, "[null,null]");
+    }
+
+    #[test]
+    fn supplied_bootstrap_facts_assemble_without_sql() {
+        let refs = bootstrap_refs_from_facts(
+            BootstrapFacts {
+                chart: Some(chart("active", "THB")),
+                accounts: six_roles(),
+            },
+            &mapping(),
+        );
+        assert!(refs.ready);
+        assert_eq!(refs.bank_accounts.len(), 1);
+
+        let empty = bootstrap_refs_from_facts(
+            BootstrapFacts {
+                chart: None,
+                accounts: Vec::new(),
+            },
+            &mapping(),
+        );
+        assert!(!empty.ready);
+        assert!(empty.bank_accounts.is_empty());
+        assert_eq!(empty.image, "[null,[]]");
     }
 }

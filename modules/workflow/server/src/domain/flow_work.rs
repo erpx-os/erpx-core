@@ -297,8 +297,8 @@ pub struct WorkEnrichItem {
 /// - `queue` is `todo`/`waiting` by `flow.canAct` with a current
 ///   step, otherwise the item's queue;
 /// - `relationships` drop `assigned`/`approval` unless the flow can
-///   act, then gain `assigned` iff the current primary is the actor,
-///   de-duplicated in first-occurrence order.
+///   act, then gain `assigned` iff the flow can act and the current
+///   primary is the actor, de-duplicated in first-occurrence order.
 pub fn decorate(
     actor_user_id: &str,
     item: &WorkEnrichItem,
@@ -358,7 +358,7 @@ pub fn decorate(
         .filter(|r| r.as_str() != "assigned" && r.as_str() != "approval" || fact.can_act)
         .cloned()
         .collect();
-    if primary.is_some_and(|p| p.user_id == actor_user_id) {
+    if fact.can_act && primary.is_some_and(|p| p.user_id == actor_user_id) {
         relationships.push("assigned".to_owned());
     }
     // Retained `[...new Set(...)]`: first-occurrence de-duplication.
@@ -469,6 +469,21 @@ mod tests {
         assert_eq!(row.next_action.as_deref(), Some("Review"));
         assert_eq!(row.category, Some(EnrichCategory::Operational));
         assert_eq!(row.setup_reason, None);
+    }
+
+    #[test]
+    fn role_reassigned_primary_waits_without_assigned_relationship() {
+        let mut f = fact();
+        f.current_primary = Some(EnrichedPrimary {
+            user_id: "owner".to_owned(),
+            name: "Owner".to_owned(),
+        });
+        f.can_act = false;
+        let row = decorate("owner", &item(), Some(&f));
+        assert_eq!(row.queue, EnrichQueue::Waiting);
+        assert_eq!(row.can_act, Some(false));
+        assert_eq!(row.relationships, vec!["requested".to_owned()]);
+        assert_eq!(row.responsible_queue.as_deref(), Some("Finance / Owner"));
     }
 
     #[test]

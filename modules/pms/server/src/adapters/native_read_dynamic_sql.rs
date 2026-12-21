@@ -42,6 +42,44 @@ pub const ROLLOUT_ACTIVE: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollou
       AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
       AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
       AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
+pub const ROLLOUT_ACTIVE_ISOLATED: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND __FINANCE_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND __POS_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
 pub const ROLLOUT_ACTIVE_UNBUILT: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)"#;
 pub const HOME_TASKS: &str = r#"WITH operational AS MATERIALIZED (
     SELECT pr.*
@@ -245,6 +283,54 @@ pub const SOCIAL_RELEASE_PROD_NEW: &str = r#"WITH social_purchase_actor AS(SELEC
       AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
       AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
       AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)) AND (CASE social_pms_source.kind WHEN 'reservation' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'stay' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'room' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'block' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'task' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'guest_account' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'refund' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'correction' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'transfer' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'shift' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'night' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) ELSE FALSE END)) OR (FALSE))))"#;
+pub const SOCIAL_RELEASE_PROD_NEW_ISOLATED: &str = r#"WITH social_purchase_actor AS(SELECT ?::text role,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,
+    p.company_id,p.branch_id,p.name property_name,p.business_date
+  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id
+  UNION ALL
+  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,
+    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date
+  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id
+  UNION ALL
+  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,
+    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date
+  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) social_pms_source CROSS JOIN social_purchase_actor WHERE social_pms_source.company_id=? AND social_pms_source.id IN(SELECT jsonb_array_elements_text(?::jsonb)) AND NOT (((EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=social_pms_source.company_id AND f.module_id='pms' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND __FINANCE_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND __POS_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)) AND (CASE social_pms_source.kind WHEN 'reservation' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'stay' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'room' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'block' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'task' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'guest_account' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'refund' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'correction' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'transfer' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'shift' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) WHEN 'night' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>social_purchase_actor.now_ms)))) ELSE FALSE END)) OR (FALSE))))"#;
 pub const SOCIAL_RELEASE_PROD_NEW_UNBUILT: &str = r#"WITH social_purchase_actor AS(SELECT ?::text role,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,
     p.company_id,p.branch_id,p.name property_name,p.business_date
   FROM pms_records r JOIN pms_properties p ON p.id=r.property_id
@@ -303,6 +389,54 @@ pub const SOCIAL_RELEASE_PROD_SETTLE: &str = r#"WITH social_purchase_actor AS(SE
     AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND (SELECT NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","currency" FROM pos_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)) AND (CASE social_pms_source.kind WHEN 'reservation' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'stay' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'room' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'block' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'task' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'guest_account' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'refund' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'correction' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'transfer' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'shift' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) WHEN 'night' THEN ((EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=social_pms_source.company_id AND purchase.package_id='pms' AND purchase.package_version=1 AND purchase.starts_at<=social_purchase_actor.now_ms AND purchase.state<>'inactive'))) ELSE FALSE END)) OR (FALSE))))"#;
+pub const SOCIAL_RELEASE_PROD_SETTLE_ISOLATED: &str = r#"WITH social_purchase_actor AS(SELECT ?::text role,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,
+    p.company_id,p.branch_id,p.name property_name,p.business_date
+  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id
+  UNION ALL
+  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,
+    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date
+  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id
+  UNION ALL
+  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,
+    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date
+  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) social_pms_source CROSS JOIN social_purchase_actor WHERE social_pms_source.company_id=? AND social_pms_source.id IN(SELECT jsonb_array_elements_text(?::jsonb)) AND NOT (((EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=social_pms_source.company_id AND f.module_id='pms' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND __FINANCE_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND __POS_THB_ONLY__
     AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
     AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
     FROM (SELECT release.company_id::text AS id) scope_company)
@@ -458,6 +592,117 @@ pub const SOCIAL_RELEASE_PROD_HISTORY: &str = r#"WITH social_purchase_actor AS(S
     AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND (SELECT NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","currency" FROM pos_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)) AND (((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) OR ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='finance' AND purchase.package_version=1))))))))"#;
+pub const SOCIAL_RELEASE_PROD_HISTORY_ISOLATED: &str = r#"WITH social_purchase_actor AS(SELECT ?::text role,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,
+    p.company_id,p.branch_id,p.name property_name,p.business_date
+  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id
+  UNION ALL
+  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,
+    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date
+  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id
+  UNION ALL
+  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,
+    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date
+  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) social_pms_source CROSS JOIN social_purchase_actor WHERE social_pms_source.company_id=? AND social_pms_source.id IN(SELECT jsonb_array_elements_text(?::jsonb)) AND NOT (((EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=social_pms_source.company_id AND f.module_id='pms' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND __FINANCE_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND __POS_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)) AND (CASE social_pms_source.kind WHEN 'reservation' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'stay' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'room' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'block' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'task' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'guest_account' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'refund' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'correction' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'transfer' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'shift' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) WHEN 'night' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=social_pms_source.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=social_pms_source.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) ELSE FALSE END)) OR (social_pms_source.kind IN('guest_account','transfer') AND iam_role_allows(social_purchase_actor.role,social_pms_source.company_id,'finance.read') AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=social_pms_source.company_id AND f.module_id='finance' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND __FINANCE_THB_ONLY__
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND __POS_THB_ONLY__
     AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
     AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
     FROM (SELECT release.company_id::text AS id) scope_company)
@@ -902,6 +1147,45 @@ pub const EXEC_METRIC_GUEST_ACCOUNT_BALANCE_PROPERTY: &str = r#"SELECT p.name la
       JOIN pms_postings pp ON pp.property_id=p.id AND pp.record_id=e.id
       JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=pp.journal_id AND j.status='posted'
       JOIN (SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines) l ON l.journal_id=j.id
+        AND l.account_id=p.config_json::jsonb->'accounts'->>'receivable'
+      WHERE p.company_id=? AND (?::text IS NULL OR p.branch_id=?)
+        AND p.config_json::jsonb->>'currency'=?
+      GROUP BY 1 ORDER BY 1"#;
+pub const EXEC_METRIC_GUEST_ACCOUNT_BALANCE_DEFAULT_ISOLATED: &str = r#"SELECT 'Open guest account balances' label,
+        COALESCE(sum(l.debit_minor::numeric-l.credit_minor::numeric),0)::text value
+      FROM pms_properties p
+      JOIN pms_records f ON f.property_id=p.id AND f.kind='guest_account'
+        AND f.data_json::jsonb->>'state' IN ('open','credit')
+      JOIN pms_records e ON e.property_id=p.id AND e.kind='entry'
+        AND e.data_json::jsonb->>'guestAccountId'=f.id
+      JOIN pms_postings pp ON pp.property_id=p.id AND pp.record_id=e.id
+      JOIN jsonb_to_recordset(?::jsonb) AS l(journal_id text,account_id text,debit_minor bigint,credit_minor bigint) ON l.journal_id=pp.journal_id
+        AND l.account_id=p.config_json::jsonb->'accounts'->>'receivable'
+      WHERE p.company_id=? AND (?::text IS NULL OR p.branch_id=?)
+        AND p.config_json::jsonb->>'currency'=?
+      GROUP BY 1 ORDER BY 1"#;
+pub const EXEC_METRIC_GUEST_ACCOUNT_BALANCE_BRANCH_ISOLATED: &str = r#"SELECT COALESCE((SELECT n.display_name FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) n WHERE n.id=p.branch_id AND n.company_id=p.company_id),'Unassigned branch') label,
+        COALESCE(sum(l.debit_minor::numeric-l.credit_minor::numeric),0)::text value
+      FROM pms_properties p
+      JOIN pms_records f ON f.property_id=p.id AND f.kind='guest_account'
+        AND f.data_json::jsonb->>'state' IN ('open','credit')
+      JOIN pms_records e ON e.property_id=p.id AND e.kind='entry'
+        AND e.data_json::jsonb->>'guestAccountId'=f.id
+      JOIN pms_postings pp ON pp.property_id=p.id AND pp.record_id=e.id
+      JOIN jsonb_to_recordset(?::jsonb) AS l(journal_id text,account_id text,debit_minor bigint,credit_minor bigint) ON l.journal_id=pp.journal_id
+        AND l.account_id=p.config_json::jsonb->'accounts'->>'receivable'
+      WHERE p.company_id=? AND (?::text IS NULL OR p.branch_id=?)
+        AND p.config_json::jsonb->>'currency'=?
+      GROUP BY 1 ORDER BY 1"#;
+pub const EXEC_METRIC_GUEST_ACCOUNT_BALANCE_PROPERTY_ISOLATED: &str = r#"SELECT p.name label,
+        COALESCE(sum(l.debit_minor::numeric-l.credit_minor::numeric),0)::text value
+      FROM pms_properties p
+      JOIN pms_records f ON f.property_id=p.id AND f.kind='guest_account'
+        AND f.data_json::jsonb->>'state' IN ('open','credit')
+      JOIN pms_records e ON e.property_id=p.id AND e.kind='entry'
+        AND e.data_json::jsonb->>'guestAccountId'=f.id
+      JOIN pms_postings pp ON pp.property_id=p.id AND pp.record_id=e.id
+      JOIN jsonb_to_recordset(?::jsonb) AS l(journal_id text,account_id text,debit_minor bigint,credit_minor bigint) ON l.journal_id=pp.journal_id
         AND l.account_id=p.config_json::jsonb->'accounts'->>'receivable'
       WHERE p.company_id=? AND (?::text IS NULL OR p.branch_id=?)
         AND p.config_json::jsonb->>'currency'=?

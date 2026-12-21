@@ -188,11 +188,28 @@ fn remaining_from(
 /// PMS-owned counter-Stripe repository bound to one caller connection.
 pub struct PgPmsCounterPaymentRepository<'a> {
     connection: &'a mut PgConnection,
+    pos_reads: PmsCounterPosReads,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmsCounterPosReads {
+    Split,
+    Migration,
 }
 
 impl<'a> PgPmsCounterPaymentRepository<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            pos_reads: PmsCounterPosReads::Split,
+        }
+    }
+
+    pub fn new_migration(connection: &'a mut PgConnection) -> Self {
+        Self {
+            connection,
+            pos_reads: PmsCounterPosReads::Migration,
+        }
     }
 
     /// Caller-unit connection for a composition-bound effect port (the
@@ -311,18 +328,20 @@ impl CounterPaymentRepository for PgPmsCounterPaymentRepository<'_> {
         company_id: &'a str,
     ) -> PmsBoardFuture<'a, Option<(String, bool)>, Self::Error> {
         Box::pin(async move {
-            // Retained native statement `counter_readposconnectionreadiness_536`
-            // (POS owner writes): ready + charges/payouts + PromptPay + THB
-            // bank + daily payout interval, all required for PromptPay.
-            let row = sqlx::query(
-                "SELECT account_id,livemode FROM pos_connections WHERE company_id=$1 AND state='ready' AND charges_enabled=true AND payouts_enabled=true AND promptpay_enabled=true AND thb_bank_ready=true AND payout_interval='daily'",
-            )
-            .bind(company_id)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.as_ref()
-                .map(|row| Ok((row.try_get("account_id")?, row.try_get("livemode")?)))
-                .transpose()
+            match self.pos_reads {
+                PmsCounterPosReads::Split => Ok(None),
+                PmsCounterPosReads::Migration => {
+                    let row = sqlx::query(
+                        "SELECT account_id,livemode FROM pos_connections WHERE company_id=$1 AND state='ready' AND charges_enabled=true AND payouts_enabled=true AND promptpay_enabled=true AND thb_bank_ready=true AND payout_interval='daily'",
+                    )
+                    .bind(company_id)
+                    .fetch_optional(&mut *self.connection)
+                    .await?;
+                    row.as_ref()
+                        .map(|row| Ok((row.try_get("account_id")?, row.try_get("livemode")?)))
+                        .transpose()
+                }
+            }
         })
     }
 
@@ -331,23 +350,27 @@ impl CounterPaymentRepository for PgPmsCounterPaymentRepository<'_> {
         company_id: &'a str,
     ) -> PmsBoardFuture<'a, Option<String>, Self::Error> {
         Box::pin(async move {
-            let row = sqlx::query("SELECT accounts_json FROM pos_settings WHERE company_id=$1")
-                .bind(company_id)
-                .fetch_optional(&mut *self.connection)
-                .await?;
-            match row {
-                None => Ok(None),
-                Some(row) => {
-                    let raw: String = row.try_get("accounts_json")?;
-                    let parsed: Value =
-                        serde_json::from_str(&raw).map_err(|_| Error::from(record_invalid()))?;
-                    // Retained TS: `JSON.parse(accounts_json).stripe || edc`;
-                    // an empty stripe account falls back to the property EDC.
-                    Ok(parsed
-                        .get("stripe")
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned))
+            match self.pos_reads {
+                PmsCounterPosReads::Split => Ok(None),
+                PmsCounterPosReads::Migration => {
+                    let row =
+                        sqlx::query("SELECT accounts_json FROM pos_settings WHERE company_id=$1")
+                            .bind(company_id)
+                            .fetch_optional(&mut *self.connection)
+                            .await?;
+                    match row {
+                        None => Ok(None),
+                        Some(row) => {
+                            let raw: String = row.try_get("accounts_json")?;
+                            let parsed: Value = serde_json::from_str(&raw)
+                                .map_err(|_| Error::from(record_invalid()))?;
+                            Ok(parsed
+                                .get("stripe")
+                                .and_then(Value::as_str)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_owned))
+                        }
+                    }
                 }
             }
         })
@@ -980,6 +1003,13 @@ impl<'a, C: CounterRequestCapture> PgPmsCounterCapturingRepository<'a, C> {
     pub fn new(connection: &'a mut PgConnection, capture: C) -> Self {
         Self {
             inner: PgPmsCounterPaymentRepository::new(connection),
+            capture,
+        }
+    }
+
+    pub fn new_migration(connection: &'a mut PgConnection, capture: C) -> Self {
+        Self {
+            inner: PgPmsCounterPaymentRepository::new_migration(connection),
             capture,
         }
     }

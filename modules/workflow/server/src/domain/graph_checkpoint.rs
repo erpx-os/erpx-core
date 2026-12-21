@@ -1,5 +1,7 @@
-use super::graph_document::{GraphDocument, SCHEMA_VERSION as GRAPH_SCHEMA_VERSION};
-use super::graph_loop::{LoopOperation, LoopState};
+use super::graph_document::{
+    GraphDocument, NodeKind, SubflowPin, SCHEMA_VERSION as GRAPH_SCHEMA_VERSION,
+};
+use super::graph_loop::{LoopOperation, LoopState, LoopStatus};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +124,79 @@ fn valid_output(value: &str) -> bool {
     value.chars().count() <= MAX_OUTPUT_CHARS && !value.contains('\0')
 }
 
+fn loop_preserves(prior: &LoopState, next: &LoopState) -> bool {
+    if next.limit() != prior.limit() {
+        return false;
+    }
+    if prior.status() != LoopStatus::Active {
+        return prior == next;
+    }
+    if next.iteration() < prior.iteration() || next.revision() < prior.revision() {
+        return false;
+    }
+    let d_iter = u64::from(next.iteration() - prior.iteration());
+    let d_rev = next.revision() - prior.revision();
+    if d_iter > d_rev {
+        return false;
+    }
+    match next.status() {
+        LoopStatus::Active => {
+            if d_rev == 0 {
+                prior == next
+            } else {
+                d_iter == d_rev
+                    && next.last_operation() == Some(LoopOperation::Advance)
+                    && (d_iter != 1 || next.last_key() != prior.last_key())
+            }
+        }
+        LoopStatus::Exhausted => {
+            if next.iteration() != next.limit() {
+                return false;
+            }
+            if d_rev == 0 {
+                next.last_key() == prior.last_key()
+                    && next.last_operation() == prior.last_operation()
+            } else {
+                d_iter == d_rev
+                    && next.last_operation() == Some(LoopOperation::Advance)
+                    && (d_iter != 1 || next.last_key() != prior.last_key())
+            }
+        }
+        LoopStatus::Completed => {
+            next.last_operation() == Some(LoopOperation::Complete)
+                && d_rev == d_iter + 1
+                && (d_iter != 0 || next.last_key() != prior.last_key())
+        }
+    }
+}
+
+fn loop_new_coherent(entry: &LoopState) -> bool {
+    let iteration = u64::from(entry.iteration());
+    match entry.status() {
+        LoopStatus::Active => {
+            entry.revision() == iteration
+                && match entry.last_operation() {
+                    None => iteration == 0 && entry.last_key().is_none(),
+                    Some(LoopOperation::Advance) => {
+                        iteration > 0 && entry.last_key().is_some()
+                    }
+                    Some(LoopOperation::Complete) => false,
+                }
+        }
+        LoopStatus::Exhausted => {
+            entry.iteration() == entry.limit()
+                && entry.revision() == iteration
+                && entry.last_operation() == Some(LoopOperation::Advance)
+                && entry.last_key().is_some()
+        }
+        LoopStatus::Completed => {
+            entry.revision() == iteration + 1
+                && entry.last_operation() == Some(LoopOperation::Complete)
+                && entry.last_key().is_some()
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CheckpointScope {
@@ -167,7 +242,7 @@ impl GraphPin {
         graph_revision: u64,
         document: &GraphDocument,
     ) -> Result<Self, BusinessError> {
-        if !valid_id(graph_id) {
+        if !valid_id(graph_id) || graph_revision == 0 {
             return Err(invalid_input());
         }
         Ok(Self {
@@ -197,7 +272,43 @@ impl GraphPin {
     }
 
     fn validate(&self) -> bool {
-        valid_id(&self.graph_id) && self.graph_schema_version == GRAPH_SCHEMA_VERSION
+        valid_id(&self.graph_id)
+            && self.graph_revision >= 1
+            && self.graph_schema_version == GRAPH_SCHEMA_VERSION
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubflowProof {
+    pin: SubflowPin,
+    output: String,
+}
+
+impl SubflowProof {
+    pub fn new(pin: SubflowPin, output: &str) -> Result<Self, BusinessError> {
+        if !valid_id(&pin.workflow_id)
+            || pin.version == 0
+            || pin.digest.len() != 64
+            || !pin
+                .digest
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+            || !valid_output(output)
+        {
+            return Err(invalid_input());
+        }
+        Ok(Self {
+            pin,
+            output: output.to_owned(),
+        })
+    }
+
+    pub fn pin(&self) -> &SubflowPin {
+        &self.pin
+    }
+
+    pub fn output(&self) -> &str {
+        &self.output
     }
 }
 
@@ -403,6 +514,17 @@ impl CheckpointState {
                 .steps
                 .iter()
                 .all(|step| self.current_node.as_deref() != Some(step.node_id.as_str()));
+        let mut progress = match u64::try_from(self.steps.len()) {
+            Ok(value) => value,
+            Err(_) => return Err(corrupt()),
+        };
+        for entry in &self.loops {
+            match progress.checked_add(entry.revision()) {
+                Some(value) => progress = value,
+                None => return Err(corrupt()),
+            }
+        }
+        let revision_ok = self.revision >= progress;
         if !coherent
             || !self.scope.validate()
             || !self.pin.validate()
@@ -411,6 +533,7 @@ impl CheckpointState {
             || stored > MAX_STORED_OUTPUT_BYTES
             || !loops_ok
             || !current_ok
+            || !revision_ok
         {
             return Err(corrupt());
         }
@@ -511,6 +634,109 @@ impl CheckpointState {
 
     pub fn loop_state(&self, loop_id: &str) -> Option<&LoopState> {
         self.loops.iter().find(|entry| entry.loop_id() == loop_id)
+    }
+
+    pub(crate) fn preserves_history_of(&self, prior: &Self) -> bool {
+        if self.validate().is_err() || prior.validate().is_err() {
+            return false;
+        }
+        if prior.status == CheckpointStatus::Finished {
+            return self == prior;
+        }
+        if self.scope != prior.scope || self.pin.graph_id != prior.pin.graph_id {
+            return false;
+        }
+        if self.revision < prior.revision || self.lease_generation < prior.lease_generation {
+            return false;
+        }
+        if prior.status == CheckpointStatus::Waiting
+            && matches!(
+                self.status,
+                CheckpointStatus::Running | CheckpointStatus::Finished
+            )
+            && self.lease_generation <= prior.lease_generation
+        {
+            return false;
+        }
+        if !prior.steps.iter().all(|step| self.steps.contains(step)) {
+            return false;
+        }
+        let delta = self.revision - prior.revision;
+        if delta == 0 {
+            if self.pin != prior.pin
+                || self.steps != prior.steps
+                || self.current_node != prior.current_node
+                || self.finish_key != prior.finish_key
+                || self.lease_generation != prior.lease_generation
+            {
+                return false;
+            }
+            let status_ok = self.status == prior.status
+                || (prior.status == CheckpointStatus::Running
+                    && self.status == CheckpointStatus::Waiting);
+            if !status_ok {
+                return false;
+            }
+        }
+        if !prior.loops.iter().all(|entry| {
+            self.loops
+                .iter()
+                .find(|next| next.loop_id() == entry.loop_id())
+                .is_some_and(|next| loop_preserves(entry, next))
+        }) {
+            return false;
+        }
+        let mut cost =
+            u64::try_from(self.steps.len().saturating_sub(prior.steps.len()))
+                .unwrap_or(u64::MAX);
+        let Some(mut cost) =
+            cost.checked_add(self.lease_generation - prior.lease_generation)
+        else {
+            return false;
+        };
+        let entering_finished = prior.status != CheckpointStatus::Finished
+            && self.status == CheckpointStatus::Finished;
+        if entering_finished {
+            let Some(value) = cost.checked_add(1) else {
+                return false;
+            };
+            cost = value;
+        }
+        for entry in &prior.loops {
+            let next = self
+                .loops
+                .iter()
+                .find(|candidate| candidate.loop_id() == entry.loop_id())
+                .unwrap();
+            let Some(value) = cost.checked_add(next.revision() - entry.revision()) else {
+                return false;
+            };
+            cost = value;
+        }
+        for entry in &self.loops {
+            if prior
+                .loops
+                .iter()
+                .any(|existing| existing.loop_id() == entry.loop_id())
+            {
+                continue;
+            }
+            if !loop_new_coherent(entry) {
+                return false;
+            }
+            let spent = entry
+                .revision()
+                .max(u64::from(entry.iteration()))
+                .checked_add(1);
+            let Some(spent) = spent else {
+                return false;
+            };
+            let Some(value) = cost.checked_add(spent) else {
+                return false;
+            };
+            cost = value;
+        }
+        cost <= delta
     }
 
     pub fn acquire_lease(
@@ -616,6 +842,104 @@ impl CheckpointState {
         Ok(next)
     }
 
+    pub fn complete_step_for(
+        &self,
+        document: &GraphDocument,
+        expected_revision: u64,
+        scope: &CheckpointScope,
+        lease_generation: u64,
+        node_id: &str,
+        key: &str,
+        output: &str,
+        next_node: Option<&str>,
+    ) -> Result<Self, BusinessError> {
+        self.verify_document(document)?;
+        if !valid_id(key) {
+            return Err(invalid_input());
+        }
+        let node = document.node(node_id).ok_or_else(invalid_input)?;
+        if node.kind == NodeKind::Subflow {
+            return Err(invalid_input());
+        }
+        if let Some(next) = next_node {
+            if document.node(next).is_none() {
+                return Err(invalid_input());
+            }
+        }
+        match self.steps.iter().find(|step| step.node_id == node_id) {
+            Some(receipt) => {
+                if receipt.key() != key {
+                    return Err(conflict());
+                }
+            }
+            None => {
+                if self.current_node() != Some(node_id) {
+                    return Err(invalid_input());
+                }
+            }
+        }
+        self.complete_step(
+            expected_revision,
+            scope,
+            lease_generation,
+            node_id,
+            key,
+            output,
+            next_node,
+        )
+    }
+
+    pub fn complete_subflow_step(
+        &self,
+        document: &GraphDocument,
+        expected_revision: u64,
+        scope: &CheckpointScope,
+        lease_generation: u64,
+        node_id: &str,
+        key: &str,
+        proof: &SubflowProof,
+        next_node: Option<&str>,
+    ) -> Result<Self, BusinessError> {
+        self.verify_document(document)?;
+        if !valid_id(key) {
+            return Err(invalid_input());
+        }
+        if document.node(node_id).map(|node| node.kind) != Some(NodeKind::Subflow) {
+            return Err(invalid_input());
+        }
+        let expected = document.subflow_pin(node_id).ok_or_else(pin_mismatch)?;
+        if proof.pin() != &expected {
+            return Err(pin_mismatch());
+        }
+        if let Some(next) = next_node {
+            if document.node(next).is_none() {
+                return Err(invalid_input());
+            }
+        }
+        let stored = format!("subflow:{}:{}", proof.pin().digest, key);
+        match self.steps.iter().find(|step| step.node_id == node_id) {
+            Some(receipt) => {
+                if receipt.key() != key {
+                    return Err(conflict());
+                }
+            }
+            None => {
+                if self.current_node() != Some(node_id) {
+                    return Err(invalid_input());
+                }
+            }
+        }
+        self.complete_step(
+            expected_revision,
+            scope,
+            lease_generation,
+            node_id,
+            key,
+            &stored,
+            next_node,
+        )
+    }
+
     pub fn finish(
         &self,
         expected_revision: u64,
@@ -641,6 +965,24 @@ impl CheckpointState {
         next.current_node = None;
         next.finish_key = Some(key.to_owned());
         Ok(next)
+    }
+
+    pub fn finish_for(
+        &self,
+        document: &GraphDocument,
+        expected_revision: u64,
+        scope: &CheckpointScope,
+        lease_generation: u64,
+        key: &str,
+    ) -> Result<Self, BusinessError> {
+        self.verify_document(document)?;
+        if let Some(current) = self.current_node() {
+            let node = document.node(current).ok_or_else(invalid_input)?;
+            if node.kind != NodeKind::End {
+                return Err(invalid_input());
+            }
+        }
+        self.finish(expected_revision, scope, lease_generation, key)
     }
 
     pub fn add_loop(
@@ -1478,5 +1820,710 @@ mod tests {
         assert_eq!(parsed.status(), CheckpointStatus::Waiting);
         assert_eq!(parsed.step_output("t"), Some("héllo→✓"));
         assert_eq!(parsed.current_node(), Some("u"));
+    }
+
+    #[test]
+    fn parse_unsorted_migrated_receipts_keep_replay_identity_and_history() {
+        let mut state = running()
+            .complete_step(1, &scope(), 1, "u", "k2", "out-u", Some("t"))
+            .unwrap();
+        state = state
+            .complete_step(2, &scope(), 1, "t", "k1", "out-t", Some("v"))
+            .unwrap();
+        let canonical = state.resume().unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_str(&state.encode().unwrap()).unwrap();
+        value["steps"].as_array_mut().unwrap().reverse();
+        let parsed = CheckpointState::parse(&value.to_string()).unwrap();
+        assert_eq!(parsed, canonical);
+        assert_eq!(parsed.encode().unwrap(), canonical.encode().unwrap());
+        assert_eq!(parsed.steps().len(), 2);
+        assert!(canonical
+            .steps()
+            .iter()
+            .all(|step| parsed.steps().contains(step)));
+        assert_eq!(parsed.steps()[0].node_id(), "t");
+        assert_eq!(parsed.steps()[0].key(), "k1");
+        assert_eq!(parsed.steps()[0].output(), "out-t");
+        assert_eq!(parsed.steps()[1].node_id(), "u");
+        assert_eq!(parsed.steps()[1].key(), "k2");
+        assert_eq!(parsed.steps()[1].output(), "out-u");
+        let leased = parsed.acquire_lease(3, &scope()).unwrap();
+        assert_eq!(
+            leased
+                .complete_step(0, &scope(), 2, "t", "k1", "out-t", Some("v"))
+                .unwrap(),
+            leased
+        );
+        assert_eq!(
+            leased
+                .complete_step(0, &scope(), 2, "u", "k2", "out-u", Some("t"))
+                .unwrap(),
+            leased
+        );
+        assert_eq!(
+            code(leased.complete_step(4, &scope(), 2, "t", "k1", "tampered", Some("v"))),
+            "GRAPH_CHECKPOINT_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code(leased.complete_step(4, &scope(), 2, "u", "k1", "out-u", Some("t"))),
+            "GRAPH_CHECKPOINT_REVISION_CONFLICT"
+        );
+        let mut duplicated = value;
+        duplicated["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"nodeId": "t", "key": "k1", "output": "out-t"}));
+        assert_eq!(
+            code(CheckpointState::parse(&duplicated.to_string())),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+    }
+
+    fn subflow_document() -> GraphDocument {
+        GraphDocument::new(
+            vec![
+                GraphNode {
+                    id: "s".into(),
+                    kind: NodeKind::Start,
+                    label: None,
+                    config: None,
+                },
+                GraphNode {
+                    id: "sub".into(),
+                    kind: NodeKind::Subflow,
+                    label: None,
+                    config: Some(serde_json::json!({
+                        "workflowId": "w-child",
+                        "version": 1,
+                        "digest": "a".repeat(64),
+                    })),
+                },
+                GraphNode {
+                    id: "e".into(),
+                    kind: NodeKind::End,
+                    label: None,
+                    config: None,
+                },
+            ],
+            vec![
+                GraphEdge {
+                    id: "e1".into(),
+                    from: "s".into(),
+                    to: "sub".into(),
+                    kind: EdgeKind::Next,
+                    label: None,
+                    config: None,
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    from: "sub".into(),
+                    to: "e".into(),
+                    kind: EdgeKind::Next,
+                    label: None,
+                    config: None,
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    fn subflow_proof(document: &GraphDocument, output: &str) -> SubflowProof {
+        SubflowProof::new(document.subflow_pin("sub").unwrap(), output).unwrap()
+    }
+
+    fn subflow_running() -> CheckpointState {
+        let pin = GraphPin::from_document("graph-1", 7, &subflow_document()).unwrap();
+        CheckpointState::new(scope(), pin, "sub")
+            .unwrap()
+            .acquire_lease(0, &scope())
+            .unwrap()
+    }
+
+    #[test]
+    fn subflow_requires_child_completion_via_dedicated_transition() {
+        let document = subflow_document();
+        let state = subflow_running();
+        assert_eq!(
+            code(state.complete_step_for(
+                &document, 1, &scope(), 1, "sub", "k1", "done", Some("e")
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        assert_eq!(
+            code(state.finish_for(&document, 1, &scope(), 1, "fin")),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        let proof = subflow_proof(&document, "done");
+        let done = state
+            .complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
+            .unwrap();
+        assert_eq!(done.revision(), 2);
+        assert_eq!(done.current_node(), Some("e"));
+        assert!(done.is_completed("sub"));
+        let stored = format!("subflow:{}:k1", "a".repeat(64));
+        assert_eq!(done.step_output("sub"), Some(stored.as_str()));
+        assert_ne!(done.step_output("sub"), Some("done"));
+        assert_eq!(
+            done.complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
+                .unwrap(),
+            done
+        );
+        let finished = done.finish_for(&document, 2, &scope(), 1, "fin").unwrap();
+        assert!(finished.is_finished());
+        assert_eq!(finished.finish_key(), Some("fin"));
+    }
+
+    #[test]
+    fn subflow_transition_rejects_non_subflow_non_current_and_pin_drift() {
+        let document = subflow_document();
+        let state = subflow_running();
+        let proof = subflow_proof(&document, "done");
+        assert_eq!(
+            code(state.complete_subflow_step(
+                &document, 1, &scope(), 1, "e", "k1", &proof, None
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        assert_eq!(
+            code(state.complete_subflow_step(
+                &document, 1, &scope(), 1, "ghost", "k1", &proof, None
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        let pin = GraphPin::from_document("graph-1", 7, &document).unwrap();
+        let elsewhere = CheckpointState::new(scope(), pin, "e")
+            .unwrap()
+            .acquire_lease(0, &scope())
+            .unwrap();
+        assert_eq!(
+            code(elsewhere.complete_subflow_step(
+                &document, 1, &scope(), 1, "sub", "k1", &proof, None
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        let mut changed = subflow_document();
+        changed.schema_version = GRAPH_SCHEMA_VERSION + 1;
+        assert_eq!(
+            code(state.complete_subflow_step(
+                &changed, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+            )),
+            "GRAPH_CHECKPOINT_PIN_MISMATCH"
+        );
+        assert_eq!(
+            code(state.complete_step_for(
+                &changed, 1, &scope(), 1, "sub", "k1", "done", Some("e")
+            )),
+            "GRAPH_CHECKPOINT_PIN_MISMATCH"
+        );
+        assert_eq!(
+            code(state.finish_for(&changed, 1, &scope(), 1, "fin")),
+            "GRAPH_CHECKPOINT_PIN_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn subflow_proof_pin_drift_is_rejected() {
+        let document = subflow_document();
+        let state = subflow_running();
+        let base = document.subflow_pin("sub").unwrap();
+        for drifted in [
+            SubflowPin {
+                workflow_id: "w-other".into(),
+                ..base.clone()
+            },
+            SubflowPin {
+                version: 2,
+                ..base.clone()
+            },
+            SubflowPin {
+                digest: "b".repeat(64),
+                ..base.clone()
+            },
+        ] {
+            let proof = SubflowProof::new(drifted, "done").unwrap();
+            assert_eq!(
+                code(state.complete_subflow_step(
+                    &document, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+                )),
+                "GRAPH_CHECKPOINT_PIN_MISMATCH"
+            );
+        }
+        let proof = subflow_proof(&document, "done");
+        let mut drifted_document = subflow_document();
+        drifted_document
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "sub")
+            .unwrap()
+            .config = Some(serde_json::json!({
+                "workflowId": "w-child",
+                "version": 1,
+                "digest": "b".repeat(64),
+            }));
+        assert_eq!(
+            code(state.complete_subflow_step(
+                &drifted_document, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+            )),
+            "GRAPH_CHECKPOINT_PIN_MISMATCH"
+        );
+        let mut unpinned = subflow_document();
+        unpinned
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "sub")
+            .unwrap()
+            .config = None;
+        assert_eq!(
+            code(state.complete_subflow_step(
+                &unpinned, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+            )),
+            "GRAPH_CHECKPOINT_PIN_MISMATCH"
+        );
+        assert_eq!(state.steps().len(), 0);
+    }
+
+    #[test]
+    fn complete_step_for_rejects_spoofed_nodes() {
+        let document = document();
+        let state = running();
+        assert_eq!(
+            code(state.complete_step_for(
+                &document, 1, &scope(), 1, "e", "k1", "done", None
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        assert_eq!(
+            code(state.complete_step_for(
+                &document, 1, &scope(), 1, "ghost", "k1", "done", None
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        assert_eq!(
+            code(state.complete_step_for(
+                &document, 1, &scope(), 1, "t", "k1", "done", Some("ghost")
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        let done = state
+            .complete_step_for(&document, 1, &scope(), 1, "t", "k1", "done", Some("e"))
+            .unwrap();
+        assert_eq!(done.revision(), 2);
+        assert_eq!(done.current_node(), Some("e"));
+        assert_eq!(
+            done.complete_step_for(&document, 1, &scope(), 1, "t", "k1", "done", Some("e"))
+                .unwrap(),
+            done
+        );
+        assert_eq!(
+            code(done.complete_step_for(
+                &document, 2, &scope(), 1, "t", "k2", "done", Some("e")
+            )),
+            "GRAPH_CHECKPOINT_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn subflow_replay_requires_persisted_durable_key() {
+        let document = subflow_document();
+        let state = subflow_running();
+        let proof = subflow_proof(&document, "done");
+        let done = state
+            .complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
+            .unwrap();
+        assert_eq!(
+            done.complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
+                .unwrap(),
+            done
+        );
+        assert_eq!(
+            code(done.complete_subflow_step(
+                &document, 2, &scope(), 1, "sub", "k2", &proof, Some("e")
+            )),
+            "GRAPH_CHECKPOINT_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code(done.complete_subflow_step(
+                &document, 2, &scope(), 1, "sub", "k1", &proof, Some("ghost")
+            )),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn finish_for_rejects_pending_or_unknown_current() {
+        let document = document();
+        assert_eq!(
+            code(running().finish_for(&document, 1, &scope(), 1, "fin")),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        let ghost_current = running()
+            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("ghost"))
+            .unwrap();
+        assert_eq!(
+            code(ghost_current.finish_for(&document, 2, &scope(), 1, "fin")),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        let at_end = running()
+            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("e"))
+            .unwrap();
+        let finished = at_end.finish_for(&document, 2, &scope(), 1, "fin").unwrap();
+        assert!(finished.is_finished());
+        let cleared = running()
+            .complete_step(1, &scope(), 1, "t", "k1", "done", None)
+            .unwrap();
+        assert!(cleared
+            .finish_for(&document, 2, &scope(), 1, "fin")
+            .unwrap()
+            .is_finished());
+    }
+
+    #[test]
+    fn restore_rejects_zero_graph_revision_pin() {
+        assert_eq!(
+            code(GraphPin::from_document("graph-1", 0, &document())),
+            "GRAPH_CHECKPOINT_INPUT_INVALID"
+        );
+        let mut forged = waiting();
+        forged.pin.graph_revision = 0;
+        assert_eq!(code(forged.resume()), "GRAPH_CHECKPOINT_STATE_INVALID");
+        assert_eq!(
+            code(forged.resume_for(&document())),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+        let tampered = waiting()
+            .encode()
+            .unwrap()
+            .replace("\"graphRevision\":7", "\"graphRevision\":0");
+        assert_eq!(
+            code(CheckpointState::parse(&tampered)),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn restore_rejects_revision_below_recorded_progress() {
+        let applied = running()
+            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .unwrap();
+        assert_eq!(applied.revision(), 2);
+        applied.resume().unwrap();
+        let mut rolled_back = applied.clone();
+        rolled_back.revision = 0;
+        assert_eq!(
+            code(rolled_back.resume()),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+        let tampered = applied
+            .encode()
+            .unwrap()
+            .replace("\"revision\":2", "\"revision\":0");
+        assert_eq!(
+            code(CheckpointState::parse(&tampered)),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+        let looped = running()
+            .add_loop(1, &scope(), 1, "loop-1", 3)
+            .unwrap()
+            .advance_loop(2, &scope(), 1, "loop-1", "a1")
+            .unwrap();
+        let mut loop_rolled_back = looped;
+        loop_rolled_back.revision = 0;
+        assert_eq!(
+            code(loop_rolled_back.resume()),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+    }
+
+    fn history_pair() -> (CheckpointState, CheckpointState) {
+        let prior = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
+        let mut next = prior
+            .complete_step(2, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .unwrap();
+        next = next.advance_loop(3, &scope(), 1, "loop-1", "lk1").unwrap();
+        next = next.add_loop(4, &scope(), 1, "loop-2", 2).unwrap();
+        next = next.advance_loop(5, &scope(), 1, "loop-2", "lk2").unwrap();
+        next = next
+            .complete_step(6, &scope(), 1, "u", "k2", "o2", Some("e"))
+            .unwrap();
+        (prior, next)
+    }
+
+    fn tampered(state: &CheckpointState, edit: impl Fn(&mut serde_json::Value)) -> CheckpointState {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&state.encode().unwrap()).unwrap();
+        edit(&mut value);
+        CheckpointState::parse(&value.to_string()).unwrap()
+    }
+
+    #[test]
+    fn preserves_history_accepts_multiple_steps_and_advanced_new_loop() {
+        let (prior, next) = history_pair();
+        assert!(next.preserves_history_of(&prior));
+        assert!(prior.preserves_history_of(&prior));
+        assert!(!prior.preserves_history_of(&next));
+        let resumed = next.resume().unwrap();
+        assert!(resumed.preserves_history_of(&prior));
+    }
+
+    #[test]
+    fn preserves_history_accepts_migration_pin_change_then_progress() {
+        let (prior, _) = history_pair();
+        let migrated = tampered(&prior, |value| {
+            value["pin"]["graphRevision"] = serde_json::Value::from(8);
+            value["revision"] = serde_json::Value::from(3);
+        });
+        let leased = migrated.acquire_lease(3, &scope()).unwrap();
+        let next = leased
+            .complete_step(4, &scope(), 2, "t", "k1", "o1", Some("e"))
+            .unwrap();
+        assert_eq!(next.pin().graph_revision(), 8);
+        assert!(next.preserves_history_of(&prior));
+    }
+
+    #[test]
+    fn preserves_history_rejects_receipt_and_loop_tamper() {
+        let prior = running()
+            .add_loop(1, &scope(), 1, "loop-1", 3)
+            .unwrap()
+            .complete_step(2, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .unwrap();
+        let mut next = prior.advance_loop(3, &scope(), 1, "loop-1", "lk1").unwrap();
+        next = next.add_loop(4, &scope(), 1, "loop-2", 2).unwrap();
+        next = next.advance_loop(5, &scope(), 1, "loop-2", "lk2").unwrap();
+        next = next
+            .complete_step(6, &scope(), 1, "u", "k2", "o2", Some("e"))
+            .unwrap();
+        let dropped_step = tampered(&next, |value| {
+            value["steps"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|step| step["nodeId"] != "t");
+        });
+        assert!(!dropped_step.preserves_history_of(&prior));
+        let forged_output = tampered(&next, |value| {
+            value["steps"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|step| step["nodeId"] == "t")
+                .unwrap()["output"] = serde_json::Value::from("forged");
+        });
+        assert!(!forged_output.preserves_history_of(&prior));
+        let dropped_loop = tampered(&next, |value| {
+            value["loops"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["loopId"] != "loop-1");
+        });
+        assert!(!dropped_loop.preserves_history_of(&prior));
+        let rewound_iteration = tampered(&next, |value| {
+            value["loops"][0]["iteration"] = serde_json::Value::from(0);
+        });
+        assert!(!rewound_iteration.preserves_history_of(&prior));
+        let rewound_loop_revision = tampered(&next, |value| {
+            value["loops"][0]["revision"] = serde_json::Value::from(0);
+        });
+        assert!(!rewound_loop_revision.preserves_history_of(&prior));
+        let changed_limit = tampered(&next, |value| {
+            value["loops"][0]["limit"] = serde_json::Value::from(9);
+        });
+        assert!(!changed_limit.preserves_history_of(&prior));
+    }
+
+    #[test]
+    fn preserves_history_rejects_scope_pin_and_revision_tamper() {
+        let (prior, next) = history_pair();
+        let foreign = tampered(&next, |value| {
+            value["scope"]["tenantId"] = serde_json::Value::from("tenant-2");
+        });
+        assert!(!foreign.preserves_history_of(&prior));
+        let other_graph = tampered(&next, |value| {
+            value["pin"]["graphId"] = serde_json::Value::from("graph-2");
+        });
+        assert!(!other_graph.preserves_history_of(&prior));
+        let high_prior = tampered(&prior, |value| {
+            value["revision"] = serde_json::Value::from(6);
+        });
+        let low_next = tampered(&next, |value| {
+            value["revision"] = serde_json::Value::from(5);
+        });
+        assert!(!low_next.preserves_history_of(&high_prior));
+        let same_revision_step = tampered(&prior, |value| {
+            value["currentNode"] = serde_json::Value::from("u");
+            value["steps"].as_array_mut().unwrap().push(
+                serde_json::json!({"nodeId": "t", "key": "k1", "output": "o1"}),
+            );
+        });
+        assert!(!same_revision_step.preserves_history_of(&prior));
+    }
+
+    #[test]
+    fn preserves_history_accepts_loop_completion_and_exhaustion_only() {
+        let added = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
+        let active = added.advance_loop(2, &scope(), 1, "loop-1", "lk1").unwrap();
+        let completed = active.complete_loop(3, &scope(), 1, "loop-1", "lk2").unwrap();
+        assert!(completed.preserves_history_of(&active));
+        assert!(completed.preserves_history_of(&completed));
+        let mutated_completed = tampered(&completed, |value| {
+            value["loops"][0]["iteration"] = serde_json::Value::from(2);
+        });
+        assert!(!mutated_completed.preserves_history_of(&completed));
+        let uncompleted = tampered(&completed, |value| {
+            value["loops"][0]["status"] = serde_json::Value::from("active");
+            value["loops"][0]["lastOperation"] = serde_json::Value::from("advance");
+        });
+        assert!(!uncompleted.preserves_history_of(&completed));
+        assert!(!uncompleted.preserves_history_of(&active));
+        let added_once = running().add_loop(1, &scope(), 1, "loop-x", 1).unwrap();
+        let exhausted = added_once
+            .advance_loop(2, &scope(), 1, "loop-x", "lk1")
+            .unwrap();
+        assert!(exhausted.preserves_history_of(&added_once));
+        let rewound_exhausted = tampered(&exhausted, |value| {
+            value["loops"][0]["iteration"] = serde_json::Value::from(0);
+        });
+        assert!(!rewound_exhausted.preserves_history_of(&exhausted));
+    }
+
+    #[test]
+    fn preserves_history_finished_prior_requires_exact_state() {
+        let (prior, next) = {
+            let pair = history_pair();
+            let finished = pair
+                .1
+                .finish(7, &scope(), 1, "fin")
+                .unwrap();
+            (pair.0, finished)
+        };
+        assert!(next.preserves_history_of(&prior));
+        assert!(next.preserves_history_of(&next));
+        let mutated = tampered(&next, |value| {
+            value["loops"][0]["iteration"] = serde_json::Value::from(0);
+        });
+        assert!(!mutated.preserves_history_of(&next));
+    }
+
+    #[test]
+    fn preserves_history_joint_budget_accepts_chained_progress_with_spare_revision() {
+        let prior = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
+        let stepped = prior.advance_loop(2, &scope(), 1, "loop-1", "lk1").unwrap();
+        let next = stepped
+            .complete_step(3, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .unwrap();
+        assert!(next.preserves_history_of(&prior));
+        let released = next.release_lease(4, &scope(), 1).unwrap();
+        assert!(released.preserves_history_of(&prior));
+        let migrated = tampered(&prior, |value| {
+            value["pin"]["graphRevision"] = serde_json::Value::from(8);
+            value["revision"] = serde_json::Value::from(3);
+        });
+        assert!(migrated.preserves_history_of(&prior));
+        let base = running();
+        let mut grown = base.add_loop(1, &scope(), 1, "loop-9", 9).unwrap();
+        for index in 0..5 {
+            grown = grown
+                .advance_loop(grown.revision(), &scope(), 1, "loop-9", &format!("k{index}"))
+                .unwrap();
+        }
+        assert!(grown.preserves_history_of(&base));
+    }
+
+    #[test]
+    fn preserves_history_joint_budget_rejects_double_spent_revision() {
+        let prior = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
+        let stepped = prior.advance_loop(2, &scope(), 1, "loop-1", "lk1").unwrap();
+        let next = stepped
+            .complete_step(3, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .unwrap();
+        let double_spent = tampered(&next, |value| {
+            value["revision"] = serde_json::Value::from(3);
+        });
+        assert!(!double_spent.preserves_history_of(&prior));
+        let loop_jump = tampered(&prior, |value| {
+            value["loops"][0]["iteration"] = serde_json::Value::from(2);
+            value["loops"][0]["revision"] = serde_json::Value::from(2);
+            value["loops"][0]["lastKey"] = serde_json::Value::from("lk2");
+            value["loops"][0]["lastOperation"] = serde_json::Value::from("advance");
+            value["revision"] = serde_json::Value::from(3);
+        });
+        assert!(!loop_jump.preserves_history_of(&prior));
+        let two_loops = prior
+            .add_loop(2, &scope(), 1, "loop-2", 3)
+            .unwrap();
+        let both_advanced = tampered(&two_loops, |value| {
+            for entry in value["loops"].as_array_mut().unwrap().iter_mut() {
+                entry["iteration"] = serde_json::Value::from(1);
+                entry["revision"] = serde_json::Value::from(1);
+                entry["lastKey"] = serde_json::Value::from("lk1");
+                entry["lastOperation"] = serde_json::Value::from("advance");
+            }
+            value["revision"] = serde_json::Value::from(4);
+        });
+        assert!(!both_advanced.preserves_history_of(&two_loops));
+        let leased = tampered(&waiting(), |value| {
+            value["leaseGeneration"] = serde_json::Value::from(99);
+            value["revision"] = serde_json::Value::from(1);
+        });
+        assert!(!leased.preserves_history_of(&waiting()));
+        let forged_new = tampered(&running(), |value| {
+            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
+                "version": 1, "loopId": "loop-9", "iteration": 5, "limit": 9,
+                "revision": 5, "status": "active", "lastKey": "k9", "lastOperation": "advance"
+            }));
+            value["revision"] = serde_json::Value::from(6);
+        });
+        assert!(!forged_new.preserves_history_of(&running()));
+        let forged_same_revision = tampered(&prior, |value| {
+            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
+                "version": 1, "loopId": "loop-2", "iteration": 0, "limit": 3,
+                "revision": 0, "status": "active", "lastKey": null, "lastOperation": null
+            }));
+        });
+        assert!(!forged_same_revision.preserves_history_of(&prior));
+        let mut forged_finished = waiting();
+        forged_finished.status = CheckpointStatus::Finished;
+        forged_finished.revision = 1;
+        forged_finished.lease_generation = 1;
+        forged_finished.current_node = None;
+        forged_finished.finish_key = Some("fin".to_owned());
+        assert!(!forged_finished.preserves_history_of(&waiting()));
+        let waiting_lease = waiting()
+            .acquire_lease(0, &scope())
+            .unwrap()
+            .release_lease(1, &scope(), 1)
+            .unwrap();
+        let mut forged_running = waiting_lease.clone();
+        forged_running.status = CheckpointStatus::Running;
+        forged_running.revision = 3;
+        assert!(!forged_running.preserves_history_of(&waiting_lease));
+        let forged_completed = tampered(&running(), |value| {
+            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
+                "version": 1, "loopId": "loop-9", "iteration": 0, "limit": 3,
+                "revision": 0, "status": "completed", "lastKey": null, "lastOperation": null
+            }));
+            value["revision"] = serde_json::Value::from(2);
+        });
+        assert!(!forged_completed.preserves_history_of(&running()));
+        let forged_exhausted = tampered(&running(), |value| {
+            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
+                "version": 1, "loopId": "loop-9", "iteration": 0, "limit": 3,
+                "revision": 0, "status": "exhausted", "lastKey": null, "lastOperation": null
+            }));
+            value["revision"] = serde_json::Value::from(2);
+        });
+        assert!(!forged_exhausted.preserves_history_of(&running()));
+        let legit_finished = waiting()
+            .acquire_lease(0, &scope())
+            .unwrap()
+            .finish(1, &scope(), 1, "fin")
+            .unwrap();
+        assert!(legit_finished.preserves_history_of(&waiting()));
+        let legit_completed = running()
+            .add_loop(1, &scope(), 1, "loop-9", 3)
+            .unwrap()
+            .complete_loop(2, &scope(), 1, "loop-9", "ck1")
+            .unwrap();
+        assert!(legit_completed.preserves_history_of(&running()));
     }
 }

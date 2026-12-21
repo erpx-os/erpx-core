@@ -98,8 +98,34 @@ fn hash_valid(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn approved(approved_fields: &BTreeSet<String>) -> ApprovedFields {
-    ApprovedFields::new(approved_fields.iter().cloned())
+fn approved_fields(
+    approved_fields: &BTreeSet<String>,
+) -> Result<ApprovedFields, WorkspaceRevisionError> {
+    let approved = ApprovedFields::new(approved_fields.iter().cloned());
+    if approved.len() != approved_fields.len() {
+        return Err(invalid(
+            "Provide only approved extension fields for the supplementary workspace document.",
+        )
+        .into());
+    }
+    Ok(approved)
+}
+
+fn replay_outcome(
+    existing: &WorkspaceRevisionRecord,
+    revision: &WorkspaceRevisionRecord,
+) -> Result<WorkspaceRevisionInsert, WorkspaceRevisionError> {
+    if existing.document == revision.document
+        && existing.created_by == revision.created_by
+        && existing.created_at == revision.created_at
+    {
+        return Ok(WorkspaceRevisionInsert::Replayed);
+    }
+    Err(conflict(
+        "WORKSPACE_REVISION_CONFLICT",
+        "A different workspace document revision already exists at this version.",
+    )
+    .into())
 }
 
 fn serialized(document: &WorkspaceDocument) -> Result<String, WorkspaceRevisionError> {
@@ -165,8 +191,123 @@ fn require_identity(
         || assessment.baseline_version != baseline.version
         || assessment.candidate_hash != candidate.content_hash()
         || assessment.baseline_hash != baseline.content_hash()
+        || assessment.diff.workspace_id != request.workspace_id
+        || assessment.diff.company_id != request.company_id
+        || assessment.diff.baseline_version != baseline.version
+        || assessment.diff.candidate_version != candidate.version
+        || assessment.diff.baseline_hash != baseline.content_hash()
+        || assessment.diff.candidate_hash != candidate.content_hash()
     {
         return Err(stored_invalid().into());
+    }
+    let decision = &request.decision;
+    if decision.baseline_version != baseline.version
+        || decision.candidate_version != candidate.version
+        || decision.baseline_hash != baseline.content_hash()
+        || decision.candidate_hash != candidate.content_hash()
+        || decision.menu_hash != assessment.menu_hash
+        || decision.widened_permissions != assessment.requires_reapproval
+    {
+        return Err(conflict(
+            "WORKSPACE_IMPACT_STALE_DECISION",
+            "Re-review the current workspace revision; the recorded decision was made against an earlier revision.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn require_pointer_baseline(
+    pointer: &WorkspaceActivePointer,
+    baseline: &WorkspaceRevisionRecord,
+) -> Result<(), WorkspaceRevisionError> {
+    if pointer.company_id != baseline.document.company_id
+        || pointer.workspace_id != baseline.document.id
+        || pointer.menu_id != baseline.document.menu_id
+        || pointer.version != baseline.document.version
+        || baseline.document.state != MenuDefinitionState::Published
+    {
+        return Err(stored_invalid().into());
+    }
+    Ok(())
+}
+
+fn require_pointer_version(
+    pointer_version: Option<i64>,
+    expected_pointer_version: i64,
+) -> Result<(), WorkspaceRevisionError> {
+    let stale = match pointer_version {
+        Some(actual) => actual != expected_pointer_version,
+        None => expected_pointer_version != 0,
+    };
+    if stale {
+        return Err(conflict(
+            "WORKSPACE_REVISION_STALE_POINTER",
+            "The active workspace document pointer changed; reload it and retry.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn require_current(
+    direction: Direction,
+    pointer: &Option<WorkspaceActivePointer>,
+    baseline: &Option<WorkspaceRevisionRecord>,
+    expected_pointer_version: i64,
+    candidate_version: i64,
+) -> Result<(), WorkspaceRevisionError> {
+    require_pointer_version(
+        pointer.as_ref().map(|pointer| pointer.pointer_version),
+        expected_pointer_version,
+    )?;
+    match (pointer, baseline) {
+        (Some(pointer), Some(baseline)) => require_pointer_baseline(pointer, baseline)?,
+        (None, None) => {}
+        _ => return Err(stored_invalid().into()),
+    }
+    require_direction(
+        direction,
+        candidate_version,
+        pointer.as_ref().map(|pointer| pointer.version),
+    )
+}
+
+fn require_expected_revision(
+    direction: Direction,
+    request: &WorkspacePublishRequest,
+    pointer: &Option<WorkspaceActivePointer>,
+    baseline: &Option<WorkspaceRevisionRecord>,
+    candidate: &WorkspaceRevisionRecord,
+) -> Result<(), WorkspaceRevisionError> {
+    require_current(
+        direction,
+        pointer,
+        baseline,
+        request.expected_pointer_version,
+        candidate.document.version,
+    )?;
+    let (baseline_version, baseline_hash) = match baseline {
+        Some(baseline) => (
+            baseline.document.version,
+            baseline.document.content_hash(),
+        ),
+        None => (
+            candidate.document.version,
+            candidate.document.content_hash(),
+        ),
+    };
+    let decision = &request.decision;
+    if decision.baseline_version != baseline_version
+        || decision.baseline_hash != baseline_hash
+        || decision.candidate_version != candidate.document.version
+        || decision.candidate_hash != candidate.document.content_hash()
+    {
+        return Err(conflict(
+            "WORKSPACE_IMPACT_STALE_DECISION",
+            "Re-review the current workspace revision; the recorded decision was made against an earlier revision.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -385,14 +526,14 @@ impl<'c> PgWorkspaceRevision<'c> {
     pub async fn insert_revision(
         &mut self,
         revision: &WorkspaceRevisionRecord,
-        approved_fields: &BTreeSet<String>,
+        approved: &BTreeSet<String>,
     ) -> Result<WorkspaceRevisionInsert, WorkspaceRevisionError> {
         Self::require_transaction(&mut *self.connection).await?;
         let document = &revision.document;
         if !input_valid(&document.company_id, &document.id, document.version)
             || !bounded(&revision.created_by, 180)
             || !(1..=MAX_SAFE).contains(&revision.created_at)
-            || approved_fields.len() > MAX_APPROVED_FIELDS
+            || approved.len() > MAX_APPROVED_FIELDS
         {
             return Err(invalid("Provide a bounded immutable workspace document revision.").into());
         }
@@ -404,13 +545,23 @@ impl<'c> PgWorkspaceRevision<'c> {
         )
         .await?;
         Self::lock_workspace(&mut *self.connection, &document.company_id, &document.id).await?;
+        let fields = approved_fields(approved)?;
         let menu = Self::menu_for_document(&mut *self.connection, document).await?;
-        let fields = approved(approved_fields);
         menu.validate_approved(&fields)
             .map_err(WorkspaceRevisionError::from)?;
         document
             .validate_for_version(&menu, &fields, document.version)
             .map_err(WorkspaceRevisionError::from)?;
+        if let Some(existing) = Self::revision_row(
+            &mut *self.connection,
+            &document.company_id,
+            &document.id,
+            document.version,
+        )
+        .await?
+        {
+            return replay_outcome(&existing, revision);
+        }
         let document_json = serialized(document)?;
         let inserted = sqlx::query(
             "INSERT INTO public.workspace_document_revisions(company_id,workspace_id,menu_id,version,state,content_hash,document_json,created_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9) ON CONFLICT(company_id,workspace_id,version) DO NOTHING",
@@ -437,18 +588,7 @@ impl<'c> PgWorkspaceRevision<'c> {
         )
         .await?
         .ok_or_else(|| stored_invalid())?;
-        if existing.document == *document
-            && existing.created_by == revision.created_by
-            && existing.created_at == revision.created_at
-        {
-            Ok(WorkspaceRevisionInsert::Replayed)
-        } else {
-            Err(conflict(
-                "WORKSPACE_REVISION_CONFLICT",
-                "A different workspace document revision already exists at this version.",
-            )
-            .into())
-        }
+        replay_outcome(&existing, revision)
     }
 
     pub async fn revision(
@@ -604,6 +744,54 @@ impl<'c> PgWorkspaceRevision<'c> {
         .await?;
         match row {
             Some(row) => Self::pointer_row(&row, company_id, workspace_id).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn publish_candidate(
+        connection: &mut PgConnection,
+        request: &WorkspacePublishRequest,
+    ) -> Result<WorkspaceRevisionRecord, WorkspaceRevisionError> {
+        let candidate = Self::revision_row(
+            connection,
+            &request.company_id,
+            &request.workspace_id,
+            request.candidate_version,
+        )
+        .await?
+        .ok_or_else(|| {
+            not_found(
+                "WORKSPACE_REVISION_NOT_FOUND",
+                "The workspace document revision does not exist in this scope.",
+            )
+        })?;
+        if candidate.document.state != MenuDefinitionState::Published {
+            return Err(conflict(
+                "WORKSPACE_REVISION_NOT_PUBLISHED",
+                "Publish only a published-state workspace document revision.",
+            )
+            .into());
+        }
+        Ok(candidate)
+    }
+
+    async fn pointer_baseline(
+        connection: &mut PgConnection,
+        request: &WorkspacePublishRequest,
+        pointer: &Option<WorkspaceActivePointer>,
+    ) -> Result<Option<WorkspaceRevisionRecord>, WorkspaceRevisionError> {
+        match pointer {
+            Some(pointer) => {
+                let baseline = Self::revision_row(
+                    connection,
+                    &request.company_id,
+                    &request.workspace_id,
+                    pointer.version,
+                )
+                .await?
+                .ok_or_else(|| stored_invalid())?;
+                Ok(Some(baseline))
+            }
             None => Ok(None),
         }
     }
@@ -834,49 +1022,20 @@ impl<'c> PgWorkspaceRevision<'c> {
             &request.workspace_id,
         )
         .await?;
-        let candidate = Self::revision_row(
-            &mut *self.connection,
-            &request.company_id,
-            &request.workspace_id,
-            request.candidate_version,
-        )
-        .await?
-        .ok_or_else(|| {
-            not_found(
-                "WORKSPACE_REVISION_NOT_FOUND",
-                "The workspace document revision does not exist in this scope.",
-            )
-        })?;
-        if candidate.document.state != MenuDefinitionState::Published {
-            return Err(conflict(
-                "WORKSPACE_REVISION_NOT_PUBLISHED",
-                "Publish only a published-state workspace document revision.",
-            )
-            .into());
-        }
+        let candidate = Self::publish_candidate(&mut *self.connection, request).await?;
         let pointer = Self::locked_pointer(
             &mut *self.connection,
             &request.company_id,
             &request.workspace_id,
         )
         .await?;
-        let baseline = match &pointer {
-            Some(pointer) => Some(
-                Self::revision_row(
-                    &mut *self.connection,
-                    &request.company_id,
-                    &request.workspace_id,
-                    pointer.version,
-                )
-                .await?
-                .ok_or_else(|| stored_invalid())?,
-            ),
-            None => None,
-        };
-        require_direction(
+        let baseline = Self::pointer_baseline(&mut *self.connection, request, &pointer).await?;
+        require_current(
             direction,
+            &pointer,
+            &baseline,
+            request.expected_pointer_version,
             candidate.document.version,
-            pointer.as_ref().map(|pointer| pointer.version),
         )?;
         let mut menu_ids = vec![candidate.document.menu_id.clone()];
         if let Some(baseline) = &baseline
@@ -889,7 +1048,22 @@ impl<'c> PgWorkspaceRevision<'c> {
         for menu_id in &menu_ids {
             Self::lock_menu(&mut *self.connection, &request.company_id, menu_id).await?;
         }
-        let fields = approved(&request.approved_fields);
+        let candidate = Self::publish_candidate(&mut *self.connection, request).await?;
+        let pointer = Self::locked_pointer(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+        )
+        .await?;
+        let baseline = Self::pointer_baseline(&mut *self.connection, request, &pointer).await?;
+        require_current(
+            direction,
+            &pointer,
+            &baseline,
+            request.expected_pointer_version,
+            candidate.document.version,
+        )?;
+        let fields = approved_fields(&request.approved_fields)?;
         let candidate_published = Self::published_menu(
             &mut *self.connection,
             &request.company_id,
@@ -1016,6 +1190,14 @@ impl<'c> PgWorkspaceRevision<'c> {
             }
             return Err(error.into());
         }
+        let pointer = Self::locked_pointer(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+        )
+        .await?;
+        let baseline = Self::pointer_baseline(&mut *self.connection, request, &pointer).await?;
+        require_expected_revision(direction, request, &pointer, &baseline, &candidate)?;
         let swapped = match &pointer {
             None => {
                 if request.expected_pointer_version != 0 {
@@ -1038,7 +1220,7 @@ impl<'c> PgWorkspaceRevision<'c> {
             }
             Some(_) => {
                 sqlx::query(
-                    "UPDATE public.workspace_document_active SET menu_id=$3,version=$4,pointer_version=pointer_version+1,updated_at=$5 WHERE company_id=$1 AND workspace_id=$2 AND pointer_version=$6 AND updated_at<=$5",
+                    "UPDATE public.workspace_document_active SET menu_id=$3,version=$4,pointer_version=pointer_version+1,updated_at=$5 WHERE company_id=$1 AND workspace_id=$2 AND pointer_version=$6 AND updated_at<=$5 AND version=$7 AND menu_id=$8",
                 )
                 .bind(&request.company_id)
                 .bind(&request.workspace_id)
@@ -1046,6 +1228,8 @@ impl<'c> PgWorkspaceRevision<'c> {
                 .bind(request.candidate_version)
                 .bind(request.now)
                 .bind(request.expected_pointer_version)
+                .bind(baseline_document.version)
+                .bind(&baseline_document.menu_id)
                 .execute(&mut *self.connection)
                 .await?
             }
@@ -1064,6 +1248,7 @@ impl<'c> PgWorkspaceRevision<'c> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::supplementary_menu::{MenuField, MenuFieldKind, MenuStorageBinding};
     use crate::domain::workspace_document::{DocumentNode, PageDocument};
     use crate::domain::workspace_impact::{
         ApprovalRoute, WorkspaceImpactReason, WorkspaceRevisionDiff,
@@ -1357,6 +1542,30 @@ mod tests {
             code(&require_identity(&req, &candidate, &baseline, &wrong_hash).unwrap_err()),
             "WORKSPACE_REVISION_STORED_INVALID"
         );
+        let mut forged_diff = assessed.clone();
+        forged_diff.diff.workspace_id = "workspace-other".to_owned();
+        assert_eq!(
+            code(&require_identity(&req, &candidate, &baseline, &forged_diff).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut forged_diff = assessed.clone();
+        forged_diff.diff.company_id = "other-company".to_owned();
+        assert_eq!(
+            code(&require_identity(&req, &candidate, &baseline, &forged_diff).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut forged_diff = assessed.clone();
+        forged_diff.diff.candidate_version = 3;
+        assert_eq!(
+            code(&require_identity(&req, &candidate, &baseline, &forged_diff).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut forged_diff = assessed.clone();
+        forged_diff.diff.baseline_hash = "forged".to_owned();
+        assert_eq!(
+            code(&require_identity(&req, &candidate, &baseline, &forged_diff).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
         let mut other_request = req.clone();
         other_request.workspace_id = "workspace-other".to_owned();
         assert_eq!(
@@ -1368,6 +1577,660 @@ mod tests {
         assert_eq!(
             code(&require_identity(&req, &other_candidate, &baseline, &assessed).unwrap_err()),
             "WORKSPACE_REVISION_STORED_INVALID"
+        );
+    }
+
+    #[test]
+    fn approved_fields_reject_forged_entries() {
+        let trusted: BTreeSet<String> = ["shift.hours".to_owned(), "shift.note".to_owned()]
+            .into_iter()
+            .collect();
+        assert!(approved_fields(&trusted).is_ok());
+        assert!(approved_fields(&BTreeSet::new()).is_ok());
+        for forged in [
+            "core.shift",
+            "core_shift",
+            "shift..note",
+            "Shift.note",
+            "-shift",
+            "",
+        ] {
+            let mut entries = trusted.clone();
+            entries.insert(forged.to_owned());
+            assert_eq!(
+                code(&approved_fields(&entries).unwrap_err()),
+                "WORKSPACE_REVISION_INPUT_INVALID",
+                "{forged}"
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_guards_reject_stale_pointer_and_inconsistent_baseline() {
+        assert!(require_pointer_version(None, 0).is_ok());
+        assert!(require_pointer_version(Some(2), 2).is_ok());
+        assert_eq!(
+            code(&require_pointer_version(Some(2), 1).unwrap_err()),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        assert_eq!(
+            code(&require_pointer_version(None, 1).unwrap_err()),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        let baseline = WorkspaceRevisionRecord {
+            document: document(1),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        let pointer = WorkspaceActivePointer {
+            company_id: "company".to_owned(),
+            workspace_id: "workspace-shift".to_owned(),
+            menu_id: "menu-shift-record".to_owned(),
+            version: 1,
+            pointer_version: 1,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        };
+        assert!(require_pointer_baseline(&pointer, &baseline).is_ok());
+        let mut wrong_menu = pointer.clone();
+        wrong_menu.menu_id = "menu-other".to_owned();
+        assert_eq!(
+            code(&require_pointer_baseline(&wrong_menu, &baseline).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut wrong_version = pointer.clone();
+        wrong_version.version = 2;
+        assert_eq!(
+            code(&require_pointer_baseline(&wrong_version, &baseline).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut draft_baseline = baseline.clone();
+        draft_baseline.document.state = MenuDefinitionState::Draft;
+        assert_eq!(
+            code(&require_pointer_baseline(&pointer, &draft_baseline).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut wrong_company = pointer.clone();
+        wrong_company.company_id = "other-company".to_owned();
+        assert_eq!(
+            code(&require_pointer_baseline(&wrong_company, &baseline).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut wrong_workspace = pointer.clone();
+        wrong_workspace.workspace_id = "workspace-other".to_owned();
+        assert_eq!(
+            code(&require_pointer_baseline(&wrong_workspace, &baseline).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+    }
+
+    #[test]
+    fn replay_outcome_replays_identical_revision_only() {
+        let record = WorkspaceRevisionRecord {
+            document: document(1),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        assert_eq!(
+            replay_outcome(&record, &record).unwrap(),
+            WorkspaceRevisionInsert::Replayed
+        );
+        let mut changed = record.clone();
+        changed.document.title = "Other title".to_owned();
+        assert_eq!(
+            code(&replay_outcome(&record, &changed).unwrap_err()),
+            "WORKSPACE_REVISION_CONFLICT"
+        );
+        let mut other_actor = record.clone();
+        other_actor.created_by = "editor-2".to_owned();
+        assert_eq!(
+            code(&replay_outcome(&record, &other_actor).unwrap_err()),
+            "WORKSPACE_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn replay_gate_rejects_forged_approved_fields_before_replay() {
+        let record = WorkspaceRevisionRecord {
+            document: document(1),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        assert_eq!(
+            replay_outcome(&record, &record).unwrap(),
+            WorkspaceRevisionInsert::Replayed
+        );
+        let forged: BTreeSet<String> = ["core.shift".to_owned()].into_iter().collect();
+        assert_eq!(
+            code(&approved_fields(&forged).unwrap_err()),
+            "WORKSPACE_REVISION_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn concurrent_publication_and_review_stale_reviewed_decision() {
+        let baseline = document(1);
+        let candidate = document(2);
+        let reviewed = assessment(&baseline, &candidate, MenuImpactLevel::Low, Vec::new());
+        let decision = decision(&baseline, &candidate);
+        assert!(apply_decision(&reviewed, &decision).is_ok());
+        let current_pointer = WorkspaceActivePointer {
+            company_id: "company".to_owned(),
+            workspace_id: "workspace-shift".to_owned(),
+            menu_id: "menu-shift-record".to_owned(),
+            version: 1,
+            pointer_version: 1,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        };
+        let current_baseline = WorkspaceRevisionRecord {
+            document: baseline.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        assert!(
+            require_current(
+                Direction::Publish,
+                &Some(current_pointer.clone()),
+                &Some(current_baseline),
+                1,
+                candidate.version,
+            )
+            .is_ok()
+        );
+        let mut advanced_pointer = current_pointer;
+        advanced_pointer.version = 2;
+        advanced_pointer.pointer_version = 2;
+        let advanced_baseline = WorkspaceRevisionRecord {
+            document: candidate.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_002,
+        };
+        assert_eq!(
+            code(
+                &require_current(
+                    Direction::Publish,
+                    &Some(advanced_pointer),
+                    &Some(advanced_baseline),
+                    1,
+                    candidate.version,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        let mut reviewed_again = reviewed;
+        reviewed_again.menu_hash = "menu-hash-after-review".to_owned();
+        assert_eq!(
+            apply_decision(&reviewed_again, &decision).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    fn acl_menu(
+        id: &str,
+        version: i64,
+        state: MenuDefinitionState,
+        audience: Vec<String>,
+    ) -> MenuDefinition {
+        MenuDefinition {
+            id: id.to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift record".to_owned(),
+            version,
+            state,
+            storage: MenuStorageBinding {
+                collection: "ext_shift_records".to_owned(),
+            },
+            fields: vec![
+                MenuField {
+                    name: "note".to_owned(),
+                    label: "Note".to_owned(),
+                    kind: MenuFieldKind::Text,
+                    required: false,
+                    validation: None,
+                    default: None,
+                    audience,
+                    read_audience: Vec::new(),
+                    export_audience: Vec::new(),
+                    extension_field: "shift.note".to_owned(),
+                },
+                MenuField {
+                    name: "hours".to_owned(),
+                    label: "Hours".to_owned(),
+                    kind: MenuFieldKind::Number,
+                    required: false,
+                    validation: None,
+                    default: None,
+                    audience: Vec::new(),
+                    read_audience: Vec::new(),
+                    export_audience: Vec::new(),
+                    extension_field: "shift.hours".to_owned(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn rollback_to_changed_acl_version_enforces_cas_and_fresh_reapproval() {
+        let baseline = document(2);
+        let mut candidate = document(1);
+        candidate.pages[0].title = "Legacy main".to_owned();
+        let stored = candidate.clone();
+        let published = acl_menu(
+            "menu-shift-record",
+            2,
+            MenuDefinitionState::Published,
+            vec!["managers".to_owned()],
+        );
+        let wide = acl_menu(
+            "menu-shift-record",
+            3,
+            MenuDefinitionState::Draft,
+            vec!["managers".to_owned(), "auditors".to_owned()],
+        );
+        let rollback =
+            assess_workspace_revision(&baseline, &candidate, &published, &wide).unwrap();
+        assert_eq!(candidate, stored);
+        assert!(rollback.contains(WorkspaceImpactReason::PermissionWidened));
+        assert!(rollback.contains(WorkspaceImpactReason::VersionNotAdvancing));
+        assert!(rollback.requires_reapproval);
+        assert_eq!(
+            <PgWorkspaceRevision<'_>>::grant_requirements(&rollback),
+            (true, vec!["auditors".to_owned()])
+        );
+        let pointer = WorkspaceActivePointer {
+            company_id: "company".to_owned(),
+            workspace_id: "workspace-shift".to_owned(),
+            menu_id: "menu-shift-record".to_owned(),
+            version: 2,
+            pointer_version: 3,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        };
+        let current = WorkspaceRevisionRecord {
+            document: baseline.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_002,
+        };
+        assert!(
+            require_current(
+                Direction::Rollback,
+                &Some(pointer.clone()),
+                &Some(current.clone()),
+                3,
+                candidate.version,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            code(
+                &require_current(
+                    Direction::Rollback,
+                    &Some(pointer.clone()),
+                    &Some(current.clone()),
+                    2,
+                    candidate.version,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        assert_eq!(
+            code(
+                &require_current(
+                    Direction::Rollback,
+                    &Some(pointer),
+                    &Some(current),
+                    3,
+                    baseline.version,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_A_ROLLBACK"
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_authorized(&rollback, false, &|_| false)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_authorized(&rollback, true, &|_| false)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_authorized(&rollback, false, &|_| true)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert!(
+            <PgWorkspaceRevision<'_>>::require_authorized(&rollback, true, &|role| role
+                == "auditors")
+                .is_ok()
+        );
+        let decision = rollback.decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+        );
+        assert!(apply_decision(&rollback, &decision).is_ok());
+        let mut forged = decision.clone();
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&rollback, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let req = request(&candidate, decision);
+        assert!(<PgWorkspaceRevision<'_>>::require_matching_actor(&req, "approver-1").is_ok());
+        let historical = WorkspaceRevisionRecord {
+            document: candidate.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        let mut mutated = historical.clone();
+        mutated.document.pages[0].title = "Forged main".to_owned();
+        assert_eq!(
+            code(&replay_outcome(&historical, &mutated).unwrap_err()),
+            "WORKSPACE_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn rollback_rebinding_changed_acl_menu_requires_organization_reapproval() {
+        let baseline = document(2);
+        let mut candidate = document(1);
+        candidate.menu_id = "menu-wide-record".to_owned();
+        let published = acl_menu(
+            "menu-shift-record",
+            2,
+            MenuDefinitionState::Published,
+            vec!["managers".to_owned()],
+        );
+        let wide = acl_menu(
+            "menu-wide-record",
+            1,
+            MenuDefinitionState::Published,
+            vec!["managers".to_owned(), "auditors".to_owned()],
+        );
+        let rollback =
+            assess_workspace_revision(&baseline, &candidate, &published, &wide).unwrap();
+        assert!(rollback.contains(WorkspaceImpactReason::MenuRebound));
+        assert!(rollback.requires_reapproval);
+        assert_eq!(
+            <PgWorkspaceRevision<'_>>::grant_requirements(&rollback),
+            (true, Vec::new())
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_authorized(&rollback, false, &|_| true)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert!(
+            <PgWorkspaceRevision<'_>>::require_authorized(&rollback, true, &|_| false).is_ok()
+        );
+        let decision = rollback.decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+        );
+        assert!(apply_decision(&rollback, &decision).is_ok());
+    }
+
+    #[test]
+    fn decision_binding_rejects_stale_or_forged_decision_fields() {
+        let baseline = document(1);
+        let candidate = document(2);
+        let assessed = assessment(&baseline, &candidate, MenuImpactLevel::Low, Vec::new());
+        let req = request(&candidate, decision(&baseline, &candidate));
+        assert!(require_identity(&req, &candidate, &baseline, &assessed).is_ok());
+        let mut forged_hash = req.clone();
+        forged_hash.decision.candidate_hash = "forged".to_owned();
+        assert_eq!(
+            code(
+                &require_identity(&forged_hash, &candidate, &baseline, &assessed).unwrap_err()
+            ),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_baseline = req.clone();
+        forged_baseline.decision.baseline_hash = "forged".to_owned();
+        assert_eq!(
+            code(
+                &require_identity(&forged_baseline, &candidate, &baseline, &assessed)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_menu = req.clone();
+        forged_menu.decision.menu_hash = "menu-hash-after-edit".to_owned();
+        assert_eq!(
+            code(&require_identity(&forged_menu, &candidate, &baseline, &assessed).unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_version = req.clone();
+        forged_version.decision.candidate_version = 3;
+        assert_eq!(
+            code(
+                &require_identity(&forged_version, &candidate, &baseline, &assessed).unwrap_err()
+            ),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_baseline_version = req.clone();
+        forged_baseline_version.decision.baseline_version = 2;
+        assert_eq!(
+            code(
+                &require_identity(
+                    &forged_baseline_version,
+                    &candidate,
+                    &baseline,
+                    &assessed
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_widened = req.clone();
+        forged_widened.decision.widened_permissions = true;
+        assert_eq!(
+            code(
+                &require_identity(&forged_widened, &candidate, &baseline, &assessed).unwrap_err()
+            ),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut reapproval = assessed.clone();
+        reapproval.requires_reapproval = true;
+        assert_eq!(
+            code(&require_identity(&req, &candidate, &baseline, &reapproval).unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut widened_decision = req.clone();
+        widened_decision.decision.widened_permissions = true;
+        assert!(require_identity(&widened_decision, &candidate, &baseline, &reapproval).is_ok());
+    }
+
+    #[test]
+    fn decision_binding_rejects_publish_approval_after_rollback() {
+        let current = document(2);
+        let target = document(1);
+        let assessed = assessment(&current, &target, MenuImpactLevel::Low, Vec::new());
+        let stale_publish = decision(&document(1), &document(2));
+        let req = request(&target, stale_publish);
+        assert_eq!(
+            code(&require_identity(&req, &target, &current, &assessed).unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let fresh_rollback = decision(&current, &target);
+        let req = request(&target, fresh_rollback);
+        assert!(require_identity(&req, &target, &current, &assessed).is_ok());
+    }
+
+    #[test]
+    fn require_current_rejects_pointer_without_exact_baseline() {
+        let baseline = WorkspaceRevisionRecord {
+            document: document(1),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        let pointer = WorkspaceActivePointer {
+            company_id: "company".to_owned(),
+            workspace_id: "workspace-shift".to_owned(),
+            menu_id: "menu-shift-record".to_owned(),
+            version: 1,
+            pointer_version: 1,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        };
+        assert_eq!(
+            code(
+                &require_current(Direction::Publish, &Some(pointer.clone()), &None, 1, 2)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        assert_eq!(
+            code(
+                &require_current(Direction::Publish, &None, &Some(baseline), 0, 2).unwrap_err()
+            ),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        assert!(require_current(Direction::Publish, &None, &None, 0, 2).is_ok());
+        assert!(require_current(
+            Direction::Publish,
+            &Some(pointer),
+            &Some(WorkspaceRevisionRecord {
+                document: document(1),
+                created_by: "editor-1".to_owned(),
+                created_at: 1_700_000_001,
+            }),
+            1,
+            2,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn stale_actor_rejected_at_publication_guard() {
+        let baseline = document(1);
+        let candidate = document(2);
+        let candidate_record = WorkspaceRevisionRecord {
+            document: candidate.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_002,
+        };
+        let baseline_record = WorkspaceRevisionRecord {
+            document: baseline.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        let pointer = WorkspaceActivePointer {
+            company_id: "company".to_owned(),
+            workspace_id: "workspace-shift".to_owned(),
+            menu_id: "menu-shift-record".to_owned(),
+            version: 1,
+            pointer_version: 1,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        };
+        let fresh = request(&candidate, decision(&baseline, &candidate));
+        assert!(require_expected_revision(
+            Direction::Publish,
+            &fresh,
+            &Some(pointer.clone()),
+            &Some(baseline_record.clone()),
+            &candidate_record,
+        )
+        .is_ok());
+        let mut forged = fresh.clone();
+        forged.decision.candidate_hash = "forged".to_owned();
+        assert_eq!(
+            code(&require_expected_revision(
+                Direction::Publish,
+                &forged,
+                &Some(pointer.clone()),
+                &Some(baseline_record.clone()),
+                &candidate_record,
+            )
+            .unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut first = request(&candidate, decision(&candidate, &candidate));
+        first.expected_pointer_version = 0;
+        assert!(require_expected_revision(
+            Direction::Publish,
+            &first,
+            &None,
+            &None,
+            &candidate_record,
+        )
+        .is_ok());
+        assert_eq!(
+            code(&require_expected_revision(
+                Direction::Publish,
+                &fresh,
+                &None,
+                &None,
+                &candidate_record,
+            )
+            .unwrap_err()),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        let advanced_baseline = document(2);
+        let advanced_record = WorkspaceRevisionRecord {
+            document: advanced_baseline.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_002,
+        };
+        let next = document(3);
+        let next_record = WorkspaceRevisionRecord {
+            document: next.clone(),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_003,
+        };
+        let advanced_pointer = WorkspaceActivePointer {
+            version: 2,
+            pointer_version: 2,
+            ..pointer.clone()
+        };
+        let mut stale_actor = request(&next, decision(&baseline, &next));
+        stale_actor.expected_pointer_version = 2;
+        assert_eq!(
+            code(&require_expected_revision(
+                Direction::Publish,
+                &stale_actor,
+                &Some(advanced_pointer.clone()),
+                &Some(advanced_record.clone()),
+                &next_record,
+            )
+            .unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut fresh_actor = request(&next, decision(&advanced_baseline, &next));
+        fresh_actor.expected_pointer_version = 2;
+        assert!(require_expected_revision(
+            Direction::Publish,
+            &fresh_actor,
+            &Some(advanced_pointer.clone()),
+            &Some(advanced_record.clone()),
+            &next_record,
+        )
+        .is_ok());
+        fresh_actor.expected_pointer_version = 1;
+        assert_eq!(
+            code(&require_expected_revision(
+                Direction::Publish,
+                &fresh_actor,
+                &Some(advanced_pointer),
+                &Some(advanced_record),
+                &next_record,
+            )
+            .unwrap_err()),
+            "WORKSPACE_REVISION_STALE_POINTER"
         );
     }
 }

@@ -8,7 +8,7 @@ pub use crate::adapters::reservation_http::{
     decode_reservation_cancel_command, pms_reservation_router,
 };
 pub use crate::adapters::reservation_postgres::{
-    PgPmsReservationRepository, lock_reservation_sources,
+    PgPmsReservationRepository, PmsValidatedParty, lock_reservation_sources,
 };
 pub use crate::application::reservation::{
     PmsReservationRepository, pms_reservation, reservation_request_hash,

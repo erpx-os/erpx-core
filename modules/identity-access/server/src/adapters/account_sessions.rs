@@ -263,7 +263,7 @@ const HOLDING_SESSION_SQL: &str = r#"SELECT child.id session_id,child."userId" u
               JOIN "user" u ON u.id=child."userId" LEFT JOIN principals p ON p.user_id=u.id
               WHERE child.token=$1 AND cb.audience=$2 AND cb.environment=$3 AND pb.environment=$3
               AND pb.audience='account' AND pb.parent_session_id IS NULL AND COALESCE(p.status,'active')='active'
-              AND (device.id IS NULL OR device.active_session_id=parent.id)
+              AND (device.id IS NULL OR (device.active_session_id=parent.id AND (NOT EXISTS(SELECT 1 FROM native_account_device_group_keys k WHERE k.browser_id=device.id) OR EXISTS(SELECT 1 FROM native_account_device_group_keys k WHERE k.browser_id=device.id AND k.revoked_at IS NULL))))
               AND child."expiresAt"::timestamptz>to_timestamp($4::double precision/1000) AND parent."expiresAt"::timestamptz>to_timestamp($4::double precision/1000)
               AND pb.authenticated_at<=$4 AND pb.absolute_expires_at>$4 AND pb.absolute_expires_at<=pb.authenticated_at+43200000
               AND cb.authenticated_at<=$4 AND cb.authenticated_at=pb.authenticated_at AND cb.absolute_expires_at>$4
@@ -477,7 +477,7 @@ mod tests {
         );
         assert!(
             HOLDING_SESSION_SQL
-                .contains("AND (device.id IS NULL OR device.active_session_id=parent.id)")
+                .contains("AND (device.id IS NULL OR (device.active_session_id=parent.id AND (NOT EXISTS(SELECT 1 FROM native_account_device_group_keys k WHERE k.browser_id=device.id) OR EXISTS(SELECT 1 FROM native_account_device_group_keys k WHERE k.browser_id=device.id AND k.revoked_at IS NULL))))")
         );
         assert!(!HOLDING_SESSION_SQL.contains("AND device.active_session_id=parent.id"));
     }
@@ -708,16 +708,54 @@ mod tests {
             assert_eq!(session.expires_at, NOW + 4_000_000);
 
             // Device row present but selecting another session: rejected.
+            let browser_id = "d".repeat(64);
             sqlx::query(
-                "INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES('browser-1','other-session',1,$1)",
+                "INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES($1,'other-session',1,$2)",
             )
+            .bind(&browser_id)
             .bind(NOW)
             .execute(pool.raw())
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES('parent-1','browser-1','worker-1')",
+                "INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES('parent-1',$1,'worker-1')",
             )
+            .bind(&browser_id)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                holding_read_ok(
+                    read_session(&mut tx, &proof, &audience, "development", NOW, &registry).await
+                ),
+                None
+            );
+            sqlx::query(
+                "UPDATE account_device_browsers SET active_session_id='parent-1' WHERE id=$1",
+            )
+            .bind(&browser_id)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let session = holding_read_ok(
+                read_session(&mut tx, &proof, &audience, "development", NOW, &registry).await,
+            )
+            .expect("child with keyless selecting device row must resolve");
+            assert_eq!(session.id, "child-1");
+            assert_eq!(session.expires_at, NOW + 4_000_000);
+            sqlx::query(
+                "INSERT INTO native_account_device_group_keys(cookie_digest,browser_id,created_at) VALUES($1,$2,$3)",
+            )
+            .bind("c".repeat(64))
+            .bind(&browser_id)
+            .bind(NOW)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE account_device_browsers SET active_session_id='other-session' WHERE id=$1",
+            )
+            .bind(&browser_id)
             .execute(pool.raw())
             .await
             .unwrap();
@@ -730,8 +768,9 @@ mod tests {
 
             // Device row now selecting this parent: resolves again.
             sqlx::query(
-                "UPDATE account_device_browsers SET active_session_id='parent-1' WHERE id='browser-1'",
+                "UPDATE account_device_browsers SET active_session_id='parent-1' WHERE id=$1",
             )
+            .bind(&browser_id)
             .execute(pool.raw())
             .await
             .unwrap();
@@ -741,6 +780,37 @@ mod tests {
             .expect("child with selecting device row must resolve");
             assert_eq!(session.id, "child-1");
             assert_eq!(session.expires_at, NOW + 4_000_000);
+
+            // Every group key for the selecting browser revoked: rejected
+            // on the next read, until a successor key is live again.
+            sqlx::query(
+                "UPDATE native_account_device_group_keys SET revoked_at=$1 WHERE browser_id=$2",
+            )
+            .bind(NOW)
+            .bind(&browser_id)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                holding_read_ok(
+                    read_session(&mut tx, &proof, &audience, "development", NOW, &registry).await
+                ),
+                None
+            );
+            sqlx::query(
+                "INSERT INTO native_account_device_group_keys(cookie_digest,browser_id,created_at) VALUES($1,$2,$3)",
+            )
+            .bind("e".repeat(64))
+            .bind(&browser_id)
+            .bind(NOW)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let session = holding_read_ok(
+                read_session(&mut tx, &proof, &audience, "development", NOW, &registry).await,
+            )
+            .expect("child with successor group key must resolve");
+            assert_eq!(session.id, "child-1");
             tx.commit().await.unwrap();
         })
         .await;

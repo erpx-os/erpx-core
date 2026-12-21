@@ -255,7 +255,11 @@ async fn started_nodes(
 }
 
 fn same_revision(stored: &GraphRevision, proposed: &GraphRevision) -> bool {
-    stored.document == proposed.document
+    stored.company == proposed.company
+        && stored.product == proposed.product
+        && stored.workflow == proposed.workflow
+        && stored.version == proposed.version
+        && stored.document == proposed.document
         && stored.created_by == proposed.created_by
         && stored.created_at == proposed.created_at
 }
@@ -704,6 +708,36 @@ mod tests {
         let mut other_at = revision();
         other_at.created_at = 101;
         assert!(!same_revision(&stored, &other_at));
+    }
+
+    #[test]
+    fn exact_replay_rejects_different_identity() {
+        let stored = revision();
+        assert!(same_revision(&stored, &revision()));
+        for value in [
+            {
+                let mut value = revision();
+                value.company = CompanyId::new("company-2").unwrap();
+                value
+            },
+            {
+                let mut value = revision();
+                value.product = "people".into();
+                value
+            },
+            {
+                let mut value = revision();
+                value.workflow = "review".into();
+                value
+            },
+            {
+                let mut value = revision();
+                value.version = 3;
+                value
+            },
+        ] {
+            assert!(!same_revision(&stored, &value));
+        }
     }
 
     #[test]

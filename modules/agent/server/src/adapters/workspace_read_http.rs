@@ -32,6 +32,100 @@ fn bounded(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+fn unesc(raw: &[u8]) -> Option<String> {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] != b'\\' {
+            let ch = std::str::from_utf8(&raw[i..]).ok()?.chars().next()?;
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let esc = *raw.get(i + 1)?;
+        i += 2;
+        match esc {
+            b'"' => out.push('"'),
+            b'\\' => out.push('\\'),
+            b'/' => out.push('/'),
+            b'b' => out.push('\u{8}'),
+            b'f' => out.push('\u{c}'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'u' => {
+                let hex = |at: usize| -> Option<u32> {
+                    let text = std::str::from_utf8(raw.get(at..at + 4)?).ok()?;
+                    u32::from_str_radix(text, 16).ok()
+                };
+                let mut cp = hex(i)?;
+                i += 4;
+                if (0xd800..0xdc00).contains(&cp) {
+                    if raw.get(i) != Some(&b'\\') || raw.get(i + 1) != Some(&b'u') {
+                        return None;
+                    }
+                    let lo = hex(i + 2)?;
+                    if !(0xdc00..0xe000).contains(&lo) {
+                        return None;
+                    }
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                    i += 6;
+                }
+                out.push(char::from_u32(cp)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn dup_key(body: &[u8]) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < body.len() {
+        match body[i] {
+            b'"' => {
+                let start = i + 1;
+                i += 1;
+                while i < body.len() && body[i] != b'"' {
+                    if body[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                if depth == 1 {
+                    let mut j = i + 1;
+                    while j < body.len() && matches!(body[j], b' ' | b'\t' | b'\n' | b'\r') {
+                        j += 1;
+                    }
+                    if j < body.len() && body[j] == b':' {
+                        match unesc(&body[start..i.min(body.len())]) {
+                            Some(key) => {
+                                if !seen.insert(key) {
+                                    return true;
+                                }
+                            }
+                            None => return true,
+                        }
+                    }
+                }
+                i += 1;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 pub(crate) fn parse_kind(value: &Value) -> Result<AgentWorkspaceHttpKind<'_>, BusinessError> {
     let object = value.as_object().ok_or_else(invalid)?;
     let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
@@ -158,6 +252,33 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         .map(|value| value.to_str().map_err(|_| invalid()))
         .transpose()
 }
+fn scope_guard(headers: &HeaderMap) -> Result<(), BusinessError> {
+    let mut context = 0;
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment",
+        "x-erpx-context-assignment-version",
+    ] {
+        if let Some(value) = unique_header(headers, HeaderName::from_static(name))? {
+            context += 1;
+            if value.is_empty() || value.chars().count() > 256 {
+                return Err(invalid());
+            }
+        }
+    }
+    if context != 0 && context != 4 {
+        return Err(invalid());
+    }
+    for name in ["x-erpx-workspace-branch", "x-erpx-workspace-department"] {
+        if let Some(value) = unique_header(headers, HeaderName::from_static(name))?
+            && !valid_slug(value)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
 fn status(kind: FailureKind) -> StatusCode {
     match kind {
         FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
@@ -169,27 +290,37 @@ fn status(kind: FailureKind) -> StatusCode {
     }
 }
 fn respond(result: Result<Value, BusinessError>) -> Response {
-    match result {
-        Ok(data) => {
-            let mut response = (StatusCode::OK, Json(serde_json::json!({ "data": data })))
-                .into_response();
-            for (name, value) in [
-                (header::CACHE_CONTROL, "private, no-store"),
-                (header::REFERRER_POLICY, "no-referrer"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ] {
-                response
-                    .headers_mut()
-                    .insert(name, HeaderValue::from_static(value));
-            }
-            response
+    let mut response = match result {
+        Ok(data) => (StatusCode::OK, Json(serde_json::json!({ "data": data }))).into_response(),
+        Err(error) => {
+            let (code, message) = match error.kind {
+                FailureKind::Forbidden if error.code == "ORIGIN_FORBIDDEN" => {
+                    (error.code, error.message)
+                }
+                FailureKind::Forbidden => ("FORBIDDEN", "Forbidden."),
+                FailureKind::NotFound => ("NOT_FOUND", "Not found."),
+                FailureKind::InvalidInput
+                | FailureKind::Unauthenticated
+                | FailureKind::Conflict
+                | FailureKind::Unavailable => (error.code, error.message),
+            };
+            (
+                status(error.kind),
+                Json(serde_json::json!({"error":{"code":code,"message":message}})),
+            )
+                .into_response()
         }
-        Err(error) => (
-            status(error.kind),
-            Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
-        )
-            .into_response(),
+    };
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
+    response
 }
 
 async fn read(
@@ -198,6 +329,9 @@ async fn read(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
+    if request.uri().query().is_some() {
+        return respond(Err(invalid()));
+    }
     let body = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(body) => body,
         Err(_) => return respond(Err(invalid())),
@@ -219,7 +353,11 @@ async fn read(
         {
             return Err(invalid());
         }
+        scope_guard(&headers)?;
         let value: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        if dup_key(&body) {
+            return Err(invalid());
+        }
         let kind = parse_kind(&value)?;
         target
             .backend
@@ -315,6 +453,25 @@ mod tests {
         }
     }
 
+    struct Leak {
+        kind: FailureKind,
+    }
+    impl AgentWorkspaceHttpBackend for Leak {
+        fn read<'a>(
+            &'a self,
+            _: AgentWorkspaceHttpReadRequest<'a>,
+        ) -> AgentWorkspaceHttpFuture<'a, Value> {
+            let kind = self.kind;
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    kind,
+                    "LEAKED_BINDING_CODE",
+                    "holding-1 finance-private ai-evidence-1",
+                ))
+            })
+        }
+    }
+
     fn target(backend: Arc<dyn AgentWorkspaceHttpBackend>) -> AgentWorkspaceHttpTarget {
         AgentWorkspaceHttpTarget {
             host: "acme.example.test".into(),
@@ -367,6 +524,14 @@ mod tests {
         assert!(parse_kind(&serde_json::json!({"kind":"record","recordKind":"other","id":"s-1"})).is_err());
         assert!(parse_kind(&serde_json::json!({"kind":"workspace","includeEvidence":"false"})).is_err());
         assert!(parse_kind(&serde_json::json!({"kind":"workspace","includeEvidence":true,"extra":1})).is_err());
+        for field in ["actor", "actorId", "Actor", "userId", "approved", "APPROVED", "approvedFields", "projection", "view"] {
+            let mut body = serde_json::json!({"kind":"workspace","includeEvidence":true});
+            body.as_object_mut().unwrap().insert(field.into(), serde_json::json!(true));
+            assert!(parse_kind(&body).is_err(), "{field}");
+            let mut body = serde_json::json!({"kind":"record","recordKind":"agent_session","id":"s-1"});
+            body.as_object_mut().unwrap().insert(field.into(), serde_json::json!("x"));
+            assert!(parse_kind(&body).is_err(), "{field}");
+        }
         assert!(parse_kind(&serde_json::json!({"kind":"record","recordKind":"agent_session","id":"bad\nid"})).is_err());
         let wide_id = "é".repeat(150);
         assert!(parse_kind(&serde_json::json!({"kind":"record","recordKind":"agent_session","id":wide_id})).is_ok());
@@ -374,7 +539,17 @@ mod tests {
         assert!(parse_kind(&serde_json::json!({"kind":"record","recordKind":"agent_session","id":too_wide})).is_err());
     }
 
-    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, Value) {
+    #[test]
+    fn duplicate_top_level_keys_fail_closed() {
+        assert!(dup_key(br#"{"kind":"workspace","kind":"record"}"#));
+        assert!(dup_key(br#"{"kind":"workspace","\u006bind":"record"}"#));
+        assert!(dup_key(br#"{"kind":"workspace","includeEvidence":true,"includeEvidence":false}"#));
+        assert!(!dup_key(br#"{"kind":"workspace","includeEvidence":true}"#));
+        assert!(!dup_key(br#"{"kind":{"kind":"x","kind":"y"}}"#));
+        assert!(!dup_key(br#"{"kind":"record","id":"a\"kind:b"}"#));
+    }
+
+    async fn http_raw(addr: std::net::SocketAddr, raw: String) -> String {
         let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
             stream.write_all(raw.as_bytes()).await.unwrap();
@@ -384,7 +559,11 @@ mod tests {
         })
         .await
         .expect("bounded HTTP test exchange");
-        let text = String::from_utf8_lossy(&bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, Value) {
+        let text = http_raw(addr, raw).await;
         let status = text
             .lines()
             .next()
@@ -460,6 +639,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn caller_supplied_actor_approved_and_projection_never_reach_backend() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = router_for_holdings(vec![target(Arc::new(Probe {
+            seen: seen.clone(),
+            fail: false,
+        }))])
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let send = |path: &str, body: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+
+        let smuggled = r#"{"kind":"workspace","includeEvidence":true,"actor":"a-1","approved":true,"approvedFields":["kind"],"projection":"evidence"}"#;
+        let denied = http(addr, send("/api/v1/holdings/acme/agent/workspace-read", smuggled)).await;
+        assert_eq!(denied.0, 422);
+        assert_eq!(denied.1["error"]["code"], "AGENT_WORKSPACE_REQUEST_INVALID");
+
+        let valid_body = r#"{"kind":"workspace","includeEvidence":true}"#;
+        let denied = http(
+            addr,
+            send(
+                "/api/v1/holdings/acme/agent/workspace-read?projection=evidence&actor=a-1&approved=true",
+                valid_body,
+            ),
+        )
+        .await;
+        assert_eq!(denied.0, 422);
+
+        let duplicated = r#"{"kind":"workspace","includeEvidence":true,"includeEvidence":false}"#;
+        let denied = http(addr, send("/api/v1/holdings/acme/agent/workspace-read", duplicated)).await;
+        assert_eq!(denied.0, 422);
+
+        let escaped = r#"{"kind":"workspace","includeEvidence":true,"\u006bncludeEvidence":false}"#;
+        let denied = http(addr, send("/api/v1/holdings/acme/agent/workspace-read", escaped)).await;
+        assert_eq!(denied.0, 422);
+
+        assert!(seen.lock().unwrap().is_empty());
+
+        let ok = http(addr, send("/api/v1/holdings/acme/agent/workspace-read", valid_body)).await;
+        assert_eq!(ok.0, 200);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["workspace:holding-1:true".to_owned()]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn duplicate_or_partial_scope_headers_never_reach_backend() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = router_for_holdings(vec![target(Arc::new(Probe {
+            seen: seen.clone(),
+            fail: false,
+        }))])
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let body = r#"{"kind":"workspace","includeEvidence":true}"#;
+        let send = |extra: &str| {
+            format!(
+                "POST /api/v1/holdings/acme/agent/workspace-read HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        for extra in [
+            "x-erpx-context-company: company-1\r\nx-erpx-context-company: company-2\r\nx-erpx-context-assignment: assignment-1\r\nx-erpx-context-revision: 1\r\nx-erpx-context-assignment-version: 1\r\n",
+            "x-erpx-context-company: company-1\r\n",
+            "x-erpx-context-assignment: assignment-1\r\n",
+            "x-erpx-workspace-branch: branch-1\r\nx-erpx-workspace-branch: branch-2\r\n",
+            "x-erpx-workspace-branch: Bad_Branch\r\n",
+            "x-erpx-workspace-department: dept 1\r\n",
+        ] {
+            let denied = http(addr, send(extra)).await;
+            assert_eq!(denied.0, 422, "{extra}");
+            assert_eq!(denied.1["error"]["code"], "AGENT_WORKSPACE_REQUEST_INVALID");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        let ok = http(
+            addr,
+            send(
+                "x-erpx-context-company: company-1\r\nx-erpx-context-assignment: assignment-1\r\nx-erpx-context-revision: 1\r\nx-erpx-context-assignment-version: 1\r\nx-erpx-workspace-branch: branch-1\r\nx-erpx-workspace-department: department-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(ok.0, 200);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["workspace:holding-1:true".to_owned()]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn backend_failure_maps_to_503_error_envelope() {
         let router = router_for_holdings(vec![target(Arc::new(Probe {
             seen: Arc::new(Mutex::new(Vec::new())),
@@ -479,5 +753,41 @@ mod tests {
         assert_eq!(response.0, 503);
         assert_eq!(response.1["error"]["code"], "AGENT_WORKSPACE_READ_UNAVAILABLE");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn denied_and_unknown_bindings_never_leak_values_or_cache() {
+        for (kind, want_status, want_code) in [
+            (FailureKind::Forbidden, 403, "FORBIDDEN"),
+            (FailureKind::NotFound, 404, "NOT_FOUND"),
+        ] {
+            let router = router_for_holdings(vec![target(Arc::new(Leak { kind }))]).unwrap();
+            let (addr, server) = serve(router).await;
+            let body = r#"{"kind":"record","recordKind":"agent_invocation","id":"ai-evidence-1"}"#;
+            let raw = http_raw(
+                addr,
+                format!(
+                    "POST /api/v1/holdings/acme/agent/workspace-read HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+            .await;
+            server.abort();
+            assert!(raw.starts_with(&format!("HTTP/1.1 {want_status}")), "{raw}");
+            assert!(
+                raw.to_lowercase()
+                    .contains("cache-control: private, no-store"),
+                "{raw}"
+            );
+            assert!(raw.contains(want_code), "{raw}");
+            for secret in [
+                "LEAKED_BINDING_CODE",
+                "holding-1",
+                "finance-private",
+                "ai-evidence-1",
+            ] {
+                assert!(!raw.contains(secret), "{raw}");
+            }
+        }
     }
 }

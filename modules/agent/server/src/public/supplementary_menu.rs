@@ -10,27 +10,10 @@ pub use crate::application::supplementary_menu::{
     MenuSubmissionEditRecord, MenuSubmissionInput, MenuSubmissionReadInput, MenuSubmissionRecord,
     StoredMenuSubmission, SupplementaryMenuPorts, VisibleMenuSubmission, decode_menu_cursor,
     edit_menu_submission, encode_menu_cursor, export_menu_submissions, gate_menu_publish,
-    generate_menu_draft, parse_menu_definition, preview_permission_impact,
-    publish_initial_menu_definition, publish_menu_definition, read_menu_submissions,
-    submit_menu_submission, validate_menu_definition, validate_menu_submission,
-};
-pub use crate::domain::menu_impact::{
-    FieldAccessAction, FieldPermissionImpact, MenuHumanDecision, MenuImpact,
-    MenuImpactAssessment, MenuImpactDecision, MenuImpactLevel, MenuImpactReason,
-    PermissionAccessChange, PermissionImpact, classify_menu_impact, permission_impact,
-};
-pub use crate::domain::schema_projection::{
-    FieldAccess, FieldTypeDescriptor, FieldValueType, ProjectedSchema, field_type, field_types,
-    project_schema,
-};
-pub use crate::domain::supplementary_menu::{
-    ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuField,
-    MenuFieldKind, MenuFieldRule, MenuStorageBinding, MenuSubmission, MenuSubmissionValue,
-    ValidatedMenuSubmission,
-};
-pub use crate::application::workspace_projection::{
-    ProjectedFieldValue, ProjectedWorkspaceDocument, ProjectedWorkspaceNode,
-    ProjectedWorkspacePage, WorkspaceProjectionInput, project_workspace_view,
+    gate_menu_publish_routed, generate_menu_draft, parse_menu_definition,
+    preview_permission_impact, publish_initial_menu_definition, publish_menu_definition,
+    read_menu_submissions, submit_menu_submission, validate_menu_definition,
+    validate_menu_submission,
 };
 pub use crate::application::workspace_form::{
     WorkspaceFormEditInput, WorkspaceFormInput, WorkspaceFormSubmitInput, edit_workspace_form,
@@ -42,6 +25,26 @@ pub use crate::application::workspace_generation::{
     generate_workspace_draft, validate_workspace_draft, workspace_generation_messages,
     workspace_generation_request,
 };
+pub use crate::application::workspace_projection::{
+    ApprovedChart, ApprovedChartPoint, ApprovedChartSeries, ProjectedFieldValue,
+    ProjectedWorkspaceDocument, ProjectedWorkspaceNode, ProjectedWorkspacePage,
+    PublishedWorkspace, WorkspaceProjectionInput, parse_projected_document,
+    project_approved_chart, project_published_workspace, project_workspace_view,
+};
+pub use crate::domain::menu_impact::{
+    FieldAccessAction, FieldPermissionImpact, MenuHumanDecision, MenuImpact, MenuImpactAssessment,
+    MenuImpactDecision, MenuImpactLevel, MenuImpactReason, PermissionAccessChange,
+    PermissionImpact, classify_menu_impact, permission_impact,
+};
+pub use crate::domain::schema_projection::{
+    FieldAccess, FieldTypeDescriptor, FieldValueType, ProjectedSchema, field_type, field_types,
+    project_schema,
+};
+pub use crate::domain::supplementary_menu::{
+    ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuField,
+    MenuFieldKind, MenuFieldRule, MenuStorageBinding, MenuSubmission, MenuSubmissionValue,
+    ValidatedMenuSubmission,
+};
 pub use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
 pub use crate::domain::workspace_collection::CollectionRecord;
 pub use crate::domain::workspace_relation::{
@@ -49,3 +52,158 @@ pub use crate::domain::workspace_relation::{
     ResolvedRelation, check_relation_set, check_relation_write, plan_relation_delete,
     resolve_relation,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::workspace_document::{
+        DocumentNode, NodePropValue, PageDocument, WorkspaceDocument,
+    };
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn menu_field(name: &str, kind: MenuFieldKind, extension: &str) -> MenuField {
+        MenuField {
+            name: name.to_owned(),
+            label: name.to_owned(),
+            kind,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: extension.to_owned(),
+        }
+    }
+
+    fn menu() -> MenuDefinition {
+        MenuDefinition {
+            id: "menu-shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift record".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            storage: MenuStorageBinding {
+                collection: "ext_shift_records".to_owned(),
+            },
+            fields: vec![
+                menu_field("hours", MenuFieldKind::Number, "shift.hours"),
+                menu_field("amount", MenuFieldKind::Money, "shift.amount"),
+            ],
+        }
+    }
+
+    fn bound(id: &str, field: &str) -> DocumentNode {
+        let mut node = DocumentNode {
+            id: id.to_owned(),
+            component: "menu_field_value".to_owned(),
+            field: Some(field.to_owned()),
+            label: Some(field.to_owned()),
+            text: None,
+            props: BTreeMap::new(),
+            children: Vec::new(),
+        };
+        node.props
+            .insert("field".to_owned(), NodePropValue::Text(field.to_owned()));
+        node.props
+            .insert("label".to_owned(), NodePropValue::Text(field.to_owned()));
+        node.props
+            .insert("show_empty".to_owned(), NodePropValue::Boolean(false));
+        node
+    }
+
+    fn document() -> WorkspaceDocument {
+        WorkspaceDocument {
+            id: "workspace-shift".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift workspace".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Published,
+            menu_id: "menu-shift-record".to_owned(),
+            pages: vec![PageDocument {
+                id: "page-main".to_owned(),
+                title: "Main".to_owned(),
+                route: "ext/shift-record".to_owned(),
+                children: vec![bound("node-hours", "hours"), bound("node-amount", "amount")],
+            }],
+        }
+    }
+
+    fn input() -> WorkspaceProjectionInput {
+        WorkspaceProjectionInput {
+            company_id: "company".to_owned(),
+            expected_menu_version: 1,
+            expected_document_version: 1,
+            approved_extension_fields: ["shift.hours".to_owned(), "shift.amount".to_owned()]
+                .into_iter()
+                .collect(),
+            actor_roles: BTreeSet::new(),
+            authorized_fields: ["hours".to_owned(), "amount".to_owned()]
+                .into_iter()
+                .collect(),
+            money_allowed: true,
+            actor_id: Some("owner-1".to_owned()),
+            read_all_records: false,
+            branch_id: None,
+            department_id: None,
+            record_actor_id: "owner-1".to_owned(),
+            record_branch_id: None,
+            record_department_id: None,
+            record_version: 1,
+            stored_values: BTreeMap::from([
+                ("hours".to_owned(), json!(987)),
+                ("amount".to_owned(), json!(500)),
+            ]),
+        }
+    }
+
+    #[test]
+    fn published_projection_reaches_authorized_caller() {
+        let view = project_workspace_view(&document(), &menu(), &input()).unwrap();
+        assert_eq!(view.id, "workspace-shift");
+        assert_eq!(view.version, 1);
+        assert_eq!(view.pages.len(), 1);
+        assert_eq!(view.pages[0].id, "page-main");
+        let published =
+            project_published_workspace(&document(), &menu(), &input(), "page-main").unwrap();
+        assert_eq!(published.page_id, "page-main");
+        assert_eq!(published.menu_version, 1);
+        assert_eq!(published.document, view);
+        assert_eq!(
+            project_published_workspace(&document(), &menu(), &input(), "page-absent")
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let chart = project_approved_chart(&menu(), &input(), &["hours".to_owned()]).unwrap();
+        assert_eq!(chart.series[0].points[0].value, 987);
+        let wire = serde_json::to_string(&view).unwrap();
+        assert_eq!(parse_projected_document(&wire).unwrap(), view);
+    }
+
+    #[test]
+    fn denied_caller_fails_closed_without_state_leak() {
+        let mut denied = input();
+        denied.actor_id = Some("other-1".to_owned());
+        let mut draft = menu();
+        draft.state = MenuDefinitionState::Draft;
+        assert_eq!(
+            project_workspace_view(&document(), &draft, &denied)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        assert_eq!(
+            project_workspace_view(&document(), &menu(), &denied)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let mut hidden = input();
+        hidden.authorized_fields.remove("hours");
+        let error = project_approved_chart(&menu(), &hidden, &["hours".to_owned()]).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_CHART_HIDDEN_FIELD");
+        assert!(!error.message.contains("987"));
+    }
+}

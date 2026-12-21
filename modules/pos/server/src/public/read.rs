@@ -1,5 +1,5 @@
 //! Native POS workspace/day read.
-pub use crate::adapters::read::PgPosWorkspaceRead;
+pub use crate::adapters::read::{PgPosWorkspaceRead, PosRegisterHotelFact};
 pub use crate::adapters::read_http::PosFrontWorkspaceHttpResponse;
 pub use crate::application::read::pos_front_workspace;
 pub use crate::application::read::{PosReadFuture, PosWorkspaceRepository, pos_workspace};

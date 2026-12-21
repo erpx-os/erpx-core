@@ -6,9 +6,12 @@ use crate::domain::gateway::{
     AiProviderStatement, AiReconciliationFact, AiSetEnabledInput, AiStatementEvidence,
     AiVerifiedCost, billing_month, cost_evidence_conflict, cost_evidence_invalid, currency_valid,
     digest_valid, month_bounds, policy_changed, policy_invalid, policy_missing, policy_unchanged,
-    positive_integer, reason_required, statement_conflict, statement_invalid, statement_unbalanced,
+    positive_integer, reason_required, reservation_allowed, statement_conflict, statement_invalid,
+    statement_unbalanced,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use crate::domain::quota::FundingSource;
+use crate::domain::transport::{AiGatewayScope, loopback_literal_of};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::future::Future;
 
@@ -84,6 +87,32 @@ pub trait AiGatewayPorts {
         start: i64,
         end: i64,
     ) -> impl Future<Output = Result<Vec<AiGatewayRow>, Self::Error>> + Send;
+}
+
+pub trait AiGatewayReservationPorts: AiGatewayPorts {
+    fn lock_holding(
+        &mut self,
+        holding_id: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    fn reservation_facts(
+        &mut self,
+        holding_id: &str,
+        company_id: &str,
+        request_id: &str,
+    ) -> impl Future<Output = Result<(bool, bool), Self::Error>> + Send;
+
+    fn reserve(
+        &mut self,
+        scope: &AiGatewayScope,
+        provider: &str,
+        model: &str,
+        now: i64,
+        start: i64,
+        end: i64,
+        monthly_request_limit: i64,
+        reservation_satang: i64,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
 
 fn ok() -> Value {
@@ -241,4 +270,362 @@ pub async fn safe_ai_gateway_rows<P: AiGatewayPorts>(
 ) -> Result<Vec<AiGatewayRow>, P::Error> {
     let (start, end) = month_bounds(month)?;
     ports.safe_rows(start, end).await
+}
+
+fn gateway_scope_error() -> BusinessError {
+    BusinessError::invalid(
+        "AI_GATEWAY_SCOPE",
+        "The AI request is missing its billing scope.",
+    )
+}
+
+fn gateway_blocked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "AI_GATEWAY_BLOCKED",
+        "AI is paused, its monthly limit was reached, or this request was already sent. Continue manually or ask an administrator to review the limit.",
+    )
+}
+
+fn provider_admitted(scope: &AiGatewayScope, provider: &str) -> bool {
+    scope.funding_source != FundingSource::Local
+        || loopback_literal_of(&provider.to_ascii_lowercase()).is_some()
+}
+
+pub async fn reserve_ai_gateway_request<P: AiGatewayReservationPorts>(
+    ports: &mut P,
+    now: i64,
+    scope: &AiGatewayScope,
+    provider: &str,
+    model: &str,
+) -> Result<(), P::Error> {
+    if !fields_required(&scope.request_id)
+        || !fields_required(&scope.feature)
+        || !fields_required(&scope.company_id)
+        || !fields_required(&scope.holding_id)
+        || !fields_required(provider)
+        || !fields_required(model)
+    {
+        return Err(gateway_scope_error().into());
+    }
+    if !provider_admitted(scope, provider) {
+        return Err(gateway_blocked().into());
+    }
+    let (start, end) = month_bounds(&billing_month(now))?;
+    ports.lock_holding(&scope.holding_id).await?;
+    let policy = ports.policy(start, end).await?;
+    let (scope_valid, already_reserved) = ports
+        .reservation_facts(&scope.holding_id, &scope.company_id, &scope.request_id)
+        .await?;
+    if !reservation_allowed(
+        policy.as_ref(),
+        scope.funding_source.as_str(),
+        scope_valid,
+        already_reserved,
+    ) {
+        return Err(gateway_blocked().into());
+    }
+    let Some(policy) = policy else {
+        return Err(gateway_blocked().into());
+    };
+    if !ports
+        .reserve(
+            scope,
+            provider,
+            model,
+            now,
+            start,
+            end,
+            policy.monthly_request_limit,
+            policy.reservation_satang,
+        )
+        .await?
+    {
+        return Err(gateway_blocked().into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        policy: Option<AiPolicyFacts>,
+        scope_valid: bool,
+        reserve_result: bool,
+        calls: Vec<&'static str>,
+        reserved: Option<(String, String)>,
+    }
+
+    impl AiGatewayPorts for Fake {
+        type Error = BusinessError;
+
+        async fn policy(&mut self, _: i64, _: i64) -> Result<Option<AiPolicyFacts>, BusinessError> {
+            self.calls.push("policy");
+            Ok(self.policy.clone())
+        }
+
+        async fn set_enabled(
+            &mut self,
+            _: &AiSetEnabledInput,
+            _: &str,
+            _: &str,
+            _: i64,
+        ) -> Result<AiSetEnabledOutcome, BusinessError> {
+            Ok(AiSetEnabledOutcome::Updated)
+        }
+
+        async fn update_policy(
+            &mut self,
+            _: &AiPolicyChange,
+            _: &str,
+            _: &str,
+            _: i64,
+        ) -> Result<bool, BusinessError> {
+            Ok(true)
+        }
+
+        async fn insert_statement(
+            &mut self,
+            _: &AiProviderStatement,
+            _: i64,
+        ) -> Result<bool, BusinessError> {
+            Ok(true)
+        }
+
+        async fn statement_evidence(
+            &mut self,
+            _: &str,
+        ) -> Result<Option<AiStatementEvidence>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn insert_cost_evidence(
+            &mut self,
+            _: &AiVerifiedCost,
+            _: i64,
+        ) -> Result<bool, BusinessError> {
+            Ok(true)
+        }
+
+        async fn existing_cost_evidence(
+            &mut self,
+            _: &str,
+        ) -> Result<Option<AiExistingCost>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn reconcile(&mut self, _: &str, _: i64) -> Result<bool, BusinessError> {
+            Ok(true)
+        }
+
+        async fn existing_reconciliation(
+            &mut self,
+            _: &str,
+        ) -> Result<Option<AiReconciliationFact>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn safe_rows(&mut self, _: i64, _: i64) -> Result<Vec<AiGatewayRow>, BusinessError> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl AiGatewayReservationPorts for Fake {
+        async fn lock_holding(&mut self, _: &str) -> Result<(), BusinessError> {
+            self.calls.push("lock_holding");
+            Ok(())
+        }
+
+        async fn reservation_facts(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(bool, bool), BusinessError> {
+            self.calls.push("reservation_facts");
+            Ok((self.scope_valid, false))
+        }
+
+        async fn reserve(
+            &mut self,
+            _: &AiGatewayScope,
+            provider: &str,
+            model: &str,
+            _: i64,
+            _: i64,
+            _: i64,
+            _: i64,
+            _: i64,
+        ) -> Result<bool, BusinessError> {
+            self.calls.push("reserve");
+            self.reserved = Some((provider.to_owned(), model.to_owned()));
+            Ok(self.reserve_result)
+        }
+    }
+
+    fn policy(enabled: bool) -> AiPolicyFacts {
+        AiPolicyFacts {
+            platform_enabled: enabled,
+            monthly_request_limit: 100,
+            monthly_spend_cap_satang: 100_000,
+            reservation_satang: 10,
+            updated_by: "owner".into(),
+            updated_at: 42,
+            monthly_requests: 1,
+            monthly_reserved_or_verified_satang: 0,
+            pending_platform_cost_requests: 0,
+        }
+    }
+
+    fn scope(funding_source: FundingSource) -> AiGatewayScope {
+        AiGatewayScope {
+            holding_id: "holding-1".into(),
+            company_id: "company-1".into(),
+            branch_id: None,
+            connection_id: Some("conn-1".into()),
+            funding_source,
+            feature: "assistant".into(),
+            request_id: "request-1".into(),
+            usage_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn local_failure_fallback_to_remote_provider_is_blocked() {
+        let mut fake = Fake {
+            policy: Some(policy(false)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        let result = reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Local),
+            "api.provider.example",
+            "remote-model",
+        )
+        .await;
+        assert_eq!(result.unwrap_err().code, "AI_GATEWAY_BLOCKED");
+        assert!(fake.calls.is_empty());
+        assert!(fake.reserved.is_none());
+    }
+
+    #[tokio::test]
+    async fn local_scope_admits_loopback_provider() {
+        let mut fake = Fake {
+            policy: Some(policy(false)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Local),
+            "localhost:11434",
+            "local-model",
+        )
+        .await
+        .expect("loopback reserve");
+        assert_eq!(
+            fake.reserved,
+            Some(("localhost:11434".to_owned(), "local-model".to_owned()))
+        );
+        assert_eq!(
+            fake.calls,
+            vec!["lock_holding", "policy", "reservation_facts", "reserve"]
+        );
+    }
+
+    #[tokio::test]
+    async fn local_scope_admits_uppercase_loopback_provider() {
+        let mut fake = Fake {
+            policy: Some(policy(false)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Local),
+            "LOCALHOST:11434",
+            "local-model",
+        )
+        .await
+        .expect("loopback reserve");
+        assert_eq!(
+            fake.reserved,
+            Some(("LOCALHOST:11434".to_owned(), "local-model".to_owned()))
+        );
+        assert_eq!(
+            fake.calls,
+            vec!["lock_holding", "policy", "reservation_facts", "reserve"]
+        );
+    }
+
+    #[tokio::test]
+    async fn local_scope_blocks_localhost_lookalike_provider() {
+        let mut fake = Fake {
+            policy: Some(policy(false)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        let result = reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Local),
+            "LOCALHOST.evil.example:11434",
+            "remote-model",
+        )
+        .await;
+        assert_eq!(result.unwrap_err().code, "AI_GATEWAY_BLOCKED");
+        assert!(fake.calls.is_empty());
+        assert!(fake.reserved.is_none());
+    }
+
+    #[tokio::test]
+    async fn remote_scope_stays_blocked_when_platform_disabled() {
+        let mut fake = Fake {
+            policy: Some(policy(false)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        let result = reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Erpx),
+            "api.provider.example",
+            "model-1",
+        )
+        .await;
+        assert_eq!(result.unwrap_err().code, "AI_GATEWAY_BLOCKED");
+        assert!(fake.reserved.is_none());
+    }
+
+    #[tokio::test]
+    async fn missing_model_is_a_scope_error_before_any_port_call() {
+        let mut fake = Fake {
+            policy: Some(policy(true)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        let result = reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Byok),
+            "api.provider.example",
+            " ",
+        )
+        .await;
+        assert_eq!(result.unwrap_err().code, "AI_GATEWAY_SCOPE");
+        assert!(fake.calls.is_empty());
+    }
 }

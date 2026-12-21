@@ -1,6 +1,11 @@
+use super::graph_join_postgres::{GraphBranchStep, GraphJoin, GraphJoinScope, PgGraphJoinStore};
 use super::graph_revision_postgres::PgGraphRevisionStore;
+use super::graph_subflow_postgres::PgGraphSubflowStore;
 use crate::domain::default_workflow::MAX_VERSION;
 use crate::domain::graph_checkpoint::{CheckpointScope, CheckpointState, StepReceipt};
+use crate::domain::graph_document::{EdgeKind, GraphDocument, NodeKind};
+use crate::domain::graph_join::MAX_BRANCHES;
+use crate::domain::graph_subflow::{SubflowOperation, SubflowStack};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
@@ -14,6 +19,8 @@ const RUN_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_key,start_n
 const RUN_SNAPSHOT: &str = "SELECT r.company_id,r.product,r.workflow,r.run_key,r.start_node,r.version,r.status,r.cursor_node,r.cursor_seq,r.output,r.lease_token,r.lease_fence,r.lease_until,r.created_at,r.updated_at,\
  COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',s.seq,'step_key',s.step_key,'node_id',s.node_id,'next_node',s.next_node,'status',s.status,'output',s.output,'lease_fence',s.lease_fence) ORDER BY s.seq) \
  FROM workflow_graph_run_steps s WHERE s.company_id=r.company_id AND s.product=r.product AND s.workflow=r.workflow AND s.run_key=r.run_key),'[]'::jsonb) AS steps_json,\
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',s.seq,'step_key',s.step_key,'node_id',s.node_id,'next_node',s.next_node,'status',s.status,'output',s.output,'lease_fence',s.lease_fence) ORDER BY s.seq) \
+ FROM workflow_graph_subflow_steps s WHERE s.company_id=r.company_id AND s.product=r.product AND s.workflow=r.workflow AND s.run_key=r.run_key),'[]'::jsonb) AS subflow_steps_json,\
  COALESCE((SELECT jsonb_agg(jsonb_build_object('fromVersion',m.from_version,'toVersion',m.to_version,'migratedOutput',m.migrated_output) ORDER BY m.from_version) \
  FROM workflow_graph_migrations m WHERE m.company_id=r.company_id AND m.product=r.product AND m.workflow=r.workflow AND m.run_key=r.run_key),'[]'::jsonb) AS migrations_json \
  FROM workflow_graph_runs r WHERE r.company_id=$1 AND r.product=$2 AND r.workflow=$3 AND r.run_key=$4";
@@ -24,10 +31,12 @@ const INSERT_RUN: &str = "INSERT INTO workflow_graph_runs(company_id,product,wor
  ON CONFLICT(company_id,product,workflow,run_key) DO NOTHING";
 const STEPS_BY_RUN: &str = "SELECT seq,step_key,node_id,next_node,status,output,lease_fence,created_at \
  FROM workflow_graph_run_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY seq";
+const SUBFLOW_STEPS_BY_RUN: &str = "SELECT seq,step_key,node_id,next_node,status,output,lease_fence,created_at \
+ FROM workflow_graph_subflow_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY seq";
 const INSERT_STEP: &str = "INSERT INTO workflow_graph_run_steps(company_id,product,workflow,run_key,seq,step_key,node_id,next_node,status,output,lease_fence,created_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)";
 const UPDATE_RUN: &str = "UPDATE workflow_graph_runs SET status=$5,cursor_node=$6,cursor_seq=$7,output=$8,lease_token=$9,lease_fence=$10,lease_until=$11,updated_at=$12 \
- WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND version=$13 AND lease_fence=$14 AND cursor_seq=$15 AND updated_at<=$12 AND status NOT IN ('completed','failed','cancelled')";
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND version=$13 AND lease_fence=$14 AND cursor_seq=$15 AND updated_at<=$12 AND status NOT IN ('completed','failed','cancelled') AND lease_token IS NOT DISTINCT FROM $16";
 const RUN_OUTPUT: &str = "SELECT output FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
 
@@ -117,6 +126,13 @@ fn stale_version() -> BusinessError {
     )
 }
 
+fn join_step_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_JOIN_STEP_INVALID",
+        "A branch step with a registered branch, pinned edge, step key, and output is required.",
+    )
+}
+
 const MAX_LEASE_MS: i64 = 3_600_000;
 
 fn valid_id(value: &str) -> bool {
@@ -171,6 +187,12 @@ fn seq_of(value: u64) -> Result<i64, BusinessError> {
         .ok()
         .filter(|seq| *seq >= 0 && *seq <= MAX_VERSION)
         .ok_or_else(invalid)
+}
+
+fn next_step_seq(stored_steps: &[StoredStep]) -> Result<i64, BusinessError> {
+    let max_seq = stored_steps.iter().map(|step| step.seq).max().unwrap_or(0);
+    let next = max_seq.checked_add(1).ok_or_else(invalid)?;
+    seq_of(u64::try_from(next).map_err(|_| invalid())?)
 }
 
 fn require_transaction(connection: &PgConnection) -> Result<(), Error> {
@@ -315,9 +337,7 @@ fn step_disposition(
         };
     }
     if checkpoint.steps().iter().any(|step| step.key() == step_key)
-        || stored_steps
-            .iter()
-            .any(|stored| stored.node_id == node_id || stored.step_key == step_key)
+        || stored_steps.iter().any(|stored| stored.step_key == step_key)
     {
         return StepDisposition::Conflict;
     }
@@ -365,6 +385,730 @@ fn apply_finish(
     )
 }
 
+pub fn branch_key(scope: &GraphRunScope, join_id: &str, iteration: u32, branch: &str) -> String {
+    let iteration = iteration.to_string();
+    let parts: [&str; 8] = [
+        scope.company.as_str(),
+        scope.product.as_str(),
+        scope.workflow.as_str(),
+        scope.run_key.as_str(),
+        "branch",
+        join_id,
+        &iteration,
+        branch,
+    ];
+    let mut bytes: Vec<u8> = Vec::new();
+    for part in parts {
+        bytes.extend_from_slice(part.as_bytes());
+        bytes.push(0);
+    }
+    let mut key = String::from("grb:");
+    for byte in Sha256::digest(&bytes).iter() {
+        key.push_str(&format!("{byte:02x}"));
+    }
+    key
+}
+
+fn declared_edge(document: &GraphDocument, from: &str, to: &str) -> bool {
+    document
+        .edges
+        .iter()
+        .any(|edge| edge.from == from && edge.to == to)
+}
+
+fn split_branches(
+    document: &GraphDocument,
+    split_id: &str,
+    join_id: &str,
+) -> Option<Vec<String>> {
+    let mut branches: Vec<String> = Vec::new();
+    for edge in &document.edges {
+        if edge.kind == EdgeKind::Next
+            && edge.from == split_id
+            && edge.to != join_id
+            && !branches.contains(&edge.to)
+        {
+            branches.push(edge.to.clone());
+        }
+    }
+    if branches.len() < 2
+        || branches.len() > MAX_BRANCHES
+        || branches
+            .iter()
+            .any(|branch| document.node(branch).is_none())
+    {
+        return None;
+    }
+    branches.sort();
+    Some(branches)
+}
+
+fn split_iteration(output: &str, join_id: &str) -> Option<u32> {
+    let iteration: u32 = output
+        .strip_prefix("split:")?
+        .strip_prefix(join_id)?
+        .strip_prefix(':')?
+        .parse()
+        .ok()?;
+    (format!("split:{join_id}:{iteration}") == output).then_some(iteration)
+}
+
+fn joined_iteration_revision(output: &str, join_id: &str) -> Option<(u32, u64)> {
+    let rest = output
+        .strip_prefix("joined:")?
+        .strip_prefix(join_id)?
+        .strip_prefix(':')?;
+    let (iteration, revision) = rest.rsplit_once(':')?;
+    let iteration: u32 = iteration.parse().ok()?;
+    let revision: u64 = revision.parse().ok()?;
+    (format!("joined:{join_id}:{iteration}:{revision}") == output)
+        .then_some((iteration, revision))
+}
+
+fn sub_proof_ok(
+    scope: &GraphRunScope,
+    document: &GraphDocument,
+    node_id: &str,
+    output: &str,
+) -> bool {
+    let Some(pin) = document.subflow_pin(node_id) else {
+        return false;
+    };
+    let Ok(stack) = SubflowStack::parse(output) else {
+        return false;
+    };
+    let Some(frame) = stack.last_frame() else {
+        return false;
+    };
+    let root_ok = stack
+        .frames()
+        .first()
+        .is_some_and(|root| root.workflow_id() == scope.workflow);
+    root_ok
+        && stack.tenant_id() == scope.company.as_str()
+        && stack.last_operation() == Some(SubflowOperation::Complete)
+        && stack.last_outputs().is_some()
+        && frame.tenant_id() == scope.company.as_str()
+        && frame.workflow_id() == pin.workflow_id.as_str()
+        && frame.version() == pin.version
+        && frame.digest() == pin.digest.as_str()
+}
+
+fn sub_root_ok(stack: &SubflowStack, scope: &GraphRunScope, version: i64) -> bool {
+    stack.tenant_id() == scope.company.as_str()
+        && stack.frames().first().is_some_and(|root| {
+            root.workflow_id() == scope.workflow
+                && u64::try_from(version).ok() == Some(u64::from(root.version()))
+        })
+}
+
+fn subflow_operation(step: &StoredStep) -> Option<SubflowOperation> {
+    match step.output.get("kind").and_then(Value::as_str) {
+        Some("graphSubflowInvoke") => Some(SubflowOperation::Invoke),
+        Some("graphSubflowComplete") => Some(SubflowOperation::Complete),
+        _ => None,
+    }
+}
+
+fn hash_shape(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn subflow_row_ok(scope: &GraphRunScope, step: &StoredStep, operation: SubflowOperation) -> bool {
+    let Some(object) = step.output.as_object() else {
+        return false;
+    };
+    if object.len() != 5 || step.status != "completed" || step.next_node.is_some() {
+        return false;
+    }
+    let Some(owner_hash) = object.get("ownerHash").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(stack_digest) = object.get("stackDigest").and_then(Value::as_str) else {
+        return false;
+    };
+    if !hash_shape(owner_hash) || !hash_shape(stack_digest) {
+        return false;
+    }
+    if object.get("leaseFence").and_then(Value::as_i64) != Some(step.lease_fence) {
+        return false;
+    }
+    let Some(stack_value) = object.get("stack") else {
+        return false;
+    };
+    let Ok(stack) = SubflowStack::parse(&stack_value.to_string()) else {
+        return false;
+    };
+    stack
+        .encode()
+        .map(|encoded| hash_token(&encoded) == stack_digest)
+        .unwrap_or(false)
+        && stack.tenant_id() == scope.company.as_str()
+        && stack
+            .frames()
+            .first()
+            .is_some_and(|root| root.workflow_id() == scope.workflow)
+        && stack.last_operation() == Some(operation)
+        && step.node_id == format!("subflow-{}", stack.revision())
+        && valid_id(&step.step_key)
+        && stack.last_key() == Some(step.step_key.as_str())
+}
+
+fn row_stack(step: &StoredStep) -> Option<SubflowStack> {
+    SubflowStack::parse(&step.output.get("stack")?.to_string()).ok()
+}
+
+fn validate_subflow_steps(
+    scope: &GraphRunScope,
+    steps: &[StoredStep],
+    lease_fence: i64,
+) -> Result<(), Error> {
+    let mut ordered: Vec<&StoredStep> = steps.iter().collect();
+    ordered.sort_by_key(|stored| stored.seq);
+    let mut previous_fence = 0_i64;
+    let mut seen_nodes: Vec<&str> = Vec::with_capacity(ordered.len());
+    let mut seen_keys: Vec<&str> = Vec::with_capacity(ordered.len());
+    for (index, stored) in ordered.iter().enumerate() {
+        let seq = i64::try_from(index + 1).map_err(|_| source_invalid())?;
+        let fence_ok = stored.lease_fence >= previous_fence
+            && stored.lease_fence >= 1
+            && stored.lease_fence <= lease_fence;
+        let operation = subflow_operation(stored);
+        if stored.seq != seq
+            || !fence_ok
+            || seen_nodes.contains(&stored.node_id.as_str())
+            || seen_keys.contains(&stored.step_key.as_str())
+            || operation.is_none_or(|operation| !subflow_row_ok(scope, stored, operation))
+        {
+            return Err(source_invalid().into());
+        }
+        seen_nodes.push(stored.node_id.as_str());
+        seen_keys.push(stored.step_key.as_str());
+        previous_fence = stored.lease_fence;
+    }
+    Ok(())
+}
+
+struct PendingCall {
+    caller: String,
+    workflow: String,
+    version: u32,
+    digest: String,
+}
+
+fn pending_call(stack: &SubflowStack) -> Option<PendingCall> {
+    let frame = stack.top()?;
+    Some(PendingCall {
+        caller: frame.caller_node()?.to_owned(),
+        workflow: frame.workflow_id().to_owned(),
+        version: frame.version(),
+        digest: frame.digest().to_owned(),
+    })
+}
+
+fn durable_completion_ok(
+    scope: &GraphRunScope,
+    document: &GraphDocument,
+    node_id: &str,
+    step_key: &str,
+    output: &str,
+    steps: &[StoredStep],
+) -> bool {
+    if !sub_proof_ok(scope, document, node_id, output) {
+        return false;
+    }
+    let Ok(stack) = SubflowStack::parse(output) else {
+        return false;
+    };
+    let Ok(encoded) = stack.encode() else {
+        return false;
+    };
+    let mut ordered: Vec<&StoredStep> = steps.iter().collect();
+    ordered.sort_by_key(|stored| stored.seq);
+    let mut pending: Vec<PendingCall> = Vec::new();
+    let mut matched = false;
+    for stored in ordered {
+        let Some(operation) = subflow_operation(stored) else {
+            return false;
+        };
+        if !subflow_row_ok(scope, stored, operation) {
+            return false;
+        }
+        let Some(row_stack) = row_stack(stored) else {
+            return false;
+        };
+        match operation {
+            SubflowOperation::Invoke => {
+                let Some(call) = pending_call(&row_stack) else {
+                    return false;
+                };
+                pending.push(call);
+            }
+            SubflowOperation::Complete => {
+                let Some(call) = pending.pop() else {
+                    return false;
+                };
+                let pin_ok = row_stack.last_frame().is_some_and(|frame| {
+                    frame.workflow_id() == call.workflow
+                        && frame.version() == call.version
+                        && frame.digest() == call.digest
+                });
+                if !pin_ok {
+                    return false;
+                }
+                if call.caller == node_id
+                    && stored.step_key == step_key
+                    && row_stack.encode().is_ok_and(|text| text == encoded)
+                {
+                    matched = true;
+                }
+            }
+        }
+    }
+    matched && !pending.iter().any(|call| call.caller == node_id)
+}
+
+fn pending_subflow(
+    document: &GraphDocument,
+    checkpoint: &CheckpointState,
+    steps: &[StoredStep],
+) -> bool {
+    let at_subflow = checkpoint.current_node().is_some_and(|node_id| {
+        document
+            .node(node_id)
+            .is_some_and(|node| node.kind == NodeKind::Subflow)
+    });
+    if at_subflow {
+        return true;
+    }
+    let mut ordered: Vec<&StoredStep> = steps.iter().collect();
+    ordered.sort_by_key(|stored| stored.seq);
+    let mut pending: Vec<String> = Vec::new();
+    let mut completed: Vec<String> = Vec::new();
+    for stored in ordered {
+        let Some(operation) = subflow_operation(stored) else {
+            return true;
+        };
+        let Some(stack) = row_stack(stored) else {
+            return true;
+        };
+        match operation {
+            SubflowOperation::Invoke => {
+                let Some(caller) = stack.top().and_then(|frame| frame.caller_node()) else {
+                    return true;
+                };
+                pending.push(caller.to_owned());
+            }
+            SubflowOperation::Complete => {
+                let Some(caller) = pending.pop() else {
+                    return true;
+                };
+                completed.push(caller);
+            }
+        }
+    }
+    let unresolved = pending.iter().chain(completed.iter()).any(|caller| {
+        document
+            .node(caller)
+            .is_some_and(|node| node.kind == NodeKind::Subflow)
+            && !checkpoint.is_completed(caller)
+    });
+    unresolved
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct StoredBranchHistory {
+    join_id: String,
+    iteration: u32,
+    branch_id: String,
+    steps: Vec<GraphBranchStep>,
+}
+
+fn next_edge(document: &GraphDocument, from: &str, to: &str) -> bool {
+    document
+        .edges
+        .iter()
+        .any(|edge| edge.kind == EdgeKind::Next && edge.from == from && edge.to == to)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn branch_complete(
+    document: &GraphDocument,
+    scope: &GraphRunScope,
+    join_id: &str,
+    iteration: u32,
+    branch: &str,
+    steps: &[GraphBranchStep],
+    fence: i64,
+) -> bool {
+    if steps.is_empty() {
+        return branch == join_id
+            && document
+                .node(branch)
+                .is_some_and(|node| node.kind == NodeKind::Join);
+    }
+    if branch == join_id || fence < 1 {
+        return false;
+    }
+    let mut nodes: Vec<&str> = Vec::with_capacity(steps.len());
+    let mut keys: Vec<&str> = Vec::with_capacity(steps.len());
+    let mut previous: Option<&str> = None;
+    for (index, step) in steps.iter().enumerate() {
+        let seq_ok = i64::try_from(index + 1).ok() == Some(step.seq);
+        let head_ok = match previous {
+            None => step.node_id == branch,
+            Some(next) => step.node_id == next,
+        };
+        let tail_ok = step.next_node.as_deref().is_some_and(|next| {
+            next_edge(document, &step.node_id, next)
+                && (next == join_id
+                    || document
+                        .node(next)
+                        .is_some_and(|node| node.kind != NodeKind::Join))
+        });
+        let node_ok = document
+            .node(&step.node_id)
+            .is_some_and(|node| node.kind != NodeKind::Join);
+        let scope_ok = step.company == scope.company
+            && step.product == scope.product
+            && step.workflow == scope.workflow
+            && step.run_key == scope.run_key
+            && step.join_id == join_id
+            && step.iteration == iteration
+            && step.branch_id == branch;
+        let sub_ok = document
+            .node(&step.node_id)
+            .is_some_and(|node| node.kind != NodeKind::Subflow)
+            || step
+                .output
+                .as_str()
+                .is_some_and(|text| sub_proof_ok(scope, document, &step.node_id, text));
+        if !seq_ok
+            || !head_ok
+            || !tail_ok
+            || !node_ok
+            || !scope_ok
+            || !sub_ok
+            || step.validate().is_err()
+            || step.lease_fence < 1
+            || step.lease_fence > fence
+            || nodes.contains(&step.node_id.as_str())
+            || keys.contains(&step.step_key.as_str())
+        {
+            return false;
+        }
+        nodes.push(&step.node_id);
+        keys.push(&step.step_key);
+        previous = step.next_node.as_deref();
+    }
+    steps.last().and_then(|step| step.next_node.as_deref()) == Some(join_id)
+}
+
+fn joined_header_ok(
+    scope: &GraphRunScope,
+    join: &GraphJoin,
+    branches: &[String],
+    revision: Option<u64>,
+) -> bool {
+    if join.validate().is_err()
+        || join.company != scope.company
+        || join.product != scope.product
+        || join.workflow != scope.workflow
+        || join.run_key != scope.run_key
+        || join.status != "joined"
+        || join.joined_at.is_none()
+        || !join.state.is_joined()
+        || join.state.scope().tenant_id() != scope.company.as_str()
+        || join.state.scope().run_id() != scope.run_key
+        || join.state.scope().node_id() != join.node_id.as_str()
+        || join.state.scope().iteration() != join.iteration
+        || join.state.expected() != branches
+        || u64::try_from(join.revision).ok() != Some(join.state.revision())
+        || revision.is_some_and(|expected| expected != join.state.revision())
+    {
+        return false;
+    }
+    join.state.receipts().len() == branches.len()
+        && branches.iter().all(|branch| {
+            join.state.receipts().iter().any(|receipt| {
+                receipt.branch() == branch
+                    && receipt.key() == branch_key(scope, &join.node_id, join.iteration, branch)
+            })
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn joined_proof_ok(
+    scope: &GraphRunScope,
+    document: &GraphDocument,
+    join: &GraphJoin,
+    branches: &[String],
+    revision: Option<u64>,
+    histories: &[StoredBranchHistory],
+    fence: i64,
+) -> bool {
+    joined_header_ok(scope, join, branches, revision)
+        && branches.iter().all(|branch| {
+            histories
+                .iter()
+                .find(|history| {
+                    history.join_id == join.node_id
+                        && history.iteration == join.iteration
+                        && history.branch_id == *branch
+                })
+                .is_some_and(|history| {
+                    branch_complete(
+                        document,
+                        scope,
+                        &join.node_id,
+                        join.iteration,
+                        branch,
+                        &history.steps,
+                        fence,
+                    )
+                })
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn advance_ok(
+    scope: &GraphRunScope,
+    document: &GraphDocument,
+    node_id: &str,
+    output: &str,
+    next_node: Option<&str>,
+    joins: &[GraphJoin],
+    histories: &[StoredBranchHistory],
+    fence: i64,
+) -> bool {
+    let Some(node) = document.node(node_id) else {
+        return false;
+    };
+    let Some(next) = next_node else {
+        return !matches!(node.kind, NodeKind::Split | NodeKind::Join | NodeKind::Subflow);
+    };
+    let Some(target) = document.node(next) else {
+        return false;
+    };
+    match node.kind {
+        NodeKind::Split => {
+            let Some(join_id) = document.join_target(node_id) else {
+                return false;
+            };
+            if next != join_id {
+                return false;
+            }
+            let Some(iteration) = split_iteration(output, join_id) else {
+                return false;
+            };
+            let Some(branches) = split_branches(document, node_id, join_id) else {
+                return false;
+            };
+            joins
+                .iter()
+                .filter(|join| join.node_id == join_id)
+                .any(|join| {
+                    join.iteration == iteration
+                        && joined_proof_ok(
+                            scope,
+                            document,
+                            join,
+                            &branches,
+                            None,
+                            histories,
+                            fence,
+                        )
+                })
+        }
+        NodeKind::Join => {
+            if !declared_edge(document, node_id, next) {
+                return false;
+            }
+            let Some((iteration, revision)) = joined_iteration_revision(output, node_id) else {
+                return false;
+            };
+            let Some(split) = document.nodes.iter().find(|candidate| {
+                candidate.kind == NodeKind::Split
+                    && document.join_target(&candidate.id) == Some(node_id)
+            }) else {
+                return false;
+            };
+            let Some(branches) = split_branches(document, &split.id, node_id) else {
+                return false;
+            };
+            let latest = joins
+                .iter()
+                .filter(|join| join.node_id == node_id)
+                .map(|join| join.iteration)
+                .max();
+            latest == Some(iteration)
+                && joins
+                    .iter()
+                    .find(|join| join.node_id == node_id && join.iteration == iteration)
+                    .is_some_and(|join| {
+                        joined_proof_ok(
+                            scope,
+                            document,
+                            join,
+                            &branches,
+                            Some(revision),
+                            histories,
+                            fence,
+                        )
+                    })
+        }
+        NodeKind::Subflow => {
+            target.kind != NodeKind::Join
+                && declared_edge(document, node_id, next)
+                && sub_proof_ok(scope, document, node_id, output)
+        }
+        _ => target.kind != NodeKind::Join && declared_edge(document, node_id, next),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stale_join_proof(
+    scope: &GraphRunScope,
+    document: &GraphDocument,
+    node_id: &str,
+    output: &str,
+    next_node: Option<&str>,
+    joins: &[GraphJoin],
+    histories: &[StoredBranchHistory],
+    fence: i64,
+) -> bool {
+    let Some(node) = document.node(node_id) else {
+        return false;
+    };
+    let Some(next) = next_node else {
+        return false;
+    };
+    if document.node(next).is_none() {
+        return false;
+    }
+    match node.kind {
+        NodeKind::Split => {
+            let Some(join_id) = document.join_target(node_id) else {
+                return false;
+            };
+            if next != join_id {
+                return false;
+            }
+            let Some(iteration) = split_iteration(output, join_id) else {
+                return false;
+            };
+            let Some(branches) = split_branches(document, node_id, join_id) else {
+                return false;
+            };
+            let Some(join) = joins
+                .iter()
+                .find(|join| join.node_id == join_id && join.iteration == iteration)
+            else {
+                return false;
+            };
+            if !joined_header_ok(scope, join, &branches, None) {
+                return false;
+            }
+            if !branches.iter().all(|branch| {
+                histories.iter().any(|history| {
+                    history.join_id == join.node_id
+                        && history.iteration == join.iteration
+                        && history.branch_id == *branch
+                })
+            }) {
+                return false;
+            }
+            branches.iter().any(|branch| {
+                histories
+                    .iter()
+                    .find(|history| {
+                        history.join_id == join.node_id
+                            && history.iteration == join.iteration
+                            && history.branch_id == *branch
+                    })
+                    .is_some_and(|history| {
+                        !branch_complete(
+                            document,
+                            scope,
+                            &join.node_id,
+                            join.iteration,
+                            branch,
+                            &history.steps,
+                            fence,
+                        )
+                    })
+            })
+        }
+        NodeKind::Join => {
+            if !declared_edge(document, node_id, next) {
+                return false;
+            }
+            let Some((iteration, revision)) = joined_iteration_revision(output, node_id) else {
+                return false;
+            };
+            let Some(split) = document.nodes.iter().find(|candidate| {
+                candidate.kind == NodeKind::Split
+                    && document.join_target(&candidate.id) == Some(node_id)
+            }) else {
+                return false;
+            };
+            let Some(branches) = split_branches(document, &split.id, node_id) else {
+                return false;
+            };
+            let latest = joins
+                .iter()
+                .filter(|join| join.node_id == node_id)
+                .map(|join| join.iteration)
+                .max();
+            if latest != Some(iteration) {
+                return false;
+            }
+            let Some(join) = joins
+                .iter()
+                .find(|join| join.node_id == node_id && join.iteration == iteration)
+            else {
+                return false;
+            };
+            if !joined_header_ok(scope, join, &branches, Some(revision)) {
+                return false;
+            }
+            if !branches.iter().all(|branch| {
+                histories.iter().any(|history| {
+                    history.join_id == join.node_id
+                        && history.iteration == join.iteration
+                        && history.branch_id == *branch
+                })
+            }) {
+                return false;
+            }
+            branches.iter().any(|branch| {
+                histories
+                    .iter()
+                    .find(|history| {
+                        history.join_id == join.node_id
+                            && history.iteration == join.iteration
+                            && history.branch_id == *branch
+                    })
+                    .is_some_and(|history| {
+                        !branch_complete(
+                            document,
+                            scope,
+                            &join.node_id,
+                            join.iteration,
+                            branch,
+                            &history.steps,
+                            fence,
+                        )
+                    })
+            })
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_from_stored(
     scope: &GraphRunScope,
@@ -396,6 +1140,7 @@ fn run_from_stored(
         updated_at,
         steps,
         &[],
+        &[],
     )
 }
 
@@ -414,6 +1159,7 @@ fn run_from_successors(
     created_at: i64,
     updated_at: i64,
     steps: &[StoredStep],
+    subflow_steps: &[StoredStep],
     successors: &[StoredSuccessor],
 ) -> Result<GraphRun, Error> {
     if !valid_version(version)
@@ -463,15 +1209,36 @@ fn run_from_successors(
         && u64::try_from(lease_fence).ok() == Some(checkpoint.lease_generation())
         && expected_cursor == cursor_node
         && checkpoint.is_finished() == (status == "completed");
-    if !coherent || steps.len() != checkpoint.steps().len() {
+    if !coherent {
         return Err(source_invalid().into());
     }
     let mut ordered: Vec<&StoredStep> = steps.iter().collect();
     ordered.sort_by_key(|stored| stored.seq);
     let mut previous_fence = 0_i64;
-    let mut matched: Vec<&str> = Vec::with_capacity(ordered.len());
+    let mut seen_nodes: Vec<&str> = Vec::with_capacity(ordered.len());
+    let mut seen_keys: Vec<&str> = Vec::with_capacity(ordered.len());
     for (index, stored) in ordered.iter().enumerate() {
         let seq = i64::try_from(index + 1).map_err(|_| source_invalid())?;
+        let fence_ok = stored.lease_fence >= previous_fence
+            && stored.lease_fence >= 1
+            && stored.lease_fence <= lease_fence;
+        if stored.seq != seq
+            || !fence_ok
+            || seen_nodes.contains(&stored.node_id.as_str())
+            || seen_keys.contains(&stored.step_key.as_str())
+        {
+            return Err(source_invalid().into());
+        }
+        seen_nodes.push(stored.node_id.as_str());
+        seen_keys.push(stored.step_key.as_str());
+        previous_fence = stored.lease_fence;
+    }
+    validate_subflow_steps(scope, subflow_steps, lease_fence)?;
+    if ordered.len() != checkpoint.steps().len() {
+        return Err(source_invalid().into());
+    }
+    let mut matched: Vec<&str> = Vec::with_capacity(ordered.len());
+    for stored in &ordered {
         let receipt = checkpoint
             .steps()
             .iter()
@@ -483,20 +1250,15 @@ fn run_from_successors(
             .next_node
             .as_deref()
             .is_none_or(|next| valid_id(next));
-        let matches = stored.seq == seq
-            && stored.step_key == receipt.key()
+        let matches = stored.step_key == receipt.key()
             && stored.status == "completed"
             && stored.output == Value::String(receipt.output().to_owned())
             && next_valid
-            && !matched.contains(&stored.node_id.as_str())
-            && stored.lease_fence >= previous_fence
-            && stored.lease_fence >= 1
-            && stored.lease_fence <= lease_fence;
+            && !matched.contains(&stored.node_id.as_str());
         if !matches {
             return Err(source_invalid().into());
         }
         matched.push(stored.node_id.as_str());
-        previous_fence = stored.lease_fence;
     }
     let chain_valid = ordered
         .windows(2)
@@ -541,6 +1303,7 @@ fn run_from_row(
     scope: &GraphRunScope,
     row: &PgRow,
     steps: &[StoredStep],
+    subflow_steps: &[StoredStep],
     successors: &[StoredSuccessor],
 ) -> Result<(GraphRun, i64), Error> {
     let stored_company: String = row.try_get("company_id")?;
@@ -579,6 +1342,7 @@ fn run_from_row(
         created_at,
         updated_at,
         steps,
+        subflow_steps,
         successors,
     )?;
     Ok((run, version))
@@ -685,14 +1449,6 @@ async fn fetch_successors(
     Ok(successors)
 }
 
-fn steps_prefix(prefix: &[StepReceipt], steps: &[StepReceipt]) -> bool {
-    prefix.len() <= steps.len()
-        && prefix
-            .iter()
-            .zip(steps.iter())
-            .all(|(expected, actual)| expected == actual)
-}
-
 fn successor_head(
     scope: &GraphRunScope,
     checkpoint: &CheckpointState,
@@ -709,7 +1465,7 @@ fn successor_head(
         };
     }
     let mut current = original;
-    let mut previous_revision: Option<u64> = None;
+    let mut previous: Option<&CheckpointState> = None;
     for link in successors {
         let migrated = &link.migrated;
         let coherent = link.from_version == current
@@ -721,19 +1477,29 @@ fn successor_head(
             && migrated.scope().tenant_id() == scope.company.as_str()
             && migrated.scope().run_id() == scope.run_key
             && !migrated.is_finished()
-            && previous_revision.is_none_or(|revision| revision < migrated.revision());
+            && previous.is_none_or(|prior| {
+                prior.revision() < migrated.revision()
+                    && Some(prior.pin().graph_revision())
+                        == u64::try_from(link.from_version).ok()
+            });
         if !coherent {
             return Err(source_invalid().into());
         }
-        if let Some(previous) = successors
-            .iter()
-            .find(|candidate| candidate.to_version == link.from_version)
-        {
-            if !steps_prefix(previous.migrated.steps(), migrated.steps()) {
+        if let Some(prior) = previous {
+            let exact_migration = migrated.revision() - prior.revision() == 1;
+            let history = if exact_migration {
+                migrated.steps() == prior.steps()
+                    && migrated.loops() == prior.loops()
+                    && migrated.current_node() == prior.current_node()
+                    && migrated.lease_generation() == prior.lease_generation()
+            } else {
+                migrated.preserves_history_of(prior)
+            };
+            if !history {
                 return Err(source_invalid().into());
             }
         }
-        previous_revision = Some(migrated.revision());
+        previous = Some(migrated);
         current = link.to_version;
     }
     let head = current;
@@ -751,7 +1517,7 @@ fn successor_head(
     let head_migrated = &successors[successors.len() - 1].migrated;
     let coherent = checkpoint.pin() == head_migrated.pin()
         && checkpoint.revision() >= head_migrated.revision()
-        && steps_prefix(head_migrated.steps(), checkpoint.steps());
+        && checkpoint.preserves_history_of(head_migrated);
     if !coherent {
         return Err(source_invalid().into());
     }
@@ -772,11 +1538,25 @@ async fn fetch_steps(
     rows.iter().map(step_from_row).collect()
 }
 
+async fn fetch_subflow_steps(
+    connection: &mut PgConnection,
+    scope: &GraphRunScope,
+) -> Result<Vec<StoredStep>, Error> {
+    let rows = sqlx::query(SUBFLOW_STEPS_BY_RUN)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_all(&mut *connection)
+        .await?;
+    rows.iter().map(step_from_row).collect()
+}
+
 async fn fetch_run(
     connection: &mut PgConnection,
     scope: &GraphRunScope,
     lock: bool,
-) -> Result<Option<(GraphRun, Vec<StoredStep>, i64)>, Error> {
+) -> Result<Option<(GraphRun, Vec<StoredStep>, Vec<StoredStep>, i64)>, Error> {
     if lock {
         let row = sqlx::query(RUN_FOR_UPDATE)
             .bind(scope.company.as_str())
@@ -789,9 +1569,11 @@ async fn fetch_run(
             return Ok(None);
         };
         let steps = fetch_steps(connection, scope).await?;
+        let subflow_steps = fetch_subflow_steps(connection, scope).await?;
         let successors = fetch_successors(connection, scope).await?;
-        let (run, stored_version) = run_from_row(scope, &row, &steps, &successors)?;
-        return Ok(Some((run, steps, stored_version)));
+        let (run, stored_version) =
+            run_from_row(scope, &row, &steps, &subflow_steps, &successors)?;
+        return Ok(Some((run, steps, subflow_steps, stored_version)));
     }
     let row = sqlx::query(RUN_SNAPSHOT)
         .bind(scope.company.as_str())
@@ -805,10 +1587,13 @@ async fn fetch_run(
     };
     let steps_json: Value = row.try_get("steps_json")?;
     let steps = steps_from_json(&steps_json)?;
+    let subflow_json: Value = row.try_get("subflow_steps_json")?;
+    let subflow_steps = steps_from_json(&subflow_json)?;
     let migrations_json: Value = row.try_get("migrations_json")?;
     let successors = successors_from_json(&migrations_json)?;
-    let (run, stored_version) = run_from_row(scope, &row, &steps, &successors)?;
-    Ok(Some((run, steps, stored_version)))
+    let (run, stored_version) =
+        run_from_row(scope, &row, &steps, &subflow_steps, &successors)?;
+    Ok(Some((run, steps, subflow_steps, stored_version)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -826,6 +1611,7 @@ async fn update_run(
     now: i64,
     expected_fence: i64,
     expected_seq: i64,
+    expected_lease_token: Option<&str>,
 ) -> Result<(), Error> {
     let result = sqlx::query(UPDATE_RUN)
         .bind(scope.company.as_str())
@@ -843,6 +1629,7 @@ async fn update_run(
         .bind(version)
         .bind(expected_fence)
         .bind(expected_seq)
+        .bind(expected_lease_token)
         .execute(&mut *connection)
         .await?;
     if result.rows_affected() == 1 {
@@ -869,6 +1656,16 @@ fn require_owner(run: &GraphRun, owner_token: &str, db_now: i64) -> Result<(), E
     } else {
         Err(lease_stale().into())
     }
+}
+
+async fn require_owner_fresh(
+    connection: &mut PgConnection,
+    run: &GraphRun,
+    owner_token: &str,
+) -> Result<i64, Error> {
+    let now = db_now(connection).await?;
+    require_owner(run, owner_token, now)?;
+    Ok(now)
 }
 
 fn same_start(existing: &GraphRun, proposed: &CheckpointState, start_node: &str) -> bool {
@@ -933,6 +1730,7 @@ impl PgGraphRunStore {
             start_node,
         )?;
         let output = encode(&checkpoint)?;
+        let now = db_now(connection).await?;
         let result = sqlx::query(INSERT_RUN)
             .bind(scope.company.as_str())
             .bind(&scope.product)
@@ -972,7 +1770,7 @@ impl PgGraphRunStore {
             run.validate()?;
             return Ok((run, GraphRunStart::Started));
         }
-        let Some((existing, _, _)) = fetch_run(connection, scope, true).await? else {
+        let Some((existing, _, _, _)) = fetch_run(connection, scope, true).await? else {
             return Err(source_invalid().into());
         };
         if !same_start(&existing, &checkpoint, start_node) {
@@ -989,7 +1787,7 @@ impl PgGraphRunStore {
         require_transaction(connection)?;
         scope.validate()?;
         let fetched = fetch_run(connection, scope, false).await?;
-        Ok(fetched.map(|(run, _, _)| without_token(run)))
+        Ok(fetched.map(|(run, _, _, _)| without_token(run)))
     }
 
     pub async fn acquire_lease(
@@ -1002,18 +1800,14 @@ impl PgGraphRunStore {
     ) -> Result<GraphRun, Error> {
         require_transaction(connection)?;
         scope.validate()?;
-        let duration = lease_until.checked_sub(now);
-        if !valid_token(owner_token)
-            || now <= 0
-            || !duration.is_some_and(|span| (1..=MAX_LEASE_MS).contains(&span))
-        {
+        if !valid_token(owner_token) || now <= 0 {
             return Err(invalid().into());
         }
         let before = db_now(connection).await?;
         if !valid_lease_window(lease_until, before) {
             return Err(invalid().into());
         }
-        let Some((mut run, _, stored_version)) = fetch_run(connection, scope, true).await? else {
+        let Some((mut run, _, _, stored_version)) = fetch_run(connection, scope, true).await? else {
             return Err(not_found().into());
         };
         let after = db_now(connection).await?;
@@ -1037,9 +1831,10 @@ impl PgGraphRunStore {
             Some(hashed.as_str()),
             fence,
             Some(lease_until),
-            now,
+            after,
             run.lease_fence,
             run.cursor_seq,
+            run.lease_token.as_deref(),
         )
         .await?;
         run.status = "running".to_owned();
@@ -1048,7 +1843,7 @@ impl PgGraphRunStore {
         run.lease_token = Some(owner_token.to_owned());
         run.lease_fence = fence;
         run.lease_until = Some(lease_until);
-        run.updated_at = now;
+        run.updated_at = after;
         run.checkpoint = state;
         run.validate()?;
         Ok(run)
@@ -1081,7 +1876,7 @@ impl PgGraphRunStore {
                 return Err(invalid().into());
             }
         }
-        let Some((mut run, stored_steps, stored_version)) =
+        let Some((mut run, stored_steps, subflow_steps, stored_version)) =
             fetch_run(connection, scope, true).await?
         else {
             return Err(not_found().into());
@@ -1108,7 +1903,7 @@ impl PgGraphRunStore {
                 Err(terminated().into())
             };
         }
-        require_owner(&run, owner_token, db_now(connection).await?)?;
+        require_owner_fresh(connection, &run, owner_token).await?;
         match disposition {
             StepDisposition::Replay => return Ok(without_token(run)),
             StepDisposition::Conflict => return Err(step_conflict().into()),
@@ -1130,11 +1925,155 @@ impl PgGraphRunStore {
         else {
             return Err(source_invalid().into());
         };
-        if run.checkpoint.current_node() != Some(node_id)
-            || revision.document.node(node_id).is_none()
-            || next_node.is_some_and(|next| revision.document.node(next).is_none())
+        if revision.company != scope.company
+            || revision.product != scope.product
+            || revision.workflow != scope.workflow
+            || revision.version != run.version
         {
+            return Err(source_invalid().into());
+        }
+        if run.checkpoint.current_node() != Some(node_id) {
             return Err(invalid().into());
+        }
+        if revision
+            .document
+            .node(node_id)
+            .is_some_and(|node| node.kind == NodeKind::Subflow)
+        {
+            let Some(pin) = revision.document.subflow_pin(node_id) else {
+                return Err(invalid().into());
+            };
+            let stack = SubflowStack::parse(output).map_err(|_| invalid())?;
+            if !sub_root_ok(&stack, scope, run.version) {
+                return Err(invalid().into());
+            }
+            let Some(child) = revisions
+                .revision(
+                    connection,
+                    &scope.company,
+                    &scope.product,
+                    &pin.workflow_id,
+                    i64::from(pin.version),
+                )
+                .await?
+            else {
+                return Err(invalid().into());
+            };
+            if child.company != scope.company
+                || child.product != scope.product
+                || child.workflow != pin.workflow_id
+                || child.version != i64::from(pin.version)
+            {
+                return Err(source_invalid().into());
+            }
+            let digest = PgGraphSubflowStore::pin_digest(&child.document.encode()?)?;
+            if digest != pin.digest {
+                return Err(invalid().into());
+            }
+            if !durable_completion_ok(
+                scope,
+                &revision.document,
+                node_id,
+                step_key,
+                output,
+                &subflow_steps,
+            ) {
+                return Err(invalid().into());
+            }
+        }
+        let kind = revision.document.node(node_id).map(|node| node.kind);
+        let (joins, histories) = match kind {
+            Some(NodeKind::Split | NodeKind::Join) if next_node.is_some() => {
+                let probe = GraphJoinScope {
+                    company: scope.company.clone(),
+                    product: scope.product.clone(),
+                    workflow: scope.workflow.clone(),
+                    run_key: scope.run_key.clone(),
+                    node_id: node_id.to_owned(),
+                    iteration: 0,
+                };
+                let store = PgGraphJoinStore::new();
+                let joins = store.list_for_run(connection, &probe).await?;
+                let join_id = match kind {
+                    Some(NodeKind::Split) => revision
+                        .document
+                        .join_target(node_id)
+                        .map(str::to_owned),
+                    _ => Some(node_id.to_owned()),
+                };
+                let iteration = match kind {
+                    Some(NodeKind::Split) => join_id
+                        .as_deref()
+                        .and_then(|join| split_iteration(output, join)),
+                    _ => joined_iteration_revision(output, node_id).map(|(found, _)| found),
+                };
+                let mut histories: Vec<StoredBranchHistory> = Vec::new();
+                if let Some(join_id) = join_id {
+                    for join in &joins {
+                        if join.node_id != join_id || iteration != Some(join.iteration) {
+                            continue;
+                        }
+                        let join_scope = GraphJoinScope {
+                            company: scope.company.clone(),
+                            product: scope.product.clone(),
+                            workflow: scope.workflow.clone(),
+                            run_key: scope.run_key.clone(),
+                            node_id: join.node_id.clone(),
+                            iteration: join.iteration,
+                        };
+                        for branch in join.state.expected() {
+                            let steps = match store
+                                .load_branch_steps(connection, &join_scope, branch)
+                                .await
+                            {
+                                Ok(steps) => steps,
+                                Err(Error::Business(error))
+                                    if error.code == "GRAPH_JOIN_STEP_INVALID" =>
+                                {
+                                    Vec::new()
+                                }
+                                Err(error) => return Err(error),
+                            };
+                            histories.push(StoredBranchHistory {
+                                join_id: join.node_id.clone(),
+                                iteration: join.iteration,
+                                branch_id: branch.to_owned(),
+                                steps,
+                            });
+                        }
+                    }
+                }
+                (joins, histories)
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
+        if !advance_ok(
+            scope,
+            &revision.document,
+            node_id,
+            output,
+            next_node,
+            &joins,
+            &histories,
+            run.lease_fence,
+        ) {
+            return Err(
+                if stale_join_proof(
+                    scope,
+                    &revision.document,
+                    node_id,
+                    output,
+                    next_node,
+                    &joins,
+                    &histories,
+                    run.lease_fence,
+                ) {
+                    join_step_invalid()
+                } else {
+                    invalid()
+                }
+                .into(),
+            );
         }
         let state = stepped(&run.checkpoint, node_id, step_key, output, next_node)?;
         let lease_until = run.lease_until;
@@ -1142,6 +2081,7 @@ impl PgGraphRunStore {
         let acquired_seq = seq_of(state.revision() - 1)?;
         let running = acquired(&run.checkpoint)?;
         let acquired_output = encode(&running)?;
+        let write_at = require_owner_fresh(connection, &run, owner_token).await?;
         let hashed = hash_token(owner_token);
         update_run(
             connection,
@@ -1154,12 +2094,14 @@ impl PgGraphRunStore {
             Some(hashed.as_str()),
             fence,
             lease_until,
-            now,
+            write_at,
             run.lease_fence,
             run.cursor_seq,
+            run.lease_token.as_deref(),
         )
         .await?;
-        let seq = seq_of(u64::try_from(run.checkpoint.steps().len()).map_err(|_| invalid())? + 1)?;
+        let seq = next_step_seq(&stored_steps)?;
+        let write_at = require_owner_fresh(connection, &run, owner_token).await?;
         sqlx::query(INSERT_STEP)
             .bind(scope.company.as_str())
             .bind(&scope.product)
@@ -1172,11 +2114,12 @@ impl PgGraphRunStore {
             .bind("completed")
             .bind(Value::String(output.to_owned()))
             .bind(fence)
-            .bind(now)
+            .bind(write_at)
             .execute(&mut *connection)
             .await?;
         let final_seq = seq_of(state.revision())?;
         let final_output = encode(&state)?;
+        let write_at = require_owner_fresh(connection, &run, owner_token).await?;
         update_run(
             connection,
             scope,
@@ -1188,9 +2131,10 @@ impl PgGraphRunStore {
             Some(hashed.as_str()),
             fence,
             lease_until,
-            now,
+            write_at,
             fence,
             acquired_seq,
+            Some(hashed.as_str()),
         )
         .await?;
         run.status = "running".to_owned();
@@ -1198,7 +2142,7 @@ impl PgGraphRunStore {
         run.cursor_seq = final_seq;
         run.lease_token = Some(owner_token.to_owned());
         run.lease_fence = fence;
-        run.updated_at = now;
+        run.updated_at = write_at;
         run.checkpoint = state;
         run.validate()?;
         Ok(run)
@@ -1218,7 +2162,9 @@ impl PgGraphRunStore {
         if !valid_token(owner_token) || !valid_id(finish_key) || now <= 0 {
             return Err(invalid().into());
         }
-        let Some((mut run, _, stored_version)) = fetch_run(connection, scope, true).await? else {
+        let Some((mut run, _, subflow_steps, stored_version)) =
+            fetch_run(connection, scope, true).await?
+        else {
             return Err(not_found().into());
         };
         if run.status == "failed" || run.status == "cancelled" {
@@ -1235,14 +2181,38 @@ impl PgGraphRunStore {
                 Err(terminated().into())
             };
         }
-        require_owner(&run, owner_token, db_now(connection).await?)?;
+        require_owner_fresh(connection, &run, owner_token).await?;
         if run.checkpoint.revision() != expected_revision {
             return Err(revision_conflict().into());
+        }
+        let revisions = PgGraphRevisionStore::new();
+        let Some(revision) = revisions
+            .revision(
+                connection,
+                &scope.company,
+                &scope.product,
+                &scope.workflow,
+                run.version,
+            )
+            .await?
+        else {
+            return Err(source_invalid().into());
+        };
+        if revision.company != scope.company
+            || revision.product != scope.product
+            || revision.workflow != scope.workflow
+            || revision.version != run.version
+        {
+            return Err(source_invalid().into());
+        }
+        if pending_subflow(&revision.document, &run.checkpoint, &subflow_steps) {
+            return Err(invalid().into());
         }
         let state = apply_finish(&run.checkpoint, finish_key)?;
         let fence = seq_of(state.lease_generation())?;
         let seq = seq_of(state.revision())?;
         let output = encode(&state)?;
+        let write_at = require_owner_fresh(connection, &run, owner_token).await?;
         update_run(
             connection,
             scope,
@@ -1254,9 +2224,10 @@ impl PgGraphRunStore {
             None,
             fence,
             None,
-            now,
+            write_at,
             run.lease_fence,
             run.cursor_seq,
+            run.lease_token.as_deref(),
         )
         .await?;
         run.status = "completed".to_owned();
@@ -1265,7 +2236,7 @@ impl PgGraphRunStore {
         run.lease_token = None;
         run.lease_fence = fence;
         run.lease_until = None;
-        run.updated_at = now;
+        run.updated_at = write_at;
         run.checkpoint = state;
         run.validate()?;
         Ok(run)
@@ -1283,13 +2254,13 @@ impl PgGraphRunStore {
         if !valid_token(owner_token) || now <= 0 {
             return Err(invalid().into());
         }
-        let Some((mut run, _, stored_version)) = fetch_run(connection, scope, true).await? else {
+        let Some((mut run, _, _, stored_version)) = fetch_run(connection, scope, true).await? else {
             return Err(not_found().into());
         };
         if run.checkpoint.is_finished() || terminal_status(&run.status) {
             return Err(terminated().into());
         }
-        require_owner(&run, owner_token, db_now(connection).await?)?;
+        require_owner_fresh(connection, &run, owner_token).await?;
         let output: Value = sqlx::query_scalar(RUN_OUTPUT)
             .bind(scope.company.as_str())
             .bind(&scope.product)
@@ -1302,6 +2273,7 @@ impl PgGraphRunStore {
         } else {
             "paused"
         };
+        let write_at = require_owner_fresh(connection, &run, owner_token).await?;
         update_run(
             connection,
             scope,
@@ -1313,15 +2285,16 @@ impl PgGraphRunStore {
             None,
             run.lease_fence,
             None,
-            now,
+            write_at,
             run.lease_fence,
             run.cursor_seq,
+            run.lease_token.as_deref(),
         )
         .await?;
         run.status = status.to_owned();
         run.lease_token = None;
         run.lease_until = None;
-        run.updated_at = now;
+        run.updated_at = write_at;
         run.validate()?;
         Ok(run)
     }
@@ -1331,6 +2304,7 @@ impl PgGraphRunStore {
 mod tests {
     use super::*;
     use crate::domain::graph_document::{EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind};
+    use crate::domain::graph_subflow::{Privilege, SubflowContract, SubflowInvocation};
 
     const OWNER_TOKEN: &str = "owner-1-token-0001";
     const OTHER_TOKEN: &str = "owner-2-token-0002";
@@ -2093,6 +3067,19 @@ mod tests {
     }
 
     #[test]
+    fn backdated_client_time_cannot_keep_expired_owner_lease() {
+        let run = stored().unwrap();
+        assert!(lease_live(run.lease_until, 100));
+        assert!(require_owner(&run, OWNER_TOKEN, 150).is_ok());
+        assert_eq!(
+            business(require_owner(&run, OWNER_TOKEN, 200).unwrap_err()).code,
+            "GRAPH_RUN_LEASE_STALE"
+        );
+        assert!(!valid_lease_window(200, 200));
+        assert!(lease_guard(&run, 201).is_ok());
+    }
+
+    #[test]
     fn require_owner_denies_stale_token_and_expiry() {
         let run = stored().unwrap();
         assert!(require_owner(&run, OWNER_TOKEN, 150).is_ok());
@@ -2103,6 +3090,26 @@ mod tests {
         assert_eq!(
             business(require_owner(&run, OWNER_TOKEN, 200).unwrap_err()).code,
             "GRAPH_RUN_LEASE_STALE"
+        );
+    }
+
+    #[test]
+    fn expired_owner_cannot_advance_cursor_after_step_commit() {
+        let run = stored().unwrap();
+        assert!(require_owner(&run, OWNER_TOKEN, 199).is_ok());
+        for db_now in [200, 201] {
+            assert_eq!(
+                business(require_owner(&run, OWNER_TOKEN, db_now).unwrap_err()).code,
+                "GRAPH_RUN_LEASE_STALE",
+                "{db_now}"
+            );
+        }
+        assert!(lease_guard(&run, 201).is_ok());
+        assert!(UPDATE_RUN.contains("lease_fence=$14"), "{UPDATE_RUN}");
+        assert!(UPDATE_RUN.contains("cursor_seq=$15"), "{UPDATE_RUN}");
+        assert!(
+            UPDATE_RUN.contains("lease_token IS NOT DISTINCT FROM $16"),
+            "{UPDATE_RUN}"
         );
     }
 
@@ -2194,12 +3201,38 @@ mod tests {
         assert!(UPDATE_RUN.contains("cursor_seq=$15"), "{UPDATE_RUN}");
         assert!(UPDATE_RUN.contains("version=$13"), "{UPDATE_RUN}");
         assert!(UPDATE_RUN.contains("lease_fence=$14"), "{UPDATE_RUN}");
+        assert!(
+            UPDATE_RUN.contains("lease_token IS NOT DISTINCT FROM $16"),
+            "{UPDATE_RUN}"
+        );
         assert!(UPDATE_RUN.contains("updated_at<=$12"), "{UPDATE_RUN}");
         assert!(
             RUN_OUTPUT.contains(
                 "WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4"
             ),
             "{RUN_OUTPUT}"
+        );
+        assert!(
+            SUBFLOW_STEPS_BY_RUN.contains(
+                "FROM workflow_graph_subflow_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY seq"
+            ),
+            "{SUBFLOW_STEPS_BY_RUN}"
+        );
+        assert!(
+            RUN_SNAPSHOT.contains("subflow_steps_json"),
+            "{RUN_SNAPSHOT}"
+        );
+        assert!(
+            RUN_SNAPSHOT.contains("FROM workflow_graph_subflow_steps s"),
+            "{RUN_SNAPSHOT}"
+        );
+        assert!(
+            INSERT_STEP.contains("INSERT INTO workflow_graph_run_steps("),
+            "{INSERT_STEP}"
+        );
+        assert!(
+            !INSERT_STEP.contains("workflow_graph_subflow_steps"),
+            "{INSERT_STEP}"
         );
     }
 
@@ -2216,6 +3249,24 @@ mod tests {
             to_version,
             migrated,
         }
+    }
+
+    fn looped_stepped() -> CheckpointState {
+        let state = running();
+        let state = state.add_loop(1, state.scope(), 1, "loop-1", 3).unwrap();
+        let state = state.advance_loop(2, state.scope(), 1, "loop-1", "lk1").unwrap();
+        state
+            .complete_step(3, state.scope(), 1, "t", "k1", "done", Some("u"))
+            .unwrap()
+    }
+
+    fn tampered_state(
+        state: &CheckpointState,
+        edit: impl Fn(&mut Value),
+    ) -> CheckpointState {
+        let mut value = output_of(state);
+        edit(&mut value);
+        CheckpointState::parse(&value.to_string()).unwrap()
     }
 
     #[test]
@@ -2236,6 +3287,7 @@ mod tests {
             100,
             120,
             &steps(),
+            &[],
             &links,
         )
         .unwrap();
@@ -2243,6 +3295,61 @@ mod tests {
         assert_eq!(run.checkpoint.pin().graph_revision(), 3);
         assert_eq!(run.cursor_seq, 3);
         assert_eq!(run.validate(), Ok(()));
+    }
+
+    #[test]
+    fn successor_continuation_before_migrated_receipt_loads() {
+        let running_t = running();
+        let stepped_t = running_t
+            .complete_step(1, running_t.scope(), 1, "t", "k1", "done", Some("a"))
+            .unwrap();
+        let migrated = repinned(&stepped_t, 3, 3);
+        let leased = migrated.acquire_lease(3, migrated.scope()).unwrap();
+        let continued = leased
+            .complete_step(4, leased.scope(), 2, "a", "k2", "done2", Some("u"))
+            .unwrap();
+        let links = vec![successor(2, 3, migrated)];
+        let stored = vec![
+            StoredStep {
+                seq: 1,
+                step_key: "k1".into(),
+                node_id: "t".into(),
+                next_node: Some("a".into()),
+                status: "completed".into(),
+                output: Value::String("done".into()),
+                lease_fence: 1,
+            },
+            StoredStep {
+                seq: 2,
+                step_key: "k2".into(),
+                node_id: "a".into(),
+                next_node: Some("u".into()),
+                status: "completed".into(),
+                output: Value::String("done2".into()),
+                lease_fence: 2,
+            },
+        ];
+        let run = run_from_successors(
+            &scope(),
+            2,
+            "running",
+            Some("t"),
+            Some("u"),
+            5,
+            &output_of(&continued),
+            Some(&hash_token(OWNER_TOKEN)),
+            2,
+            Some(200),
+            100,
+            120,
+            &stored,
+            &[],
+            &links,
+        )
+        .unwrap();
+        assert_eq!(run.version, 3);
+        assert_eq!(run.checkpoint.revision(), 5);
+        assert_eq!(run.checkpoint.steps().len(), 2);
     }
 
     #[test]
@@ -2262,6 +3369,7 @@ mod tests {
             None,
             100,
             120,
+            &[],
             &[],
             &links,
         )
@@ -2291,6 +3399,7 @@ mod tests {
                 100,
                 120,
                 &steps(),
+                &[],
                 &links,
             )),
             "GRAPH_RUN_STALE_VERSION"
@@ -2314,6 +3423,7 @@ mod tests {
                 100,
                 120,
                 &steps(),
+                &[],
                 &chained,
             )),
             "GRAPH_RUN_STALE_VERSION"
@@ -2339,6 +3449,7 @@ mod tests {
                 100,
                 120,
                 &steps(),
+                &[],
                 &gap,
             )),
             "GRAPH_RUN_SOURCE_INVALID"
@@ -2359,6 +3470,7 @@ mod tests {
                 100,
                 120,
                 &steps(),
+                &[],
                 &cycle,
             )),
             "GRAPH_RUN_SOURCE_INVALID"
@@ -2379,6 +3491,7 @@ mod tests {
                 100,
                 120,
                 &steps(),
+                &[],
                 &wrong_pin,
             )),
             "GRAPH_RUN_SOURCE_INVALID"
@@ -2399,6 +3512,7 @@ mod tests {
                 100,
                 120,
                 &[],
+                &[],
                 &links,
             )),
             "GRAPH_RUN_SOURCE_INVALID"
@@ -2418,10 +3532,116 @@ mod tests {
                 100,
                 120,
                 &steps(),
+                &[],
                 &links,
             )),
             "GRAPH_RUN_SOURCE_INVALID"
         );
+    }
+
+    #[test]
+    fn successor_chain_rejects_tamper_at_exact_migration_revision() {
+        let base = looped_stepped();
+        let first = repinned(&base, 3, 5);
+        let exact = repinned(&base, 4, 6);
+        let links = vec![
+            successor(2, 3, first.clone()),
+            successor(3, 4, exact.clone()),
+        ];
+        assert_eq!(successor_head(&scope(), &exact, 2, &links).unwrap(), 4);
+        for tampered in vec![
+            tampered_state(&exact, |value| {
+                value["loops"] = Value::Array(vec![]);
+            }),
+            tampered_state(&exact, |value| {
+                value["loops"][0]["iteration"] = Value::from(0_u32);
+                value["loops"][0]["revision"] = Value::from(0_u64);
+            }),
+            tampered_state(&exact, |value| {
+                value["loops"][0]["iteration"] = Value::from(2_u32);
+                value["loops"][0]["revision"] = Value::from(2_u64);
+                value["loops"][0]["lastKey"] = Value::String("lk2".into());
+            }),
+            tampered_state(&exact, |value| {
+                value["currentNode"] = Value::String("e".into());
+                value["steps"].as_array_mut().unwrap().push(
+                    serde_json::json!({"nodeId": "u", "key": "k2", "output": "done2"}),
+                );
+            }),
+            tampered_state(&exact, |value| {
+                value["pin"]["graphId"] = Value::String("other".into());
+            }),
+        ] {
+            let links = vec![successor(2, 3, first.clone()), successor(3, 4, tampered)];
+            assert_eq!(
+                code(successor_head(&scope(), &exact, 2, &links)),
+                "GRAPH_RUN_SOURCE_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn successor_chain_permits_progress_between_migrations() {
+        let base = looped_stepped();
+        let first = repinned(&base, 3, 5);
+        let advanced = base
+            .advance_loop(4, base.scope(), 1, "loop-1", "lk2")
+            .unwrap();
+        let migrated = repinned(&advanced, 4, 7);
+        let links = vec![
+            successor(2, 3, first.clone()),
+            successor(3, 4, migrated.clone()),
+        ];
+        assert_eq!(successor_head(&scope(), &migrated, 2, &links).unwrap(), 4);
+        let stepped_more = base
+            .complete_step(4, base.scope(), 1, "u", "k2", "done2", Some("e"))
+            .unwrap();
+        let migrated = repinned(&stepped_more, 4, 7);
+        let links = vec![
+            successor(2, 3, first),
+            successor(3, 4, migrated.clone()),
+        ];
+        assert_eq!(successor_head(&scope(), &migrated, 2, &links).unwrap(), 4);
+    }
+
+    #[test]
+    fn successor_head_rejects_loop_tamper_since_migration() {
+        let base = looped_stepped();
+        let migrated = repinned(&base, 3, 5);
+        let links = vec![successor(2, 3, migrated)];
+        let advanced = base
+            .advance_loop(4, base.scope(), 1, "loop-1", "lk2")
+            .unwrap();
+        let continued = repinned(&advanced, 3, 6);
+        assert_eq!(
+            successor_head(&scope(), &continued, 2, &links).unwrap(),
+            3
+        );
+        for tampered in vec![
+            tampered_state(&continued, |value| {
+                value["loops"] = Value::Array(vec![]);
+            }),
+            tampered_state(&continued, |value| {
+                value["loops"][0]["iteration"] = Value::from(0_u32);
+            }),
+            tampered_state(&continued, |value| {
+                value["loops"][0]["limit"] = Value::from(9_u32);
+            }),
+            tampered_state(&continued, |value| {
+                value["steps"][0]["output"] = Value::String("forged".into());
+            }),
+            tampered_state(&continued, |value| {
+                value["currentNode"] = Value::String("e".into());
+                value["steps"].as_array_mut().unwrap().push(
+                    serde_json::json!({"nodeId": "u", "key": "k2", "output": "done2"}),
+                );
+            }),
+        ] {
+            assert_eq!(
+                code(successor_head(&scope(), &tampered, 2, &links)),
+                "GRAPH_RUN_SOURCE_INVALID"
+            );
+        }
     }
 
     #[test]
@@ -2439,6 +3659,1021 @@ mod tests {
             MIGRATIONS_BY_RUN.contains("ORDER BY from_version"),
             "{MIGRATIONS_BY_RUN}"
         );
+    }
+
+    fn parallel_document() -> GraphDocument {
+        GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                GraphNode {
+                    id: "sp".into(),
+                    kind: NodeKind::Split,
+                    label: None,
+                    config: Some(serde_json::json!({"join": "j"})),
+                },
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sp"),
+                edge("e2", "sp", "a"),
+                edge("e3", "sp", "b"),
+                edge("e4", "a", "j"),
+                edge("e5", "b", "j"),
+                edge("e6", "j", "e"),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn joined_join(iteration: u32, keys: &[&str]) -> GraphJoin {
+        use crate::domain::graph_join::{JoinScope, JoinState};
+        let domain = JoinScope::new("company-1", "run-key-1", "j", iteration).unwrap();
+        let mut state = JoinState::fork(domain.clone(), &["a", "b"]).unwrap();
+        for (index, (branch, key)) in ["a", "b"].iter().zip(keys.iter()).enumerate() {
+            state = state.receive(index as u64, &domain, branch, key).unwrap();
+        }
+        GraphJoin {
+            company: company(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-key-1".into(),
+            node_id: "j".into(),
+            iteration,
+            state,
+            status: "joined".into(),
+            revision: 2,
+            version: 3,
+            created_at: 100,
+            updated_at: 100,
+            joined_at: Some(100),
+        }
+    }
+
+    fn pending_join(iteration: u32) -> GraphJoin {
+        use crate::domain::graph_join::{JoinScope, JoinState};
+        let domain = JoinScope::new("company-1", "run-key-1", "j", iteration).unwrap();
+        GraphJoin {
+            company: company(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-key-1".into(),
+            node_id: "j".into(),
+            iteration,
+            state: JoinState::fork(domain, &["a", "b"]).unwrap(),
+            status: "pending".into(),
+            revision: 0,
+            version: 1,
+            created_at: 100,
+            updated_at: 100,
+            joined_at: None,
+        }
+    }
+
+    fn branch_step(seq: i64, branch: &str, node_id: &str, next: &str) -> GraphBranchStep {
+        GraphBranchStep {
+            company: company(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-key-1".into(),
+            join_id: "j".into(),
+            iteration: 0,
+            branch_id: branch.into(),
+            seq,
+            step_key: format!("s-{branch}-{seq}"),
+            node_id: node_id.into(),
+            next_node: Some(next.into()),
+            output: Value::String("out".into()),
+            lease_fence: 1,
+            created_at: 100,
+        }
+    }
+
+    fn branch_histories() -> Vec<StoredBranchHistory> {
+        vec![
+            StoredBranchHistory {
+                join_id: "j".into(),
+                iteration: 0,
+                branch_id: "a".into(),
+                steps: vec![branch_step(1, "a", "a", "j")],
+            },
+            StoredBranchHistory {
+                join_id: "j".into(),
+                iteration: 0,
+                branch_id: "b".into(),
+                steps: vec![branch_step(1, "b", "b", "j")],
+            },
+        ]
+    }
+
+    #[test]
+    fn branch_key_binds_scope_join_iteration_and_branch() {
+        assert_eq!(
+            branch_key(&scope(), "j", 0, "a"),
+            "grb:7ae3037a76685168be1f922c19048b822dd16079ac0c01e1241d42c69052a19d"
+        );
+        assert_eq!(
+            branch_key(&scope(), "j", 0, "b"),
+            "grb:e884c72cd1a574572f0eb8bc6c04232499972de8e4c6f1f912e7c8894b4d3c02"
+        );
+        assert_ne!(
+            branch_key(&scope(), "j", 0, "a"),
+            branch_key(&scope(), "j", 1, "a")
+        );
+    }
+
+    #[test]
+    fn branch_complete_requires_persisted_chain_to_join() {
+        let parallel = parallel_document();
+        let run_scope = scope();
+        let histories = branch_histories();
+        assert!(branch_complete(
+            &parallel,
+            &run_scope,
+            "j",
+            0,
+            "a",
+            &histories[0].steps,
+            1
+        ));
+        assert!(!branch_complete(&parallel, &run_scope, "j", 0, "a", &[], 1));
+        assert!(branch_complete(&parallel, &run_scope, "j", 0, "j", &[], 1));
+        assert!(!branch_complete(
+            &parallel,
+            &run_scope,
+            "j",
+            0,
+            "a",
+            &histories[0].steps,
+            0
+        ));
+        assert!(!branch_complete(
+            &document(),
+            &run_scope,
+            "j",
+            0,
+            "a",
+            &histories[0].steps,
+            1
+        ));
+        let mut forged = branch_histories();
+        forged[0].steps[0].lease_fence = 2;
+        assert!(!branch_complete(
+            &parallel,
+            &run_scope,
+            "j",
+            0,
+            "a",
+            &forged[0].steps,
+            1
+        ));
+        let mut partial = branch_histories();
+        partial[0].steps[0].next_node = Some("b".into());
+        assert!(!branch_complete(
+            &parallel,
+            &run_scope,
+            "j",
+            0,
+            "a",
+            &partial[0].steps,
+            1
+        ));
+    }
+
+    #[test]
+    fn advance_requires_declared_edge_for_normal_steps() {
+        let linear = document();
+        assert!(advance_ok(&scope(), &linear, "t", "out", Some("u"), &[], &[], 1));
+        assert!(advance_ok(&scope(), &linear, "t", "out", None, &[], &[], 1));
+        assert!(!advance_ok(
+            &scope(),
+            &linear,
+            "t",
+            "out",
+            Some("e"),
+            &[],
+            &[],
+            1
+        ));
+        assert!(!advance_ok(
+            &scope(),
+            &linear,
+            "t",
+            "out",
+            Some("s"),
+            &[],
+            &[],
+            1
+        ));
+        assert!(!advance_ok(
+            &scope(),
+            &linear,
+            "missing",
+            "out",
+            Some("u"),
+            &[],
+            &[],
+            1
+        ));
+    }
+
+    #[test]
+    fn advance_requires_exact_joined_proof_for_split_and_join() {
+        let parallel = parallel_document();
+        let run_scope = scope();
+        let key_a = branch_key(&run_scope, "j", 0, "a");
+        let key_b = branch_key(&run_scope, "j", 0, "b");
+        let joined = joined_join(0, &[key_a.as_str(), key_b.as_str()]);
+        let wrong_key = joined_join(0, &[key_a.as_str(), "grb:forged"]);
+        let pending = pending_join(0);
+        let histories = branch_histories();
+        assert!(!advance_ok(
+            &run_scope, &parallel, "sp", "split:j:0", Some("j"), &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &[],
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &histories[..1],
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[pending.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[wrong_key.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:1",
+            Some("j"),
+            &[joined.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:00",
+            Some("j"),
+            &[joined.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:0",
+            Some("a"),
+            &[joined.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "other",
+            None,
+            &[joined.clone()],
+            &histories,
+            1
+        ));
+        assert!(advance_ok(
+            &run_scope,
+            &parallel,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &parallel, "a", "out", Some("j"), &[joined.clone()], &histories, 1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "j",
+            "joined:j:0:2",
+            Some("e"),
+            &[joined.clone()],
+            &[],
+            1
+        ));
+        assert!(advance_ok(
+            &run_scope,
+            &parallel,
+            "j",
+            "joined:j:0:2",
+            Some("e"),
+            &[joined.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "j",
+            "joined:j:0:1",
+            Some("e"),
+            &[joined.clone()],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "j",
+            "joined:j:0:2",
+            Some("e"),
+            &[joined.clone(), pending_join(1)],
+            &histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &parallel,
+            "j",
+            "joined:j:0:2",
+            Some("a"),
+            &[joined],
+            &histories,
+            1
+        ));
+    }
+
+    #[test]
+    fn stale_join_proof_requires_valid_header_and_complete_histories() {
+        let run_scope = scope();
+        let key_a = branch_key(&run_scope, "j", 0, "a");
+        let key_b = branch_key(&run_scope, "j", 0, "b");
+        let joined = joined_join(0, &[key_a.as_str(), key_b.as_str()]);
+        let stale_doc = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                GraphNode {
+                    id: "sp".into(),
+                    kind: NodeKind::Split,
+                    label: None,
+                    config: Some(serde_json::json!({"join": "j"})),
+                },
+                node("a", NodeKind::Task),
+                node("a2", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sp"),
+                edge("e2", "sp", "a"),
+                edge("e3", "sp", "b"),
+                edge("e4", "a", "a2"),
+                edge("e5", "a2", "j"),
+                edge("e6", "b", "j"),
+                edge("e7", "j", "e"),
+            ],
+        )
+        .unwrap();
+        let stale_histories = branch_histories();
+        let fresh_histories = vec![
+            StoredBranchHistory {
+                join_id: "j".into(),
+                iteration: 0,
+                branch_id: "a".into(),
+                steps: vec![
+                    branch_step(1, "a", "a", "a2"),
+                    branch_step(2, "a", "a2", "j"),
+                ],
+            },
+            StoredBranchHistory {
+                join_id: "j".into(),
+                iteration: 0,
+                branch_id: "b".into(),
+                steps: vec![branch_step(1, "b", "b", "j")],
+            },
+        ];
+        assert_eq!(join_step_invalid().code, "GRAPH_JOIN_STEP_INVALID");
+        assert_eq!(invalid().code, "GRAPH_RUN_INVALID");
+        assert!(!advance_ok(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &stale_histories,
+            1
+        ));
+        assert!(stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &stale_histories,
+            1
+        ));
+        assert!(stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "j",
+            "joined:j:0:2",
+            Some("e"),
+            &[joined.clone()],
+            &stale_histories,
+            1
+        ));
+        assert!(advance_ok(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &fresh_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &fresh_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[],
+            &stale_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[pending_join(0)],
+            &stale_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined_join(0, &[key_a.as_str(), "grb:forged"])],
+            &stale_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:00",
+            Some("j"),
+            &[joined.clone()],
+            &stale_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "sp",
+            "split:j:0",
+            Some("j"),
+            &[joined.clone()],
+            &stale_histories[..1],
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "j",
+            "joined:j:0:1",
+            Some("e"),
+            &[joined.clone()],
+            &stale_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "j",
+            "joined:j:0:2",
+            Some("e"),
+            &[joined.clone(), pending_join(1)],
+            &stale_histories,
+            1
+        ));
+        assert!(!stale_join_proof(
+            &run_scope,
+            &stale_doc,
+            "a",
+            "out",
+            Some("j"),
+            &[joined.clone()],
+            &stale_histories,
+            1
+        ));
+        assert!(!advance_ok(
+            &run_scope,
+            &stale_doc,
+            "a",
+            "out",
+            Some("j"),
+            &[joined.clone()],
+            &stale_histories,
+            1
+        ));
+    }
+
+    fn sub_document() -> GraphDocument {
+        let mut sub = node("sub", NodeKind::Subflow);
+        sub.config = Some(serde_json::json!({
+            "workflowId": "w-child",
+            "version": 1,
+            "digest": "a".repeat(64),
+        }));
+        GraphDocument::new(
+            vec![node("s", NodeKind::Start), sub, node("e", NodeKind::End)],
+            vec![edge("e1", "s", "sub"), edge("e2", "sub", "e")],
+        )
+        .unwrap()
+    }
+
+    fn sub_stack(
+        tenant: &str,
+        root_workflow: &str,
+        digest: &str,
+        complete_it: bool,
+    ) -> SubflowStack {
+        let contract = SubflowContract::new(
+            "w-child",
+            1,
+            digest,
+            tenant,
+            Privilege::Operator,
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let invocation = SubflowInvocation {
+            workflow_id: "w-child".into(),
+            version: 1,
+            digest: digest.to_owned(),
+            tenant_id: tenant.to_owned(),
+            privilege: Privilege::Operator,
+            caller_node: "sub".into(),
+            input_bindings: Vec::new(),
+            output_bindings: Vec::new(),
+        };
+        let root = SubflowStack::new(
+            tenant,
+            root_workflow,
+            2,
+            &"0".repeat(64),
+            Privilege::Administrator,
+        )
+        .unwrap();
+        let invoked = root
+            .invoke(
+                0,
+                "k-sub-invoke",
+                &contract,
+                &invocation,
+                &std::collections::BTreeMap::new(),
+            )
+            .unwrap();
+        if complete_it {
+            invoked
+                .complete(
+                    1,
+                    "k-sub-complete",
+                    &contract,
+                    &std::collections::BTreeMap::new(),
+                )
+                .unwrap()
+                .0
+        } else {
+            invoked
+        }
+    }
+
+    #[test]
+    fn advance_subflow_requires_completed_child_proof() {
+        let subdoc = sub_document();
+        let run_scope = scope();
+        let done = sub_stack("company-1", "approve", &"a".repeat(64), true)
+            .encode()
+            .unwrap();
+        let invoked = sub_stack("company-1", "approve", &"a".repeat(64), false)
+            .encode()
+            .unwrap();
+        let wrong_pin = sub_stack("company-1", "approve", &"b".repeat(64), true)
+            .encode()
+            .unwrap();
+        let alien_root = sub_stack("company-1", "other", &"a".repeat(64), true)
+            .encode()
+            .unwrap();
+        let alien_tenant = sub_stack("company-2", "approve", &"a".repeat(64), true)
+            .encode()
+            .unwrap();
+        assert!(advance_ok(
+            &run_scope, &subdoc, "s", "out", Some("sub"), &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &subdoc, "sub", "done", Some("e"), &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &subdoc, "sub", &invoked, Some("e"), &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &subdoc, "sub", &wrong_pin, Some("e"), &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &subdoc, "sub", &alien_root, Some("e"), &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &subdoc, "sub", &alien_tenant, Some("e"), &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &subdoc, "sub", &done, None, &[], &[], 1
+        ));
+        assert!(!advance_ok(
+            &run_scope, &subdoc, "sub", &done, Some("s"), &[], &[], 1
+        ));
+        assert!(advance_ok(
+            &run_scope, &subdoc, "sub", &done, Some("e"), &[], &[], 1
+        ));
+        let parsed = SubflowStack::parse(&done).unwrap();
+        assert!(sub_root_ok(&parsed, &run_scope, 2));
+        assert!(!sub_root_ok(&parsed, &run_scope, 3));
+        assert!(sub_proof_ok(&run_scope, &subdoc, "sub", &done));
+        assert!(!sub_proof_ok(&run_scope, &subdoc, "sub", &invoked));
+        assert!(!sub_proof_ok(&run_scope, &subdoc, "s", &done));
+    }
+
+    #[test]
+    fn branch_subflow_requires_completed_child_proof() {
+        let mut sub = node("sub", NodeKind::Subflow);
+        sub.config = Some(serde_json::json!({
+            "workflowId": "w-child",
+            "version": 1,
+            "digest": "a".repeat(64),
+        }));
+        let mut split = node("sp", NodeKind::Split);
+        split.config = Some(serde_json::json!({"join": "j"}));
+        let parallel = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                split,
+                sub,
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sp"),
+                edge("e2", "sp", "sub"),
+                edge("e3", "sp", "b"),
+                edge("e4", "sub", "j"),
+                edge("e5", "b", "j"),
+                edge("e6", "j", "e"),
+            ],
+        )
+        .unwrap();
+        let run_scope = scope();
+        let plain = vec![branch_step(1, "sub", "sub", "j")];
+        assert!(!branch_complete(&parallel, &run_scope, "j", 0, "sub", &plain, 1));
+        let invoked = sub_stack("company-1", "approve", &"a".repeat(64), false)
+            .encode()
+            .unwrap();
+        let mut pending = plain.clone();
+        pending[0].output = Value::String(invoked);
+        assert!(!branch_complete(
+            &parallel,
+            &run_scope,
+            "j",
+            0,
+            "sub",
+            &pending,
+            1
+        ));
+        let done = sub_stack("company-1", "approve", &"a".repeat(64), true)
+            .encode()
+            .unwrap();
+        let mut proven = plain;
+        proven[0].output = Value::String(done);
+        assert!(branch_complete(
+            &parallel,
+            &run_scope,
+            "j",
+            0,
+            "sub",
+            &proven,
+            1
+        ));
+    }
+
+    fn persisted_subflow_row(stack: &SubflowStack, operation: SubflowOperation) -> StoredStep {
+        let encoded = stack.encode().unwrap();
+        let kind = match operation {
+            SubflowOperation::Invoke => "graphSubflowInvoke",
+            SubflowOperation::Complete => "graphSubflowComplete",
+        };
+        StoredStep {
+            seq: 1,
+            step_key: stack.last_key().unwrap().to_owned(),
+            node_id: format!("subflow-{}", stack.revision()),
+            next_node: None,
+            status: "completed".into(),
+            output: serde_json::json!({
+                "kind": kind,
+                "ownerHash": hash_token(OWNER_TOKEN),
+                "leaseFence": 1,
+                "stackDigest": hash_token(&encoded),
+                "stack": serde_json::from_str::<Value>(&encoded).unwrap(),
+            }),
+            lease_fence: 1,
+        }
+    }
+
+    #[test]
+    fn stored_run_accepts_persisted_subflow_rows_without_forging_parent_steps() {
+        let output = output_of(&stepped());
+        let load = |parent_steps: &[StoredStep], subflow_steps: &[StoredStep]| {
+            run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("u"),
+                2,
+                &output,
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                parent_steps,
+                subflow_steps,
+                &[],
+            )
+        };
+        let invoked = sub_stack("company-1", "approve", &"a".repeat(64), false);
+        let before = persisted_subflow_row(&invoked, SubflowOperation::Invoke);
+        let parent = steps();
+        let run = load(&parent, std::slice::from_ref(&before)).unwrap();
+        assert_eq!(run.checkpoint.steps().len(), 1);
+        assert_eq!(run.checkpoint.step_output("t"), Some("done"));
+        assert!(!run.checkpoint.is_completed("subflow-1"));
+        let completed = sub_stack("company-1", "approve", &"a".repeat(64), true);
+        let after = persisted_subflow_row(&completed, SubflowOperation::Complete);
+        assert!(load(&parent, std::slice::from_ref(&after)).is_ok());
+        let mut forged_digest = before.clone();
+        forged_digest.output["stackDigest"] = Value::String("0".repeat(64));
+        let mut wrong_node = before.clone();
+        wrong_node.node_id = "subflow-99".into();
+        let alien_tenant_stack = sub_stack("company-2", "approve", &"a".repeat(64), false);
+        let alien_tenant = persisted_subflow_row(&alien_tenant_stack, SubflowOperation::Invoke);
+        let alien_root_stack = sub_stack("company-1", "other", &"a".repeat(64), false);
+        let alien_root = persisted_subflow_row(&alien_root_stack, SubflowOperation::Invoke);
+        let mut wrong_next = before.clone();
+        wrong_next.next_node = Some("u".into());
+        let mut wrong_fence = before.clone();
+        wrong_fence.output["leaseFence"] = Value::from(2);
+        let mut wrong_key = before.clone();
+        wrong_key.step_key = "k-other".into();
+        let mut gap = after.clone();
+        gap.seq = 2;
+        for (parent_steps, subflow_steps) in [
+            (parent.clone(), vec![forged_digest]),
+            (parent.clone(), vec![wrong_node]),
+            (parent.clone(), vec![alien_tenant]),
+            (parent.clone(), vec![alien_root]),
+            (parent.clone(), vec![wrong_next]),
+            (parent.clone(), vec![wrong_fence]),
+            (parent.clone(), vec![wrong_key]),
+            (parent.clone(), vec![gap]),
+            (Vec::new(), vec![before]),
+        ] {
+            assert_eq!(
+                code(load(&parent_steps, &subflow_steps)),
+                "GRAPH_RUN_SOURCE_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn next_step_seq_counts_parent_steps_only() {
+        assert_eq!(next_step_seq(&[]), Ok(1));
+        let parent = steps().into_iter().next().unwrap();
+        assert_eq!(next_step_seq(&[parent.clone()]), Ok(2));
+        let mut forged = parent;
+        forged.seq = i64::MAX;
+        assert_eq!(
+            next_step_seq(&[forged]).unwrap_err().code,
+            "GRAPH_RUN_INVALID"
+        );
+    }
+
+    #[test]
+    fn step_disposition_uses_parent_steps_only() {
+        let state = running();
+        let parent = steps();
+        assert_eq!(
+            step_disposition(&state, &parent, "t", "k-sub-invoke", "x", Some("u")),
+            StepDisposition::New
+        );
+        assert_eq!(
+            step_disposition(&state, &parent, "t", "k1", "x", Some("u")),
+            StepDisposition::Conflict
+        );
+        assert_eq!(
+            step_disposition(&state, &parent, "u", "k-new", "x", None),
+            StepDisposition::New
+        );
+    }
+
+    #[test]
+    fn durable_completion_requires_exact_stack_caller_and_key() {
+        let doc = sub_document();
+        let run_scope = scope();
+        let invoked = sub_stack("company-1", "approve", &"a".repeat(64), false);
+        let completed = sub_stack("company-1", "approve", &"a".repeat(64), true);
+        let output = completed.encode().unwrap();
+        let invoke_row = persisted_subflow_row(&invoked, SubflowOperation::Invoke);
+        let mut complete_row = persisted_subflow_row(&completed, SubflowOperation::Complete);
+        complete_row.seq = 2;
+        let rows = vec![invoke_row.clone(), complete_row.clone()];
+        assert!(durable_completion_ok(
+            &run_scope, &doc, "sub", "k-sub-complete", &output, &rows
+        ));
+        assert!(!durable_completion_ok(
+            &run_scope, &doc, "sub", "k-other", &output, &rows
+        ));
+        assert!(!durable_completion_ok(
+            &run_scope, &doc, "s", "k-sub-complete", &output, &rows
+        ));
+        assert!(!durable_completion_ok(
+            &run_scope,
+            &doc,
+            "sub",
+            "k-sub-complete",
+            &output,
+            &[invoke_row.clone()]
+        ));
+        assert!(!durable_completion_ok(
+            &run_scope, &doc, "sub", "k-sub-complete", &output, &[]
+        ));
+        let mut tampered = complete_row.clone();
+        tampered.output["stackDigest"] = Value::String("0".repeat(64));
+        assert!(!durable_completion_ok(
+            &run_scope,
+            &doc,
+            "sub",
+            "k-sub-complete",
+            &output,
+            &[invoke_row.clone(), tampered]
+        ));
+        let contract = SubflowContract::new(
+            "w-child",
+            1,
+            &"a".repeat(64),
+            "company-1",
+            Privilege::Operator,
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let invocation = SubflowInvocation {
+            workflow_id: "w-child".into(),
+            version: 1,
+            digest: "a".repeat(64),
+            tenant_id: "company-1".into(),
+            privilege: Privilege::Operator,
+            caller_node: "other".into(),
+            input_bindings: Vec::new(),
+            output_bindings: Vec::new(),
+        };
+        let root = SubflowStack::new(
+            "company-1",
+            "approve",
+            2,
+            &"0".repeat(64),
+            Privilege::Administrator,
+        )
+        .unwrap();
+        let alien = root
+            .invoke(
+                0,
+                "k-sub-invoke",
+                &contract,
+                &invocation,
+                &std::collections::BTreeMap::new(),
+            )
+            .unwrap();
+        let alien_row = persisted_subflow_row(&alien, SubflowOperation::Invoke);
+        assert!(!durable_completion_ok(
+            &run_scope,
+            &doc,
+            "sub",
+            "k-sub-complete",
+            &output,
+            &[alien_row, complete_row]
+        ));
+    }
+
+    #[test]
+    fn finish_denied_while_subflow_pending() {
+        let doc = sub_document();
+        let at_sub = CheckpointState::for_document(
+            scope().domain_scope().unwrap(),
+            "approve",
+            2,
+            &doc,
+            "sub",
+        )
+        .unwrap();
+        assert!(pending_subflow(&doc, &at_sub, &[]));
+        let invoked = sub_stack("company-1", "approve", &"a".repeat(64), false);
+        let invoke_row = persisted_subflow_row(&invoked, SubflowOperation::Invoke);
+        assert!(pending_subflow(
+            &doc,
+            &at_sub,
+            std::slice::from_ref(&invoke_row)
+        ));
+        let at_start = CheckpointState::for_document(
+            scope().domain_scope().unwrap(),
+            "approve",
+            2,
+            &doc,
+            "s",
+        )
+        .unwrap();
+        assert!(pending_subflow(&doc, &at_start, &[invoke_row.clone()]));
+        let completed = sub_stack("company-1", "approve", &"a".repeat(64), true);
+        let output = completed.encode().unwrap();
+        let running_sub = at_sub.acquire_lease(0, at_sub.scope()).unwrap();
+        let progressed = running_sub
+            .complete_step(1, running_sub.scope(), 1, "sub", "k-sub-complete", &output, Some("e"))
+            .unwrap();
+        let mut complete_row = persisted_subflow_row(&completed, SubflowOperation::Complete);
+        complete_row.seq = 2;
+        assert!(!pending_subflow(
+            &doc,
+            &progressed,
+            &[invoke_row, complete_row]
+        ));
+        assert!(pending_subflow(&doc, &at_start, &[persisted_subflow_row(
+            &completed,
+            SubflowOperation::Complete
+        )]));
+        assert!(!pending_subflow(&document(), &waiting(), &[]));
     }
 
     #[test]

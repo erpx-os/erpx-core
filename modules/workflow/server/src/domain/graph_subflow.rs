@@ -2,6 +2,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_FRAMES: usize = 16;
@@ -457,7 +458,51 @@ fn valid_bindings(bindings: &[OutputBinding]) -> bool {
     })
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+fn valid_output_kinds(
+    kinds: &BTreeMap<String, ValueKind>,
+    bindings: &[OutputBinding],
+) -> bool {
+    kinds.len() <= MAX_BINDINGS
+        && kinds.keys().all(|name| valid_id(name))
+        && (kinds.is_empty()
+            || (kinds.len() == bindings.len()
+                && bindings
+                    .iter()
+                    .all(|binding| kinds.contains_key(&binding.from))))
+}
+
+fn check_pinned_kinds(
+    contract: &SubflowContract,
+    kinds: &BTreeMap<String, ValueKind>,
+    bindings: &[OutputBinding],
+) -> Result<(), BusinessError> {
+    if !bindings.is_empty() && kinds.is_empty() {
+        return Err(invalid_output());
+    }
+    for binding in bindings {
+        if !kinds.contains_key(&binding.from) {
+            return Err(invalid_output());
+        }
+    }
+    for (name, kind) in kinds {
+        if contract
+            .output_port(name)
+            .is_none_or(|port| port.kind() != *kind)
+        {
+            return Err(invalid_output());
+        }
+    }
+    Ok(())
+}
+
+fn redacted(values: &BTreeMap<String, Value>) -> BTreeMap<&str, &str> {
+    values
+        .keys()
+        .map(|name| (name.as_str(), "<redacted>"))
+        .collect()
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", try_from = "RawFrame")]
 pub struct Frame {
     workflow_id: String,
@@ -468,6 +513,23 @@ pub struct Frame {
     caller_node: Option<String>,
     inputs: BTreeMap<String, Value>,
     output_bindings: Vec<OutputBinding>,
+    output_kinds: BTreeMap<String, ValueKind>,
+}
+
+impl fmt::Debug for Frame {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Frame")
+            .field("workflow_id", &self.workflow_id)
+            .field("version", &self.version)
+            .field("digest", &"<redacted>")
+            .field("tenant_id", &self.tenant_id)
+            .field("privilege", &self.privilege)
+            .field("caller_node", &self.caller_node)
+            .field("inputs", &redacted(&self.inputs))
+            .field("output_bindings", &self.output_bindings)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -481,6 +543,8 @@ struct RawFrame {
     caller_node: Option<String>,
     inputs: BTreeMap<String, Value>,
     output_bindings: Vec<OutputBinding>,
+    #[serde(default)]
+    output_kinds: BTreeMap<String, ValueKind>,
 }
 
 impl TryFrom<RawFrame> for Frame {
@@ -496,6 +560,7 @@ impl TryFrom<RawFrame> for Frame {
             caller_node: raw.caller_node,
             inputs: raw.inputs,
             output_bindings: raw.output_bindings,
+            output_kinds: raw.output_kinds,
         };
         frame.validate()?;
         Ok(frame)
@@ -513,6 +578,7 @@ impl Frame {
                 .as_deref()
                 .is_some_and(|node| !valid_id(node))
             || !valid_bindings(&self.output_bindings)
+            || !valid_output_kinds(&self.output_kinds, &self.output_bindings)
         {
             return Err(corrupt());
         }
@@ -555,9 +621,13 @@ impl Frame {
     pub fn output_bindings(&self) -> &[OutputBinding] {
         &self.output_bindings
     }
+
+    pub fn output_kinds(&self) -> &BTreeMap<String, ValueKind> {
+        &self.output_kinds
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PoppedFrame {
     workflow_id: String,
@@ -565,6 +635,23 @@ pub struct PoppedFrame {
     digest: String,
     tenant_id: String,
     output_bindings: Vec<OutputBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    privilege: Option<Privilege>,
+    #[serde(default)]
+    output_kinds: BTreeMap<String, ValueKind>,
+}
+
+impl fmt::Debug for PoppedFrame {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PoppedFrame")
+            .field("workflow_id", &self.workflow_id)
+            .field("version", &self.version)
+            .field("digest", &"<redacted>")
+            .field("tenant_id", &self.tenant_id)
+            .field("output_bindings", &self.output_bindings)
+            .finish()
+    }
 }
 
 impl PoppedFrame {
@@ -574,6 +661,7 @@ impl PoppedFrame {
             || !valid_digest(&self.digest)
             || !valid_id(&self.tenant_id)
             || !valid_bindings(&self.output_bindings)
+            || !valid_output_kinds(&self.output_kinds, &self.output_bindings)
         {
             return Err(corrupt());
         }
@@ -599,9 +687,17 @@ impl PoppedFrame {
     pub fn output_bindings(&self) -> &[OutputBinding] {
         &self.output_bindings
     }
+
+    pub fn privilege(&self) -> Option<Privilege> {
+        self.privilege
+    }
+
+    pub fn output_kinds(&self) -> &BTreeMap<String, ValueKind> {
+        &self.output_kinds
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", try_from = "RawStack")]
 pub struct SubflowStack {
     version: u32,
@@ -613,6 +709,28 @@ pub struct SubflowStack {
     last_outputs: Option<BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_frame: Option<PoppedFrame>,
+}
+
+impl fmt::Debug for SubflowStack {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SubflowStack")
+            .field("version", &self.version)
+            .field("tenant_id", &self.tenant_id)
+            .field("frames", &self.frames)
+            .field("revision", &self.revision)
+            .field(
+                "last_key",
+                &self.last_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("last_operation", &self.last_operation)
+            .field(
+                "last_outputs",
+                &self.last_outputs.as_ref().map(redacted),
+            )
+            .field("last_frame", &self.last_frame)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -673,6 +791,7 @@ impl SubflowStack {
                 caller_node: None,
                 inputs: BTreeMap::new(),
                 output_bindings: Vec::new(),
+                output_kinds: BTreeMap::new(),
             }],
             revision: 0,
             last_key: None,
@@ -848,6 +967,12 @@ impl SubflowStack {
             if state.frames.len() < 2 {
                 return Err(corrupt());
             }
+            if state.frames[..state.frames.len() - 1]
+                .iter()
+                .any(|frame| frame.workflow_id == contract.workflow_id())
+            {
+                return Err(recursive());
+            }
             let top = state.frames.last().ok_or_else(corrupt)?;
             let caller = &state.frames[state.frames.len() - 2];
             if contract.workflow_id() != top.workflow_id
@@ -865,6 +990,9 @@ impl SubflowStack {
                 || invocation.privilege > contract.max_privilege()
             {
                 return Err(privilege_increase());
+            }
+            if state.frames.len() > MAX_FRAMES {
+                return Err(depth_exceeded());
             }
             let inputs = map_inputs(contract, &invocation.input_bindings, values)?;
             if top.caller_node.as_deref() != Some(invocation.caller_node.as_str())
@@ -916,6 +1044,14 @@ impl SubflowStack {
             return Err(depth_exceeded());
         }
         let inputs = map_inputs(contract, &invocation.input_bindings, values)?;
+        let mut output_kinds: BTreeMap<String, ValueKind> = BTreeMap::new();
+        for binding in &invocation.output_bindings {
+            let kind = contract
+                .output_port(&binding.from)
+                .ok_or_else(invalid_input)?
+                .kind();
+            output_kinds.insert(binding.from.clone(), kind);
+        }
         let revision = state.revision.checked_add(1).ok_or_else(overflow)?;
         let mut next = state.clone();
         next.frames.push(Frame {
@@ -927,6 +1063,7 @@ impl SubflowStack {
             caller_node: Some(invocation.caller_node.clone()),
             inputs,
             output_bindings: invocation.output_bindings.clone(),
+            output_kinds,
         });
         next.revision = revision;
         next.last_key = Some(key.to_owned());
@@ -956,6 +1093,11 @@ impl SubflowStack {
             if contract.tenant_id() != state.tenant_id || popped.tenant_id != state.tenant_id {
                 return Err(tenant_mismatch());
             }
+            let popped_privilege = popped.privilege.ok_or_else(corrupt)?;
+            if popped_privilege > contract.max_privilege() {
+                return Err(privilege_increase());
+            }
+            check_pinned_kinds(contract, &popped.output_kinds, &popped.output_bindings)?;
             let mapped = state.last_outputs.clone().ok_or_else(corrupt)?;
             let recomputed = map_outputs(contract, &popped.output_bindings, outputs)?;
             if recomputed != mapped {
@@ -977,6 +1119,10 @@ impl SubflowStack {
         if contract.tenant_id() != state.tenant_id || top.tenant_id != state.tenant_id {
             return Err(tenant_mismatch());
         }
+        if top.privilege > contract.max_privilege() {
+            return Err(privilege_increase());
+        }
+        check_pinned_kinds(contract, &top.output_kinds, &top.output_bindings)?;
         let mapped = map_outputs(contract, &top.output_bindings, outputs)?;
         let popped = PoppedFrame {
             workflow_id: top.workflow_id.clone(),
@@ -984,6 +1130,8 @@ impl SubflowStack {
             digest: top.digest.clone(),
             tenant_id: top.tenant_id.clone(),
             output_bindings: top.output_bindings.clone(),
+            privilege: Some(top.privilege),
+            output_kinds: top.output_kinds.clone(),
         };
         let revision = state.revision.checked_add(1).ok_or_else(overflow)?;
         let mut next = state.clone();
@@ -1131,6 +1279,7 @@ mod tests {
             caller_node: caller_node.map(str::to_owned),
             inputs: BTreeMap::new(),
             output_bindings: Vec::new(),
+            output_kinds: BTreeMap::new(),
         }
     }
 
@@ -1450,6 +1599,120 @@ mod tests {
     }
 
     #[test]
+    fn replay_at_exact_max_frames_is_allowed_but_fresh_push_is_not() {
+        let mut stack = root();
+        for i in 1..MAX_FRAMES {
+            let workflow = format!("w-{i}");
+            stack = stack
+                .invoke(
+                    u64::try_from(i - 1).unwrap(),
+                    &format!("k{i}"),
+                    &plain_contract(&workflow),
+                    &plain_invocation(&workflow),
+                    &BTreeMap::new(),
+                )
+                .unwrap();
+        }
+        assert_eq!(stack.depth(), MAX_FRAMES);
+        assert_eq!(
+            stack
+                .invoke(
+                    0,
+                    &format!("k{}", MAX_FRAMES - 1),
+                    &plain_contract(&format!("w-{}", MAX_FRAMES - 1)),
+                    &plain_invocation(&format!("w-{}", MAX_FRAMES - 1)),
+                    &BTreeMap::new(),
+                )
+                .unwrap(),
+            stack
+        );
+        assert_eq!(
+            code(stack.invoke(
+                u64::try_from(MAX_FRAMES - 1).unwrap(),
+                "k-last",
+                &plain_contract("w-last"),
+                &plain_invocation("w-last"),
+                &BTreeMap::new()
+            )),
+            "GRAPH_SUBFLOW_DEPTH_EXCEEDED"
+        );
+        assert_eq!(
+            code(stack.invoke(
+                u64::try_from(MAX_FRAMES - 1).unwrap(),
+                "k-cycle",
+                &plain_contract("w-1"),
+                &plain_invocation("w-1"),
+                &BTreeMap::new()
+            )),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+    }
+
+    #[test]
+    fn nested_replay_rejects_cyclic_substitution() {
+        let pushed = root()
+            .invoke(
+                0,
+                "k1",
+                &plain_contract("w-a"),
+                &plain_invocation("w-a"),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        let nested = pushed
+            .invoke(
+                1,
+                "k2",
+                &plain_contract("w-b"),
+                &plain_invocation("w-b"),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            nested
+                .invoke(
+                    0,
+                    "k2",
+                    &plain_contract("w-b"),
+                    &plain_invocation("w-b"),
+                    &BTreeMap::new(),
+                )
+                .unwrap(),
+            nested
+        );
+        assert_eq!(
+            code(nested.invoke(
+                0,
+                "k2",
+                &plain_contract("w-a"),
+                &plain_invocation("w-a"),
+                &BTreeMap::new()
+            )),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+        assert_eq!(
+            code(nested.invoke(
+                2,
+                "k3",
+                &plain_contract("w-a"),
+                &plain_invocation("w-a"),
+                &BTreeMap::new()
+            )),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+        assert_eq!(
+            code(nested.invoke(
+                0,
+                "k1",
+                &plain_contract("w-a"),
+                &plain_invocation("w-a"),
+                &BTreeMap::new()
+            )),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
     fn invoke_rejects_unsafe_input_mapping() {
         let start = root();
         let target = contract("w-sub", Privilege::Operator);
@@ -1619,6 +1882,41 @@ mod tests {
             code(done.invoke(1, "k2", &target, &invocation("w-sub"), &values())),
             "GRAPH_SUBFLOW_REVISION_CONFLICT"
         );
+    }
+
+    #[test]
+    fn complete_rejects_stale_child_after_parent_epoch_advances() {
+        let target = contract("w-sub", Privilege::Operator);
+        let mut grandchild = plain_invocation("w-b");
+        grandchild.privilege = Privilege::Viewer;
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let nested = pushed
+            .invoke(1, "k2", &plain_contract("w-b"), &grandchild, &BTreeMap::new())
+            .unwrap();
+        let (parent, _) = nested
+            .complete(2, "k3", &plain_contract("w-b"), &BTreeMap::new())
+            .unwrap();
+        assert_eq!(parent.depth(), 2);
+        assert_eq!(parent.revision(), 3);
+        assert_eq!(
+            code_pair(parent.complete(1, "k-stale", &target, &outputs())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code_pair(parent.complete(1, "k1", &target, &outputs())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        let (done, _) = parent.complete(3, "k4", &target, &outputs()).unwrap();
+        let again = done
+            .invoke(4, "k5", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        assert_eq!(
+            code_pair(again.complete(3, "k4", &target, &outputs())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        assert!(again.complete(5, "k6", &target, &outputs()).is_ok());
     }
 
     #[test]
@@ -1970,6 +2268,172 @@ mod tests {
         assert_eq!(
             code(pushed.invoke(0, "k1", &target, &lowered, &values())),
             "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn debug_redacts_stack_values_and_keys() {
+        const INPUT: &str = "sentinel-input-value-7f3a9c1e";
+        const OUTPUT: &str = "sentinel-output-value-8b4d2f6a";
+        const INPUT_KEY: &str = "SENTINEL-KEY-INPUT-001";
+        const OUTPUT_KEY: &str = "SENTINEL-KEY-OUTPUT-002";
+        let target = contract("w-sub", Privilege::Operator);
+        let input_values = BTreeMap::from([
+            ("title".to_owned(), json!(INPUT)),
+            ("count".to_owned(), json!(987654321)),
+        ]);
+        let pushed = root()
+            .invoke(0, INPUT_KEY, &target, &invocation("w-sub"), &input_values)
+            .unwrap();
+        let pushed_debug = format!("{:?}", pushed);
+        let frame_debug = format!("{:?}", buried(&pushed));
+        for text in [&pushed_debug, &frame_debug] {
+            assert!(!text.contains(INPUT));
+            assert!(!text.contains("987654321"));
+            assert!(!text.contains(INPUT_KEY));
+            assert!(!text.contains(&dig('a')));
+            assert!(text.contains("<redacted>"));
+        }
+        let encoded = pushed.encode().unwrap();
+        assert!(encoded.contains(INPUT));
+        assert_eq!(SubflowStack::parse(&encoded).unwrap(), pushed);
+        let output_values = BTreeMap::from([
+            ("result".to_owned(), json!(OUTPUT)),
+            ("done".to_owned(), json!(true)),
+        ]);
+        let (done, mapped) = pushed
+            .complete(1, OUTPUT_KEY, &target, &output_values)
+            .unwrap();
+        assert_eq!(mapped.get("outcome"), Some(&json!(OUTPUT)));
+        assert_eq!(mapped.get("finished"), Some(&json!(true)));
+        let done_debug = format!("{:?}", done);
+        assert!(!done_debug.contains(OUTPUT));
+        assert!(!done_debug.contains("true"));
+        assert!(!done_debug.contains(OUTPUT_KEY));
+        assert!(!done_debug.contains(INPUT));
+        assert!(!done_debug.contains(INPUT_KEY));
+        assert!(!done_debug.contains(&dig('a')));
+        assert!(done_debug.contains("<redacted>"));
+        let done_encoded = done.encode().unwrap();
+        assert!(done_encoded.contains(OUTPUT));
+        assert!(done_encoded.contains("\"finished\":true"));
+        assert_eq!(SubflowStack::parse(&done_encoded).unwrap(), done);
+        assert_eq!(
+            buried(&pushed).inputs().get("title"),
+            Some(&json!(INPUT))
+        );
+        assert_eq!(
+            buried(&pushed).inputs().get("count"),
+            Some(&json!(987654321))
+        );
+    }
+
+    #[test]
+    fn complete_rejects_output_privilege_and_kind_widening() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let lowered = SubflowContract::new(
+            "w-sub",
+            3,
+            &dig('a'),
+            "tenant-1",
+            Privilege::Viewer,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+                port("extra", ValueKind::Text, false),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            code_pair(pushed.complete(1, "k2", &lowered, &outputs())),
+            "GRAPH_SUBFLOW_PRIVILEGE_INCREASE"
+        );
+        let widened = SubflowContract::new(
+            "w-sub",
+            3,
+            &dig('a'),
+            "tenant-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Json, true),
+                port("done", ValueKind::Boolean, true),
+                port("extra", ValueKind::Text, false),
+            ],
+        )
+        .unwrap();
+        let mut nested = outputs();
+        nested.insert("result".to_owned(), json!({"k": 1}));
+        assert_eq!(
+            code_pair(pushed.complete(1, "k2", &widened, &nested)),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        let (done, mapped) = pushed.complete(1, "k2", &target, &outputs()).unwrap();
+        assert_eq!(done.last_frame().unwrap().privilege(), Some(Privilege::Operator));
+        assert_eq!(
+            done.last_frame().unwrap().output_kinds(),
+            &BTreeMap::from([
+                ("done".to_owned(), ValueKind::Boolean),
+                ("result".to_owned(), ValueKind::Text),
+            ])
+        );
+        assert_eq!(
+            done.complete(1, "k2", &target, &outputs()).unwrap(),
+            (done.clone(), mapped.clone())
+        );
+        assert_eq!(
+            code_pair(done.complete(1, "k2", &lowered, &outputs())),
+            "GRAPH_SUBFLOW_PRIVILEGE_INCREASE"
+        );
+        assert_eq!(
+            code_pair(done.complete(1, "k2", &widened, &outputs())),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        let mut stripped_value =
+            serde_json::from_str::<serde_json::Value>(&pushed.encode().unwrap()).unwrap();
+        stripped_value
+            .as_object_mut()
+            .unwrap()
+            .get_mut("frames")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("outputKinds");
+        let unpinned = SubflowStack::parse(&stripped_value.to_string()).unwrap();
+        assert_eq!(
+            code_pair(unpinned.complete(1, "k2", &widened, &outputs())),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        assert_eq!(
+            code_pair(unpinned.complete(1, "k2", &target, &outputs())),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        let mut stripped_done =
+            serde_json::from_str::<serde_json::Value>(&done.encode().unwrap()).unwrap();
+        stripped_done
+            .as_object_mut()
+            .unwrap()
+            .get_mut("lastFrame")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("outputKinds");
+        let unpinned_done = SubflowStack::parse(&stripped_done.to_string()).unwrap();
+        assert_eq!(
+            code_pair(unpinned_done.complete(1, "k2", &target, &outputs())),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
         );
     }
 }

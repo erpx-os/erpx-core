@@ -1651,7 +1651,7 @@ pub fn definitions(
                 role_ids(&["finance_approver"], true)
             })
             .into_iter()
-            .filter(|id| id != &prepared_by)
+            .filter(|id| !excluded.contains(id.as_str()) && id != &prepared_by)
             .collect();
             let approved_by = field(row, "approved_by");
             steps.push(step(
@@ -1672,7 +1672,10 @@ pub fn definitions(
             })
             .into_iter()
             .filter(|id| {
-                id != &prepared_by && id != approved_by && !decisions.contains(id.as_str())
+                !excluded.contains(id.as_str())
+                    && id != &prepared_by
+                    && id != approved_by
+                    && !decisions.contains(id.as_str())
             })
             .collect();
             if let Some(posted_by) = &inputs.expense_journal_posted_by {
@@ -3033,6 +3036,62 @@ mod tests {
             .find(|step| step.key == "department_approval")
             .unwrap();
         assert_eq!(department.blocker.as_deref(), Some("No route."));
+    }
+
+    #[test]
+    fn expense_strict_spending_pools_exclude_owner_set() {
+        let row = row_of(vec![
+            ("status", "approved"),
+            ("workflow_version", "1"),
+            ("created_by", "creator"),
+            ("requester_user_id", "req-owner"),
+            ("prepared_by", "row-preparer"),
+            ("approved_by", "fin"),
+            ("accounting_json", "{\"preparedBy\":\"fin2\"}"),
+        ]);
+        let inputs = DefinitionInputs {
+            has_instance: true,
+            approval_steps: vec![ApprovalStepFact {
+                stage: Some("department_approval".into()),
+                ordinal: 0,
+                approver_user_id: "decider".into(),
+                state: "approved".into(),
+                authority: Some("named".into()),
+                has_approver_pool: false,
+                snapshot_spending_policy: true,
+                has_department_policy: false,
+                personal_approver: false,
+            }],
+            expense_spending_finance: vec![
+                "req-owner".into(),
+                "creator".into(),
+                "row-preparer".into(),
+                "fin2".into(),
+                "strict-fin".into(),
+            ],
+            expense_spending_treasury: vec![
+                "req-owner".into(),
+                "creator".into(),
+                "row-preparer".into(),
+                "fin2".into(),
+                "decider".into(),
+                "strict-treasurer".into(),
+            ],
+            ..DefinitionInputs::default()
+        };
+        let resolved = definitions(FlowKind::Expense, &row, &inputs).unwrap();
+        let gl = resolved
+            .steps
+            .iter()
+            .find(|step| step.key == "gl_posting")
+            .unwrap();
+        assert_eq!(gl.ids, ["strict-fin"]);
+        let payment = resolved
+            .steps
+            .iter()
+            .find(|step| step.key == "payment")
+            .unwrap();
+        assert_eq!(payment.ids, ["strict-treasurer"]);
     }
 
     #[test]

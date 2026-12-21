@@ -11,6 +11,7 @@ use crate::domain::command::{
     parse_receipt_result, readback_invalid, receipt_replay, source_invalid, valid_hash,
     version_conflict,
 };
+use crate::domain::evidence_transfer::evidence_store_unavailable;
 use crate::domain::forecast_read::billing_month;
 use crate::domain::target_evidence_command::{
     BillingTargetEvidenceCommand, ValidatedCapacity, ValidatedOperatingCost,
@@ -143,6 +144,38 @@ pub trait TargetEvidenceRepository: Send {
         &'a mut self,
         key: &'a str,
     ) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error>;
+}
+
+pub trait EvidenceBlobCleanup: Send + Sync {
+    fn remove_if_sha<'a>(
+        &'a self,
+        key: &'a str,
+        sha: &'a str,
+    ) -> BillingFuture<'a, bool, BusinessError>;
+}
+
+pub struct UnavailableEvidenceBlobCleanup;
+
+impl EvidenceBlobCleanup for UnavailableEvidenceBlobCleanup {
+    fn remove_if_sha<'a>(
+        &'a self,
+        _key: &'a str,
+        _sha: &'a str,
+    ) -> BillingFuture<'a, bool, BusinessError> {
+        Box::pin(async { Err(evidence_store_unavailable()) })
+    }
+}
+
+pub async fn rollback_created_blob<C: EvidenceBlobCleanup + ?Sized>(
+    cleanup: &C,
+    key: &str,
+    sha: &str,
+    created: bool,
+) -> Result<bool, BusinessError> {
+    if !created {
+        return Ok(false);
+    }
+    cleanup.remove_if_sha(key, sha).await
 }
 
 pub async fn execute_target_evidence<R: TargetEvidenceRepository>(
@@ -330,4 +363,103 @@ pub async fn execute_target_evidence<R: TargetEvidenceRepository>(
         digest: receipt.digest,
         result_json: receipt.result_json,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct FakeCleanup {
+        head: Option<String>,
+        fail: bool,
+        removed: Mutex<Vec<(String, String)>>,
+    }
+
+    impl FakeCleanup {
+        fn new(head: Option<&str>) -> Self {
+            Self {
+                head: head.map(|value| value.to_owned()),
+                fail: false,
+                removed: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl EvidenceBlobCleanup for FakeCleanup {
+        fn remove_if_sha<'a>(
+            &'a self,
+            key: &'a str,
+            sha: &'a str,
+        ) -> BillingFuture<'a, bool, BusinessError> {
+            Box::pin(async move {
+                if self.fail {
+                    return Err(evidence_store_unavailable());
+                }
+                if self.head.as_deref() == Some(sha) {
+                    self.removed
+                        .lock()
+                        .unwrap()
+                        .push((key.to_owned(), sha.to_owned()));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            })
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Runtime::new().unwrap().block_on(future)
+    }
+
+    #[test]
+    fn rollback_created_blob_removes_only_newly_created_matching_blob() {
+        let cleanup = FakeCleanup::new(Some("sha1"));
+        let removed =
+            block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", true)).unwrap();
+        assert!(removed);
+        let removed_blobs = cleanup.removed.lock().unwrap();
+        assert_eq!(removed_blobs.len(), 1);
+        assert_eq!(removed_blobs[0].0, "h001/q/ev1");
+        assert_eq!(removed_blobs[0].1, "sha1");
+    }
+
+    #[test]
+    fn rollback_created_blob_never_touches_preexisting_blob() {
+        let cleanup = FakeCleanup::new(Some("sha1"));
+        let removed =
+            block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", false)).unwrap();
+        assert!(!removed);
+        assert!(cleanup.removed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rollback_created_blob_keeps_blob_when_sha_no_longer_matches() {
+        let cleanup = FakeCleanup::new(Some("other-sha"));
+        let removed =
+            block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", true)).unwrap();
+        assert!(!removed);
+        assert!(cleanup.removed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rollback_created_blob_surfaces_cleanup_error_injection() {
+        let mut cleanup = FakeCleanup::new(Some("sha1"));
+        cleanup.fail = true;
+        let result = block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", true));
+        assert!(result.is_err());
+        assert!(cleanup.removed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unavailable_cleanup_fails_closed() {
+        let result = block_on(rollback_created_blob(
+            &UnavailableEvidenceBlobCleanup,
+            "h001/q/ev1",
+            "sha1",
+            true,
+        ));
+        assert!(result.is_err());
+    }
 }

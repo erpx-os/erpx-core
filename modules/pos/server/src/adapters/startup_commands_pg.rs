@@ -26,11 +26,13 @@
 use crate::adapters::native_pos_lock_sql::{STARTUP_SOURCES, lock_plan};
 use crate::adapters::startup_backend::{StartupCommandPort, StartupPortFuture};
 use crate::adapters::startup_port_facts::{
-    COMMERCE_POSTING_SHARE_SQL, FINANCE_POSTING_READ_SQL, INVENTORY_POSTING_SHARE_SQL,
-    QUEUED_IDENTITY_SHARE_SQL, QUEUED_ORG_SHARE_SQL, QUEUED_PEOPLE_SHARE_SQL,
-    SCHEDULED_RELEASE_SQL, SCHEDULED_ROLLOUT_SQL, check_purchased_capability, commerce_sources,
-    document_state, finance_commerce_mapping, finance_retained, inventory_stock_state,
-    pos_source_state, require_queued_permission,
+    COMMERCE_POSTING_SHARE_SQL, FINANCE_POSTING_READ_SQL, FinanceFactsMode, FinanceStartupFacts,
+    FinanceStartupFactsPort,
+    INVENTORY_POSTING_SHARE_SQL, QUEUED_IDENTITY_SHARE_SQL, QUEUED_ORG_SHARE_SQL,
+    QUEUED_PEOPLE_SHARE_SQL, SCHEDULED_RELEASE_SQL, SCHEDULED_ROLLOUT_SQL,
+    check_purchased_capability, commerce_sources, document_state, finance_commerce_mapping,
+    finance_facts_mode, finance_retained, inventory_stock_state, pos_source_state,
+    require_queued_permission,
 };
 use crate::adapters::startup_reads_pg::{
     PrereqContext, References, commerce_authority_image, current_configuration,
@@ -96,6 +98,32 @@ fn unavailable() -> BusinessError {
     )
 }
 
+fn finance_write_unsupplied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_FINANCE_WRITE_UNSUPPLIED",
+        "The native POS startup service is unavailable.",
+    )
+}
+
+fn finance_write_gate(mode: FinanceFactsMode) -> Result<(), BusinessError> {
+    match mode {
+        FinanceFactsMode::LegacySharedDb => Ok(()),
+        FinanceFactsMode::Isolated => Err(finance_write_unsupplied()),
+    }
+}
+
+fn require_legacy_finance_write() -> Result<(), BusinessError> {
+    finance_write_gate(finance_facts_mode()?)
+}
+
+fn legacy_finance_lock(mode: FinanceFactsMode, sql: &'static str) -> Option<&'static str> {
+    match mode {
+        FinanceFactsMode::LegacySharedDb => Some(sql),
+        FinanceFactsMode::Isolated => None,
+    }
+}
+
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -158,19 +186,22 @@ async fn lock_all(c: &mut PgConnection, statements: &[&str]) -> Result<(), Busin
 /// Read-share group + queued/scheduled locks (shared write/read tail).
 async fn read_lock_group(c: &mut PgConnection) -> Result<(), BusinessError> {
     let pos = lock_plan(STARTUP_SOURCES).ok_or_else(unavailable)?;
-    lock_all(
-        c,
-        &[
-            COMMERCE_POSTING_SHARE_SQL,
-            pos,
-            INVENTORY_POSTING_SHARE_SQL,
-            FINANCE_POSTING_READ_SQL,
-            QUEUED_IDENTITY_SHARE_SQL,
-            QUEUED_ORG_SHARE_SQL,
-            QUEUED_PEOPLE_SHARE_SQL,
-        ],
-    )
-    .await?;
+    let mut statements = vec![
+        COMMERCE_POSTING_SHARE_SQL,
+        pos,
+        INVENTORY_POSTING_SHARE_SQL,
+    ];
+    if let Some(finance) =
+        legacy_finance_lock(finance_facts_mode()?, FINANCE_POSTING_READ_SQL)
+    {
+        statements.push(finance);
+    }
+    statements.extend([
+        QUEUED_IDENTITY_SHARE_SQL,
+        QUEUED_ORG_SHARE_SQL,
+        QUEUED_PEOPLE_SHARE_SQL,
+    ]);
+    lock_all(c, &statements).await?;
     if in_production() {
         lock_all(c, &[SCHEDULED_ROLLOUT_SQL, SCHEDULED_RELEASE_SQL]).await?;
     }
@@ -211,21 +242,24 @@ async fn mapping_write_leases(c: &mut PgConnection, company: &str) -> Result<(),
 
 /// Commerce master write leases (products/warehouses).
 async fn master_write_leases(c: &mut PgConnection, company: &str) -> Result<(), BusinessError> {
-    lock_all(
-        c,
-        &[
-            SETTLEMENT_SQL,
-            RECEIPTS_SRE_SQL,
-            PRODUCT_WAREHOUSE_WRITER_SQL,
-            SETTINGS_SHARE_SQL,
-            PRODUCT_DEFAULTS_SHARE_SQL,
-            PRODUCT_MONEY_SRE_SQL,
-            QUEUED_IDENTITY_SHARE_SQL,
-            QUEUED_ORG_SHARE_SQL,
-            QUEUED_PEOPLE_SHARE_SQL,
-        ],
-    )
-    .await?;
+    let mut statements = vec![
+        SETTLEMENT_SQL,
+        RECEIPTS_SRE_SQL,
+        PRODUCT_WAREHOUSE_WRITER_SQL,
+        SETTINGS_SHARE_SQL,
+    ];
+    if let Some(finance) =
+        legacy_finance_lock(finance_facts_mode()?, PRODUCT_DEFAULTS_SHARE_SQL)
+    {
+        statements.push(finance);
+    }
+    statements.extend([
+        PRODUCT_MONEY_SRE_SQL,
+        QUEUED_IDENTITY_SHARE_SQL,
+        QUEUED_ORG_SHARE_SQL,
+        QUEUED_PEOPLE_SHARE_SQL,
+    ]);
+    lock_all(c, &statements).await?;
     if in_production() {
         lock_all(c, &[SCHEDULED_ROLLOUT_SQL, SCHEDULED_RELEASE_SQL]).await?;
     }
@@ -1014,6 +1048,7 @@ async fn insert_chart(
     operation: &str,
     request_json: &str,
 ) -> Result<ChartResult, BusinessError> {
+    require_legacy_finance_write()?;
     let now = now_ms();
     let id = format!("chart-{key}");
     let exists: bool = sqlx::query_scalar(
@@ -1074,6 +1109,7 @@ async fn insert_account(
     operation: &str,
     request_json: &str,
 ) -> Result<AccountResult, BusinessError> {
+    require_legacy_finance_write()?;
     let now = now_ms();
     let chart_row = sqlx::query(
         "SELECT id,base_currency FROM finance_charts WHERE id=$1 AND company_id=$2 FOR SHARE",
@@ -1169,6 +1205,7 @@ async fn insert_period(
     operation: &str,
     request_json: &str,
 ) -> Result<PeriodResult, BusinessError> {
+    require_legacy_finance_write()?;
     let now = now_ms();
     let id = format!("period-{key}");
     let exists: bool = sqlx::query_scalar(
@@ -1303,6 +1340,9 @@ async fn finance_command(
         writer_sql,
     } = *cmd;
     let company = actor.company_id.clone();
+    if !matches!(input, FinInput::Rate(_)) {
+        require_legacy_finance_write()?;
+    }
     finance_write_leases(c, &company, writer_sql).await?;
     let current = require_finance_authority(c, actor, permission).await?;
     let probe = finance_receipt_probe(c, key, operation, actor).await?;
@@ -1564,7 +1604,73 @@ struct DefaultsRow {
     tax_account_id: Option<String>,
 }
 
-async fn approved_defaults_row(
+fn defaults_from_facts(
+    facts: &FinanceStartupFacts,
+    company: &str,
+) -> Result<Option<DefaultsRow>, BusinessError> {
+    if facts.company_id != company {
+        return Err(unavailable());
+    }
+    let approved_id = facts
+        .effective
+        .get("approved_sales_defaults_id")
+        .and_then(serde_json::Value::as_str);
+    let Some(approved_id) = approved_id else {
+        return Ok(None);
+    };
+    let Some(edition) = facts
+        .editions
+        .iter()
+        .find(|row| row.id == approved_id && row.status == "approved")
+    else {
+        return Ok(None);
+    };
+    let source: serde_json::Value =
+        serde_json::from_str(&edition.source).map_err(|_| unavailable())?;
+    if let Some(source_company) = source.get("company_id").and_then(serde_json::Value::as_str) {
+        if source_company != company {
+            return Err(unavailable());
+        }
+    }
+    let tax_account_id = match source.get("tax_account_id") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(_) => return Err(unavailable()),
+    };
+    Ok(Some(DefaultsRow {
+        chart_id: v_str(&source, "chart_id")?,
+        currency: v_str(&source, "currency")?,
+        receivable_account_id: v_str(&source, "receivable_account_id")?,
+        revenue_account_id: v_str(&source, "revenue_account_id")?,
+        tax_account_id,
+    }))
+}
+
+async fn approved_defaults_from_port<'p>(
+    port: &'p mut (dyn FinanceStartupFactsPort + Send),
+    company: &str,
+) -> Result<Option<DefaultsRow>, BusinessError> {
+    let facts = port.finance_startup_facts(company).await?;
+    defaults_from_facts(&facts, company)
+}
+
+async fn approved_defaults_row<'c, 'p>(
+    c: &'c mut PgConnection,
+    company: &str,
+    port: Option<&'p mut (dyn FinanceStartupFactsPort + Send)>,
+) -> Result<Option<DefaultsRow>, BusinessError> {
+    match finance_facts_mode()? {
+        FinanceFactsMode::Isolated => {
+            let Some(port) = port else {
+                return Err(finance_write_unsupplied());
+            };
+            approved_defaults_from_port(port, company).await
+        }
+        FinanceFactsMode::LegacySharedDb => approved_defaults_row_sql(c, company).await,
+    }
+}
+
+async fn approved_defaults_row_sql(
     c: &mut PgConnection,
     company: &str,
 ) -> Result<Option<DefaultsRow>, BusinessError> {
@@ -1622,11 +1728,12 @@ fn accounts_invalid(message: &'static str) -> BusinessError {
 }
 
 /// TS `validatePosStartupFinanceState` on the caller unit.
-async fn validate_mapping(
-    c: &mut PgConnection,
+async fn validate_mapping<'c, 'p>(
+    c: &'c mut PgConnection,
     company: &str,
     input: &MappingInput,
     requires_approved_defaults: bool,
+    port: Option<&'p mut (dyn FinanceStartupFactsPort + Send)>,
 ) -> Result<(), BusinessError> {
     let sources = commerce_sources(c, company).await?;
     let finance = &sources.finance;
@@ -1705,7 +1812,7 @@ async fn validate_mapping(
             "The reviewed Sales defaults edition changed. Keep the mapping draft and review the current edition.",
         ));
     }
-    if let Some(defaults) = approved_defaults_row(c, company).await? {
+    if let Some(defaults) = approved_defaults_row(c, company, port).await? {
         let matches = defaults.chart_id == input.chart_id
             && defaults.currency == input.currency
             && defaults.receivable_account_id == input.receivable_account_id
@@ -1744,13 +1851,26 @@ fn mapping_refusal(
     }
 }
 
+fn facts_port<'f>(
+    facts: &'f mut Option<FactsHold>,
+) -> Option<&'f mut (dyn FinanceStartupFactsPort + Send)> {
+    match facts.as_mut() {
+        Some(hold) => match hold.port.as_mut() {
+            Some(port) => Some(&mut **port),
+            None => None,
+        },
+        None => None,
+    }
+}
+
 /// TS `initializePosPostingSetup` on the caller unit.
-async fn mapping_command(
-    c: &mut PgConnection,
+async fn mapping_command<'c, 'f>(
+    c: &'c mut PgConnection,
     holding_id: &str,
     actor: &StartupWorkspaceActor,
     input: &MappingInput,
     key: &str,
+    facts: &'f mut Option<FactsHold>,
 ) -> Result<crate::domain::startup_commands::MappingResult, BusinessError> {
     use crate::domain::startup_commands::MappingResult;
     let company = actor.company_id.clone();
@@ -1816,7 +1936,10 @@ async fn mapping_command(
                 "Original Stock/POS economics or invalid financial lineage require their original owner reconciliation. Initial setup cannot rebind them.",
             ));
         }
-        validate_mapping(c, &company, input, before.documents.history).await?;
+        {
+            let before_port = facts_port(facts);
+            validate_mapping(c, &company, input, before.documents.history, before_port).await?;
+        }
         let now = now_ms();
         let inserted = sqlx::query(
             "INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(company_id) DO NOTHING",
@@ -1899,7 +2022,10 @@ async fn mapping_command(
                 "Original POS/Stock/Finance sources changed after initial setup effects.",
             ));
         }
-        validate_mapping(c, &company, input, before.documents.history).await?;
+        {
+            let after_port = facts_port(facts);
+            validate_mapping(c, &company, input, before.documents.history, after_port).await?;
+        }
         let after_service = finance_retained(c, &company).await?.service_json;
         if before_service != "null" && after_service != before_service {
             return Err(conflict(
@@ -2367,12 +2493,45 @@ async fn master_command(
     Ok(result)
 }
 
+type FinanceFactsArc =
+    Arc<std::sync::Mutex<Option<Box<dyn FinanceStartupFactsPort + Send>>>>;
+
+struct FactsHold {
+    facts: FinanceFactsArc,
+    port: Option<Box<dyn FinanceStartupFactsPort + Send>>,
+}
+
+impl FactsHold {
+    fn take(facts: &FinanceFactsArc) -> Self {
+        let port = facts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        Self {
+            facts: facts.clone(),
+            port,
+        }
+    }
+}
+
+impl Drop for FactsHold {
+    fn drop(&mut self) {
+        if let Some(port) = self.port.take() {
+            let mut slot = self.facts.lock().unwrap_or_else(|error| error.into_inner());
+            if slot.is_none() {
+                *slot = Some(port);
+            }
+        }
+    }
+}
+
 /// Production [`StartupCommandPort`]: one serializable Holding unit
 /// per command, bound per registered Holding (`holding_id` feeds
 /// the prerequisites/mapping `contextKey` tuples).
 pub struct PgStartupCommandPort {
     pool: DatabasePool,
     holding_id: String,
+    finance_facts: Option<FinanceFactsArc>,
 }
 
 impl PgStartupCommandPort {
@@ -2380,6 +2539,19 @@ impl PgStartupCommandPort {
         Self {
             pool,
             holding_id: holding_id.into(),
+            finance_facts: None,
+        }
+    }
+
+    pub fn with_finance_facts(
+        pool: DatabasePool,
+        holding_id: impl Into<String>,
+        finance_facts: FinanceFactsArc,
+    ) -> Self {
+        Self {
+            pool,
+            holding_id: holding_id.into(),
+            finance_facts: Some(finance_facts),
         }
     }
 }
@@ -2393,11 +2565,13 @@ impl StartupCommandPort for PgStartupCommandPort {
         Box::pin(async move {
             let holding_id = self.holding_id.clone();
             let actor = Arc::new(actor.clone());
+            let finance_facts = self.finance_facts.clone();
             PgUnitOfWork::new(self.pool.clone())
                 .run(TransactionOptions::default(), move |connection| {
                     let actor = actor.clone();
                     let command = command.clone();
                     let holding_id = holding_id.clone();
+                    let finance_facts = finance_facts.clone();
                     Box::pin(async move {
                         let result = match &command {
                             StartupCommand::Chart { key, request } => {
@@ -2465,6 +2639,7 @@ impl StartupCommandPort for PgStartupCommandPort {
                                 .await?
                             }
                             StartupCommand::Mapping { key, input } => {
+                                let mut hold = finance_facts.as_ref().map(FactsHold::take);
                                 StartupCommandResult::Mapping(
                                     mapping_command(
                                         &mut *connection,
@@ -2472,6 +2647,7 @@ impl StartupCommandPort for PgStartupCommandPort {
                                         &actor,
                                         input,
                                         key.as_str(),
+                                        &mut hold,
                                     )
                                     .await?,
                                 )
@@ -2574,6 +2750,70 @@ mod tests {
         assert!(account.contains("\"isControl\":false,\"controlKind\":\"bank\""));
         assert!(!account.contains("parentId"));
         assert!(!account.contains("\"currency\""));
+    }
+
+    #[test]
+    fn isolated_finance_writes_fail_closed_and_skip_foreign_locks() {
+        assert!(finance_write_gate(FinanceFactsMode::LegacySharedDb).is_ok());
+        let error = finance_write_gate(FinanceFactsMode::Isolated).unwrap_err();
+        assert_eq!(error.code, "POS_FINANCE_WRITE_UNSUPPLIED");
+        assert_eq!(
+            legacy_finance_lock(FinanceFactsMode::Isolated, FINANCE_POSTING_READ_SQL),
+            None
+        );
+        assert_eq!(
+            legacy_finance_lock(FinanceFactsMode::Isolated, PRODUCT_DEFAULTS_SHARE_SQL),
+            None
+        );
+        assert_eq!(
+            legacy_finance_lock(FinanceFactsMode::LegacySharedDb, FINANCE_POSTING_READ_SQL),
+            Some(FINANCE_POSTING_READ_SQL)
+        );
+        assert!(FINANCE_POSTING_READ_SQL.contains("finance_periods"));
+        assert!(PRODUCT_DEFAULTS_SHARE_SQL.contains("finance_accounts"));
+    }
+
+    #[test]
+    fn split_defaults_come_from_scoped_port_facts() {
+        use crate::adapters::startup_port_facts::FinEditionFact;
+        let facts = FinanceStartupFacts {
+            company_id: "company".to_owned(),
+            charts: vec![],
+            chart_sources: vec![],
+            accounts: vec![],
+            account_sources: vec![],
+            editions: vec![FinEditionFact {
+                id: "ed-1".to_owned(),
+                version: 2,
+                status: "approved".to_owned(),
+                source: "{\"company_id\":\"company\",\"chart_id\":\"chart-1\",\"currency\":\"THB\",\"receivable_account_id\":\"recv-1\",\"revenue_account_id\":\"rev-1\",\"tax_account_id\":\"tax-1\"}".to_owned(),
+            }],
+            effective: serde_json::json!({"approved_sales_defaults_id": "ed-1"}),
+            money: vec![],
+            history: vec![],
+        };
+        let row = defaults_from_facts(&facts, "company").unwrap().unwrap();
+        assert_eq!(row.chart_id, "chart-1");
+        assert_eq!(row.currency, "THB");
+        assert_eq!(row.receivable_account_id, "recv-1");
+        assert_eq!(row.revenue_account_id, "rev-1");
+        assert_eq!(row.tax_account_id.as_deref(), Some("tax-1"));
+        let error = defaults_from_facts(&facts, "other-company")
+            .err()
+            .expect("foreign company must fail");
+        assert_eq!(error.code, "POS_STARTUP_UNAVAILABLE");
+        let mut foreign = facts.clone();
+        foreign.editions[0].source = foreign.editions[0]
+            .source
+            .replace("\"company_id\":\"company\"", "\"company_id\":\"other-company\"");
+        assert!(foreign.editions[0].source.contains("\"company_id\":\"other-company\""));
+        let error = defaults_from_facts(&foreign, "company")
+            .err()
+            .expect("foreign edition company must fail");
+        assert_eq!(error.code, "POS_STARTUP_UNAVAILABLE");
+        let mut pending = facts;
+        pending.editions[0].status = "pending".to_owned();
+        assert!(defaults_from_facts(&pending, "company").unwrap().is_none());
     }
 
     #[test]

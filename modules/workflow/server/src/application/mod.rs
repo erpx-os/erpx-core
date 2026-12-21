@@ -8,3 +8,4 @@ pub mod owner_catalogue;
 pub mod routing_attention;
 pub(crate) mod stock_count_flow;
 pub(crate) mod workflow_wave3;
+pub mod graph_inbox;

@@ -401,6 +401,40 @@ fn check_split_config<'a>(node_id: &str, config: &'a Value) -> Result<&'a str, B
     Ok(join)
 }
 
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+fn check_subflow_config<'a>(
+    config: &'a Value,
+) -> Result<(&'a str, u32, &'a str), BusinessError> {
+    check_object_config(config)?;
+    let fields = config.as_object().ok_or_else(invalid)?;
+    if fields.len() != 3 {
+        return Err(invalid());
+    }
+    let workflow = fields.get("workflowId").ok_or_else(invalid)?;
+    let workflow = workflow.as_str().ok_or_else(invalid)?;
+    if !valid_id(workflow) {
+        return Err(invalid());
+    }
+    let version = fields.get("version").ok_or_else(invalid)?;
+    let version = version.as_u64().ok_or_else(invalid)?;
+    let version = u32::try_from(version).map_err(|_| invalid())?;
+    if version == 0 {
+        return Err(invalid());
+    }
+    let digest = fields.get("digest").ok_or_else(invalid)?;
+    let digest = digest.as_str().ok_or_else(invalid)?;
+    if !valid_digest(digest) {
+        return Err(invalid());
+    }
+    Ok((workflow, version, digest))
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NodeKind {
@@ -412,6 +446,14 @@ pub enum NodeKind {
     Loop,
     Split,
     Join,
+    Subflow,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubflowPin {
+    pub workflow_id: String,
+    pub version: u32,
+    pub digest: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -494,7 +536,7 @@ fn check_parallel<'a>(
         }
         for &head in heads {
             if head == join {
-                continue;
+                return Err(invalid());
             }
             let mut visited: HashSet<&str> = HashSet::new();
             let mut queue: VecDeque<&str> = VecDeque::new();
@@ -508,7 +550,7 @@ fn check_parallel<'a>(
                 }
                 let node = nodes.get(current).ok_or_else(invalid)?;
                 match node.kind {
-                    NodeKind::Task | NodeKind::Approval | NodeKind::Condition => {}
+                    NodeKind::Task | NodeKind::Approval | NodeKind::Condition | NodeKind::Subflow => {}
                     _ => return Err(invalid()),
                 }
                 if let Some(next) = next_out.get(current) {
@@ -624,6 +666,19 @@ impl GraphDocument {
         node.config.as_ref()?.get("join")?.as_str()
     }
 
+    pub fn subflow_pin(&self, node_id: &str) -> Option<SubflowPin> {
+        let node = self.node(node_id)?;
+        if node.kind != NodeKind::Subflow {
+            return None;
+        }
+        let (workflow, version, digest) = check_subflow_config(node.config.as_ref()?).ok()?;
+        Some(SubflowPin {
+            workflow_id: workflow.to_owned(),
+            version,
+            digest: digest.to_owned(),
+        })
+    }
+
     pub fn validate(&self) -> Result<(), BusinessError> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(unsupported());
@@ -681,6 +736,10 @@ impl GraphDocument {
                     if node.config.is_some() {
                         return Err(invalid());
                     }
+                }
+                NodeKind::Subflow => {
+                    let config = node.config.as_ref().ok_or_else(invalid)?;
+                    check_subflow_config(config)?;
                 }
             }
             by_id.insert(node.id.as_str(), node);
@@ -778,7 +837,9 @@ impl GraphDocument {
             let valid_ports = match node.kind {
                 NodeKind::Start => out_next[id] == 1 && out_back[id] == 0,
                 NodeKind::End => out_next[id] == 0 && out_back[id] == 0,
-                NodeKind::Task | NodeKind::Approval => out_next[id] + out_back[id] == 1,
+                NodeKind::Task | NodeKind::Approval | NodeKind::Subflow => {
+                    out_next[id] + out_back[id] == 1
+                }
                 NodeKind::Condition => out_next[id] >= 2 && out_back[id] == 0,
                 NodeKind::Loop => {
                     in_next[id] == 1 && in_back[id] == 1 && out_next[id] == 1 && out_back[id] == 0
@@ -1148,6 +1209,31 @@ mod tests {
         split
     }
 
+    fn sub_digest() -> String {
+        "a".repeat(64)
+    }
+
+    fn subflow_node(id: &str) -> GraphNode {
+        let mut subflow = node(id, NodeKind::Subflow);
+        subflow.config = Some(json!({
+            "workflowId": "w-child",
+            "version": 1,
+            "digest": sub_digest(),
+        }));
+        subflow
+    }
+
+    fn subflow_doc() -> GraphDocument {
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                subflow_node("sub"),
+                node("e", NodeKind::End),
+            ],
+            vec![edge("e1", "s", "sub"), edge("e2", "sub", "e")],
+        )
+    }
+
     fn parallel() -> GraphDocument {
         doc(
             vec![
@@ -1236,7 +1322,11 @@ mod tests {
             ],
         );
         assert!(sequential.validate().is_ok());
-        let empty_branch = doc(
+    }
+
+    #[test]
+    fn rejects_direct_split_to_join() {
+        let direct = doc(
             vec![
                 node("s", NodeKind::Start),
                 split_node("p", "j"),
@@ -1252,7 +1342,7 @@ mod tests {
                 edge("e5", "j", "e"),
             ],
         );
-        assert!(empty_branch.validate().is_ok());
+        assert_eq!(code(&direct), "GRAPH_DOCUMENT_INVALID");
     }
 
     #[test]
@@ -1492,6 +1582,133 @@ mod tests {
         assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
         let mut document = parallel();
         document.edges.retain(|edge| edge.id != "e7");
+        assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+    }
+
+    #[test]
+    fn accepts_sequential_and_parallel_subflow() {
+        let document = subflow_doc();
+        assert!(document.validate().is_ok());
+        let encoded = document.encode().unwrap();
+        assert!(encoded.contains("\"kind\":\"subflow\""));
+        assert!(encoded.contains("\"workflowId\":\"w-child\""));
+        assert_eq!(GraphDocument::parse(&encoded).unwrap(), document);
+        assert_eq!(
+            document.subflow_pin("sub"),
+            Some(SubflowPin {
+                workflow_id: "w-child".into(),
+                version: 1,
+                digest: sub_digest(),
+            })
+        );
+        assert_eq!(document.subflow_pin("s"), None);
+        assert_eq!(document.subflow_pin("ghost"), None);
+        let mut document = subflow_doc();
+        document.nodes[1].config = Some(json!({
+            "workflowId": "w-child",
+            "version": u32::MAX,
+            "digest": sub_digest(),
+        }));
+        assert!(document.validate().is_ok());
+        let branched = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                subflow_node("sub"),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "sub"),
+                edge("e3", "p", "b"),
+                edge("e4", "sub", "j"),
+                edge("e5", "b", "j"),
+                edge("e6", "j", "e"),
+            ],
+        );
+        assert!(branched.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_subflow_pin_configs() {
+        let dig = concat!(
+            "aaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaa"
+        );
+        let short = "a".repeat(63);
+        let long = "a".repeat(65);
+        let upper = "A".repeat(64);
+        let nonhex = "g".repeat(64);
+        let long_id = "x".repeat(MAX_ID_CHARS + 1);
+        for config in [
+            None,
+            Some(json!([])),
+            Some(json!({})),
+            Some(json!({ "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 1 })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": dig, "tenantId": "company-1"
+            })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": dig, "privilege": "viewer"
+            })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": dig, "inputBindings": []
+            })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": dig, "script": "run()"
+            })),
+            Some(json!({ "WorkflowId": "w-child", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "VERSION": 1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "Digest": dig })),
+            Some(json!({ "workflow_id": "w-child", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "has space", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child ", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": long_id, "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": 7, "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 0, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": -1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 1.0, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": "1", "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 4294967296u64, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "digest": short })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "digest": long })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "digest": upper })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "digest": nonhex })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "digest": 7 })),
+        ] {
+            let mut document = subflow_doc();
+            document.nodes[1].config = config;
+            assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+            assert_eq!(document.subflow_pin("sub"), None);
+        }
+        let encoded = subflow_doc().encode().unwrap();
+        let cased = encoded.replace("\"workflowId\":\"w-child\"", "\"WorkflowId\":\"w-child\"");
+        assert_eq!(
+            GraphDocument::parse(&cased).unwrap_err().code,
+            "GRAPH_DOCUMENT_INVALID"
+        );
+        let uppered = encoded.replacen(&sub_digest(), &"A".repeat(64), 1);
+        assert_eq!(
+            GraphDocument::parse(&uppered).unwrap_err().code,
+            "GRAPH_DOCUMENT_INVALID"
+        );
+    }
+
+    #[test]
+    fn rejects_subflow_ports() {
+        let mut document = subflow_doc();
+        document.edges.retain(|edge| edge.id != "e2");
+        assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+        let mut document = subflow_doc();
+        document.nodes.push(node("e2", NodeKind::End));
+        document.edges.push(edge("e3", "sub", "e2"));
         assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
     }
 

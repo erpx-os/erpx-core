@@ -3,6 +3,7 @@ use crate::application::supplementary_menu::{
     generate_menu_draft, parse_menu_definition,
 };
 use crate::domain::schema_projection::FieldAccess;
+use crate::domain::supplementary_menu::{MenuDefinition, MenuField, MenuFieldKind};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -16,6 +17,10 @@ const BODY_LIMIT: usize = 128 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 const DEFAULT_SYNTHETIC_ROWS: usize = 2;
+const MAX_INSTRUCTION: usize = 4000;
+const MAX_SYNTHETIC_ROWS: usize = 100;
+const MAX_SYNTHETIC_MIN_LENGTH: i64 = 4000;
+const MAX_SYNTHETIC_PAYLOAD: i64 = 1_000_000;
 
 pub type MenuGenerationHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -199,6 +204,184 @@ fn target<'a>(
     .map(|()| target)
 }
 
+fn valid_instruction(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= MAX_INSTRUCTION
+        && !value
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+fn valid_rows(count: usize) -> bool {
+    count <= MAX_SYNTHETIC_ROWS
+}
+
+fn source_bounded(source: &Value) -> bool {
+    serde_json::to_vec(source).is_ok_and(|bytes| bytes.len() <= BODY_LIMIT)
+}
+
+fn synthetic_bounds_valid(
+    source: &MenuDefinition,
+    access: &BTreeMap<String, FieldAccess>,
+) -> bool {
+    source
+        .fields
+        .iter()
+        .filter(|field| {
+            access
+                .get(&field.name)
+                .is_some_and(|grant| !grant.locked && grant.readable)
+        })
+        .all(|field| {
+            field.kind != MenuFieldKind::Text
+                || field
+                    .validation
+                    .as_ref()
+                    .and_then(|rule| rule.min_length)
+                    .is_none_or(|min_length| min_length <= MAX_SYNTHETIC_MIN_LENGTH)
+        })
+}
+
+fn pct_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn core_token(value: &str) -> bool {
+    let mut text = value.to_owned();
+    for _ in 0..3 {
+        let decoded = pct_decode(&text);
+        if decoded == text {
+            break;
+        }
+        text = decoded;
+    }
+    let normalized: String = text
+        .chars()
+        .map(|character| {
+            let character = if ('\u{ff01}'..='\u{ff5e}').contains(&character) {
+                char::from_u32(character as u32 - 0xfee0).unwrap_or(character)
+            } else if character == '\u{3000}' {
+                ' '
+            } else {
+                character
+            };
+            if character == '\\' || character == '/' {
+                '.'
+            } else {
+                character
+            }
+        })
+        .collect();
+    normalized
+        .to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|token| token == "core")
+}
+
+fn core_free(source: &MenuDefinition) -> bool {
+    !core_token(&source.id)
+        && !core_token(&source.storage.collection)
+        && source
+            .fields
+            .iter()
+            .all(|field| !core_token(&field.extension_field))
+}
+
+fn defaults_free(source: &MenuDefinition) -> bool {
+    source.fields.iter().all(|field| field.default.is_none())
+}
+
+fn is_projected(
+    field: &MenuField,
+    access: &BTreeMap<String, FieldAccess>,
+    money_read: bool,
+) -> bool {
+    access
+        .get(&field.name)
+        .is_some_and(|grant| !grant.locked && grant.readable)
+        && !(field.kind == MenuFieldKind::Money && !money_read)
+}
+
+fn synthetic_payload_bounded(
+    source: &MenuDefinition,
+    access: &BTreeMap<String, FieldAccess>,
+    rows: usize,
+) -> bool {
+    let mut total: i64 = 0;
+    for field in &source.fields {
+        if field.kind != MenuFieldKind::Text
+            || !access
+                .get(&field.name)
+                .is_some_and(|grant| !grant.locked && grant.readable)
+        {
+            continue;
+        }
+        let min_length = field
+            .validation
+            .as_ref()
+            .and_then(|rule| rule.min_length)
+            .unwrap_or(0)
+            .max(0);
+        total = total.saturating_add(min_length.saturating_add(32).saturating_mul(rows as i64));
+        if total > MAX_SYNTHETIC_PAYLOAD {
+            return false;
+        }
+    }
+    true
+}
+
+fn instruction_leak_free(
+    source: &MenuDefinition,
+    access: &BTreeMap<String, FieldAccess>,
+    money_read: bool,
+    instruction: &str,
+) -> bool {
+    for field in &source.fields {
+        for tag in field
+            .audience
+            .iter()
+            .chain(field.read_audience.iter())
+            .chain(field.export_audience.iter())
+        {
+            if tag.chars().count() >= 4 && instruction.contains(tag.as_str()) {
+                return false;
+            }
+        }
+        if is_projected(field, access, money_read) {
+            continue;
+        }
+        if field.label.chars().count() >= 4 && instruction.contains(field.label.as_str()) {
+            return false;
+        }
+        if instruction.contains(field.extension_field.as_str()) {
+            return false;
+        }
+        if access
+            .get(&field.name)
+            .is_some_and(|grant| grant.locked)
+            && instruction.contains(field.name.as_str())
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn parse_generation_input(body: &Value) -> Result<MenuGenerationHttpInput, BusinessError> {
     let object = body.as_object().ok_or_else(invalid)?;
     let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
@@ -214,17 +397,26 @@ fn parse_generation_input(body: &Value) -> Result<MenuGenerationHttpInput, Busin
         .filter(|value| value.is_object())
         .ok_or_else(invalid)?
         .clone();
+    if !source_bounded(&source) {
+        return Err(invalid());
+    }
     let instruction = object
         .get("instruction")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?
         .to_owned();
+    if !valid_instruction(&instruction) {
+        return Err(invalid());
+    }
     let synthetic_row_count = match object.get("syntheticRowCount") {
         Some(value) => {
             usize::try_from(value.as_u64().ok_or_else(invalid)?).map_err(|_| invalid())?
         }
         None => DEFAULT_SYNTHETIC_ROWS,
     };
+    if !valid_rows(synthetic_row_count) {
+        return Err(invalid());
+    }
     Ok(MenuGenerationHttpInput {
         source,
         instruction,
@@ -261,7 +453,28 @@ pub async fn generate_http<M: MenuGenerationPorts, S: SupplementaryMenuPorts>(
         )
         .into());
     }
+    if !valid_instruction(&input.instruction)
+        || !valid_rows(input.synthetic_row_count)
+        || !source_bounded(&input.source)
+    {
+        return Err(invalid().into());
+    }
     let source = parse_menu_definition(&input.source, &context.approved_extension_fields)?;
+    if !synthetic_bounds_valid(&source, &context.field_access) {
+        return Err(invalid().into());
+    }
+    if !defaults_free(&source)
+        || !core_free(&source)
+        || !synthetic_payload_bounded(&source, &context.field_access, input.synthetic_row_count)
+        || !instruction_leak_free(
+            &source,
+            &context.field_access,
+            context.money_read,
+            &input.instruction,
+        )
+    {
+        return Err(invalid().into());
+    }
     if source.company_id != context.company_id {
         return Err(company_mismatch().into());
     }
@@ -730,6 +943,67 @@ mod tests {
             "syntheticRowCount": -1
         });
         assert!(parse_generation_input(&negative).is_err());
+        for instruction in [
+            serde_json::json!(""),
+            serde_json::json!("   "),
+            serde_json::json!("a".repeat(MAX_INSTRUCTION + 1)),
+            serde_json::json!("Draft\u{7f}menu"),
+            serde_json::json!("Draft\u{1}menu"),
+        ] {
+            let mut claimed = base.clone();
+            claimed["instruction"] = instruction;
+            assert!(parse_generation_input(&claimed).is_err());
+        }
+        let mut maxed = base.clone();
+        maxed["instruction"] = serde_json::json!("a".repeat(MAX_INSTRUCTION));
+        assert!(parse_generation_input(&maxed).is_ok());
+        let mut multiline = base.clone();
+        multiline["instruction"] = serde_json::json!("Draft a shift\nrecord\tmenu\r\nnow");
+        assert!(parse_generation_input(&multiline).is_ok());
+        for rows in [
+            serde_json::json!(MAX_SYNTHETIC_ROWS + 1),
+            serde_json::json!(1.5),
+            serde_json::json!("2"),
+        ] {
+            let mut claimed = base.clone();
+            claimed["syntheticRowCount"] = rows;
+            assert!(parse_generation_input(&claimed).is_err());
+        }
+        for rows in [0, 1, MAX_SYNTHETIC_ROWS] {
+            let mut claimed = base.clone();
+            claimed["syntheticRowCount"] = serde_json::json!(rows);
+            assert_eq!(
+                parse_generation_input(&claimed).unwrap().synthetic_row_count,
+                rows
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_http_rejects_unbounded_input_before_generation_ports() {
+        let context = context();
+        for (instruction, synthetic_row_count) in [
+            ("".to_owned(), 2),
+            ("   ".to_owned(), 2),
+            ("a".repeat(MAX_INSTRUCTION + 1), 2),
+            ("Draft\u{7f}menu".to_owned(), 2),
+            ("Draft a shift record menu".to_owned(), MAX_SYNTHETIC_ROWS + 1),
+        ] {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: source(),
+                instruction,
+                synthetic_row_count,
+            };
+            let error = generate_http(&mut generation, &mut store, &context, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.draft.is_none());
+        }
     }
 
     #[tokio::test]
@@ -939,6 +1213,563 @@ mod tests {
             http(addr, post(path, "menu-gen-key-3", &generate_body(source()))).await;
         assert_eq!(status, 401);
         assert_eq!(response["error"]["code"], "MENU_GENERATION_UNAUTHENTICATED");
+        assert_eq!(calls(&generation).await, (0, 0));
+        ctx.lock().await.actor_id = Some("editor-1".to_owned());
+
+        let unbounded = serde_json::json!({
+            "source": source(),
+            "instruction": "Draft a shift record menu",
+            "syntheticRowCount": 2
+        });
+        for (field, value) in [
+            ("instruction", serde_json::json!("")),
+            ("instruction", serde_json::json!("Draft\u{7f}menu")),
+            ("instruction", serde_json::json!("Draft\u{1}menu")),
+            (
+                "instruction",
+                serde_json::json!("a".repeat(MAX_INSTRUCTION + 1)),
+            ),
+            (
+                "syntheticRowCount",
+                serde_json::json!(MAX_SYNTHETIC_ROWS + 1),
+            ),
+        ] {
+            let mut claimed = unbounded.clone();
+            claimed[field] = value;
+            let (status, response) = http(
+                addr,
+                post(path, "menu-gen-key-unbounded", &claimed.to_string()),
+            )
+            .await;
+            assert_eq!(status, 422, "{field}");
+            assert_eq!(
+                response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID",
+                "{field}"
+            );
+        }
+        assert_eq!(calls(&generation).await, (0, 0));
+        assert_eq!(keys.lock().unwrap().len(), 3);
+        assert!(reread_draft(&store).await.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_generate_accepts_zero_rows_and_multiline_instruction() {
+        let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
+        let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let router = menu_generation_http_router(vec![target(backend(
+            generation.clone(),
+            store.clone(),
+            ctx.clone(),
+            keys.clone(),
+        ))])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        let accepted = serde_json::json!({
+            "source": source(),
+            "instruction": "Draft a shift\nrecord\tmenu\r\nsecond line",
+            "syntheticRowCount": 0
+        });
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-zero-rows", &accepted.to_string()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(response["data"]["draft"]["definition"]["version"], 2);
+        assert_eq!(calls(&generation).await, (1, 1));
+        for instruction in ["Draft\u{1}menu", "Draft\u{7f}menu"] {
+            let mut rejected = accepted.clone();
+            rejected["instruction"] = serde_json::json!(instruction);
+            let (status, response) = http(
+                addr,
+                post(path, "menu-gen-key-control", &rejected.to_string()),
+            )
+            .await;
+            assert_eq!(status, 422);
+            assert_eq!(
+                response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID"
+            );
+            assert_eq!(calls(&generation).await, (1, 1));
+        }
+        assert_eq!(keys.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn parse_rejects_oversize_source_before_generation() {
+        let mut giant = source();
+        giant["fields"][0]["default"] = serde_json::json!("a".repeat(BODY_LIMIT + 1));
+        let body = serde_json::json!({
+            "source": giant,
+            "instruction": "Draft a shift record menu",
+            "syntheticRowCount": 2
+        });
+        assert!(parse_generation_input(&body).is_err());
+    }
+
+    #[tokio::test]
+    async fn generate_http_rejects_unauthorized_schema_before_generation_ports() {
+        let ctx = context();
+        let mut unapproved = source();
+        unapproved["fields"][0]["extensionField"] = serde_json::json!("shift.unapproved");
+        let mut core_field = source();
+        core_field["fields"][0]["extensionField"] = serde_json::json!("core.shift.note");
+        let mut core_collection = source();
+        core_collection["storage"]["collection"] = serde_json::json!("core_shift_records");
+        let mut unknown_top = source();
+        unknown_top["unexpected"] = serde_json::json!(true);
+        let mut unknown_field = source();
+        unknown_field["fields"][0]["unexpected"] = serde_json::json!(true);
+        let mut unknown_storage = source();
+        unknown_storage["storage"]["unexpected"] = serde_json::json!(true);
+        let mut duplicate_name = source();
+        duplicate_name["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "note",
+            "label": "Copy",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.locked"
+        }));
+        let mut duplicate_binding = source();
+        duplicate_binding["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "notes",
+            "label": "Notes",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.note"
+        }));
+        let mut bad_version = source();
+        bad_version["version"] = serde_json::json!(0);
+        for (value, code) in [
+            (unapproved, "MENU_DEFINITION_UNAPPROVED_FIELD"),
+            (core_field, "MENU_DEFINITION_CORE_BINDING"),
+            (core_collection, "MENU_DEFINITION_CORE_BINDING"),
+            (unknown_top, "MENU_DEFINITION_INVALID"),
+            (unknown_field, "MENU_DEFINITION_INVALID"),
+            (unknown_storage, "MENU_DEFINITION_INVALID"),
+            (duplicate_name, "MENU_DEFINITION_INVALID"),
+            (duplicate_binding, "MENU_DEFINITION_INVALID"),
+            (bad_version, "MENU_DEFINITION_INVALID"),
+        ] {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: value,
+                instruction: "Draft a shift record menu".to_owned(),
+                synthetic_row_count: 2,
+            };
+            let error = generate_http(&mut generation, &mut store, &ctx, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.draft.is_none());
+        }
+        let mut big_context = context();
+        for index in 0..101 {
+            big_context
+                .approved_extension_fields
+                .insert(format!("shift.f{index}"));
+        }
+        let fields: Vec<Value> = (0..101)
+            .map(|index| {
+                serde_json::json!({
+                    "name": format!("field_{index}"),
+                    "label": format!("Field {index}"),
+                    "kind": "text",
+                    "required": false,
+                    "extensionField": format!("shift.f{index}")
+                })
+            })
+            .collect();
+        let mut oversized_fields = source();
+        oversized_fields["fields"] = Value::Array(fields);
+        let mut generation = fake_generation();
+        let mut store = FakeStore { draft: None };
+        let input = MenuGenerationHttpInput {
+            source: oversized_fields,
+            instruction: "Draft a shift record menu".to_owned(),
+            synthetic_row_count: 2,
+        };
+        let error = generate_http(&mut generation, &mut store, &big_context, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_INVALID");
+        assert_eq!(generation.resolve_calls, 0);
+        assert_eq!(generation.generate_calls, 0);
+        assert!(store.draft.is_none());
+    }
+
+    #[tokio::test]
+    async fn generate_http_rejects_oversize_synthetic_payload_before_generation_ports() {
+        let context = context();
+        let mut giant_default = source();
+        giant_default["fields"][0]["default"] = serde_json::json!("a".repeat(BODY_LIMIT + 1));
+        let mut bomb = source();
+        bomb["fields"][0]["validation"] = serde_json::json!({
+            "minLength": MAX_SYNTHETIC_MIN_LENGTH + 1
+        });
+        let mut huge_bomb = source();
+        huge_bomb["fields"][0]["validation"] = serde_json::json!({"minLength": 1_000_000_000});
+        for value in [giant_default, bomb, huge_bomb] {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: value,
+                instruction: "Draft a shift record menu".to_owned(),
+                synthetic_row_count: MAX_SYNTHETIC_ROWS,
+            };
+            let error = generate_http(&mut generation, &mut store, &context, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.draft.is_none());
+        }
+        let mut boundary = source();
+        boundary["fields"][0]["validation"] = serde_json::json!({
+            "minLength": MAX_SYNTHETIC_MIN_LENGTH
+        });
+        let mut generation = fake_generation();
+        let mut store = FakeStore { draft: None };
+        let input = MenuGenerationHttpInput {
+            source: boundary,
+            instruction: "Draft a shift record menu".to_owned(),
+            synthetic_row_count: 2,
+        };
+        let record = generate_http(&mut generation, &mut store, &context, &input)
+            .await
+            .unwrap();
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(generation.resolve_calls, 1);
+        assert_eq!(generation.generate_calls, 1);
+        assert!(store.draft.is_some());
+    }
+
+    #[tokio::test]
+    async fn generate_http_ignores_synthetic_bounds_of_unprojected_fields() {
+        for grant in [
+            Some(FieldAccess {
+                locked: true,
+                readable: true,
+            }),
+            Some(FieldAccess {
+                locked: false,
+                readable: false,
+            }),
+            None,
+        ] {
+            let mut context = context();
+            if let Some(grant) = grant {
+                context
+                    .field_access
+                    .insert("locked_note".to_owned(), grant);
+            }
+            let mut value = source();
+            value["fields"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": "locked_note",
+                "label": "Locked note",
+                "kind": "text",
+                "required": false,
+                "extensionField": "shift.locked",
+                "validation": {"minLength": MAX_SYNTHETIC_MIN_LENGTH + 1}
+            }));
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: value,
+                instruction: "Draft a shift record menu".to_owned(),
+                synthetic_row_count: 2,
+            };
+            let record = generate_http(&mut generation, &mut store, &context, &input)
+                .await
+                .unwrap();
+            assert_eq!(record.draft.definition.version, 2);
+            assert_eq!(generation.resolve_calls, 1);
+            assert_eq!(generation.generate_calls, 1);
+            assert!(store.draft.is_some());
+        }
+        let mut bomb = source();
+        bomb["fields"][0]["validation"] = serde_json::json!({
+            "minLength": MAX_SYNTHETIC_MIN_LENGTH + 1
+        });
+        let mut generation = fake_generation();
+        let mut store = FakeStore { draft: None };
+        let input = MenuGenerationHttpInput {
+            source: bomb,
+            instruction: "Draft a shift record menu".to_owned(),
+            synthetic_row_count: 2,
+        };
+        let error = generate_http(&mut generation, &mut store, &context(), &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+        assert_eq!(generation.resolve_calls, 0);
+        assert_eq!(generation.generate_calls, 0);
+        assert!(store.draft.is_none());
+    }
+
+    #[tokio::test]
+    async fn http_generate_rejects_injected_schema_and_oversize_before_generation_ports() {
+        let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
+        let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let router = menu_generation_http_router(vec![target(backend(
+            generation.clone(),
+            store.clone(),
+            ctx.clone(),
+            keys.clone(),
+        ))])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        let mut oversize_body = generate_body(source());
+        while oversize_body.len() <= BODY_LIMIT {
+            oversize_body.push(' ');
+        }
+        let (status, response) =
+            http(addr, post(path, "menu-gen-key-oversize", &oversize_body)).await;
+        assert_eq!(status, 422);
+        assert_eq!(response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID");
+        assert_eq!(calls(&generation).await, (0, 0));
+        assert!(keys.lock().unwrap().is_empty());
+        let mut unapproved = source();
+        unapproved["fields"][0]["extensionField"] = serde_json::json!("shift.unapproved");
+        let mut core_collection = source();
+        core_collection["storage"]["collection"] = serde_json::json!("core_shift_records");
+        let mut unknown_field = source();
+        unknown_field["fields"][0]["unexpected"] = serde_json::json!(true);
+        let mut bomb = source();
+        bomb["fields"][0]["validation"] = serde_json::json!({
+            "minLength": MAX_SYNTHETIC_MIN_LENGTH + 1
+        });
+        for (value, code) in [
+            (unapproved, "MENU_DEFINITION_UNAPPROVED_FIELD"),
+            (core_collection, "MENU_DEFINITION_CORE_BINDING"),
+            (unknown_field, "MENU_DEFINITION_INVALID"),
+            (bomb, "MENU_GENERATION_REQUEST_INVALID"),
+        ] {
+            let (status, response) = http(
+                addr,
+                post(path, "menu-gen-key-injected", &generate_body(value)),
+            )
+            .await;
+            assert_eq!(status, 422, "{code}");
+            assert_eq!(response["error"]["code"], code);
+            assert_eq!(calls(&generation).await, (0, 0));
+        }
+        assert!(reread_draft(&store).await.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn generate_http_rejects_business_records_core_tokens_and_instruction_leaks_before_generation_ports() {
+        let mut with_default = source();
+        with_default["fields"][0]["default"] = serde_json::json!("PRODUCTION-RECORD-918273");
+        let mut with_audience = source();
+        with_audience["fields"][0]["audience"] =
+            Value::Array(vec![serde_json::json!("managers")]);
+        let mut core_collection = source();
+        core_collection["storage"]["collection"] = serde_json::json!("ext_core_records");
+        let mut core_id = source();
+        core_id["id"] = serde_json::json!("menu_core_record");
+        let mut core_field_context = context();
+        core_field_context
+            .approved_extension_fields
+            .insert("shift.note_core".to_owned());
+        let mut core_field = source();
+        core_field["fields"][0]["extensionField"] = serde_json::json!("shift.note_core");
+        let mut locked_context = context();
+        locked_context.field_access.insert(
+            "locked_note".to_owned(),
+            FieldAccess {
+                locked: true,
+                readable: true,
+            },
+        );
+        let mut locked_source = source();
+        locked_source["fields"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "locked_note",
+            "label": "Locked Secret Label",
+            "kind": "text",
+            "required": false,
+            "extensionField": "shift.locked"
+        }));
+        let cases: Vec<(Value, MenuGenerationContext, String)> = vec![
+            (
+                with_default,
+                context(),
+                "Draft a shift record menu".to_owned(),
+            ),
+            (
+                with_audience,
+                context(),
+                "Draft a menu for managers".to_owned(),
+            ),
+            (
+                core_collection,
+                context(),
+                "Draft a shift record menu".to_owned(),
+            ),
+            (
+                core_id,
+                context(),
+                "Draft a shift record menu".to_owned(),
+            ),
+            (
+                core_field,
+                core_field_context,
+                "Draft a shift record menu".to_owned(),
+            ),
+            (
+                locked_source,
+                locked_context,
+                "Draft the Locked Secret Label menu".to_owned(),
+            ),
+        ];
+        for (value, ctx, instruction) in cases {
+            let mut generation = fake_generation();
+            let mut store = FakeStore { draft: None };
+            let input = MenuGenerationHttpInput {
+                source: value,
+                instruction,
+                synthetic_row_count: 2,
+            };
+            let error = generate_http(&mut generation, &mut store, &ctx, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+            assert_eq!(generation.resolve_calls, 0);
+            assert_eq!(generation.generate_calls, 0);
+            assert!(store.draft.is_none());
+        }
+        let mut bomb_context = context();
+        bomb_context.field_access.clear();
+        let mut bomb_fields = Vec::new();
+        for index in 0..100 {
+            bomb_context
+                .approved_extension_fields
+                .insert(format!("shift.f{index}"));
+            bomb_context.field_access.insert(
+                format!("field_{index}"),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            );
+            bomb_fields.push(serde_json::json!({
+                "name": format!("field_{index}"),
+                "label": format!("Field {index}"),
+                "kind": "text",
+                "required": false,
+                "extensionField": format!("shift.f{index}"),
+                "validation": {"minLength": MAX_SYNTHETIC_MIN_LENGTH}
+            }));
+        }
+        let mut bomb = source();
+        bomb["fields"] = Value::Array(bomb_fields);
+        let mut generation = fake_generation();
+        let mut store = FakeStore { draft: None };
+        let input = MenuGenerationHttpInput {
+            source: bomb,
+            instruction: "Draft a shift record menu".to_owned(),
+            synthetic_row_count: MAX_SYNTHETIC_ROWS,
+        };
+        let error = generate_http(&mut generation, &mut store, &bomb_context, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_REQUEST_INVALID");
+        assert_eq!(generation.resolve_calls, 0);
+        assert_eq!(generation.generate_calls, 0);
+        assert!(store.draft.is_none());
+    }
+
+    #[tokio::test]
+    async fn http_generate_rejects_provider_and_record_claims_before_generation_ports() {
+        let generation = Arc::new(tokio::sync::Mutex::new(fake_generation()));
+        let store = Arc::new(tokio::sync::Mutex::new(FakeStore { draft: None }));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let router = menu_generation_http_router(vec![target(backend(
+            generation.clone(),
+            store.clone(),
+            ctx.clone(),
+            keys.clone(),
+        ))])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/generate";
+        for field in [
+            "provider",
+            "model",
+            "endpoint",
+            "baseUrl",
+            "apiKey",
+            "funding",
+            "connectionId",
+            "records",
+            "rows",
+            "values",
+            "submissions",
+            "syntheticRows",
+            "data",
+        ] {
+            let mut claimed = serde_json::from_str::<Value>(&generate_body(source())).unwrap();
+            claimed[field] = serde_json::json!("evil");
+            let (status, response) = http(
+                addr,
+                post(path, "menu-gen-key-provider", &claimed.to_string()),
+            )
+            .await;
+            assert_eq!(status, 422, "{field}");
+            assert_eq!(
+                response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID",
+                "{field}"
+            );
+        }
+        assert_eq!(calls(&generation).await, (0, 0));
+        assert!(keys.lock().unwrap().is_empty());
+        let mut nested = source();
+        nested["provider"] = serde_json::json!("evil.example");
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-nested", &generate_body(nested)),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(response["error"]["code"], "MENU_DEFINITION_INVALID");
+        assert_eq!(calls(&generation).await, (0, 0));
+        let mut record = source();
+        record["fields"][0]["default"] = serde_json::json!("PRODUCTION-RECORD-918273");
+        let (status, response) = http(
+            addr,
+            post(path, "menu-gen-key-record", &generate_body(record)),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(response["error"]["code"], "MENU_GENERATION_REQUEST_INVALID");
         assert_eq!(calls(&generation).await, (0, 0));
         assert!(reread_draft(&store).await.is_none());
         server.abort();

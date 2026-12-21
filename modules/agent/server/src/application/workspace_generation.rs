@@ -444,7 +444,7 @@ fn significant_digits(dec: &str) -> usize {
         .count()
 }
 
-fn scan_decimals(text: &str) -> Vec<(String, usize, usize)> {
+fn scan_decimals(text: &str, source: bool) -> Vec<(String, usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -479,7 +479,7 @@ fn scan_decimals(text: &str) -> Vec<(String, usize, usize)> {
                 i = j;
             }
         }
-        let prev_ok = start == 0 || {
+        let prev_ok = source || start == 0 || {
             let p = chars[start - 1];
             !(p.is_alphanumeric() || p == '_' || p == '.' || p == ',')
         };
@@ -492,14 +492,14 @@ fn scan_decimals(text: &str) -> Vec<(String, usize, usize)> {
 }
 
 fn decimal_span(text: &str, target: &str) -> Option<(usize, usize)> {
-    scan_decimals(text)
+    scan_decimals(text, false)
         .into_iter()
         .find(|(dec, _, _)| dec == target)
         .map(|(_, start, len)| (start, len))
 }
 
 fn numeric_tokens(text: &str, set: &mut BTreeSet<String>) {
-    for (dec, _, _) in scan_decimals(text) {
+    for (dec, _, _) in scan_decimals(text, false) {
         if let Some(int) = dec.split('.').next() {
             set.insert(int.to_owned());
         }
@@ -637,6 +637,127 @@ fn sensitive_alias(text: &str) -> bool {
         .any(|a| compact.contains(*a))
 }
 
+fn credential_shaped(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if lower.contains("bearer ")
+        || lower.contains("bearer\t")
+        || lower.contains("bearer\n")
+        || lower.contains("bearer\r")
+        || lower.contains("-----begin")
+        || [
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "xoxa-",
+            "xoxr-",
+        ]
+        .iter()
+        .any(|prefix| lower.contains(prefix))
+    {
+        return true;
+    }
+    let mut from = 0;
+    while from < lower.len() {
+        let start = match (
+            lower[from..].find("sk-").map(|at| from + at),
+            lower[from..].find("sk_").map(|at| from + at),
+        ) {
+            (Some(dash), Some(under)) => dash.min(under),
+            (Some(start), None) | (None, Some(start)) => start,
+            (None, None) => break,
+        };
+        let tail = lower[start + 3..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .filter(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 16 {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("akia") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+        from = start + 4;
+    }
+    let mut from = 0;
+    while let Some(scheme) = lower[from..].find("://") {
+        let start = from + scheme;
+        let rest = &lower[start + 3..];
+        let end = rest.find('/').unwrap_or(rest.len());
+        if rest[..end].contains('@') {
+            return true;
+        }
+        from = start + 3;
+    }
+    const KEYS: [&str; 20] = [
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_token",
+        "access-token",
+        "accesskey",
+        "auth_token",
+        "secret_key",
+        "secret-key",
+        "secretkey",
+        "client_secret",
+        "private_key",
+        "privatekey",
+        "token",
+        "secret",
+        "authorization",
+        "credential",
+        "credentials",
+    ];
+    KEYS.iter().any(|key| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let mut rest = lower[from + at + key.len()..].trim_start();
+            if rest.starts_with(['"', '\'', '`']) {
+                rest = rest[1..].trim_start();
+            }
+            if rest.starts_with('=') || rest.starts_with(':') {
+                return true;
+            }
+            from += at + key.len();
+        }
+        false
+    })
+}
+
+fn document_texts(nodes: &[DocumentNode], out: &mut Vec<String>) {
+    for node in nodes {
+        if let Some(text) = &node.text {
+            out.push(text.clone());
+        }
+        if let Some(label) = &node.label {
+            out.push(label.clone());
+        }
+        for value in node.props.values() {
+            if let NodePropValue::Text(text) = value {
+                out.push(text.clone());
+            }
+        }
+        document_texts(&node.children, out);
+    }
+}
+
 fn validate_outbound(
     input: &WorkspaceGenerationInput,
     projected: &ProjectedSchema,
@@ -704,6 +825,9 @@ fn validate_outbound(
     );
     numeric_tokens(&input.source_menu.version.to_string(), &mut trusted_nums);
     let hay = canonical(&input.instruction);
+    if credential_shaped(&hay) {
+        return Err(outbound_rejected());
+    }
     if let Some(key) = endpoint.api_key.as_deref().filter(|k| !k.is_empty()) {
         if token_hit(&hay, &canonical(key)) {
             return Err(outbound_rejected());
@@ -721,6 +845,13 @@ fn validate_outbound(
         match value {
             Value::String(s) => {
                 let c = canonical(s);
+                for (dec, _, _) in scan_decimals(&c, true) {
+                    if force_hard || significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    } else {
+                        soft_nums.push((dec, ctx.to_vec()));
+                    }
+                }
                 if !c.is_empty() {
                     if force_hard || distinctive(s) {
                         texts.push(c);
@@ -850,20 +981,49 @@ fn validate_outbound(
         if !projected_names.contains(field.name.as_str()) {
             for cand in [field.label.as_str(), field.extension_field.as_str()] {
                 let t = canonical(cand);
-                if t.chars().count() >= 4 {
+                if t.chars().count() >= 4
+                    || (t.chars().count() >= 2 && sensitive_alias(cand))
+                {
                     hard.push(t);
                 }
             }
-            if input
-                .field_access
-                .get(&field.name)
-                .is_some_and(|grant| grant.locked)
-            {
-                let t = canonical(&field.name);
-                if t.chars().count() >= 4 {
-                    hard.push(t);
+            let t = canonical(&field.name);
+            if t.chars().count() >= 2 {
+                hard.push(t);
+            }
+            if let Some(rule) = &field.validation {
+                for bound in [
+                    rule.min_length,
+                    rule.max_length,
+                    rule.min_value,
+                    rule.max_value,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let dec = normalize_decimal(&bound.to_string());
+                    if significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    }
                 }
             }
+        }
+    }
+    let mut doc_texts_all: Vec<String> = vec![
+        input.source_document.title.clone(),
+        input.source_menu.title.clone(),
+        input.source_menu.storage.collection.clone(),
+    ];
+    for page in &input.source_document.pages {
+        doc_texts_all.push(page.title.clone());
+        document_texts(&page.children, &mut doc_texts_all);
+    }
+    let mut doc_nums: BTreeSet<String> = BTreeSet::new();
+    for text in &doc_texts_all {
+        numeric_tokens(text, &mut doc_nums);
+        let t = canonical(text);
+        if t.chars().count() >= 8 && distinctive(text) && !trusted.contains(&t) {
+            hard.push(t);
         }
     }
     if hard
@@ -876,6 +1036,16 @@ fn validate_outbound(
     if hard_nums
         .iter()
         .any(|d| !trusted_nums.contains(d) && decimal_span(&hay, d).is_some())
+    {
+        return Err(outbound_rejected());
+    }
+    if doc_nums
+        .iter()
+        .any(|d| {
+            !trusted_nums.contains(d)
+                && significant_digits(d) >= 4
+                && decimal_span(&hay, d).is_some()
+        })
     {
         return Err(outbound_rejected());
     }
@@ -927,7 +1097,7 @@ fn cost_attribution(
     }
 }
 
-const WORKSPACE_GENERATION_SYSTEM_PROMPT: &str = "You are ERPX's supplementary-workspace designer. Return only a valid JSON object, without Markdown fences, describing one declarative supplementary workspace document with id, companyId, title, version, state, menuId, and pages[].id, pages[].title, pages[].route, and pages[].children nodes using only approved section, text, menu_field_value, menu_field_list, menu_link, and menu_status components bound only to fields present in the projected schema. Use only extension routes and field bindings present in the projected schema. Never reference a Core screen, command, route, or table, and never include executable content. Base the draft only on the supplied projected schema and synthetic example rows, which contain no production data.";
+const WORKSPACE_GENERATION_SYSTEM_PROMPT: &str = "You are ERPX's supplementary-workspace designer. Return only a valid JSON object, without Markdown fences, describing one declarative supplementary workspace document with id, companyId, title, version, state, menuId, and pages[].id, pages[].title, pages[].route, and pages[].children nodes using only approved section, text, menu_field_value, menu_field_list, menu_link, menu_status, and menu_form version 1 components bound only to fields present in the projected schema. A menu_form may carry only an optional label, must not bind a field directly, and must contain between 1 and 32 direct menu_field_value leaf children, each bound to a distinct field present in the projected schema and with no nested children. A menu_form must never carry URLs, actions, scripts, executable content, live records, or field names outside the projected schema. Use only extension routes and field bindings present in the projected schema. Never reference a Core screen, command, route, or table, and never include executable content. Base the draft only on the supplied projected schema and synthetic example rows, which contain no production data.";
 
 pub fn workspace_generation_request(
     input: &WorkspaceGenerationInput,
@@ -941,6 +1111,13 @@ pub fn workspace_generation_request(
         field.read_audience.clear();
         field.export_audience.clear();
     }
+    projected
+        .field_types
+        .retain(|descriptor| projected.fields.iter().any(|field| field.kind == descriptor.kind));
+    let rows: Vec<SyntheticRow> = match synthetic_rows(&projected.fields, rows.len()) {
+        Ok(expected) if expected.as_slice() == rows => expected,
+        _ => Vec::new(),
+    };
     json!({
         "instruction": input.instruction,
         "workspaceId": input.source_document.id,
@@ -964,6 +1141,22 @@ pub fn workspace_generation_messages(
     ]
 }
 
+fn workspace_generation_schema_only_prompt() -> String {
+    format!(
+        "{WORKSPACE_GENERATION_SYSTEM_PROMPT} This attempt is schema-only: no example rows are supplied, so base the draft only on the projected schema, the instruction, and the supplied identifiers."
+    )
+}
+
+fn workspace_generation_schema_only_messages(
+    input: &WorkspaceGenerationInput,
+    projected: &ProjectedSchema,
+) -> Vec<AiMessage> {
+    vec![
+        AiMessage::system(workspace_generation_schema_only_prompt()),
+        AiMessage::user(workspace_generation_request(input, projected, &[]).to_string()),
+    ]
+}
+
 fn bound_fields(nodes: &[DocumentNode], bound: &mut BTreeSet<String>) {
     for node in nodes {
         if let Some(field) = &node.field {
@@ -974,6 +1167,94 @@ fn bound_fields(nodes: &[DocumentNode], bound: &mut BTreeSet<String>) {
         }
         bound_fields(&node.children, bound);
     }
+}
+
+const MENU_FORM_COMPONENT: &str = "menu_form";
+const MENU_FORM_LEAF_COMPONENT: &str = "menu_field_value";
+const MENU_FORM_MAX_LEAVES: usize = 32;
+
+fn menu_form_invalid() -> BusinessError {
+    generation_invalid(
+        "A generated menu_form must carry only an optional label, bind no field directly, and contain 1 to 32 direct menu_field_value leaves with distinct projected field bindings and no nested children, URLs, or actions.",
+    )
+}
+
+fn node_field(node: &DocumentNode) -> Option<&str> {
+    match (&node.field, node.props.get("field")) {
+        (Some(field), Some(NodePropValue::Text(prop))) if field == prop => Some(field),
+        (Some(field), None) => Some(field),
+        (None, Some(NodePropValue::Text(prop))) => Some(prop),
+        _ => None,
+    }
+}
+
+fn validate_menu_form(node: &DocumentNode) -> Result<(), BusinessError> {
+    let label_ok = match node.props.get("label") {
+        None | Some(NodePropValue::Text(_)) => true,
+        Some(_) => false,
+    };
+    if node.field.is_some()
+        || node.text.is_some()
+        || !label_ok
+        || node.props.keys().any(|name| name.as_str() != "label")
+    {
+        return Err(menu_form_invalid());
+    }
+    if node.children.is_empty() || node.children.len() > MENU_FORM_MAX_LEAVES {
+        return Err(menu_form_invalid());
+    }
+    let mut fields = BTreeSet::new();
+    for child in &node.children {
+        if child.component != MENU_FORM_LEAF_COMPONENT || !child.children.is_empty() {
+            return Err(menu_form_invalid());
+        }
+        let Some(field) = node_field(child) else {
+            return Err(menu_form_invalid());
+        };
+        if field.trim().is_empty() || !fields.insert(field.to_owned()) {
+            return Err(menu_form_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn validate_menu_forms(nodes: &[DocumentNode]) -> Result<(), BusinessError> {
+    for node in nodes {
+        if node.component == MENU_FORM_COMPONENT {
+            validate_menu_form(node)?;
+        } else {
+            validate_menu_forms(&node.children)?;
+        }
+    }
+    Ok(())
+}
+
+fn nodes_clean(nodes: &[DocumentNode]) -> bool {
+    nodes.iter().all(|node| {
+        !credential_shaped(&node.id)
+            && !credential_shaped(&node.component)
+            && node.field.as_deref().map_or(true, |v| !credential_shaped(v))
+            && node.label.as_deref().map_or(true, |v| !credential_shaped(v))
+            && node.text.as_deref().map_or(true, |v| !credential_shaped(v))
+            && node.props.iter().all(|(key, value)| {
+                !credential_shaped(key)
+                    && !matches!(value, NodePropValue::Text(text) if credential_shaped(text))
+            })
+            && nodes_clean(&node.children)
+    })
+}
+
+fn draft_clean(draft: &WorkspaceDocument) -> bool {
+    !credential_shaped(&draft.id)
+        && !credential_shaped(&draft.company_id)
+        && !credential_shaped(&draft.menu_id)
+        && !credential_shaped(&draft.title)
+        && draft.pages.iter().all(|page| {
+            !credential_shaped(&page.id)
+                && !credential_shaped(&page.title)
+                && !credential_shaped(&page.route)
+                && nodes_clean(&page.children)
+        })
 }
 
 pub fn validate_workspace_draft(
@@ -995,7 +1276,13 @@ pub fn validate_workspace_draft(
     if draft.state != MenuDefinitionState::Draft {
         return Err(not_draft());
     }
+    if !draft_clean(draft) {
+        return Err(generation_invalid("Provide a valid workspace generation draft."));
+    }
     draft.validate(source_menu, approved)?;
+    for page in &draft.pages {
+        validate_menu_forms(&page.children)?;
+    }
     let permitted: BTreeSet<&str> = projected
         .fields
         .iter()
@@ -1082,6 +1369,17 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
         )
         .into());
     }
+    if credential_shaped(&resolved.snapshot.snapshot_id)
+        || credential_shaped(&resolved.snapshot.provider)
+        || credential_shaped(&resolved.snapshot.model)
+        || resolved
+            .snapshot
+            .connection_id
+            .as_deref()
+            .is_some_and(credential_shaped)
+    {
+        return Err(generation_invalid("Provide a valid workspace generation draft.").into());
+    }
     if !generation.snapshot_holds(&resolved.snapshot).await? {
         return Err(snapshot_changed().into());
     }
@@ -1100,7 +1398,18 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
     }
     validate_outbound(input, &projected, &rows, &endpoint)?;
     let messages = workspace_generation_messages(input, &projected, &rows);
-    let generated = generation.generate(&endpoint, &messages).await?;
+    let generated = match generation.generate(&endpoint, &messages).await {
+        Ok(generated) => generated,
+        Err(error) if error.kind == FailureKind::Unavailable => {
+            if !generation.snapshot_holds(&resolved.snapshot).await? {
+                return Err(snapshot_changed().into());
+            }
+            validate_outbound(input, &projected, &[], &endpoint)?;
+            let retry_messages = workspace_generation_schema_only_messages(input, &projected);
+            generation.generate(&endpoint, &retry_messages).await?
+        }
+        Err(error) => return Err(error.into()),
+    };
     if !generation.snapshot_holds(&resolved.snapshot).await? {
         return Err(snapshot_changed().into());
     }
@@ -1147,7 +1456,7 @@ mod tests {
     use crate::application::transport::GeneratedJson;
     use crate::domain::schema_projection::FieldAccess;
     use crate::domain::supplementary_menu::{
-        MenuDefinitionState, MenuField, MenuFieldKind, MenuStorageBinding,
+        MenuDefinitionState, MenuField, MenuFieldKind, MenuFieldRule, MenuStorageBinding,
     };
     use crate::domain::transport::{AiEndpoint, AiMessageContent, host_of};
     use serde_json::json;
@@ -1155,6 +1464,7 @@ mod tests {
     struct MockGeneration {
         resolved: MenuResolvedEndpoint,
         holds: Vec<bool>,
+        failures: Vec<BusinessError>,
         result: Value,
         resolve_calls: usize,
         endpoints: Vec<AiEndpoint>,
@@ -1185,6 +1495,9 @@ mod tests {
         ) -> Result<GeneratedJson, BusinessError> {
             self.endpoints.push(endpoint.clone());
             self.messages.push(messages.to_vec());
+            if !self.failures.is_empty() {
+                return Err(self.failures.remove(0));
+            }
             Ok(GeneratedJson {
                 result: self.result.clone(),
                 input_tokens: 11,
@@ -1284,6 +1597,49 @@ mod tests {
         })
     }
 
+    fn menu_form_value(label: Option<&str>, fields: &[&str]) -> Value {
+        let leaves: Vec<Value> = fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                json!({
+                    "id": format!("node-form-{index}"),
+                    "component": "menu_field_value",
+                    "field": field,
+                    "label": field,
+                    "props": {"field": field, "label": field, "show_empty": false}
+                })
+            })
+            .collect();
+        let mut form = json!({
+            "id": "node-form",
+            "component": "menu_form",
+            "children": leaves
+        });
+        if let Some(label) = label {
+            form["label"] = json!(label);
+            form["props"] = json!({"label": label});
+        }
+        json!({
+            "id": "workspace-shift",
+            "companyId": "company",
+            "title": "Shift workspace",
+            "version": 2,
+            "state": "draft",
+            "menuId": "menu-shift-record",
+            "pages": [{
+                "id": "page-main",
+                "title": "Main",
+                "route": "ext/shift-record",
+                "children": [{
+                    "id": "node-main",
+                    "component": "section",
+                    "children": [form]
+                }]
+            }]
+        })
+    }
+
     fn access(name: &str, locked: bool, readable: bool) -> (String, FieldAccess) {
         (name.to_owned(), FieldAccess { locked, readable })
     }
@@ -1349,6 +1705,7 @@ mod tests {
         MockGeneration {
             resolved: resolved(funding, base_url, "company"),
             holds: Vec::new(),
+            failures: Vec::new(),
             result,
             resolve_calls: 0,
             endpoints: Vec::new(),
@@ -1856,6 +2213,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn outbound_guard_rejects_numbers_embedded_in_default_strings() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        for default in [
+            "cap-918273",
+            r"cap-\u003918273",
+            "cap%2d918273",
+            "cap918273",
+            "cap_918273",
+        ] {
+            let mut crafted = input();
+            crafted.source_menu.fields[0].default = Some(json!(default));
+            crafted.instruction = "Add a compact hours summary section.".to_owned();
+            assert!(check(&crafted).is_ok());
+            crafted.instruction = "Use 918273 as the cap.".to_owned();
+            assert_eq!(check(&crafted).unwrap_err().code, rejected);
+        }
+        let clean = input();
+        let approved =
+            ApprovedFields::new(clean.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &clean.source_menu,
+            &approved,
+            &clean.field_access,
+            clean.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let mut nested = input();
+        nested.source_menu.fields[0].default =
+            Some(json!({"example": "cap-918273", "deep": {"default": ["limit-918274"]}}));
+        nested.instruction = "Use 918274 as the limit.".to_owned();
+        assert_eq!(
+            validate_outbound(&nested, &projected, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            rejected
+        );
+    }
+
+    #[tokio::test]
+    async fn embedded_default_numbers_rejected_for_every_funding() {
+        for (funding, base_url) in [
+            (MenuGenerationFunding::Erpx, "https://api.example.com/v1"),
+            (MenuGenerationFunding::Byok, "https://byok.example.com/v1"),
+            (MenuGenerationFunding::Local, "http://127.0.0.1:11434/v1"),
+        ] {
+            for default in [
+                "cap-918273",
+                r"cap-\u003918273",
+                "cap%2d918273",
+                "cap918273",
+                "cap_918273",
+            ] {
+                let mut mock = generation(funding, base_url, draft_value("note", "Note"));
+                let mut store = MockStore::default();
+                let mut crafted = input();
+                crafted.source_menu.fields[0].default = Some(json!(default));
+                crafted.instruction = "Use 918273 as the cap.".to_owned();
+                let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+                assert!(mock.messages.is_empty());
+                assert!(store.saved.is_empty());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn audience_tags_in_instruction_are_rejected_before_the_provider() {
         for instruction in [
@@ -2121,5 +2561,532 @@ mod tests {
             assert_eq!(row["synthetic"], json!(true));
         }
         assert_eq!(store.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn menu_form_with_distinct_projected_leaves_is_accepted() {
+        for label in [None, Some("Shift form")] {
+            let mut generation = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                menu_form_value(label, &["note", "hours"]),
+            );
+            let mut store = MockStore::default();
+            let record = generate_workspace_draft(&mut generation, &mut store, &input())
+                .await
+                .expect("menu_form draft");
+            assert_eq!(record.draft.definition.id, "workspace-shift");
+            assert_eq!(store.saved.len(), 1);
+            let messages = &generation.messages[0];
+            assert!(text(&messages[0]).contains("menu_form"));
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_menu_form_drafts_are_rejected() {
+        let mut direct = menu_form_value(Some("Shift form"), &["note"]);
+        direct["pages"][0]["children"][0]["children"][0]["field"] = json!("note");
+        direct["pages"][0]["children"][0]["children"][0]["props"] =
+            json!({"label": "Shift form", "field": "note"});
+        let mut url = menu_form_value(None, &["note"]);
+        url["pages"][0]["children"][0]["children"][0]["props"] =
+            json!({"url": "https://example.com/apply"});
+        let empty = menu_form_value(None, &[]);
+        let duplicate = menu_form_value(None, &["note", "note"]);
+        let mut nested = menu_form_value(None, &["note"]);
+        nested["pages"][0]["children"][0]["children"][0]["children"][0]["children"] =
+            json!([{"id": "node-nested", "component": "text", "text": "Nested"}]);
+        let mut link_child = menu_form_value(None, &["note"]);
+        let leaf = &mut link_child["pages"][0]["children"][0]["children"][0]["children"][0];
+        leaf["component"] = json!("menu_link");
+        leaf["props"] = json!({"label": "Apply", "url": "/ext/shift-record"});
+        leaf.as_object_mut().unwrap().remove("field");
+        for result in [direct, url, empty, duplicate, nested, link_child] {
+            let mut generation = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                result,
+            );
+            let mut store = MockStore::default();
+            assert!(
+                generate_workspace_draft(&mut generation, &mut store, &input())
+                    .await
+                    .is_err()
+            );
+            assert!(store.saved.is_empty());
+        }
+        let mut generation = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            menu_form_value(None, &["secret_note"]),
+        );
+        let mut store = MockStore::default();
+        let error = generate_workspace_draft(&mut generation, &mut store, &input())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_UNPROJECTED_FIELD");
+        assert!(store.saved.is_empty());
+    }
+
+    #[test]
+    fn menu_form_validator_bounds_direct_bindings_and_distinct_leaves() {
+        let leaf = |index: usize, field: &str| DocumentNode {
+            id: format!("node-leaf-{index}"),
+            component: "menu_field_value".to_owned(),
+            field: Some(field.to_owned()),
+            label: None,
+            text: None,
+            props: BTreeMap::from([(
+                "field".to_owned(),
+                NodePropValue::Text(field.to_owned()),
+            )]),
+            children: Vec::new(),
+        };
+        let form = |field: Option<&str>, children: Vec<DocumentNode>| DocumentNode {
+            id: "node-form".to_owned(),
+            component: "menu_form".to_owned(),
+            field: field.map(|field| field.to_owned()),
+            label: None,
+            text: None,
+            props: BTreeMap::new(),
+            children,
+        };
+        assert!(validate_menu_forms(&[form(None, vec![leaf(0, "note")])]).is_ok());
+        let thirty_two: Vec<DocumentNode> = (0..32)
+            .map(|index| leaf(index, &format!("field_{index}")))
+            .collect();
+        assert!(validate_menu_forms(&[form(None, thirty_two)]).is_ok());
+        let thirty_three: Vec<DocumentNode> = (0..33)
+            .map(|index| leaf(index, &format!("field_{index}")))
+            .collect();
+        assert!(validate_menu_forms(&[form(None, thirty_three)]).is_err());
+        assert!(validate_menu_forms(&[form(Some("note"), vec![leaf(0, "note")])]).is_err());
+        assert!(
+            validate_menu_forms(&[form(None, vec![leaf(0, "note"), leaf(1, "note")])]).is_err()
+        );
+        assert!(validate_menu_forms(&[form(None, Vec::new())]).is_err());
+    }
+
+    #[tokio::test]
+    async fn unprojected_field_names_in_instruction_are_rejected_before_the_provider() {
+        for instruction in [
+            "Bind secret_note here.".to_owned(),
+            "Bind amount here.".to_owned(),
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.field_access.insert(
+                "secret_note".to_owned(),
+                FieldAccess {
+                    locked: false,
+                    readable: false,
+                },
+            );
+            crafted.instruction = instruction;
+            let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
+    }
+
+    #[test]
+    fn outbound_guard_rejects_unprojected_bounds_and_document_live_text() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        let mut bounded = input();
+        bounded.field_access.insert(
+            "secret_note".to_owned(),
+            FieldAccess {
+                locked: false,
+                readable: false,
+            },
+        );
+        bounded.source_menu.fields[1].kind = MenuFieldKind::Number;
+        bounded.source_menu.fields[1].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(918273),
+            max_value: Some(999999),
+        });
+        bounded.instruction = "Cap each row at 918273 units.".to_owned();
+        assert_eq!(check(&bounded).unwrap_err().code, rejected);
+        let mut with_text = input();
+        with_text.source_document.pages[0].children[0].children[0].text =
+            Some("PRODUCTION-CUSTOMER-73629".to_owned());
+        assert!(check(&with_text).is_ok());
+        with_text.instruction =
+            "Use PRODUCTION-CUSTOMER-73629 as the heading.".to_owned();
+        assert_eq!(check(&with_text).unwrap_err().code, rejected);
+        let mut titled = input();
+        titled.source_menu.title = "Production Customer Portal".to_owned();
+        titled.instruction =
+            "Open the Production Customer Portal page.".to_owned();
+        assert_eq!(check(&titled).unwrap_err().code, rejected);
+    }
+
+    #[test]
+    fn request_builder_rejects_live_rows_with_schema_only_payload() {
+        let crafted = input();
+        let approved =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let mut dirty = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        dirty.fields[0].default = Some(json!("PRODUCTION-SECRET-918273"));
+        dirty.fields[0].read_audience = vec!["managers".to_owned()];
+        let live_rows = vec![SyntheticRow {
+            id: "live-row-1".to_owned(),
+            synthetic: false,
+            values: BTreeMap::from([(
+                "note".to_owned(),
+                json!("PRODUCTION-LIVE-918273"),
+            )]),
+        }];
+        let request = workspace_generation_request(&crafted, &dirty, &live_rows);
+        let text = request.to_string();
+        for forbidden in [
+            "PRODUCTION-LIVE-918273",
+            "live-row-1",
+            "PRODUCTION-SECRET-918273",
+            "managers",
+            "\"synthetic\":false",
+            "\"synthetic\":true",
+        ] {
+            assert!(!text.contains(forbidden), "{forbidden} in {text}");
+        }
+        assert_eq!(request["syntheticRows"], json!([]));
+        let projected: Vec<&str> = request["projectedSchema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(projected, ["note", "hours"]);
+        let messages = workspace_generation_messages(&crafted, &dirty, &live_rows);
+        let payload = user_payload(&messages);
+        assert_eq!(payload["syntheticRows"], request["syntheticRows"]);
+        let clean = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let exact_rows = synthetic_rows(&clean.fields, 1).unwrap();
+        let exact = workspace_generation_request(&crafted, &clean, &exact_rows);
+        assert_eq!(
+            exact["syntheticRows"],
+            serde_json::to_value(&exact_rows).unwrap()
+        );
+        assert_eq!(exact["syntheticRows"][0]["id"], json!("synthetic-0001"));
+        assert_eq!(exact["syntheticRows"][0]["synthetic"], json!(true));
+        assert_eq!(
+            exact["syntheticRows"][0]["values"]["note"],
+            json!("synthetic note 1")
+        );
+        let forged_rows = vec![SyntheticRow {
+            id: "synthetic-0001".to_owned(),
+            synthetic: true,
+            values: BTreeMap::from([(
+                "note".to_owned(),
+                json!("PRODUCTION-LIVE-918273"),
+            )]),
+        }];
+        let forged = workspace_generation_request(&crafted, &clean, &forged_rows);
+        assert_eq!(forged["syntheticRows"], json!([]));
+        assert!(!forged.to_string().contains("PRODUCTION-LIVE-918273"));
+        let forged_messages =
+            workspace_generation_messages(&crafted, &clean, &forged_rows);
+        assert_eq!(user_payload(&forged_messages)["syntheticRows"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn provider_unavailable_retry_sends_schema_only_payload() {
+        let mut mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("hours", "Hours"),
+        );
+        mock.failures = vec![BusinessError::new(
+            FailureKind::Unavailable,
+            "AI_PROVIDER_UNAVAILABLE",
+            "The AI provider could not complete this request.",
+        )];
+        let mut store = MockStore::default();
+        let record = generate_workspace_draft(&mut mock, &mut store, &input())
+            .await
+            .expect("schema-only retry draft");
+        assert_eq!(record.draft.definition.id, "workspace-shift");
+        assert_eq!(mock.resolve_calls, 1);
+        assert_eq!(mock.messages.len(), 2);
+        let first = user_payload(&mock.messages[0]);
+        let retry = user_payload(&mock.messages[1]);
+        let first_rows = first["syntheticRows"].as_array().unwrap();
+        assert_eq!(first_rows.len(), 2);
+        for row in first_rows {
+            assert_eq!(row["synthetic"], json!(true));
+        }
+        assert_eq!(retry["syntheticRows"], json!([]));
+        assert_eq!(retry["projectedSchema"], first["projectedSchema"]);
+        for key in [
+            "instruction",
+            "workspaceId",
+            "companyId",
+            "menuId",
+            "sourceVersion",
+            "menuVersion",
+        ] {
+            assert_eq!(retry[key], first[key], "{key}");
+        }
+        assert!(text(&mock.messages[1][0]).contains("schema-only"));
+        assert!(!text(&mock.messages[0][0]).contains("schema-only"));
+        for sent in &mock.messages {
+            let outbound = format!("{} {}", text(&sent[0]), text(&sent[1]));
+            for forbidden in [
+                "PRODUCTION-SECRET-918273",
+                "PRODUCTION-LIVE",
+                "Locked Secret Label",
+                "secret_note",
+                "shift.secret",
+                "Amount Label",
+                "shift.amount",
+                "managers",
+                "[REDACTED]",
+                "918273",
+            ] {
+                assert!(!outbound.contains(forbidden), "{forbidden} in {outbound}");
+            }
+        }
+        assert_eq!(store.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn non_transient_provider_error_is_not_retried_or_resent() {
+        let mut mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("hours", "Hours"),
+        );
+        mock.failures = vec![BusinessError::invalid(
+            "AI_PROVIDER_REJECTED",
+            "The AI provider rejected this request.",
+        )];
+        let mut store = MockStore::default();
+        let error = generate_workspace_draft(&mut mock, &mut store, &input())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "AI_PROVIDER_REJECTED");
+        assert!(!format!("{error:?}").contains("PRODUCTION"));
+        assert_eq!(mock.messages.len(), 1);
+        assert_eq!(
+            user_payload(&mock.messages[0])["syntheticRows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(store.saved.is_empty());
+    }
+
+    #[test]
+    fn short_unprojected_pin_field_is_rejected_as_token_but_not_substring() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let with_field = |base: &WorkspaceGenerationInput,
+                          name: &str,
+                          label: &str,
+                          ext: &str| {
+            let mut crafted = base.clone();
+            crafted.source_menu.fields.push(MenuField {
+                name: name.to_owned(),
+                label: label.to_owned(),
+                kind: MenuFieldKind::Text,
+                required: false,
+                validation: None,
+                default: None,
+                audience: Vec::new(),
+                read_audience: Vec::new(),
+                export_audience: Vec::new(),
+                extension_field: ext.to_owned(),
+            });
+            crafted.field_access.insert(
+                name.to_owned(),
+                FieldAccess {
+                    locked: false,
+                    readable: false,
+                },
+            );
+            crafted.approved_extension_fields.insert(ext.to_owned());
+            crafted
+        };
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        let pin = with_field(&input(), "pin", "Pin", "shift.pin");
+        for instruction in ["Bind pin here.", "Bind PIN here."] {
+            let mut crafted = pin.clone();
+            crafted.instruction = instruction.to_owned();
+            assert_eq!(check(&crafted).unwrap_err().code, rejected);
+        }
+        for instruction in [
+            "Add a shipping summary section.",
+            "Add a pinned summary section.",
+        ] {
+            let mut crafted = pin.clone();
+            crafted.instruction = instruction.to_owned();
+            assert!(check(&crafted).is_ok());
+        }
+        let mut cv = with_field(&input(), "cv", "CV", "shift.cv");
+        cv.instruction = "Bind cv here.".to_owned();
+        assert_eq!(check(&cv).unwrap_err().code, rejected);
+        let mut one = with_field(&input(), "a", "A", "shift.a");
+        one.instruction = "Add a compact hours summary section.".to_owned();
+        assert!(check(&one).is_ok());
+    }
+
+    #[tokio::test]
+    async fn credential_shaped_draft_text_is_rejected_before_save() {
+        let mut titled = draft_value("note", "Note");
+        titled["title"] = json!("api_key=latevalue918273");
+        let mut nested = draft_value("note", "Note");
+        nested["pages"][0]["children"][0]["children"][0]["children"] =
+            json!([{"id": "node-deep", "component": "text", "text": "sk_live_51H7examplevalue918273"}]);
+        let mut prop = draft_value("note", "Note");
+        prop["pages"][0]["children"][0]["children"][0]["props"]["label"] =
+            json!("password: hunter2value918273");
+        for result in [
+            draft_value("note", "sk_live_51H7examplevalue918273"),
+            titled,
+            nested,
+            prop,
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                result,
+            );
+            let mut store = MockStore::default();
+            let error = generate_workspace_draft(&mut mock, &mut store, &input())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+            assert!(!format!("{error:?}").contains("918273"));
+            assert!(store.saved.is_empty());
+        }
+        let mut mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("note", "Password reset help"),
+        );
+        let mut store = MockStore::default();
+        generate_workspace_draft(&mut mock, &mut store, &input())
+            .await
+            .expect("plain credential words draft");
+        assert_eq!(store.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn credential_shaped_instruction_is_rejected_before_the_provider() {
+        for instruction in [
+            "Use sk_live_51H7examplevalue918273 as the note text.".to_owned(),
+            r"Use sk\u005flive\u005f51H7examplevalue918273 as the note text.".to_owned(),
+            "Call the provider with Bearer [REDACTED]".to_owned(),
+            "Set api_key=latevalue918273 for the note.".to_owned(),
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.instruction = instruction;
+            let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+            assert!(!format!("{error:?}").contains("918273"));
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
+        let mut mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("note", "Note"),
+        );
+        let mut store = MockStore::default();
+        let mut crafted = input();
+        crafted.instruction = "Add a password reset help section.".to_owned();
+        generate_workspace_draft(&mut mock, &mut store, &crafted)
+            .await
+            .expect("plain credential words instruction");
+        assert_eq!(store.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn credential_shaped_provenance_is_rejected_before_the_provider() {
+        for variant in 0..3 {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            match variant {
+                0 => {
+                    mock.resolved.snapshot.provider =
+                        "sk_live_51H7examplevalue918273".to_owned();
+                }
+                1 => {
+                    mock.resolved.snapshot.model = "Bearer\tlatevalue918273".to_owned();
+                }
+                _ => {
+                    mock.resolved.snapshot.connection_id =
+                        Some("api_key=latevalue918273".to_owned());
+                }
+            }
+            let mut store = MockStore::default();
+            let error = generate_workspace_draft(&mut mock, &mut store, &input())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
+            assert!(!format!("{error:?}").contains("918273"));
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
     }
 }

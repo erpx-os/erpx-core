@@ -1,5 +1,6 @@
 use super::graph_revision_postgres::PgGraphRevisionStore;
 use crate::domain::default_workflow::MAX_VERSION;
+use crate::domain::graph_checkpoint::CheckpointState;
 use crate::domain::graph_document::{EdgeKind, GraphDocument, NodeKind};
 use crate::domain::graph_join::{JoinScope, JoinState, JoinStatus};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -15,10 +16,12 @@ const JOIN_BY_KEY: &str = "SELECT company_id,product,workflow,run_key,node_id,it
  FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6";
 const JOIN_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
  FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6 FOR UPDATE";
-const LOCK_RUN: &str = "SELECT status,version,lease_token,lease_fence,lease_until FROM workflow_graph_runs \
+const LOCK_RUN: &str = "SELECT status,version,lease_token,lease_fence,lease_until,output FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
-const RUN_PIN: &str = "SELECT version,lease_fence FROM workflow_graph_runs \
+const RUN_PIN: &str = "SELECT version,lease_fence,output FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
+const MIGRATIONS_BY_RUN: &str = "SELECT from_version,to_version,migrated_output \
+ FROM workflow_graph_migrations WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY from_version";
 const JOINS_BY_RUN: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
  FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY node_id,iteration";
 const INSERT_JOIN: &str = "INSERT INTO workflow_graph_joins(company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at) \
@@ -477,10 +480,108 @@ async fn fetch_join(
 
 struct LockedRun {
     status: String,
-    version: i64,
+    record_version: i64,
+    graph_revision: i64,
     lease_token: Option<String>,
     lease_fence: i64,
     lease_until: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+struct SuccessorLink {
+    from_version: i64,
+    to_version: i64,
+    migrated: CheckpointState,
+}
+
+fn checkpoint_of(output: &Value) -> Result<Option<CheckpointState>, Error> {
+    if output.as_object().is_some_and(|object| object.is_empty()) {
+        return Ok(None);
+    }
+    CheckpointState::parse(&output.to_string())
+        .map(Some)
+        .map_err(|_| Error::from(source_invalid()))
+}
+
+fn effective_revision(
+    scope: &GraphJoinScope,
+    record_version: i64,
+    output: &Value,
+    successors: &[SuccessorLink],
+) -> Result<i64, Error> {
+    if !valid_version(record_version) {
+        return Err(source_invalid().into());
+    }
+    let mut current = record_version;
+    let mut visited: HashSet<i64> = HashSet::from([current]);
+    let mut head_pin = None;
+    for link in successors {
+        let migrated = &link.migrated;
+        let coherent = link.from_version == current
+            && valid_version(link.from_version)
+            && valid_version(link.to_version)
+            && link.to_version > link.from_version
+            && u64::try_from(link.to_version).ok() == Some(migrated.pin().graph_revision())
+            && migrated.pin().graph_id() == scope.workflow
+            && migrated.scope().tenant_id() == scope.company.as_str()
+            && migrated.scope().run_id() == scope.run_key
+            && visited.insert(link.to_version);
+        if !coherent {
+            return Err(source_invalid().into());
+        }
+        current = link.to_version;
+        head_pin = Some(migrated.pin().clone());
+    }
+    let Some(checkpoint) = checkpoint_of(output)? else {
+        return if successors.is_empty() {
+            Ok(record_version)
+        } else {
+            Err(source_invalid().into())
+        };
+    };
+    let coherent = checkpoint.scope().tenant_id() == scope.company.as_str()
+        && checkpoint.scope().run_id() == scope.run_key
+        && checkpoint.pin().graph_id() == scope.workflow
+        && i64::try_from(checkpoint.pin().graph_revision()).ok() == Some(current)
+        && head_pin.as_ref().is_none_or(|pin| pin == checkpoint.pin());
+    if !coherent {
+        return Err(source_invalid().into());
+    }
+    Ok(current)
+}
+
+async fn fetch_successors(
+    connection: &mut PgConnection,
+    scope: &GraphJoinScope,
+) -> Result<Vec<SuccessorLink>, Error> {
+    let rows = sqlx::query(MIGRATIONS_BY_RUN)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut links = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let migrated_output: Value = row.try_get("migrated_output")?;
+        links.push(SuccessorLink {
+            from_version: row.try_get("from_version")?,
+            to_version: row.try_get("to_version")?,
+            migrated: CheckpointState::parse(&migrated_output.to_string())
+                .map_err(|_| source_invalid())?,
+        });
+    }
+    Ok(links)
+}
+
+async fn authoritative_revision(
+    connection: &mut PgConnection,
+    scope: &GraphJoinScope,
+    record_version: i64,
+    output: &Value,
+) -> Result<i64, Error> {
+    let successors = fetch_successors(connection, scope).await?;
+    effective_revision(scope, record_version, output, &successors)
 }
 
 fn deny_terminal(run: &LockedRun) -> Result<(), Error> {
@@ -536,17 +637,21 @@ async fn lock_run(
     let Some(row) = row else {
         return Err(run_not_found().into());
     };
-    let run = LockedRun {
-        status: row.try_get("status")?,
-        version: row.try_get("version")?,
+    let status: String = row.try_get("status")?;
+    let record_version: i64 = row.try_get("version")?;
+    let output: Value = row.try_get("output")?;
+    if !is_terminal_run(&status) && !is_active_run(&status) {
+        return Err(source_invalid().into());
+    }
+    let graph_revision = authoritative_revision(connection, scope, record_version, &output).await?;
+    Ok(LockedRun {
+        status,
+        record_version,
+        graph_revision,
         lease_token: row.try_get("lease_token")?,
         lease_fence: row.try_get("lease_fence")?,
         lease_until: row.try_get("lease_until")?,
-    };
-    if !is_terminal_run(&run.status) && !is_active_run(&run.status) {
-        return Err(source_invalid().into());
-    }
-    Ok(run)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -972,12 +1077,14 @@ async fn fetch_run_pin(
     let Some(row) = row else {
         return Err(run_not_found().into());
     };
-    let version: i64 = row.try_get("version")?;
+    let record_version: i64 = row.try_get("version")?;
     let lease_fence: i64 = row.try_get("lease_fence")?;
-    if !valid_version(version) || lease_fence < 0 || lease_fence > MAX_VERSION {
+    let output: Value = row.try_get("output")?;
+    if !valid_version(record_version) || lease_fence < 0 || lease_fence > MAX_VERSION {
         return Err(source_invalid().into());
     }
-    Ok((version, lease_fence))
+    let graph_revision = authoritative_revision(connection, scope, record_version, &output).await?;
+    Ok((graph_revision, lease_fence))
 }
 
 async fn require_steps_complete(
@@ -1061,7 +1168,7 @@ impl PgGraphJoinStore {
                     connection,
                     scope,
                     &existing.state,
-                    locked.version,
+                    locked.graph_revision,
                     locked.lease_fence,
                 )
                 .await?;
@@ -1109,7 +1216,7 @@ impl PgGraphJoinStore {
             connection,
             scope,
             &existing.state,
-            locked.version,
+            locked.graph_revision,
             locked.lease_fence,
         )
         .await?;
@@ -1162,8 +1269,8 @@ impl PgGraphJoinStore {
     ) -> Result<(), Error> {
         require_transaction(connection)?;
         scope.validate()?;
-        let (version, lease_fence) = fetch_run_pin(connection, scope).await?;
-        let document = fetch_pinned_document(connection, scope, version).await?;
+        let (graph_revision, lease_fence) = fetch_run_pin(connection, scope).await?;
+        let document = fetch_pinned_document(connection, scope, graph_revision).await?;
         for join in self.list_for_run(connection, scope).await? {
             require_replayable(&join)?;
             for branch in receipt_branches(&join.state) {
@@ -1216,7 +1323,7 @@ impl PgGraphJoinStore {
         if !join.state.expected().iter().any(|branch| branch == branch_id) {
             return Err(step_invalid().into());
         }
-        let document = fetch_pinned_document(connection, scope, locked.version).await?;
+        let document = fetch_pinned_document(connection, scope, locked.graph_revision).await?;
         validate_step_edge(&document, &scope.node_id, branch_id, node_id, next_node)?;
         let existing = fetch_branch_steps(connection, scope, branch_id).await?;
         for step in &existing {
@@ -1296,8 +1403,8 @@ impl PgGraphJoinStore {
         if !join.state.expected().iter().any(|branch| branch == branch_id) {
             return Err(step_invalid().into());
         }
-        let (version, _) = fetch_run_pin(connection, scope).await?;
-        let document = fetch_pinned_document(connection, scope, version).await?;
+        let (graph_revision, _) = fetch_run_pin(connection, scope).await?;
+        let document = fetch_pinned_document(connection, scope, graph_revision).await?;
         let steps = fetch_branch_steps(connection, scope, branch_id).await?;
         for step in &steps {
             validate_step_edge(&document, &scope.node_id, branch_id, &step.node_id, step.next_node.as_deref())?;
@@ -1331,7 +1438,7 @@ impl PgGraphJoinStore {
         };
         let resumed = join.state.resume().map_err(|_| source_invalid())?;
         let next = resumed.receive(expected_revision, &domain, branch, key)?;
-        require_steps_complete(connection, scope, branch, locked.version, locked.lease_fence)
+        require_steps_complete(connection, scope, branch, locked.graph_revision, locked.lease_fence)
             .await?;
         if next.revision() == resumed.revision() {
             require_replayable(&join)?;
@@ -1631,7 +1738,8 @@ mod tests {
     fn locked_run() -> LockedRun {
         LockedRun {
             status: "running".to_owned(),
-            version: 1,
+            record_version: 1,
+            graph_revision: 1,
             lease_token: Some(hash_token("owner-1-token-0001")),
             lease_fence: 1,
             lease_until: Some(200),
@@ -2251,5 +2359,94 @@ mod tests {
                 "{company} {product} {workflow} {run_key}"
             );
         }
+    }
+
+    fn checkpoint(revision: u64) -> CheckpointState {
+        use crate::domain::graph_checkpoint::CheckpointScope;
+        CheckpointState::for_document(
+            CheckpointScope::new("company-1", "run-key-1").unwrap(),
+            "approve",
+            revision,
+            &parallel_doc(),
+            "s",
+        )
+        .unwrap()
+    }
+
+    fn checkpoint_output(revision: u64) -> Value {
+        serde_json::from_str(&checkpoint(revision).encode().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn authoritative_revision_follows_migrated_pin_not_record_version() {
+        let migrated = SuccessorLink {
+            from_version: 1,
+            to_version: 2,
+            migrated: checkpoint(2),
+        };
+        assert_eq!(effective_revision(&scope(), 1, &json!({}), &[]).unwrap(), 1);
+        assert_eq!(
+            code(effective_revision(&scope(), 1, &json!({}), std::slice::from_ref(&migrated))),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        assert_eq!(
+            effective_revision(&scope(), 1, &checkpoint_output(1), &[]).unwrap(),
+            1
+        );
+        assert_eq!(
+            effective_revision(&scope(), 1, &checkpoint_output(2), std::slice::from_ref(&migrated)).unwrap(),
+            2
+        );
+        assert_eq!(
+            code(effective_revision(&scope(), 1, &checkpoint_output(1), std::slice::from_ref(&migrated))),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        assert_eq!(
+            code(effective_revision(&scope(), 1, &checkpoint_output(3), std::slice::from_ref(&migrated))),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        let broken = SuccessorLink {
+            from_version: 2,
+            to_version: 3,
+            migrated: checkpoint(3),
+        };
+        assert_eq!(
+            code(effective_revision(&scope(), 1, &checkpoint_output(2), &[broken])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        let forged = SuccessorLink {
+            from_version: 1,
+            to_version: 3,
+            migrated: checkpoint(2),
+        };
+        assert_eq!(
+            code(effective_revision(&scope(), 1, &checkpoint_output(2), &[forged])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        assert_eq!(
+            code(effective_revision(&scope(), 1, &json!({"pin": {}}), &[])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        assert_eq!(
+            code(effective_revision(&scope(), 0, &json!({}), &[])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        assert!(LOCK_RUN.contains("output"), "{LOCK_RUN}");
+        assert!(RUN_PIN.contains("output"), "{RUN_PIN}");
+        assert!(MIGRATIONS_BY_RUN.contains("workflow_graph_migrations"), "{MIGRATIONS_BY_RUN}");
+        assert!(MIGRATIONS_BY_RUN.contains("migrated_output"), "{MIGRATIONS_BY_RUN}");
+        let existing = vec![branch_step(1, "k1", "a", Some("join-1"))];
+        let output = json!({ "ok": true });
+        assert_eq!(
+            step_disposition(&existing, "a", 0, "k1", "a", Some("join-1"), &output),
+            StepDisposition::Replay(existing[0].clone())
+        );
+        assert_eq!(
+            code(validate_step_edge(&parallel_doc(), "join-1", "a", "a", Some("join-1"))),
+            "GRAPH_JOIN_STEP_INVALID"
+        );
+        assert!(validate_step_edge(&parallel_doc(), "join-1", "a", "a", Some("a2")).is_ok());
+        assert_eq!(locked_run().record_version, 1);
+        assert_eq!(locked_run().graph_revision, 1);
     }
 }

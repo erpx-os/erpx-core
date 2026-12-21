@@ -84,6 +84,18 @@ fn string_field(value: &Value, name: &str) -> Result<String, BusinessError> {
         .ok_or_else(|| invalid("INVALID_REQUEST_BODY"))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeSessionBody {
+    token: String,
+}
+
+fn revoke_token(body: RevokeSessionBody) -> Result<String, BusinessError> {
+    (!body.token.trim().is_empty())
+        .then_some(body.token)
+        .ok_or_else(|| invalid("INVALID_REQUEST_BODY"))
+}
+
 fn status() -> Response {
     private(
         Json(AccountOperationResponse { status: true }).into_response(),
@@ -97,8 +109,8 @@ async fn revoke_session(State(service): State<Arc<SessionOps>>, request: Request
         let audience = authority(service.authentication(), request.headers())?;
         check_origin(service.authentication(), &audience, request.headers())?;
         let proof = presented(request.headers(), &audience)?;
-        let value: Value = json(request).await?;
-        let token = string_field(&value, "token")?;
+        let body: RevokeSessionBody = json(request).await?;
+        let token = revoke_token(body)?;
         service.revoke_session(&proof, audience, &token).await?;
         Ok::<_, BusinessError>(status())
     }
@@ -571,6 +583,34 @@ mod tests {
         .await;
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         assert!(body.contains("INVALID_REQUEST_BODY"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn revoke_session_rejects_ambiguous_bodies_without_revoking() {
+        let fake = authed();
+        let bodies = [
+            format!(r#"{{"token":"{TOKEN}","userId":"victim"}}"#),
+            format!(r#"{{"token":"{TOKEN}","all":true}}"#),
+            format!(r#"{{"token":"{}","token":"{}"}}"#, TOKEN, "b".repeat(64)),
+            r#"{"token":""}"#.to_owned(),
+        ];
+        for body in &bodies {
+            let (status, _, text) = call(
+                fake.clone(),
+                request(
+                    "/api/auth/revoke-session",
+                    HOST,
+                    Some(account_cookie()),
+                    Some(ORIGIN),
+                    body,
+                ),
+            )
+            .await;
+            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{body}");
+            assert!(text.contains("INVALID_REQUEST_BODY"), "{body}: {text}");
+        }
+        assert!(fake.calls.lock().unwrap().is_empty());
+        assert_eq!(*fake.target.lock().unwrap(), None);
     }
 
     #[tokio::test]

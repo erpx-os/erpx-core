@@ -15,7 +15,7 @@ pub struct TargetPrice {
     pub base_monthly_satang: i64,
     pub included_original_bytes: i64,
     pub storage_satang_per_gb_month: i64,
-    pub ai_markup_percent: i64,
+    pub ai_markup_percent: Option<i64>,
     pub seat_terms_status: String,
     pub included_seats: Option<i64>,
     pub seat_monthly_satang: Option<i64>,
@@ -238,7 +238,12 @@ pub fn rate_target_ai(
     price: &TargetPrice,
     verified_provider_cost_satang: i64,
 ) -> Result<i64, BusinessError> {
-    let markup = integer(price.ai_markup_percent, "INVALID_AI_MARKUP")?;
+    let markup = integer(
+        price
+            .ai_markup_percent
+            .ok_or_else(|| error("PRICE_UNAVAILABLE"))?,
+        "INVALID_AI_MARKUP",
+    )?;
     if markup > 100 {
         return Err(error("INVALID_AI_MARKUP"));
     }
@@ -320,7 +325,7 @@ mod tests {
             base_monthly_satang: 149_000,
             included_original_bytes: 20_000_000_000,
             storage_satang_per_gb_month: 500,
-            ai_markup_percent: 10,
+            ai_markup_percent: Some(10),
             seat_terms_status: "defined".into(),
             included_seats: Some(0),
             seat_monthly_satang: Some(49_900),
@@ -514,7 +519,7 @@ mod tests {
         zero.base_monthly_satang = 0;
         zero.storage_satang_per_gb_month = 0;
         zero.seat_monthly_satang = Some(0);
-        zero.ai_markup_percent = 0;
+        zero.ai_markup_percent = Some(0);
         assert_eq!(
             rate_target_base(&zero, "2026-10", 1_791_000_000_000).unwrap(),
             0
@@ -551,6 +556,57 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "SEAT_PRICE_UNDEFINED");
+    }
+
+    #[test]
+    fn missing_ai_markup_is_price_unavailable_not_zero() {
+        let mut missing = price();
+        missing.ai_markup_percent = None;
+        for cost in [0, 1_000] {
+            let error = rate_target_ai(&missing, cost).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "PRICE_UNAVAILABLE");
+        }
+        let zero = price();
+        let mut true_zero = zero.clone();
+        true_zero.ai_markup_percent = Some(0);
+        assert_eq!(rate_target_ai(&true_zero, 1_000).unwrap(), 1_000);
+        assert_eq!(rate_target_ai(&true_zero, 0).unwrap(), 0);
+        let mut over_cap = zero;
+        over_cap.ai_markup_percent = Some(101);
+        let error = rate_target_ai(&over_cap, 1_000).unwrap_err();
+        assert_eq!(error.code, "INVALID_AI_MARKUP");
+    }
+
+    #[test]
+    fn ai_markup_half_up_bounds_applied_once() {
+        let p = price();
+        assert_eq!(rate_target_ai(&p, 7_500).unwrap(), 8_250);
+        assert_eq!(rate_target_ai(&p, 5).unwrap(), 6);
+        assert_eq!(rate_target_ai(&p, 4).unwrap(), 4);
+        assert_eq!(rate_target_ai(&p, 15).unwrap(), 17);
+        let mut capped = p.clone();
+        capped.ai_markup_percent = Some(100);
+        assert_eq!(rate_target_ai(&capped, 1_000).unwrap(), 2_000);
+        assert_eq!(rate_target_ai(&capped, 1).unwrap(), 2);
+        let mut negative = p.clone();
+        negative.ai_markup_percent = Some(-1);
+        assert_eq!(
+            rate_target_ai(&negative, 1_000).unwrap_err().code,
+            "INVALID_AI_MARKUP"
+        );
+        assert_eq!(
+            rate_target_ai(&p, -1).unwrap_err().code,
+            "INVALID_PROVIDER_COST"
+        );
+        let mut zero_markup = p.clone();
+        zero_markup.ai_markup_percent = Some(0);
+        assert_eq!(
+            rate_target_ai(&zero_markup, MAX_SAFE_INTEGER as i64).unwrap(),
+            MAX_SAFE_INTEGER as i64
+        );
+        let error = rate_target_ai(&capped, MAX_SAFE_INTEGER as i64).unwrap_err();
+        assert_eq!(error.code, "TARGET_CHARGE_OUT_OF_RANGE");
     }
 
     #[test]

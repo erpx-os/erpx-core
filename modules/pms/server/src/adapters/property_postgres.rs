@@ -9,6 +9,7 @@
 //! cross-owner probes (organization branch, Finance chart/accounts,
 //! party/product scope, attachment publications, POS Stripe
 //! connection) inside the same caller unit.
+use crate::adapters::native_read_sql::PmsReadMode;
 use crate::adapters::room_board::record_row;
 use crate::application::property::{
     PmsBookingPublishFacts, PmsPropertyPorts, PmsPropertyReferenceFacts, PmsPropertyRepository,
@@ -898,11 +899,30 @@ fn rate_facts(data_json: &str) -> Result<(bool, bool), Error> {
 /// the repository over `&mut PgConnection` and this unit ports value
 /// side by side with no second mutable borrow. A missing connection
 /// fails closed before any SQL runs.
-pub struct PgPmsPropertyPorts;
+pub struct PgPmsPropertyPorts {
+    mode: PmsReadMode,
+}
 
 impl PgPmsPropertyPorts {
     pub fn new() -> Self {
-        Self
+        Self {
+            mode: PmsReadMode::LegacyShared,
+        }
+    }
+
+    pub fn with_mode(mode: PmsReadMode) -> Self {
+        Self { mode }
+    }
+
+    pub fn mode(&self) -> PmsReadMode {
+        self.mode
+    }
+
+    fn require_shared(&self, code: &'static str) -> Result<(), Error> {
+        match self.mode {
+            PmsReadMode::LegacyShared => Ok(()),
+            PmsReadMode::Split => Err(PersistenceError::new(code).into()),
+        }
     }
 }
 
@@ -954,6 +974,7 @@ impl PmsPropertyPorts for PgPmsPropertyPorts {
                 )));
             };
             serializable(&mut *connection).await?;
+            self.require_shared("PMS_PROPERTY_FINANCE_OWNER_REQUIRED")?;
             // The retained schema requires the literal Finance
             // acknowledgement; the domain validation refuses earlier
             // in the command flow, this guard fails direct calls closed.
@@ -1106,6 +1127,7 @@ impl PmsPropertyPorts for PgPmsPropertyPorts {
             .bind(&facts.property_id)
             .fetch_all(&mut *connection)
             .await?;
+            self.require_shared("PMS_PROPERTY_FINANCE_OWNER_REQUIRED")?;
             for party in &parties {
                 let row = sqlx::query(
                     "SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2 \
@@ -1174,6 +1196,7 @@ impl PmsPropertyPorts for PgPmsPropertyPorts {
                 )));
             };
             serializable(&mut *connection).await?;
+            self.require_shared("PMS_PROPERTY_FINANCE_OWNER_REQUIRED")?;
             // Retained `validSetup` chart probe (`PG_CHART_ACTIVE_SQL`).
             let chart = sqlx::query(
                 "SELECT id FROM finance_charts WHERE id=$1 AND company_id=$2 \
@@ -1365,6 +1388,7 @@ impl PmsPropertyPorts for PgPmsPropertyPorts {
                         "Finance must approve online liability accounts before publishing prepaid rates",
                     ));
                 }
+                self.require_shared("PMS_PROPERTY_POS_OWNER_REQUIRED")?;
                 // Retained `pms_readposconnectionsaccount_535`.
                 let row = sqlx::query(
                     "SELECT account_id,livemode FROM pos_connections \
@@ -1553,6 +1577,28 @@ mod tests {
         assert_eq!(
             rate_facts("{\"collection\":{\"cancellationFeePercent\":\"5\"}}").unwrap(),
             (true, false)
+        );
+    }
+
+    #[test]
+    fn split_mode_blocks_foreign_owner_probes_and_legacy_keeps_them() {
+        let legacy = PgPmsPropertyPorts::new();
+        assert_eq!(legacy.mode(), PmsReadMode::LegacyShared);
+        assert!(legacy.require_shared("PMS_PROPERTY_FINANCE_OWNER_REQUIRED").is_ok());
+        assert!(legacy.require_shared("PMS_PROPERTY_POS_OWNER_REQUIRED").is_ok());
+        let split = PgPmsPropertyPorts::with_mode(PmsReadMode::Split);
+        assert_eq!(split.mode(), PmsReadMode::Split);
+        let code = |result: Result<(), Error>| match result.unwrap_err() {
+            PgTransactionError::Persistence(error) => error.code,
+            PgTransactionError::Business(error) => error.code,
+        };
+        assert_eq!(
+            code(split.require_shared("PMS_PROPERTY_FINANCE_OWNER_REQUIRED")),
+            "PMS_PROPERTY_FINANCE_OWNER_REQUIRED"
+        );
+        assert_eq!(
+            code(split.require_shared("PMS_PROPERTY_POS_OWNER_REQUIRED")),
+            "PMS_PROPERTY_POS_OWNER_REQUIRED"
         );
     }
 }

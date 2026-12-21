@@ -34,7 +34,7 @@ pub struct TargetPriceRow {
     pub base_monthly_satang: String,
     pub included_original_bytes: String,
     pub storage_satang_per_gb_month: String,
-    pub ai_markup_percent: i32,
+    pub ai_markup_percent: Option<i32>,
     pub seat_terms_status: String,
     pub included_seats: Option<i32>,
     pub seat_monthly_satang: Option<String>,
@@ -77,7 +77,7 @@ pub fn map_price(row: &TargetPriceRow) -> Result<TargetPrice, BusinessError> {
         base_monthly_satang: number(&row.base_monthly_satang)?,
         included_original_bytes: number(&row.included_original_bytes)?,
         storage_satang_per_gb_month: number(&row.storage_satang_per_gb_month)?,
-        ai_markup_percent: i64::from(row.ai_markup_percent),
+        ai_markup_percent: row.ai_markup_percent.map(i64::from),
         seat_terms_status: row.seat_terms_status.clone(),
         included_seats: row.included_seats.map(i64::from),
         seat_monthly_satang: row
@@ -128,7 +128,7 @@ mod tests {
             base_monthly_satang: "149000".into(),
             included_original_bytes: "20000000000".into(),
             storage_satang_per_gb_month: "500".into(),
-            ai_markup_percent: 10,
+            ai_markup_percent: Some(10),
             seat_terms_status: "defined".into(),
             included_seats: Some(0),
             seat_monthly_satang: Some("49900".into()),
@@ -163,6 +163,9 @@ mod tests {
         let mut missing_fee = row.clone();
         missing_fee.seat_monthly_satang = None;
         assert_eq!(map_price(&missing_fee).unwrap().seat_monthly_satang, None);
+        let mut missing_markup = row.clone();
+        missing_markup.ai_markup_percent = None;
+        assert_eq!(map_price(&missing_markup).unwrap().ai_markup_percent, None);
         row.base_monthly_satang = "0".into();
         row.included_original_bytes = " 0 ".into();
         row.storage_satang_per_gb_month = "0".into();

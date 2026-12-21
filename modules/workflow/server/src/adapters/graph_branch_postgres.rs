@@ -483,6 +483,15 @@ async fn lock_run(
     })
 }
 
+fn pinned_coherent(run: &GraphRun, locked: &LockedRun, scope: &GraphBranchScope) -> bool {
+    let checkpoint = &run.checkpoint;
+    checkpoint.scope().tenant_id() == scope.company.as_str()
+        && checkpoint.scope().run_id() == scope.run_key
+        && checkpoint.pin().graph_id() == scope.workflow
+        && u64::try_from(run.version).ok() == Some(checkpoint.pin().graph_revision())
+        && u64::try_from(locked.lease_fence).ok() == Some(checkpoint.lease_generation())
+}
+
 async fn fetch_locked(
     connection: &mut PgConnection,
     scope: &GraphBranchScope,
@@ -494,6 +503,7 @@ async fn fetch_locked(
     if run.lease_fence != locked.lease_fence
         || run.cursor_seq != locked.cursor_seq
         || run.lease_until != locked.lease_until
+        || !pinned_coherent(&run, &locked, scope)
     {
         return Err(source_invalid().into());
     }
@@ -669,9 +679,11 @@ impl PgGraphBranchStore {
 mod tests {
     use super::*;
     use crate::domain::graph_branch::Branch;
+    use crate::domain::graph_checkpoint::{CheckpointScope, CheckpointState};
     use crate::domain::graph_condition::{
         ComparisonOperator, ConditionValue, GraphCondition, GraphConditionError,
     };
+    use crate::domain::graph_document::GraphDocument;
 
     fn scope() -> GraphBranchScope {
         GraphBranchScope {
@@ -992,6 +1004,168 @@ mod tests {
             )),
             "GRAPH_BRANCH_LEASE_STALE"
         );
+    }
+
+    const PIN_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"c\",\"kind\":\"condition\",\"config\":{\"conditionId\":\"route-1\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"c\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"a\",\"to\":\"e\",\"kind\":\"next\"}]}";
+
+    fn pinned_run(version: i64, tenant: &str, graph: &str, revision: u64) -> GraphRun {
+        let checkpoint = CheckpointState::for_document(
+            CheckpointScope::new(tenant, "run-key-1").unwrap(),
+            graph,
+            revision,
+            &GraphDocument::parse(PIN_DOC).unwrap(),
+            "s",
+        )
+        .unwrap();
+        GraphRun {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-key-1".into(),
+            start_node: "s".into(),
+            version,
+            status: "running".into(),
+            cursor_node: Some("s".into()),
+            cursor_seq: 0,
+            lease_token: None,
+            lease_fence: 0,
+            lease_until: Some(200),
+            created_at: 1,
+            updated_at: 1,
+            checkpoint,
+        }
+    }
+
+    #[test]
+    fn pinned_coherent_rejects_cross_tenant_and_stale_pin() {
+        let scope = scope();
+        let held = LockedRun {
+            lease_token: Some(hash_token("owner-1-token-0001")),
+            lease_fence: 0,
+            lease_until: Some(200),
+            cursor_seq: 0,
+        };
+        assert!(pinned_coherent(
+            &pinned_run(2, "company-1", "approve", 2),
+            &held,
+            &scope
+        ));
+        assert!(!pinned_coherent(
+            &pinned_run(1, "company-1", "approve", 2),
+            &held,
+            &scope
+        ));
+        assert!(!pinned_coherent(
+            &pinned_run(2, "company-2", "approve", 2),
+            &held,
+            &scope
+        ));
+        assert!(!pinned_coherent(
+            &pinned_run(2, "company-1", "other", 2),
+            &held,
+            &scope
+        ));
+        let fenced = LockedRun {
+            lease_token: Some(hash_token("owner-1-token-0001")),
+            lease_fence: 1,
+            lease_until: Some(200),
+            cursor_seq: 0,
+        };
+        assert!(!pinned_coherent(
+            &pinned_run(2, "company-1", "approve", 2),
+            &fenced,
+            &scope
+        ));
+    }
+
+    #[test]
+    fn migrated_replay_rejects_stale_version_and_former_owner() {
+        let branch = decided();
+        let transferred = LockedRun {
+            lease_token: Some(hash_token("owner-2-token-0002")),
+            lease_fence: 2,
+            lease_until: Some(200),
+            cursor_seq: 2,
+        };
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                2,
+                &transferred,
+                "owner-2-token-0002",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                2,
+                &transferred,
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &other_plan(),
+                2,
+                &transferred,
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        let foreign = branch_from_stored(
+            &scope(),
+            "company-2",
+            &branch.product,
+            &branch.workflow,
+            &branch.run_key,
+            &branch.branch_key,
+            &branch.node_id,
+            branch.graph_version,
+            &plan_value(&branch.plan).unwrap(),
+            &branch.winning_branch,
+            &branch.winning_target,
+            10,
+            branch.winning_fallback,
+            branch.base_revision,
+            branch.lease_fence,
+            branch.created_at,
+            branch.updated_at,
+        );
+        assert_eq!(code(foreign), "GRAPH_BRANCH_SOURCE_INVALID");
+        let foreign_run = branch_from_stored(
+            &scope(),
+            branch.company.as_str(),
+            &branch.product,
+            &branch.workflow,
+            "run-key-2",
+            &branch.branch_key,
+            &branch.node_id,
+            branch.graph_version,
+            &plan_value(&branch.plan).unwrap(),
+            &branch.winning_branch,
+            &branch.winning_target,
+            10,
+            branch.winning_fallback,
+            branch.base_revision,
+            branch.lease_fence,
+            branch.created_at,
+            branch.updated_at,
+        );
+        assert_eq!(code(foreign_run), "GRAPH_BRANCH_SOURCE_INVALID");
     }
 
     #[test]

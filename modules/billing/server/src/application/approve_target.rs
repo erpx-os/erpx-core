@@ -36,7 +36,7 @@ use crate::domain::command::{
 use crate::domain::forecast_read::billing_month;
 use crate::domain::target::TargetBillingPeriodView;
 use crate::domain::target_pricing::month_bounds;
-use crate::domain::target_rate_command::assignment_required;
+use crate::domain::target_rate_command::{assignment_required, license_required};
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 
 /// The locked account facts the approval reads after the version CAS.
@@ -134,6 +134,11 @@ impl StripeCustomerPort for UnavailableStripeCustomer {
 }
 
 pub trait ApproveTargetRepository: TargetBillingRepository {
+    fn license_entitled<'a>(
+        &'a mut self,
+        actor: &'a BillingActor,
+        target: &'a HoldingId,
+    ) -> BillingFuture<'a, bool, Self::Error>;
     fn digest<'a>(&'a mut self, value: &'a str) -> BillingFuture<'a, String, Self::Error>;
     fn lock_holding<'a>(&'a mut self, holding: &'a HoldingId)
     -> BillingFuture<'a, (), Self::Error>;
@@ -455,6 +460,19 @@ where
         now,
     } = facts;
     let month = validated.target_month.as_str();
+    actor.require_cost_command(target, now)?;
+    if !repository.license_entitled(actor, target).await? {
+        return Err(license_required().into());
+    }
+    if account.version != command.expected_version {
+        return Err(version_conflict().into());
+    }
+    if period.holding_id != target.as_str()
+        || period.month != month
+        || command.target_month.as_deref() != Some(month)
+    {
+        return Err(source_invalid().into());
+    }
     if period
         .assignment
         .as_ref()
@@ -588,6 +606,9 @@ where
 {
     actor.require_cost_command(target, now)?;
     let validated = command.validate()?;
+    if !repository.license_entitled(actor, target).await? {
+        return Err(license_required().into());
+    }
     let identity = command.identity(actor, target);
     let request_hash = repository.digest(&identity).await?;
     if !valid_hash(&request_hash) {
@@ -651,7 +672,7 @@ mod tests {
         OperatingCategories, OperatingCategory, PeriodApproval, PeriodAssignment,
         PeriodCompleteness, TargetMeasuredEvidence, TargetPriceView, TargetRatedLine,
     };
-    use erpx_platform_shared_server::public::{AssignmentId, CommandKey, UserId};
+    use erpx_platform_shared_server::public::{AssignmentId, CommandKey, FailureKind, UserId};
     use std::collections::HashMap;
     use std::future::Future;
 
@@ -659,6 +680,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeRepo {
+        entitled: bool,
         calls: Vec<String>,
         enrollment: Option<AdvanceEnrollment>,
         latest_end: Option<i64>,
@@ -699,6 +721,7 @@ mod tests {
 
     fn happy_repo() -> FakeRepo {
         FakeRepo {
+            entitled: true,
             rollout: true,
             target_enrollment: Some("enroll-1".into()),
             target_period_row: Some(TargetPeriodRow {
@@ -901,6 +924,13 @@ mod tests {
     }
 
     impl ApproveTargetRepository for FakeRepo {
+        fn license_entitled<'a>(
+            &'a mut self,
+            _actor: &'a BillingActor,
+            _target: &'a HoldingId,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(self.entitled) })
+        }
         fn digest<'a>(&'a mut self, _v: &'a str) -> BillingFuture<'a, String, Self::Error> {
             Box::pin(async move { Ok(HASH.to_owned()) })
         }
@@ -1165,7 +1195,7 @@ mod tests {
                 base_monthly_satang: 100,
                 included_original_bytes: 0,
                 storage_satang_per_gb_month: 0,
-                ai_markup_percent: 10,
+                ai_markup_percent: Some(10),
                 seat_terms_status: "defined".into(),
                 included_seats: Some(0),
                 seat_monthly_satang: Some(0),
@@ -1272,6 +1302,32 @@ mod tests {
             },
             repo,
             port,
+        )
+        .await
+    }
+
+    async fn run_with_actor(
+        repo: &mut FakeRepo,
+        acting: &BillingActor,
+        period: &TargetBillingPeriodView,
+        acct: &ApproveAccountSnapshot,
+    ) -> Result<CommandReceipt, BusinessError> {
+        let cmd = command();
+        let validated = cmd.validate().unwrap();
+        let mut port = UnavailableStripeCustomer;
+        approve_target_with_period(
+            ApproveFacts {
+                actor: acting,
+                target: &HoldingId::new("h001").unwrap(),
+                command: &cmd,
+                validated: &validated,
+                period,
+                account: acct,
+                request_hash: HASH,
+                now: now(),
+            },
+            repo,
+            &mut port,
         )
         .await
     }
@@ -1664,5 +1720,101 @@ mod tests {
                 .await
                 .unwrap_err();
         assert_eq!(err.code, "KEY_CONFLICT");
+    }
+
+    #[tokio::test]
+    async fn approve_with_period_rejects_unverified_and_stale_facts_before_charging() {
+        let mut owner = actor();
+        owner.platform = false;
+        owner.role = "holding_owner".into();
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &owner, &period_view(), &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "FORBIDDEN");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(repo.queued_issue.is_none());
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+
+        let mut auditor = actor();
+        auditor.role = "platform_auditor".into();
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &auditor, &period_view(), &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "FORBIDDEN");
+        assert!(repo.inserted_invoice.is_none());
+
+        let mut expired = actor();
+        expired.expires_at = Some(now().get());
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &expired, &period_view(), &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "WORK_CONTEXT_CHANGED");
+        assert!(repo.inserted_invoice.is_none());
+
+        let mut repo = happy_repo();
+        repo.entitled = false;
+        let err = run_with_actor(&mut repo, &actor(), &period_view(), &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "LICENSE_REQUIRED");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+
+        let mut stale_account = account(Some("cus"));
+        stale_account.version = 9;
+        let mut repo = happy_repo();
+        let err = run_with_actor(
+            &mut repo,
+            &actor(),
+            &period_view(),
+            &stale_account,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "VERSION_CONFLICT");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+
+        let mut wrong_holding = period_view();
+        wrong_holding.holding_id = "h002".into();
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &actor(), &wrong_holding, &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "BILLING_SOURCE_INVALID");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(repo.queued_issue.is_none());
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+
+        let mut wrong_month = period_view();
+        wrong_month.month = "2026-11".into();
+        let mut repo = happy_repo();
+        let err = run_with_actor(&mut repo, &actor(), &wrong_month, &account(Some("cus")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "BILLING_SOURCE_INVALID");
+        assert!(repo.inserted_invoice.is_none());
+        assert!(!repo.calls.iter().any(|c| c == "record_rating_run"));
+    }
+
+    #[tokio::test]
+    async fn creatorless_denied_rating_approval() {
+        let target = HoldingId::new("h001").unwrap();
+        let mut repo = happy_repo();
+        repo.entitled = false;
+        let mut port = UnavailableStripeCustomer;
+        let err = execute_approve_target(&actor(), &target, &command(), &mut repo, &mut port, now())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        assert_eq!(err.code, "LICENSE_REQUIRED");
+        assert!(!repo
+            .calls
+            .iter()
+            .any(|call| call == "lock_holding" || call == "lock_target_snapshot"));
+        assert!(repo.inserted_invoice.is_none());
     }
 }

@@ -2,7 +2,9 @@ pub use crate::domain::graph_condition::{
     ConditionFieldPolicy, ConditionLimits, GraphCondition, GraphConditionError,
     validate_condition,
 };
-pub use crate::domain::graph_document::{EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind};
+pub use crate::domain::graph_document::{
+    EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind, SubflowPin,
+};
 use crate::domain::graph_document::MAX_ID_CHARS;
 use erpx_platform_shared_server::public::BusinessError;
 use std::collections::{HashMap, HashSet};
@@ -605,5 +607,112 @@ mod tests {
             compile_graph(&bytes, &[bind("route-1", AMT)], &policy(), &limits()),
             Err(GraphError::Binding("unused"))
         );
+    }
+
+    fn sub_digest() -> String {
+        "a".repeat(64)
+    }
+
+    fn subflow_doc() -> GraphDocument {
+        let mut subflow = node("sub", NodeKind::Subflow);
+        subflow.config = Some(json!({
+            "workflowId": "w-child",
+            "version": 1,
+            "digest": sub_digest(),
+        }));
+        GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                subflow,
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sub", EdgeKind::Next),
+                edge("e2", "sub", "e", EdgeKind::Next),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn expected_pin() -> SubflowPin {
+        SubflowPin {
+            workflow_id: "w-child".into(),
+            version: 1,
+            digest: sub_digest(),
+        }
+    }
+
+    #[test]
+    fn public_validated_graph_roundtrip_preserves_subflow_pin() {
+        let document = subflow_doc();
+        let encoded = document.encode().unwrap();
+        let parsed = validate_graph_bytes(encoded.as_bytes()).unwrap();
+        assert_eq!(parsed, document);
+        assert_eq!(validate_graph_bytes(&raw(&document)).unwrap(), document);
+        let pin: SubflowPin = parsed.subflow_pin("sub").unwrap();
+        let canonical: crate::domain::graph_document::SubflowPin = pin.clone();
+        assert_eq!(pin, expected_pin());
+        assert_eq!(canonical, expected_pin());
+        assert_eq!(parsed.subflow_pin("s"), None);
+        assert_eq!(parsed.subflow_pin("ghost"), None);
+        let compiled = compile_graph(&raw(&document), &[], &policy(), &limits()).unwrap();
+        assert_eq!(compiled.document(), &document);
+        assert_eq!(
+            compiled.document().subflow_pin("sub"),
+            Some(expected_pin())
+        );
+    }
+
+    #[test]
+    fn public_validated_graph_denies_malformed_child_pin() {
+        let dig = sub_digest();
+        let upper = "A".repeat(64);
+        for config in [
+            None,
+            Some(json!([])),
+            Some(json!({})),
+            Some(json!({ "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 1 })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": dig, "tenantId": "company-1"
+            })),
+            Some(json!({ "WorkflowId": "w-child", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "has space", "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": 7, "version": 1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 0, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": -1, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": 1.0, "digest": dig })),
+            Some(json!({ "workflowId": "w-child", "version": "1", "digest": dig })),
+            Some(json!({
+                "workflowId": "w-child", "version": 4294967296u64, "digest": dig
+            })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": "a".repeat(63)
+            })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": "a".repeat(65)
+            })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "digest": upper })),
+            Some(json!({
+                "workflowId": "w-child", "version": 1, "digest": "g".repeat(64)
+            })),
+            Some(json!({ "workflowId": "w-child", "version": 1, "digest": 42 })),
+        ] {
+            let mut document = subflow_doc();
+            document.nodes[1].config = config.clone();
+            assert_eq!(
+                code(validate_graph_bytes(&raw(&document))),
+                "GRAPH_DOCUMENT_INVALID",
+                "{config:?}"
+            );
+            assert_eq!(
+                code(compile_graph(&raw(&document), &[], &policy(), &limits())),
+                "GRAPH_DOCUMENT_INVALID",
+                "{config:?}"
+            );
+            assert_eq!(document.subflow_pin("sub"), None, "{config:?}");
+        }
     }
 }

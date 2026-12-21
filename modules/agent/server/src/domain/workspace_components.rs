@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const WIDGET_REGISTRY_VERSION: i64 = 1;
 pub const MAX_WIDGET_PROPERTIES: usize = 16;
 const MAX_ID_LEN: usize = 180;
-const MAX_TEXT_LEN: usize = 200;
+const MAX_TEXT_LEN: usize = 120;
 const MAX_URL_LEN: usize = 500;
 const MAX_JSON_DEPTH: usize = 32;
 const MAX_JSON_VALUES: usize = 8192;
@@ -353,10 +353,31 @@ fn decoded_path_ok(path: &str) -> bool {
             .all(|segment| segment != ".." && segment != "." && !core_segment(segment))
 }
 
+fn encoded_segment_ok(path: &str) -> bool {
+    path.split('/').all(|segment| {
+        if !segment.contains('%') {
+            return true;
+        }
+        match pct_decode(segment) {
+            None => false,
+            Some(decoded) => {
+                decoded != ".."
+                    && !decoded.contains('/')
+                    && !decoded.contains('\\')
+                    && !decoded.contains('%')
+                    && !decoded
+                        .chars()
+                        .any(|character| character.is_control() || character.is_whitespace())
+            }
+        }
+    })
+}
+
 fn url_path_ok(path: &str) -> bool {
     !path.is_empty()
         && !path.contains("//")
         && !path.contains('\\')
+        && encoded_segment_ok(path)
         && path.split('/').all(|segment| segment != "..")
         && path.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
@@ -414,12 +435,14 @@ fn safe_url(value: &str) -> bool {
                     .is_ok_and(|value| (1..=65535).contains(&value))
         }
     };
-    let host_ok = !host.is_empty()
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.');
+    let host_ok = host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    });
     port_ok && host_ok && (path.is_empty() || url_path_ok(path))
 }
 
@@ -1092,6 +1115,12 @@ mod tests {
             "https://example.com:65536/menus",
             "https://example.com:99999/menus",
             "https://sub.example.com:443/core",
+            "/menus/a%2fb",
+            "/menus/%252d",
+            "https://example.com/a%2fb",
+            "https://example..com/menus",
+            "https://-example.com/menus",
+            "https://example-.com/menus",
         ] {
             let widget = instance(
                 "menu_link",
@@ -1162,6 +1191,48 @@ mod tests {
         assert_eq!(
             widget.validate().unwrap_err().code,
             "WORKSPACE_WIDGET_REQUIRED_MISSING"
+        );
+    }
+
+    #[test]
+    fn aligns_text_property_bounds_with_document_labels() {
+        let label_120 = "x".repeat(120);
+        instance("menu_form", json!({"label": label_120.clone()}))
+            .validate()
+            .unwrap();
+        instance(
+            "menu_link",
+            json!({"label": label_120, "url": "/menus"}),
+        )
+        .validate()
+        .unwrap();
+        let label_121 = "x".repeat(121);
+        assert_eq!(
+            instance("menu_form", json!({"label": label_121.clone()}))
+                .validate()
+                .unwrap_err()
+                .code,
+            "WORKSPACE_WIDGET_INVALID"
+        );
+        assert_eq!(
+            instance(
+                "menu_link",
+                json!({"label": label_121.clone(), "url": "/menus"})
+            )
+            .validate()
+            .unwrap_err()
+            .code,
+            "WORKSPACE_WIDGET_INVALID"
+        );
+        assert_eq!(
+            instance(
+                "menu_status",
+                json!({"field": "reviewed", "true_label": label_121})
+            )
+            .validate()
+            .unwrap_err()
+            .code,
+            "WORKSPACE_WIDGET_INVALID"
         );
     }
 

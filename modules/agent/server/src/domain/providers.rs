@@ -45,6 +45,110 @@ fn object<'a>(
     value.as_object().ok_or_else(|| validation(code, message))
 }
 
+fn credential_shaped(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if lower.contains("bearer ")
+        || lower.contains("bearer\t")
+        || lower.contains("bearer\n")
+        || lower.contains("bearer\r")
+        || lower.contains("-----begin")
+        || [
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "xoxa-",
+            "xoxr-",
+        ]
+        .iter()
+        .any(|prefix| lower.contains(prefix))
+    {
+        return true;
+    }
+    let mut from = 0;
+    while from < lower.len() {
+        let start = match (
+            lower[from..].find("sk-").map(|at| from + at),
+            lower[from..].find("sk_").map(|at| from + at),
+        ) {
+            (Some(dash), Some(under)) => dash.min(under),
+            (Some(start), None) | (None, Some(start)) => start,
+            (None, None) => break,
+        };
+        let tail = lower[start + 3..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .filter(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 16 {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("akia") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+        from = start + 4;
+    }
+    let mut from = 0;
+    while let Some(scheme) = lower[from..].find("://") {
+        let start = from + scheme;
+        let rest = &lower[start + 3..];
+        let end = rest.find('/').unwrap_or(rest.len());
+        if rest[..end].contains('@') {
+            return true;
+        }
+        from = start + 3;
+    }
+    const KEYS: [&str; 20] = [
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_token",
+        "access-token",
+        "accesskey",
+        "auth_token",
+        "secret_key",
+        "secret-key",
+        "secretkey",
+        "client_secret",
+        "private_key",
+        "privatekey",
+        "token",
+        "secret",
+        "authorization",
+        "credential",
+        "credentials",
+    ];
+    KEYS.iter().any(|key| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let mut rest = lower[from + at + key.len()..].trim_start();
+            if rest.starts_with(['"', '\'', '`']) {
+                rest = rest[1..].trim_start();
+            }
+            if rest.starts_with('=') || rest.starts_with(':') {
+                return true;
+            }
+            from += at + key.len();
+        }
+        false
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthMode {
@@ -196,6 +300,8 @@ pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
         || rest.contains('?')
         || rest.contains('#')
         || rest.contains(' ')
+        || rest.chars().any(char::is_control)
+        || credential_shaped(value)
     {
         return Err(validation(
             "AI_URL_INVALID",
@@ -264,6 +370,7 @@ pub fn local_base_url(value: &str) -> Result<String, BusinessError> {
         || rest.contains(' ')
         || rest.contains('\\')
         || rest.chars().any(char::is_control)
+        || credential_shaped(value)
     {
         return Err(validation(
             "AI_URL_INVALID",
@@ -328,7 +435,11 @@ pub fn local_base_url(value: &str) -> Result<String, BusinessError> {
 /// Custom API and applies the preset's protocol family.
 pub fn supported_model_protocol(base_url: &str, model: &str) -> Option<AiProtocol> {
     let model = model.trim();
-    if model.is_empty() || model.encode_utf16().count() > MAX_MODEL_UNITS {
+    if model.is_empty()
+        || model.encode_utf16().count() > MAX_MODEL_UNITS
+        || credential_shaped(base_url)
+        || credential_shaped(model)
+    {
         return None;
     }
     match ProviderPreset::for_url(base_url) {
@@ -382,7 +493,7 @@ impl AiConnectionInput {
         )?
         .trim();
         let name_units = name.encode_utf16().count();
-        if !(2..=MAX_NAME_UNITS).contains(&name_units) {
+        if !(2..=MAX_NAME_UNITS).contains(&name_units) || credential_shaped(name) {
             return Err(validation(
                 "AI_REQUEST_INVALID",
                 "Use an AI connection name of 2 to 100 characters.",
@@ -630,7 +741,9 @@ impl AiSelectionInput {
         let optional = |key: &str| -> Result<Option<String>, BusinessError> {
             match root.get(key) {
                 None | Some(Value::Null) => Ok(None),
-                Some(Value::String(value)) if !value.is_empty() => Ok(Some(value.clone())),
+                Some(Value::String(value)) if !value.is_empty() && !credential_shaped(value) => {
+                    Ok(Some(value.clone()))
+                }
                 _ => Err(validation(
                     "AI_REQUEST_INVALID",
                     "Choose an active AI connection.",
@@ -657,6 +770,7 @@ impl AiSelectionInput {
                     || value.contains('@')
                     || value.contains('\r')
                     || value.contains('\n')
+                    || credential_shaped(value)
                 {
                     return Err(validation(
                         "AI_REQUEST_INVALID",
@@ -759,7 +873,11 @@ impl AiDiscoveryInput {
         };
         let connection_id = match root.get("connectionId") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.chars().count() <= 180 && !value.is_empty() => {
+            Some(Value::String(value))
+                if value.chars().count() <= 180
+                    && !value.is_empty()
+                    && !credential_shaped(value) =>
+            {
                 Some(value.clone())
             }
             _ => {
@@ -1048,5 +1166,120 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(remote.provider_preset, ProviderPreset::Custom);
+    }
+
+    #[test]
+    fn credential_shaped_connection_inputs_are_rejected_without_leaking_them() {
+        let name = AiConnectionInput::parse(&json!({
+            "name": "sk_live_51H7examplevalue918273",
+            "baseUrl": "https://api.example.com/v1",
+            "textModel": "model-1",
+        }))
+        .unwrap_err();
+        assert_eq!(name.code, "AI_REQUEST_INVALID");
+        assert!(!format!("{name:?}").contains("918273"));
+        assert_eq!(
+            code(AiConnectionInput::parse(&json!({
+                "name": "accesskey=latevalue918273",
+                "baseUrl": "https://api.example.com/v1",
+                "textModel": "model-1",
+            }))),
+            "AI_REQUEST_INVALID"
+        );
+        assert_eq!(
+            code(AiConnectionInput::parse(&json!({
+                "name": "Remote API",
+                "baseUrl": "https://api.example.com/v1",
+                "textModel": "sk_live_51H7examplevalue918273",
+            }))),
+            "AI_MODEL_UNSUPPORTED"
+        );
+        assert_eq!(
+            code(AiConnectionInput::parse(&json!({
+                "name": "Remote API",
+                "baseUrl": "https://api.example.com/v1",
+                "textModel": "model-1",
+                "imageModel": "Bearer\tlatevalue918273",
+            }))),
+            "AI_MODEL_UNSUPPORTED"
+        );
+        assert!(supported_model_protocol(
+            "https://api.example.com/v1",
+            "secretkey=latevalue918273"
+        )
+        .is_none());
+        assert_eq!(
+            code(ai_base_url("https://api.example.com/sk_live_51H7examplevalue918273")),
+            "AI_URL_INVALID"
+        );
+        assert_eq!(
+            code(local_base_url(
+                "http://127.0.0.1:11434/sk_live_51H7examplevalue918273"
+            )),
+            "AI_URL_INVALID"
+        );
+        let byok = AiConnectionInput::parse(&json!({
+            "name": "Remote API",
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "sk_live_51H7examplevalue918273",
+            "textModel": "model-1",
+        }))
+        .unwrap();
+        assert_eq!(
+            byok.api_key.as_deref(),
+            Some("sk_live_51H7examplevalue918273")
+        );
+        assert!(!credential_shaped("sk_live_short"));
+        assert!(!credential_shaped("accesskey login help"));
+        assert!(AiConnectionInput::parse(&json!({
+            "name": "Accesskey login help",
+            "baseUrl": "https://api.example.com/v1",
+            "textModel": "model-1",
+        }))
+        .is_ok());
+    }
+
+    #[test]
+    fn credential_shaped_discovery_and_selection_inputs_are_rejected() {
+        let discovery = AiDiscoveryInput::parse(&json!({
+            "baseUrl": "https://api.example.com/v1",
+            "connectionId": "sk_live_51H7examplevalue918273",
+        }))
+        .unwrap_err();
+        assert_eq!(discovery.code, "AI_REQUEST_INVALID");
+        assert!(!format!("{discovery:?}").contains("918273"));
+        let discovery_byok = AiDiscoveryInput::parse(&json!({
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "sk_live_51H7examplevalue918273",
+        }))
+        .unwrap();
+        assert_eq!(
+            discovery_byok.api_key.as_deref(),
+            Some("sk_live_51H7examplevalue918273")
+        );
+        let selection = AiSelectionInput::parse(&json!({
+            "expectedVersion": 1,
+            "mode": "custom",
+            "textConnectionId": "ai-1",
+            "homeAiName": "Bearer\tlatevalue918273",
+        }))
+        .unwrap_err();
+        assert_eq!(selection.code, "AI_REQUEST_INVALID");
+        assert!(!format!("{selection:?}").contains("918273"));
+        assert_eq!(
+            code(AiSelectionInput::parse(&json!({
+                "expectedVersion": 1,
+                "mode": "custom",
+                "textConnectionId": "password: hunter2value918273",
+            }))),
+            "AI_REQUEST_INVALID"
+        );
+        assert!(AiSelectionInput::parse(&json!({
+            "expectedVersion": 1,
+            "mode": "custom",
+            "textConnectionId": "ai-1",
+            "homeAiName": "Password reset help",
+        }))
+        .is_ok());
     }
 }

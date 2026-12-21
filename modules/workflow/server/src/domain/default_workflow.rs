@@ -36,6 +36,14 @@ fn mismatch() -> BusinessError {
     )
 }
 
+fn stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "DEFAULT_WORKFLOW_SELECTION_STALE",
+        "The active workflow selection is no longer supported by the catalogue.",
+    )
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkflowDefault {
     pub product: String,
@@ -154,7 +162,15 @@ pub fn plan(
         }
         return Ok(match selection.origin {
             Origin::Published => Plan::Keep(selection.clone()),
-            Origin::Default => Plan::Current(selection.clone()),
+            Origin::Default => {
+                let supported = catalogue.default_for(product)?;
+                if selection.workflow != supported.workflow
+                    || selection.version != supported.version
+                {
+                    return Err(stale());
+                }
+                Plan::Current(selection.clone())
+            }
         });
     }
     Ok(Plan::Install(catalogue.default_for(product)?.clone()))
@@ -210,12 +226,45 @@ mod tests {
     }
 
     #[test]
-    fn keeps_existing_default_without_catalogue() {
+    fn keeps_existing_default_supported_by_catalogue() {
+        let catalogue = Catalogue::new([default("finance", "approve", 3)]).unwrap();
         let current = selection("finance", "approve", 3, Origin::Default);
         assert_eq!(
-            plan("finance", &Catalogue::default(), Some(&current)).unwrap(),
+            plan("finance", &catalogue, Some(&current)).unwrap(),
             Plan::Current(current)
         );
+    }
+
+    #[test]
+    fn rejects_default_without_catalogue_default() {
+        let current = selection("finance", "approve", 3, Origin::Default);
+        let error = plan("finance", &Catalogue::default(), Some(&current)).unwrap_err();
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn rejects_unsupported_default_selection() {
+        let catalogue = Catalogue::new([default("finance", "approve", 3)]).unwrap();
+        for current in [
+            selection("finance", "legacy", 3, Origin::Default),
+            selection("finance", "approve", 2, Origin::Default),
+            selection("finance", "custom", 9, Origin::Default),
+        ] {
+            let error = plan("finance", &catalogue, Some(&current)).unwrap_err();
+            assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+    }
+
+    #[test]
+    fn rejects_default_with_ambiguous_catalogue() {
+        let catalogue =
+            Catalogue::new([default("finance", "a", 1), default("finance", "b", 1)]).unwrap();
+        let current = selection("finance", "a", 1, Origin::Default);
+        let error = plan("finance", &catalogue, Some(&current)).unwrap_err();
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_AMBIGUOUS");
+        assert_eq!(error.kind, FailureKind::Conflict);
     }
 
     #[test]

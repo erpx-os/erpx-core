@@ -66,10 +66,59 @@ fn binding(value: &str) -> bool {
         })
 }
 
+fn pct(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn norm(value: &str) -> String {
+    let mut text = value.to_owned();
+    for _ in 0..3 {
+        let decoded = pct(&text);
+        if decoded == text {
+            break;
+        }
+        text = decoded;
+    }
+    text.to_lowercase()
+        .chars()
+        .map(|c| {
+            let c = if ('\u{ff01}'..='\u{ff5e}').contains(&c) {
+                char::from_u32(c as u32 - 0xfee0).unwrap_or(c)
+            } else if c == '\u{3000}' {
+                ' '
+            } else {
+                c
+            };
+            if c == '\\' || c == '/' {
+                '.'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn core_reference(value: &str) -> bool {
-    value.split('.').enumerate().any(|(index, segment)| {
-        segment == "core"
-            || (index == 0 && segment.split(['_', '-']).next() == Some("core"))
+    norm(value).split('.').any(|segment| {
+        segment
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|token| !token.is_empty())
+            == Some("core")
     })
 }
 
@@ -320,16 +369,19 @@ impl MenuDefinition {
                 "Provide a supplementary menu id, Company scope, and title.",
             ));
         }
+        if core_reference(&self.id) {
+            return Err(core_binding());
+        }
         if self.version < 1 {
             return Err(invalid(
                 "Provide a supplementary menu version of at least 1.",
             ));
         }
-        if !binding(&self.storage.collection) {
-            return Err(invalid("Provide an extension collection name."));
-        }
         if core_reference(&self.storage.collection) {
             return Err(core_binding());
+        }
+        if !binding(&self.storage.collection) {
+            return Err(invalid("Provide an extension collection name."));
         }
         if self.fields.is_empty() || self.fields.len() > MAX_FIELDS {
             return Err(invalid(
@@ -352,13 +404,13 @@ impl MenuDefinition {
                     "Provide a label for every supplementary menu field.",
                 ));
             }
+            if core_reference(&field.extension_field) {
+                return Err(core_binding());
+            }
             if !binding(&field.extension_field) {
                 return Err(invalid(
                     "Provide an approved extension field for every supplementary menu field.",
                 ));
-            }
-            if core_reference(&field.extension_field) {
-                return Err(core_binding());
             }
             if !approved(&field.extension_field) {
                 return Err(unapproved_field());
@@ -1796,5 +1848,100 @@ mod tests {
         definition
             .validate_generated_draft(&registry(), &permitted())
             .unwrap();
+    }
+
+    #[test]
+    fn rejects_malformed_core_route_ids_through_normalization() {
+        for id in [
+            "core",
+            "CORE",
+            " Core ",
+            "/core",
+            "core/",
+            "/core/shift",
+            "core/shift",
+            "core.shift",
+            "core_shift",
+            "core-shift",
+            "core..shift",
+            "core//shift",
+            "..//core",
+            "core.",
+            ".core",
+            "core_",
+            "core-",
+            "%63ore",
+            "core%2fshift",
+            "%2563ore",
+            "ｃｏｒｅ",
+            "core\\shift",
+        ] {
+            let mut definition = valid();
+            definition.id = id.to_owned();
+            assert_eq!(
+                definition.validate(&approved()).unwrap_err().code,
+                "MENU_DEFINITION_CORE_BINDING",
+                "{id}"
+            );
+        }
+        for id in ["score-board", "menu-core-shift"] {
+            let mut definition = valid();
+            definition.id = id.to_owned();
+            definition.validate(&approved()).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_core_bindings_through_normalization() {
+        for collection in [
+            "records.core_shift",
+            "records.core-shift",
+            "records.CORE",
+            "CORE_shift_records",
+            " records.core ",
+            "/records.core",
+            "records.%63ore",
+            "records.core_shift_records",
+        ] {
+            let mut definition = valid();
+            definition.storage.collection = collection.to_owned();
+            assert_eq!(
+                definition.validate(&approved()).unwrap_err().code,
+                "MENU_DEFINITION_CORE_BINDING",
+                "{collection}"
+            );
+        }
+        for extension_field in [
+            "shift.core_note",
+            "shift.core-note",
+            "shift.CORE.note",
+            "Shift.core.note",
+            "shift/core/note",
+            "shift%2ecore%2enote",
+            "shift..core..note",
+            "shift.core_shift",
+        ] {
+            let mut definition = valid();
+            definition.fields[0].extension_field = extension_field.to_owned();
+            let mut approved = approved();
+            approved.insert(extension_field.to_owned());
+            assert_eq!(
+                definition.validate(&approved).unwrap_err().code,
+                "MENU_DEFINITION_CORE_BINDING",
+                "{extension_field}"
+            );
+        }
+        assert!(ApprovedFields::new(["shift.core_note".to_owned()]).is_empty());
+        assert!(ApprovedFields::new(["CORE.shift.note".to_owned()]).is_empty());
+    }
+
+    #[test]
+    fn localized_labels_with_core_words_are_preserved() {
+        let mut definition = valid();
+        definition.title = "งานหลัก Core duties".to_owned();
+        definition.fields[0].label = "Core หมายเหตุ".to_owned();
+        definition.fields[1].label = "ｃｏｒｅ ชั่วโมง".to_owned();
+        definition.fields[2].label = "Core/shift amount จำนวนเงิน".to_owned();
+        definition.validate(&approved()).unwrap();
     }
 }

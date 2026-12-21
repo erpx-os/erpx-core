@@ -98,7 +98,9 @@ fn endpoint_base<P: AiTransportPorts>(
     endpoint: &AiEndpoint,
 ) -> Result<(String, Option<&'static str>), P::Error> {
     match loopback_base_url(&endpoint.base_url) {
-        Ok(base) => match loopback_literal_of(&base) {
+        Ok(base) => match loopback_literal_of(&base)
+            .or_else(|| loopback_literal_of(&base.to_ascii_lowercase()))
+        {
             Some(literal) => Ok((base, Some(literal))),
             None => Err(connection_failed().into()),
         },
@@ -159,7 +161,18 @@ pub async fn provider_request<P: AiTransportPorts>(
     body: Option<&Value>,
     timeout_ms: i64,
 ) -> Result<Value, P::Error> {
-    if endpoint.gateway.is_some() && !endpoint.gateway_approved {
+    provider_request_inner(ports, endpoint, path, body, timeout_ms, false).await
+}
+
+async fn provider_request_inner<P: AiTransportPorts>(
+    ports: &mut P,
+    endpoint: &AiEndpoint,
+    path: WirePath,
+    body: Option<&Value>,
+    timeout_ms: i64,
+    gateway_approved: bool,
+) -> Result<Value, P::Error> {
+    if endpoint.gateway.is_some() && !gateway_approved {
         return Err(gateway_required().into());
     }
     let (base, literal) = endpoint_base::<P>(endpoint)?;
@@ -194,13 +207,17 @@ async fn generate_core<P: AiTransportPorts>(
     messages: &[AiMessage],
     max_tokens: i64,
 ) -> Result<CoreOutput, P::Error> {
-    let mut wire = endpoint.clone();
-    if wire.gateway.is_some() {
-        wire.gateway_approved = true;
-    }
     let timeout_ms = timeout_for(endpoint, messages);
     let (path, body) = build_body(endpoint, messages, max_tokens).map_err(P::Error::from)?;
-    let envelope = provider_request(ports, &wire, path, Some(&body), timeout_ms).await?;
+    let envelope = provider_request_inner(
+        ports,
+        endpoint,
+        path,
+        Some(&body),
+        timeout_ms,
+        endpoint.gateway.is_some(),
+    )
+    .await?;
     let generated =
         extract_generated(endpoint.protocol, &envelope).map_err(P::Error::from)?;
     let result = parse_result(&generated.raw_text).map_err(P::Error::from)?;
@@ -268,6 +285,9 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         dns_calls: usize,
+        reserve_calls: usize,
+        events: Vec<&'static str>,
+        chat: bool,
         requested: Vec<(String, Vec<String>)>,
     }
 
@@ -284,6 +304,7 @@ mod tests {
             kind: DnsKind,
         ) -> Result<DnsAnswer, BusinessError> {
             self.dns_calls += 1;
+            self.events.push("dns");
             Ok(DnsAnswer {
                 status: Some(0),
                 answers: match kind {
@@ -301,11 +322,19 @@ mod tests {
             _body: Option<&Value>,
             _timeout_ms: i64,
         ) -> Result<WireResponse, BusinessError> {
+            self.events.push("request");
             self.requested
                 .push((url.to_owned(), addresses.to_vec()));
             Ok(WireResponse {
                 status: 200,
-                json: Some(serde_json::json!({"ok": true})),
+                json: Some(if self.chat {
+                    serde_json::json!({
+                        "choices": [{"finish_reason": "stop", "message": {"content": "{\"ok\":true}"}}],
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 2}
+                    })
+                } else {
+                    serde_json::json!({"ok": true})
+                }),
             })
         }
 
@@ -315,6 +344,8 @@ mod tests {
             _provider: &str,
             _model: &str,
         ) -> Result<(), BusinessError> {
+            self.reserve_calls += 1;
+            self.events.push("reserve");
             Ok(())
         }
 
@@ -326,6 +357,7 @@ mod tests {
             _output_tokens: i64,
             _units: &BTreeMap<String, i64>,
         ) -> Result<(), BusinessError> {
+            self.events.push("finish");
             Ok(())
         }
     }
@@ -340,6 +372,19 @@ mod tests {
             session_id: None,
             gateway: None,
             gateway_approved: false,
+        }
+    }
+
+    fn scope() -> AiGatewayScope {
+        AiGatewayScope {
+            holding_id: "holding-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: None,
+            connection_id: None,
+            funding_source: crate::domain::quota::FundingSource::Erpx,
+            feature: "test".to_owned(),
+            request_id: "request-1".to_owned(),
+            usage_id: None,
         }
     }
 
@@ -364,6 +409,22 @@ mod tests {
                 vec!["127.0.0.1".to_owned()]
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn loopback_uppercase_localhost_skips_dns_and_pins_literal() {
+        let mut fake = Fake::default();
+        provider_request(
+            &mut fake,
+            &endpoint("http://LOCALHOST:11434/v1"),
+            WirePath::ChatCompletions,
+            None,
+            1_000,
+        )
+        .await
+        .expect("uppercase loopback request");
+        assert_eq!(fake.dns_calls, 0);
+        assert_eq!(fake.requested[0].1, vec!["127.0.0.1".to_owned()]);
     }
 
     #[tokio::test]
@@ -411,5 +472,52 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert!(fake.requested.is_empty());
+    }
+
+    #[tokio::test]
+    async fn forged_gateway_approval_never_dispatches() {
+        let mut fake = Fake::default();
+        let mut forged = endpoint("https://api.example.com/v1");
+        forged.api_key = Some("test-key".to_owned());
+        forged.gateway = Some(scope());
+        forged.gateway_approved = true;
+        let error = provider_request(
+            &mut fake,
+            &forged,
+            WirePath::ChatCompletions,
+            None,
+            1_000,
+        )
+        .await
+        .expect_err("forged approval must fail closed");
+        assert_eq!(error.code, "AI_GATEWAY_REQUIRED");
+        assert_eq!(fake.dns_calls, 0);
+        assert!(fake.requested.is_empty());
+        assert_eq!(fake.reserve_calls, 0);
+        assert!(fake.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn gateway_generation_reserves_before_credential_dispatch() {
+        let mut fake = Fake {
+            chat: true,
+            ..Fake::default()
+        };
+        let mut gated = endpoint("https://api.example.com/v1");
+        gated.api_key = Some("test-key".to_owned());
+        gated.gateway = Some(scope());
+        let generated = generate_provider_json(
+            &mut fake,
+            &gated,
+            &[AiMessage::user("Return ok.")],
+            100,
+        )
+        .await
+        .expect("reserved gateway generation");
+        assert_eq!(generated.result, serde_json::json!({"ok": true}));
+        assert_eq!(
+            fake.events,
+            vec!["reserve", "dns", "dns", "request", "finish"]
+        );
     }
 }

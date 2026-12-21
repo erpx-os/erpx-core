@@ -263,6 +263,52 @@ fn snapshot(run: &GraphRun, entry: &LoopState) -> Result<GraphLoop, Error> {
     Ok(restored)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoopDisposition {
+    Replay,
+    Conflict,
+    Terminated,
+    New,
+}
+
+fn loop_disposition(
+    entry: &LoopState,
+    operation: LoopOperation,
+    key: &str,
+    expected_revision: u64,
+    run_revision: u64,
+) -> Result<LoopDisposition, BusinessError> {
+    let entry = entry.resume()?;
+    if entry.last_key() == Some(key) {
+        return Ok(if entry.last_operation() == Some(operation) {
+            LoopDisposition::Replay
+        } else {
+            LoopDisposition::Conflict
+        });
+    }
+    if expected_revision != run_revision {
+        return Ok(LoopDisposition::Conflict);
+    }
+    if entry.status() != LoopStatus::Active {
+        return Ok(LoopDisposition::Terminated);
+    }
+    Ok(LoopDisposition::New)
+}
+
+fn terminal_disposition(
+    replay: bool,
+    expected_revision: u64,
+    run_revision: u64,
+) -> LoopDisposition {
+    if expected_revision != run_revision {
+        LoopDisposition::Conflict
+    } else if replay {
+        LoopDisposition::Replay
+    } else {
+        LoopDisposition::Terminated
+    }
+}
+
 async fn fetch_run(
     connection: &mut PgConnection,
     scope: &GraphLoopScope,
@@ -553,25 +599,34 @@ impl PgGraphLoopStore {
             entry.last_key() == Some(key) && entry.last_operation() == Some(operation)
         });
         if is_terminal(&run) {
-            if replay {
-                if expected_revision == run.checkpoint.revision() {
+            match terminal_disposition(replay, expected_revision, run.checkpoint.revision()) {
+                LoopDisposition::Replay => {
                     let entry = run
                         .checkpoint
                         .loop_state(loop_id)
                         .ok_or_else(source_invalid)?;
                     return Ok((snapshot(&run, entry)?, true));
                 }
-                return Err(revision_conflict().into());
+                LoopDisposition::Conflict => return Err(revision_conflict().into()),
+                LoopDisposition::Terminated | LoopDisposition::New => {
+                    return Err(terminated().into());
+                }
             }
-            return Err(terminated().into());
         }
         require_owner(&locked, owner_token, db_now(connection).await?)?;
-        if replay {
-            let entry = run
-                .checkpoint
-                .loop_state(loop_id)
-                .ok_or_else(source_invalid)?;
-            return Ok((snapshot(&run, entry)?, true));
+        if let Some(entry) = run.checkpoint.loop_state(loop_id) {
+            match loop_disposition(
+                entry,
+                operation,
+                key,
+                expected_revision,
+                run.checkpoint.revision(),
+            )? {
+                LoopDisposition::Replay => return Ok((snapshot(&run, entry)?, true)),
+                LoopDisposition::Conflict => return Err(revision_conflict().into()),
+                LoopDisposition::Terminated => return Err(terminated().into()),
+                LoopDisposition::New => {}
+            }
         }
         if run.checkpoint.revision() != expected_revision {
             return Err(revision_conflict().into());
@@ -655,5 +710,128 @@ mod tests {
         bad_limit.limit = 0;
         bad_limit.iteration = 0;
         assert_eq!(code(bad_limit.validate()), "GRAPH_LOOP_INVALID");
+    }
+
+    fn completed_loop() -> LoopState {
+        LoopState::new("loop-1", 3)
+            .unwrap()
+            .advance(0, "k1")
+            .unwrap()
+            .advance(1, "k2")
+            .unwrap()
+            .complete(2, "k-done")
+            .unwrap()
+    }
+
+    #[test]
+    fn stale_completed_iteration_cannot_reset_budget_or_mutate_completed_loop() {
+        let entry = completed_loop();
+        let before = entry.clone();
+        assert_eq!(
+            loop_disposition(&entry, LoopOperation::Advance, "k-done", 11, 11).unwrap(),
+            LoopDisposition::Conflict
+        );
+        assert_eq!(
+            loop_disposition(&entry, LoopOperation::Advance, "k9", 11, 11).unwrap(),
+            LoopDisposition::Terminated
+        );
+        assert_eq!(
+            loop_disposition(&entry, LoopOperation::Advance, "k9", 9, 11).unwrap(),
+            LoopDisposition::Conflict
+        );
+        assert_eq!(
+            loop_disposition(&entry, LoopOperation::Complete, "k-other", 11, 11).unwrap(),
+            LoopDisposition::Terminated
+        );
+        assert_eq!(
+            loop_disposition(&entry, LoopOperation::Complete, "k-done", 9, 11).unwrap(),
+            LoopDisposition::Replay
+        );
+        assert_eq!(entry, before);
+        assert_eq!(entry.iteration(), 2);
+        assert_eq!(entry.limit(), 3);
+        assert_eq!(entry.status(), LoopStatus::Completed);
+        assert_eq!(entry.remaining(), 1);
+    }
+
+    #[test]
+    fn terminal_loop_cannot_advance_after_run_revision_migration() {
+        let entry = completed_loop();
+        let before = entry.clone();
+        assert_eq!(
+            terminal_disposition(true, 13, 13),
+            LoopDisposition::Replay
+        );
+        assert_eq!(
+            terminal_disposition(true, 11, 13),
+            LoopDisposition::Conflict
+        );
+        assert_eq!(
+            terminal_disposition(false, 11, 13),
+            LoopDisposition::Conflict
+        );
+        assert_eq!(
+            terminal_disposition(false, 13, 13),
+            LoopDisposition::Terminated
+        );
+        assert_eq!(
+            loop_disposition(&entry, LoopOperation::Advance, "k9", 13, 13).unwrap(),
+            LoopDisposition::Terminated
+        );
+        assert_eq!(
+            loop_disposition(&entry, LoopOperation::Complete, "k-done", 11, 13).unwrap(),
+            LoopDisposition::Replay
+        );
+        assert_eq!(entry, before);
+        assert_eq!(entry.status(), LoopStatus::Completed);
+    }
+
+    #[test]
+    fn lease_transfer_stale_revision_conflicts_and_exhausted_budget_stays_bounded() {
+        let active = LoopState::new("loop-1", 2)
+            .unwrap()
+            .advance(0, "k1")
+            .unwrap();
+        let before = active.clone();
+        assert_eq!(
+            loop_disposition(&active, LoopOperation::Advance, "k2", 3, 5).unwrap(),
+            LoopDisposition::Conflict
+        );
+        assert_eq!(
+            loop_disposition(&active, LoopOperation::Advance, "k2", 5, 5).unwrap(),
+            LoopDisposition::New
+        );
+        assert_eq!(
+            loop_disposition(&active, LoopOperation::Advance, "k1", 3, 5).unwrap(),
+            LoopDisposition::Replay
+        );
+        assert_eq!(
+            loop_disposition(&active, LoopOperation::Complete, "k1", 5, 5).unwrap(),
+            LoopDisposition::Conflict
+        );
+        assert_eq!(active, before);
+        let spent = active.advance(1, "k2").unwrap();
+        assert_eq!(spent.iteration(), 2);
+        assert_eq!(spent.status(), LoopStatus::Exhausted);
+        assert_eq!(
+            loop_disposition(&spent, LoopOperation::Advance, "k3", 7, 7).unwrap(),
+            LoopDisposition::Terminated
+        );
+        assert_eq!(
+            loop_disposition(&spent, LoopOperation::Complete, "k3", 7, 7).unwrap(),
+            LoopDisposition::Terminated
+        );
+        assert_eq!(
+            loop_disposition(&spent, LoopOperation::Advance, "k2", 5, 7).unwrap(),
+            LoopDisposition::Replay
+        );
+        assert_eq!(spent.iteration(), 2);
+        assert_eq!(spent.remaining(), 0);
+    }
+
+    #[test]
+    fn persisted_iteration_over_limit_is_rejected_before_transition() {
+        let forged = r#"{"version":1,"loopId":"loop-1","iteration":4,"limit":3,"revision":2,"status":"active","lastKey":"k2","lastOperation":"advance"}"#;
+        assert_eq!(code(LoopState::parse(forged)), "GRAPH_LOOP_STATE_INVALID");
     }
 }

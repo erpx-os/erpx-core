@@ -1,6 +1,6 @@
 use crate::application::default_workflow::SelectionStore;
 use crate::domain::default_workflow::{Origin, Selection};
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use sqlx::{Connection, PgConnection, Row};
 use std::future::Future;
@@ -75,6 +75,33 @@ fn selection_from_stored(
     Ok(selection)
 }
 
+fn install_conflict() -> Error {
+    PgTransactionError::Persistence(PersistenceError::serialization_failure(
+        "DEFAULT_WORKFLOW_INSTALL_CONFLICT",
+    ))
+}
+
+fn install_outcome(inserted: bool, winner_visible: bool) -> Result<bool, Error> {
+    match (inserted, winner_visible) {
+        (true, _) => Ok(true),
+        (false, true) => Ok(false),
+        (false, false) => Err(install_conflict()),
+    }
+}
+
+async fn stored_row(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    product: &str,
+) -> Result<Option<sqlx::postgres::PgRow>, Error> {
+    require_transaction(connection)?;
+    Ok(sqlx::query(CURRENT)
+        .bind(company.as_str())
+        .bind(product)
+        .fetch_optional(&mut *connection)
+        .await?)
+}
+
 fn require_transaction(connection: &PgConnection) -> Result<(), Error> {
     if connection.is_in_transaction() {
         Ok(())
@@ -96,13 +123,7 @@ impl SelectionStore<PgConnection> for PgDefaultWorkflowSelectionStore {
         product: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Selection>, Error>> + Send + 'a>> {
         Box::pin(async move {
-            require_transaction(connection)?;
-            let row = sqlx::query(CURRENT)
-                .bind(company.as_str())
-                .bind(product)
-                .fetch_optional(&mut *connection)
-                .await?;
-            let Some(row) = row else {
+            let Some(row) = stored_row(connection, company, product).await? else {
                 return Ok(None);
             };
             let stored_company: String = row.try_get("company_id")?;
@@ -140,7 +161,11 @@ impl SelectionStore<PgConnection> for PgDefaultWorkflowSelectionStore {
                 .bind(stored_origin(selection.origin))
                 .execute(&mut *connection)
                 .await?;
-            Ok(result.rows_affected() == 1)
+            if result.rows_affected() == 1 {
+                return install_outcome(true, false);
+            }
+            let winner = stored_row(connection, company, &selection.product).await?;
+            install_outcome(false, winner.is_some())
         })
     }
 }
@@ -285,6 +310,23 @@ mod tests {
             INSTALL.contains("INSERT INTO default_workflow_selections"),
             "{INSTALL}"
         );
+    }
+
+    #[test]
+    fn install_reports_inserted_and_visible_winner_without_retry() {
+        assert!(install_outcome(true, false).unwrap());
+        assert!(install_outcome(true, true).unwrap());
+        assert!(!install_outcome(false, true).unwrap());
+    }
+
+    #[test]
+    fn install_conflict_with_invisible_winner_is_retryable() {
+        let Error::Persistence(error) = install_outcome(false, false).unwrap_err() else {
+            panic!("expected persistence error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_INSTALL_CONFLICT");
+        assert_eq!(error.sql_state(), Some("40001"));
+        assert!(error.retryable());
     }
 
     #[test]

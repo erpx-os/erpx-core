@@ -557,6 +557,80 @@ impl BoundAction {
             output,
         )
     }
+
+    pub fn validate_output_published(
+        &self,
+        catalogue: &dyn ActionCataloguePort,
+        output: &ActionRecord,
+    ) -> Result<(), GraphActionError> {
+        let published = catalogue
+            .published(self.owner(), self.action())
+            .ok_or_else(|| GraphActionError::Unknown {
+                owner: self.owner().as_str().to_owned(),
+                action: self.action().to_owned(),
+            })?;
+        if published.owner() != self.owner() || published.name() != self.action() {
+            return Err(GraphActionError::Unknown {
+                owner: self.owner().as_str().to_owned(),
+                action: self.action().to_owned(),
+            });
+        }
+        if published.schema_version() != self.published.schema_version
+            || published.output() != self.published.output()
+        {
+            return Err(GraphActionError::Stale {
+                owner: self.owner().as_str().to_owned(),
+                action: self.action().to_owned(),
+                bound: self.published.schema_version,
+                published: published.schema_version(),
+            });
+        }
+        validate_output_bound(
+            published,
+            &self.denied_fields,
+            Some(&self.output_fields),
+            output,
+        )
+    }
+
+    pub fn require_invocable_published(
+        &self,
+        catalogue: &dyn ActionCataloguePort,
+        granted_permissions: &[String],
+        actor_id: &str,
+        requester_id: Option<&str>,
+        input: &ActionRecord,
+    ) -> Result<(), GraphActionError> {
+        let published = catalogue
+            .published(self.owner(), self.action())
+            .ok_or_else(|| GraphActionError::Unknown {
+                owner: self.owner().as_str().to_owned(),
+                action: self.action().to_owned(),
+            })?;
+        if published.owner() != self.owner() || published.name() != self.action() {
+            return Err(GraphActionError::Unknown {
+                owner: self.owner().as_str().to_owned(),
+                action: self.action().to_owned(),
+            });
+        }
+        if published != &self.published {
+            return Err(GraphActionError::Stale {
+                owner: self.owner().as_str().to_owned(),
+                action: self.action().to_owned(),
+                bound: self.published.schema_version,
+                published: published.schema_version(),
+            });
+        }
+        require_invocable_bound(
+            published,
+            &self.denied_fields,
+            Some(&self.fields),
+            granted_permissions,
+            actor_id,
+            requester_id,
+            input,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -669,6 +743,19 @@ fn validate_output_bound(
     require_present(&published.output, output, bound)
 }
 
+fn requires_owner_action(kind: NodeKind) -> bool {
+    match kind {
+        NodeKind::Task | NodeKind::Approval => true,
+        NodeKind::Start
+        | NodeKind::End
+        | NodeKind::Condition
+        | NodeKind::Loop
+        | NodeKind::Split
+        | NodeKind::Join
+        | NodeKind::Subflow => false,
+    }
+}
+
 pub fn compile_actions(
     document: &GraphDocument,
     bindings: &[ActionBinding<'_>],
@@ -677,10 +764,9 @@ pub fn compile_actions(
     let required: Vec<&str> = document
         .nodes
         .iter()
-        .filter(|node| matches!(node.kind, NodeKind::Task | NodeKind::Approval))
+        .filter(|node| requires_owner_action(node.kind))
         .map(|node| node.id.as_str())
         .collect();
-    let required_set: HashSet<&str> = required.iter().copied().collect();
     let denied = denied_set(catalogue.denied_fields());
     let mut by_node: std::collections::HashMap<&str, &ActionBinding<'_>> =
         std::collections::HashMap::with_capacity(required.len());
@@ -688,7 +774,10 @@ pub fn compile_actions(
         if !valid_id(binding.node_id) {
             return Err(binding_error("node_id"));
         }
-        if !required_set.contains(binding.node_id) {
+        if !document
+            .node(binding.node_id)
+            .is_some_and(|node| requires_owner_action(node.kind))
+        {
             return Err(binding_error("unused"));
         }
         if binding.owner.is_empty() || !valid_id(binding.action) || binding.schema_version == 0 {
@@ -790,7 +879,7 @@ pub fn compile_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::graph_document::{EdgeKind, GraphEdge, GraphNode};
+    use crate::domain::graph_document::{EdgeKind, GraphEdge, GraphNode, SubflowPin};
     use serde_json::json;
 
     fn field(name: &str, kind: FieldKind, required: bool) -> FieldSchema {
@@ -868,6 +957,45 @@ mod tests {
                 edge("e3", "a", "c"),
                 edge("e4", "c", "e"),
                 edge("e5", "c", "e2"),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn sub_digest() -> String {
+        "a".repeat(64)
+    }
+
+    fn subflow_node(id: &str) -> GraphNode {
+        let mut subflow = node(id, NodeKind::Subflow);
+        subflow.config = Some(json!({
+            "workflowId": "w-child",
+            "version": 1,
+            "digest": sub_digest(),
+        }));
+        subflow
+    }
+
+    fn subflow_document() -> GraphDocument {
+        let mut gate = node("c", NodeKind::Condition);
+        gate.config = Some(json!({ "conditionId": "route-1" }));
+        GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("a", NodeKind::Approval),
+                subflow_node("sub"),
+                gate,
+                node("e", NodeKind::End),
+                node("e2", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "a"),
+                edge("e3", "a", "sub"),
+                edge("e4", "sub", "c"),
+                edge("e5", "c", "e"),
+                edge("e6", "c", "e2"),
             ],
         )
         .unwrap()
@@ -1127,6 +1255,73 @@ mod tests {
         assert_eq!(
             compile_actions(&doc, &ghost, &cat),
             Err(GraphActionError::Binding("unused"))
+        );
+    }
+
+    #[test]
+    fn owner_action_rejects_non_task_nodes() {
+        let doc = document();
+        let cat = catalogue();
+        for node_id in ["s", "c", "e", "e2"] {
+            let bindings = [
+                bind("t", "submit", 1, &["amount"]),
+                bind("a", "approve", 1, &["decision"]),
+                bind(node_id, "submit", 1, &["amount"]),
+            ];
+            assert_eq!(
+                compile_actions(&doc, &bindings, &cat),
+                Err(GraphActionError::Binding("unused"))
+            );
+        }
+        for kind in [
+            NodeKind::Start,
+            NodeKind::End,
+            NodeKind::Condition,
+            NodeKind::Loop,
+            NodeKind::Split,
+            NodeKind::Join,
+            NodeKind::Subflow,
+        ] {
+            assert!(!requires_owner_action(kind));
+        }
+        assert!(requires_owner_action(NodeKind::Task));
+        assert!(requires_owner_action(NodeKind::Approval));
+    }
+
+    #[test]
+    fn subflow_is_non_owner_and_rejects_masquerade_binding() {
+        let doc = subflow_document();
+        assert_eq!(
+            doc.subflow_pin("sub"),
+            Some(SubflowPin {
+                workflow_id: "w-child".to_owned(),
+                version: 1,
+                digest: sub_digest(),
+            })
+        );
+        assert_eq!(doc.subflow_pin("t"), None);
+        assert!(!requires_owner_action(NodeKind::Subflow));
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&doc, &bindings, &catalogue()).unwrap();
+        let nodes: Vec<&str> = compiled
+            .actions()
+            .iter()
+            .map(BoundAction::node_id)
+            .collect();
+        assert_eq!(nodes, vec!["t", "a"]);
+        assert_eq!(compiled.get("sub"), None);
+        let masquerade = [
+            bind("t", "submit", 1, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+            bind("sub", "submit", 1, &["amount"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &masquerade, &catalogue()),
+            Err(GraphActionError::Binding("unused"))
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &masquerade, &catalogue())),
+            "GRAPH_ACTION_BINDING_INVALID"
         );
     }
 
@@ -1784,6 +1979,245 @@ mod tests {
             task.require_invocable(&["leave.submit".to_owned()], "user-1", None, &amount(42),),
             Err(GraphActionError::PermissionDenied {
                 permission: "expense.submit".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn compile_rejects_port_substituted_stale_contract_revision() {
+        let doc = document();
+        let bindings = valid_bindings();
+        let newer = SubstitutedPort {
+            published: submit(2),
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            compile_actions(&doc, &bindings, &newer),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 1,
+                published: 2,
+            })
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &bindings, &newer)),
+            "GRAPH_ACTION_STALE"
+        );
+        let current = SubstitutedPort {
+            published: submit(1),
+            denied: vec!["secret".to_owned()],
+        };
+        let ahead = [
+            bind("t", "submit", 99, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &ahead, &current),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 99,
+                published: 1,
+            })
+        );
+        let foreign_stale = SubstitutedPort {
+            published: PublishedAction::new(
+                FlowKind::Leave,
+                "submit",
+                99,
+                vec![field("amount", FieldKind::Integer, true)],
+                vec![field("receipt", FieldKind::Text, true)],
+                vec!["leave.submit".to_owned()],
+                false,
+            )
+            .unwrap(),
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            compile_actions(&doc, &bindings, &foreign_stale),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+            })
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &bindings, &foreign_stale)),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+        let renamed_stale = SubstitutedPort {
+            published: PublishedAction::new(
+                FlowKind::Expense,
+                "approve",
+                99,
+                vec![field("amount", FieldKind::Integer, true)],
+                vec![field("receipt", FieldKind::Text, true)],
+                vec!["expense.approve".to_owned()],
+                false,
+            )
+            .unwrap(),
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            compile_actions(&doc, &bindings, &renamed_stale),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn validate_output_rejects_stale_published_output_types() {
+        let cat = catalogue();
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &cat).unwrap();
+        let task = compiled.get("t").unwrap();
+        let good = record(&[("receipt", ConditionValue::Text("r-1".to_owned()))]);
+        assert!(task.validate_output_published(&cat, &good).is_ok());
+        let mistyped = record(&[("receipt", ConditionValue::Integer(1))]);
+        assert_eq!(
+            task.validate_output_published(&cat, &mistyped),
+            Err(GraphActionError::TypeMismatch("receipt".to_owned()))
+        );
+        let mut drifted = submit(1);
+        drifted.output = vec![field("receipt", FieldKind::Integer, true)];
+        let drifted_port = SubstitutedPort {
+            published: drifted,
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            task.validate_output_published(&drifted_port, &good),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 1,
+                published: 1,
+            })
+        );
+        assert_eq!(
+            task.validate_output_published(&drifted_port, &mistyped)
+                .unwrap_err()
+                .code(),
+            "GRAPH_ACTION_STALE"
+        );
+        let newer_port = SubstitutedPort {
+            published: submit(2),
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            task.validate_output_published(&newer_port, &good),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 1,
+                published: 2,
+            })
+        );
+        let foreign_port = SubstitutedPort {
+            published: PublishedAction::new(
+                FlowKind::Leave,
+                "submit",
+                1,
+                vec![field("amount", FieldKind::Integer, true)],
+                vec![field("receipt", FieldKind::Text, true)],
+                vec!["leave.submit".to_owned()],
+                false,
+            )
+            .unwrap(),
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            task.validate_output_published(&foreign_port, &good),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+            })
+        );
+        assert_eq!(
+            task.validate_output_published(&foreign_port, &good)
+                .unwrap_err()
+                .code(),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+        let revoked = ActionCatalogue::new(vec!["secret".to_owned()], vec![approve()]).unwrap();
+        assert_eq!(
+            task.validate_output_published(&revoked, &good),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn invocation_published_rejects_revoked_and_stale_owner_version() {
+        let cat = catalogue();
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &cat).unwrap();
+        let task = compiled.get("t").unwrap();
+        let granted = vec!["expense.submit".to_owned()];
+        assert!(task
+            .require_invocable_published(&cat, &granted, "user-1", None, &amount(42))
+            .is_ok());
+        let revoked = ActionCatalogue::new(vec!["secret".to_owned()], vec![approve()]).unwrap();
+        assert_eq!(
+            task.require_invocable_published(&revoked, &granted, "user-1", None, &amount(42)),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+            })
+        );
+        assert_eq!(
+            task.require_invocable_published(&revoked, &granted, "user-1", None, &amount(42))
+                .unwrap_err()
+                .code(),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+        let newer = ActionCatalogue::new(vec!["secret".to_owned()], vec![submit(2)]).unwrap();
+        assert_eq!(
+            task.require_invocable_published(&newer, &granted, "user-1", None, &amount(42)),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 1,
+                published: 2,
+            })
+        );
+        let mut drifted = submit(1);
+        drifted.permissions = vec!["expense.other".to_owned()];
+        let drifted_port = SubstitutedPort {
+            published: drifted,
+            denied: vec!["secret".to_owned()],
+        };
+        let both = vec!["expense.other".to_owned(), "expense.submit".to_owned()];
+        assert_eq!(
+            task.require_invocable_published(&drifted_port, &both, "user-1", None, &amount(42)),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 1,
+                published: 1,
+            })
+        );
+        let foreign_port = SubstitutedPort {
+            published: PublishedAction::new(
+                FlowKind::Leave,
+                "submit",
+                1,
+                vec![field("amount", FieldKind::Integer, true)],
+                vec![field("receipt", FieldKind::Text, true)],
+                vec!["leave.submit".to_owned()],
+                false,
+            )
+            .unwrap(),
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            task.require_invocable_published(&foreign_port, &granted, "user-1", None, &amount(42)),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
             })
         );
     }

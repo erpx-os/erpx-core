@@ -514,6 +514,17 @@ impl RecoveryState {
                 }
             }
         }
+        for record in &self.records {
+            if record.outcome == Outcome::ConfirmedFailure
+                && record.attempts >= self.policy.max_attempts
+                && !self.inbox.iter().any(|item| {
+                    item.action_key == record.key
+                        && item.reason == ManualItemReason::RetriesExhausted
+                })
+            {
+                return Err(corrupt());
+            }
+        }
         for (index, item) in self.inbox.iter().enumerate() {
             let record = self
                 .records
@@ -754,7 +765,8 @@ impl RecoveryState {
             .position(|record| Self::is_terminal_failure(record, &self.policy))
             .ok_or_else(no_partial_failure)?;
         let prior = &self.records[..failed_index];
-        if prior
+        if self
+            .records
             .iter()
             .any(|record| record.outcome == Outcome::Unknown)
         {
@@ -1202,6 +1214,40 @@ mod tests {
     }
 
     #[test]
+    fn unknown_after_failure_blocks_compensation() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", false, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("e", "ne", true, 1, Outcome::Unknown)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(flow.build_compensation_plan()),
+            "GRAPH_RECOVERY_COMPENSATION_BLOCKED"
+        );
+        assert_eq!(flow.revision(), revision);
+        assert_eq!(flow.inbox().len(), 1);
+        assert_eq!(flow.inbox()[0].action_key(), "d");
+
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.build_compensation_plan().unwrap();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::Unknown)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(flow.build_compensation_plan()),
+            "GRAPH_RECOVERY_COMPENSATION_BLOCKED"
+        );
+        assert_eq!(flow.revision(), revision);
+    }
+
+    #[test]
     fn probe_resolved_success_is_compensable_after_later_terminal_failure() {
         let mut flow = state(2);
         flow.record_attempt("a", "na", true, 1, Outcome::Unknown)
@@ -1499,6 +1545,43 @@ mod tests {
         let moved = encoded.replace("\"actionKey\":\"u\"", "\"actionKey\":\"a\"");
         assert_eq!(
             code(RecoveryState::parse(&moved)),
+            "GRAPH_RECOVERY_STATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn policy_override_cannot_terminalize_pending_failure() {
+        let mut flow = state(3);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("f", "nf", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("u", "nu", true, 1, Outcome::Unknown)
+            .unwrap();
+        assert_eq!(
+            code(flow.build_compensation_plan()),
+            "GRAPH_RECOVERY_NO_PARTIAL_FAILURE"
+        );
+        let encoded = flow.encode().unwrap();
+        assert_eq!(RecoveryState::parse(&encoded).unwrap(), flow);
+        let lowered = encoded.replace("\"maxAttempts\":3", "\"maxAttempts\":1");
+        assert_ne!(lowered, encoded);
+        assert_eq!(
+            code(RecoveryState::parse(&lowered)),
+            "GRAPH_RECOVERY_STATE_INVALID"
+        );
+        let mut exhausted = state(1);
+        exhausted
+            .record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        exhausted
+            .record_attempt("f", "nf", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let encoded = exhausted.encode().unwrap();
+        let raised = encoded.replace("\"maxAttempts\":1", "\"maxAttempts\":3");
+        assert_ne!(raised, encoded);
+        assert_eq!(
+            code(RecoveryState::parse(&raised)),
             "GRAPH_RECOVERY_STATE_INVALID"
         );
     }

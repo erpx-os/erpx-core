@@ -124,12 +124,261 @@ fn status(kind: FailureKind) -> StatusCode {
         FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
-fn error_response(error: BusinessError) -> Response {
-    (
+fn credential_key(name: &str) -> bool {
+    let normalized: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    normalized == "token"
+        || normalized == "key"
+        || [
+            "apikey",
+            "apitoken",
+            "accesstoken",
+            "accesskey",
+            "authtoken",
+            "refreshtoken",
+            "bearertoken",
+            "idtoken",
+            "secret",
+            "password",
+            "passwd",
+            "credential",
+            "privatekey",
+            "authorization",
+            "cookie",
+        ]
+        .iter()
+        .any(|key| normalized.contains(key))
+}
+fn credential_shaped(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if lower.contains("bearer ")
+        || lower.contains("bearer\t")
+        || lower.contains("bearer\n")
+        || lower.contains("bearer\r")
+        || lower.contains("-----begin")
+        || [
+            "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-",
+            "xoxr-",
+        ]
+        .iter()
+        .any(|prefix| lower.contains(prefix))
+    {
+        return true;
+    }
+    let mut from = 0;
+    while from < lower.len() {
+        let start = match (
+            lower[from..].find("sk-").map(|at| from + at),
+            lower[from..].find("sk_").map(|at| from + at),
+        ) {
+            (Some(dash), Some(under)) => dash.min(under),
+            (Some(start), None) | (None, Some(start)) => start,
+            (None, None) => break,
+        };
+        let tail = lower[start + 3..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .filter(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 16 {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("akia") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+        from = start + 4;
+    }
+    const KEYS: &[&str] = &[
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_token",
+        "access-token",
+        "accesskey",
+        "auth_token",
+        "secret_key",
+        "secret-key",
+        "secretkey",
+        "client_secret",
+        "private_key",
+        "privatekey",
+        "token",
+        "secret",
+        "authorization",
+        "credential",
+        "credentials",
+    ];
+    KEYS.iter().any(|key| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let mut rest = lower[from + at + key.len()..].trim_start();
+            if rest.starts_with(['"', '\'', '`']) {
+                rest = rest[1..].trim_start();
+            }
+            if rest.starts_with('=') || rest.starts_with(':') {
+                return true;
+            }
+            from += at + key.len();
+        }
+        false
+    })
+}
+fn strip_userinfo(text: &str) -> String {
+    let mut out = text.to_owned();
+    let mut from = 0;
+    while let Some(at) = out[from..].find("://") {
+        let start = from + at + 3;
+        let end = out[start..]
+            .find(|c: char| matches!(c, '/' | '?' | '#'))
+            .map(|i| start + i)
+            .unwrap_or(out.len());
+        match out[start..end].find('@') {
+            Some(user) => {
+                out.replace_range(start..start + user + 1, "");
+                from = start;
+            }
+            None => from = end,
+        }
+    }
+    out
+}
+fn scrub_text(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    let mut ordered: Vec<&String> = secrets
+        .iter()
+        .filter(|secret| secret.chars().count() >= 8)
+        .collect();
+    ordered.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    for secret in ordered {
+        if out.contains(secret.as_str()) {
+            out = out.replace(secret.as_str(), "[REDACTED]");
+        }
+    }
+    let out = strip_userinfo(&out);
+    if credential_shaped(&out) {
+        "[REDACTED]".to_owned()
+    } else {
+        out
+    }
+}
+fn error_response(error: BusinessError, secrets: &[String]) -> Response {
+    let mut response = (
         status(error.kind),
-        Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
+        Json(serde_json::json!({
+            "error": {
+                "code": scrub_text(error.code, secrets),
+                "message": scrub_text(error.message, secrets),
+            }
+        })),
     )
-        .into_response()
+        .into_response();
+    no_store(&mut response);
+    response
+}
+fn no_store(response: &mut Response) {
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+}
+fn redact(value: &mut serde_json::Value, secrets: &[String]) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let drop: Vec<String> = map
+                .iter()
+                .filter(|(name, entry)| {
+                    credential_key(name)
+                        && !matches!(
+                            entry,
+                            serde_json::Value::Bool(_) | serde_json::Value::Number(_)
+                        )
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in drop {
+                map.remove(&name);
+            }
+            for entry in map.values_mut() {
+                redact(entry, secrets);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact(item, secrets);
+            }
+        }
+        serde_json::Value::String(text) => {
+            *text = scrub_text(text, secrets);
+        }
+        _ => {}
+    }
+}
+fn push_secret(secrets: &mut Vec<String>, value: &str) {
+    let value = value.trim();
+    if value.chars().count() >= 8 {
+        secrets.push(value.to_owned());
+    }
+}
+fn collect_secrets(value: &serde_json::Value, secrets: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (name, entry) in map {
+                if credential_key(name) {
+                    if let serde_json::Value::String(text) = entry {
+                        push_secret(secrets, text);
+                    }
+                }
+                collect_secrets(entry, secrets);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_secrets(item, secrets);
+            }
+        }
+        _ => {}
+    }
+}
+fn header_secrets(headers: &HeaderMap) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for name in [
+        header::AUTHORIZATION,
+        header::COOKIE,
+        HeaderName::from_static("idempotency-key"),
+    ] {
+        if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
+            push_secret(&mut secrets, value);
+            let mut words = value.split_whitespace();
+            if words
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("bearer"))
+            {
+                if let Some(token) = words.next() {
+                    push_secret(&mut secrets, token);
+                }
+            }
+        }
+    }
+    secrets
 }
 fn bounded(body: serde_json::Value, created: bool) -> Response {
     let mut response = (
@@ -141,21 +390,20 @@ fn bounded(body: serde_json::Value, created: bool) -> Response {
         Json(body),
     )
         .into_response();
-    for (name, value) in [
-        (header::CACHE_CONTROL, "private, no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ] {
-        response
-            .headers_mut()
-            .insert(name, HeaderValue::from_static(value));
-    }
+    no_store(&mut response);
     response
 }
-fn respond(result: Result<serde_json::Value, BusinessError>, created: bool) -> Response {
+fn respond(
+    result: Result<serde_json::Value, BusinessError>,
+    created: bool,
+    secrets: &[String],
+) -> Response {
     match result {
-        Ok(data) => bounded(serde_json::json!({"data": data}), created),
-        Err(error) => error_response(error),
+        Ok(mut data) => {
+            redact(&mut data, secrets);
+            bounded(serde_json::json!({"data": data}), created)
+        }
+        Err(error) => error_response(error, secrets),
     }
 }
 fn target<'a>(
@@ -218,7 +466,7 @@ async fn read_path(
 ) -> Response {
     let segments = match path_segments(Some(path)) {
         Ok(segments) => segments,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(error, &[]),
     };
     read_at(state, slug, segments, request).await
 }
@@ -230,6 +478,7 @@ async fn read_at(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
+    let secrets = header_secrets(&headers);
     let result: Result<serde_json::Value, BusinessError> = async move {
         let target = target(&state, &headers, &slug)?;
         require_origin(target, &headers, false)?;
@@ -244,7 +493,7 @@ async fn read_at(
             .await
     }
     .await;
-    respond(result, false)
+    respond(result, false, &secrets)
 }
 
 async fn command(
@@ -262,7 +511,7 @@ async fn command_path(
 ) -> Response {
     let segments = match path_segments(Some(path)) {
         Ok(segments) => segments,
-        Err(error) => return error_response(error),
+        Err(error) => return error_response(error, &[]),
     };
     command_at(state, slug, segments, request).await
 }
@@ -274,10 +523,14 @@ async fn command_at(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
+    let mut secrets = header_secrets(&headers);
     let body = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(body) => body,
-        Err(_) => return error_response(malformed()),
+        Err(_) => return error_response(malformed(), &secrets),
     };
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) {
+        collect_secrets(&value, &mut secrets);
+    }
     let created = path.is_empty();
     let result: Result<serde_json::Value, BusinessError> = async move {
         let target = target(&state, &headers, &slug)?;
@@ -312,7 +565,7 @@ async fn command_at(
             .await
     }
     .await;
-    respond(result, created)
+    respond(result, created, &secrets)
 }
 
 pub fn ai_provider_http_router(
@@ -340,4 +593,95 @@ pub fn ai_provider_http_router(
             get(read_path).post(command_path),
         )
         .with_state(Arc::new(AiProviderHttpState { targets: map })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secrets() -> Vec<String> {
+        vec!["byok-secret-123".to_owned()]
+    }
+
+    #[test]
+    fn redacts_byok_keys_and_preserves_safe_config() {
+        let mut value = serde_json::json!({
+            "apiKey": "byok-secret-123",
+            "hasKey": true,
+            "keyStorageReady": false,
+            "baseUrl": "https://api.provider.com/v1",
+            "local": "http://127.0.0.1:11434/v1",
+            "nested": {"Authorization": "Bearer abcdefgh12345678", "tokenCount": 3},
+            "models": ["model-1"],
+            "test_error": "failed for byok-secret-123"
+        });
+        redact(&mut value, &secrets());
+        assert!(value.get("apiKey").is_none());
+        assert_eq!(value["hasKey"], true);
+        assert_eq!(value["keyStorageReady"], false);
+        assert_eq!(value["baseUrl"], "https://api.provider.com/v1");
+        assert_eq!(value["local"], "http://127.0.0.1:11434/v1");
+        assert!(value["nested"].get("Authorization").is_none());
+        assert_eq!(value["nested"]["tokenCount"], 3);
+        assert_eq!(value["models"][0], "model-1");
+        assert_eq!(value["test_error"], "failed for [REDACTED]");
+    }
+
+    #[test]
+    fn strips_endpoint_userinfo_and_credential_query() {
+        assert_eq!(
+            scrub_text("http://user:pass@127.0.0.1:11434/v1", &[]),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            scrub_text("see https://user:pass@api.example.com/v1?q=1", &[]),
+            "see https://api.example.com/v1?q=1"
+        );
+        assert_eq!(
+            scrub_text("https://api.example.com/v1?api_key=abc123456", &[]),
+            "[REDACTED]"
+        );
+        assert_eq!(
+            scrub_text("https://api.example.com/v1", &[]),
+            "https://api.example.com/v1"
+        );
+    }
+
+    #[test]
+    fn redacts_credential_shaped_free_text() {
+        assert_eq!(scrub_text("sk-live-1234567890abcdef", &[]), "[REDACTED]");
+        assert_eq!(
+            scrub_text("used Bearer abcdefgh12345678", &[]),
+            "[REDACTED]"
+        );
+        assert_eq!(
+            scrub_text("connect failed for byok-secret-123", &secrets()),
+            "connect failed for [REDACTED]"
+        );
+        assert_eq!(scrub_text("model-1", &[]), "model-1");
+    }
+
+    #[test]
+    fn collects_request_byok_and_header_secrets() {
+        let body = serde_json::json!({
+            "apiKey": "byok-secret-123",
+            "name": "model-1",
+            "nested": {"secret": "nested-secret-456"}
+        });
+        let mut found = Vec::new();
+        collect_secrets(&body, &mut found);
+        assert!(found.iter().any(|value| value == "byok-secret-123"));
+        assert!(found.iter().any(|value| value == "nested-secret-456"));
+        assert!(!found.iter().any(|value| value == "model-1"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer token-value-123"),
+        );
+        let found = header_secrets(&headers);
+        assert!(found.iter().any(|value| value == "token-value-123"));
+        assert!(found
+            .iter()
+            .any(|value| value == "Bearer token-value-123"));
+    }
 }

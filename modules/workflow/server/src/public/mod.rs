@@ -82,4 +82,6 @@ pub mod work_review_flow;
 pub mod graph_loop;
 pub mod graph_branch;
 pub mod graph_join;
+pub mod graph_approval;
+pub mod graph_inbox;
 pub mod graph_subflow;

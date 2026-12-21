@@ -67,6 +67,8 @@ pub const STARTUP_ENTRY_PROD_ENG_NONBRANCH: &str = "pos_read_startup_entry_prod_
 /// segments above. Binds stay retired (12 branch / 21 non-branch).
 pub const STARTUP_ENTRY_AUTO_BRANCH: &str = "pos_read_startup_entry_auto_branch";
 pub const STARTUP_ENTRY_AUTO_NONBRANCH: &str = "pos_read_startup_entry_auto_nonbranch";
+pub const STARTUP_ENTRY_ISOLATED_AUTO_BRANCH: &str = "pos_read_startup_entry_isolated_auto_branch";
+pub const STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH: &str = "pos_read_startup_entry_isolated_auto_nonbranch";
 /// POS product-image source lock retired from `pos-image-source.ts`: the
 /// `FOR SHARE OF image,source,link,set_row` lease with its file-owner
 /// projection joins rendered byte-identical. Binds stay retired.
@@ -129,6 +131,8 @@ pub const KINDS: &[&str] = &[
     STARTUP_ENTRY_PROD_ENG_NONBRANCH,
     STARTUP_ENTRY_AUTO_BRANCH,
     STARTUP_ENTRY_AUTO_NONBRANCH,
+    STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,
+    STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,
     PRODUCT_IMAGE_SOURCE_LOCK,
     PMS_ROLLOUT_FACTS,
     EXEC_POS_SALES_STATUS,
@@ -440,6 +444,38 @@ const SQL_ROLLOUT_ACTIVE_BUILT: &str = r#"(CASE WHEN f.module_id='legal' THEN f.
       AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
       AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
 
+const FIN_CHARTS_THB_CLAUSE: &str = r#"NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')"#;
+const PMS_PROPERTIES_THB_CLAUSE: &str = r#"NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')"#;
+
+fn rollout_currency_facts(facts: &Value) -> Option<(bool, bool)> {
+    let facts = facts.as_object()?;
+    if facts.len() != 2 {
+        return None;
+    }
+    Some((
+        facts.get("financeChartsAllThb")?.as_bool()?,
+        facts.get("pmsPropertiesAllThb")?.as_bool()?,
+    ))
+}
+
+fn isolated_rollout_active(fin_ok: bool, pms_ok: bool) -> Option<String> {
+    if SQL_ROLLOUT_ACTIVE_BUILT.matches(FIN_CHARTS_THB_CLAUSE).count() != 1
+        || SQL_ROLLOUT_ACTIVE_BUILT.matches(PMS_PROPERTIES_THB_CLAUSE).count() != 1
+    {
+        return None;
+    }
+    let fragment = SQL_ROLLOUT_ACTIVE_BUILT
+        .replace(FIN_CHARTS_THB_CLAUSE, if fin_ok { "TRUE" } else { "FALSE" })
+        .replace(
+            PMS_PROPERTIES_THB_CLAUSE,
+            if pms_ok { "TRUE" } else { "FALSE" },
+        );
+    if fragment.contains("finance_charts") || fragment.contains("pms_properties") {
+        return None;
+    }
+    Some(fragment)
+}
+
 fn release_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION
@@ -595,24 +631,32 @@ fn validate_eng_predicate(fragment: &str, artifact: &str) -> bool {
 
 const STARTUP_SCHEDULED_MODULES: [&str; 3] = ["pos", "inventory", "finance"];
 
-fn built_segment() -> String {
+fn built_segment_with(rollout: &str) -> String {
     STARTUP_SCHEDULED_MODULES
         .iter()
         .map(|module| {
-            format!("EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='{module}' AND {SQL_ROLLOUT_ACTIVE_BUILT})")
+            format!("EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='{module}' AND {rollout})")
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn built_segment() -> String {
+    built_segment_with(SQL_ROLLOUT_ACTIVE_BUILT)
+}
+
+fn eng_segment_with(fragment: &str, rollout: &str) -> String {
+    STARTUP_SCHEDULED_MODULES
+        .iter()
+        .map(|module| {
+            format!("(SELECT (EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='{module}' AND {rollout}) OR {fragment}) FROM (SELECT pos_startup_scope.company_id::text company_id) engineering_subject)")
         })
         .collect::<Vec<_>>()
         .join(" AND ")
 }
 
 fn eng_segment(fragment: &str) -> String {
-    STARTUP_SCHEDULED_MODULES
-        .iter()
-        .map(|module| {
-            format!("(SELECT (EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='{module}' AND {SQL_ROLLOUT_ACTIVE_BUILT}) OR {fragment}) FROM (SELECT pos_startup_scope.company_id::text company_id) engineering_subject)")
-        })
-        .collect::<Vec<_>>()
-        .join(" AND ")
+    eng_segment_with(fragment, SQL_ROLLOUT_ACTIVE_BUILT)
 }
 
 /// Plan one dynamic startup-entry statement. Built kinds carry the retired
@@ -638,6 +682,8 @@ pub fn auto_arity(kind: &str) -> Option<usize> {
     Some(match kind {
         STARTUP_ENTRY_AUTO_BRANCH => 12usize + 2,
         STARTUP_ENTRY_AUTO_NONBRANCH => 21usize + 2,
+        STARTUP_ENTRY_ISOLATED_AUTO_BRANCH => 12usize + 3,
+        STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH => 21usize + 3,
         _ => return None,
     })
 }
@@ -786,7 +832,69 @@ fn auto_statement(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> 
     Some((planned, binds_only))
 }
 
+fn auto_isolated_statement(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> {
+    let (binds, branch) = match kind {
+        STARTUP_ENTRY_ISOLATED_AUTO_BRANCH => (12usize, true),
+        STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH => (21usize, false),
+        _ => return None,
+    };
+    if values.len() != binds + 3 {
+        return None;
+    }
+    let production = values[binds].as_bool()?;
+    let engineering = &values[binds + 1];
+    let binds_only = values[..binds].to_vec();
+    if !production {
+        let dev = if branch {
+            STARTUP_ENTRY_BRANCH
+        } else {
+            STARTUP_ENTRY_NONBRANCH
+        };
+        return sql(dev).map(|s| (s.to_owned(), binds_only));
+    }
+    rollout_currency_facts(&values[binds + 2])?;
+    if release_version() == "unbuilt" {
+        if !engineering.is_null() {
+            return None;
+        }
+        let unbuilt = if branch {
+            STARTUP_ENTRY_PROD_UNBUILT_BRANCH
+        } else {
+            STARTUP_ENTRY_PROD_UNBUILT_NONBRANCH
+        };
+        return sql(unbuilt).map(|s| (s.to_owned(), binds_only));
+    }
+    let (fin_ok, pms_ok) = rollout_currency_facts(&values[binds + 2])?;
+    let rollout = isolated_rollout_active(fin_ok, pms_ok)?;
+    let segment = if engineering.is_null() {
+        built_segment_with(&rollout)
+    } else {
+        eng_segment_with(
+            &eng_fragment_from_facts(engineering, release_version())?,
+            &rollout,
+        )
+    };
+    let template = if branch {
+        startup_prod_branch_template()
+    } else {
+        startup_prod_nonbranch_template()
+    };
+    let planned = template
+        .replace("__POS_SCHEDULED__", &segment)
+        .replace("__POS_RELEASE__", release_version());
+    if planned.matches('?').count() != binds || planned.contains("__POS_") {
+        return None;
+    }
+    Some((planned, binds_only))
+}
+
 pub fn dynamic_statement(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> {
+    if matches!(
+        kind,
+        STARTUP_ENTRY_ISOLATED_AUTO_BRANCH | STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH
+    ) {
+        return auto_isolated_statement(kind, values);
+    }
     if matches!(kind, STARTUP_ENTRY_AUTO_BRANCH | STARTUP_ENTRY_AUTO_NONBRANCH) {
         return auto_statement(kind, values);
     }
@@ -1045,7 +1153,7 @@ mod tests {
 
     #[test]
     fn r34_sql_is_byte_identical_with_expected_binds() {
-        assert_eq!(KINDS.len(), 41);
+        assert_eq!(KINDS.len(), 43);
         assert_eq!(EXPECTED.len(), 35);
         for (kind, expected, binds) in EXPECTED {
             assert!(supported(kind), "r34 kind must be allow listed: {kind}");
@@ -1401,6 +1509,74 @@ mod tests {
         assert!(dynamic_statement(
             STARTUP_ENTRY_AUTO_BRANCH,
             &with_facts(&binds12, Value::String("true".to_string()), Value::Null)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn startup_isolated_auto_strips_foreign_rollout_sql() {
+        for kind in [
+            STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,
+            STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,
+        ] {
+            assert!(supported(kind), "{kind}");
+            assert!(sql(kind).is_none(), "{kind} must plan dynamically, not statically");
+        }
+        assert_eq!(auto_arity(STARTUP_ENTRY_ISOLATED_AUTO_BRANCH), Some(15));
+        assert_eq!(auto_arity(STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH), Some(24));
+        let ok = serde_json::json!({"financeChartsAllThb": true, "pmsPropertiesAllThb": true});
+        assert_eq!(rollout_currency_facts(&ok), Some((true, true)));
+        let mixed = serde_json::json!({"financeChartsAllThb": false, "pmsPropertiesAllThb": true});
+        assert_eq!(rollout_currency_facts(&mixed), Some((false, true)));
+        for bad in [
+            Value::Null,
+            serde_json::json!({}),
+            serde_json::json!({"financeChartsAllThb": true}),
+            serde_json::json!({"financeChartsAllThb": "true", "pmsPropertiesAllThb": true}),
+            serde_json::json!({"financeChartsAllThb": true, "pmsPropertiesAllThb": true, "extra": true}),
+        ] {
+            assert_eq!(rollout_currency_facts(&bad), None);
+        }
+        let fragment = isolated_rollout_active(true, false).unwrap();
+        assert!(!fragment.contains("finance_charts"));
+        assert!(!fragment.contains("pms_properties"));
+        assert!(fragment.contains("(SELECT TRUE\n"));
+        assert_eq!(fragment.matches("__POS_RELEASE__").count(), 2);
+        let legacy = built_segment_with(SQL_ROLLOUT_ACTIVE_BUILT);
+        assert!(legacy.contains("finance_charts"));
+        assert!(legacy.contains("pms_properties"));
+        let binds12: Vec<Value> = (0..12).map(|_| Value::String("value".to_string())).collect();
+        let binds21: Vec<Value> = (0..21).map(|_| Value::String("value".to_string())).collect();
+        let with3 = |binds: &[Value], production: Value, eng: Value, facts: Value| {
+            let mut values = binds.to_vec();
+            values.push(production);
+            values.push(eng);
+            values.push(facts);
+            values
+        };
+        let (planned, used) = dynamic_statement(
+            STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,
+            &with3(&binds12, Value::Bool(false), Value::Null, Value::Null),
+        )
+        .unwrap();
+        assert_eq!(planned, sql(STARTUP_ENTRY_BRANCH).unwrap());
+        assert_eq!(used, binds12);
+        let (planned, used) = dynamic_statement(
+            STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,
+            &with3(&binds21, Value::Bool(true), Value::Null, ok.clone()),
+        )
+        .unwrap();
+        assert_eq!(planned, sql(STARTUP_ENTRY_PROD_UNBUILT_NONBRANCH).unwrap());
+        assert_eq!(used, binds21);
+        assert_eq!(release_version(), "unbuilt");
+        assert!(dynamic_statement(
+            STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,
+            &with3(&binds12, Value::Bool(true), Value::Null, Value::Null)
+        )
+        .is_none());
+        assert!(dynamic_statement(
+            STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,
+            &binds12.clone()
         )
         .is_none());
     }

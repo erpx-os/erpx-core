@@ -938,4 +938,57 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(value["error"]["code"], "MARKETING_PUBLIC_FORM_UNAVAILABLE");
     }
+
+    #[tokio::test]
+    async fn post_origin_and_encoding_guards_reject_before_unmounted_backend() {
+        let state = state_from(vec![Target {
+            host: "acme.example".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example".into(),
+            versioned: false,
+            presentation: Arc::new(UnmountedPresentationBackend),
+            submission: Arc::new(UnmountedSubmissionBackend),
+        }])
+        .unwrap();
+        fn raw(origin: Option<&str>, body: Vec<u8>) -> Request {
+            use erpx_platform_runtime_server::public::http_support::body::Body;
+            let mut builder = Request::builder()
+                .header(header::HOST, "acme.example")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "public-key-123456")
+                .uri("/api/public/marketing/acme/form-1");
+            if let Some(origin) = origin {
+                builder = builder.header("origin", origin);
+            }
+            builder.body(Body::from(body)).unwrap()
+        }
+        let bad_utf8 = vec![0xff_u8, 0xfe];
+        for (origin, body, code) in [
+            (None, VALID_BODY.as_bytes().to_vec(), "ORIGIN_FORBIDDEN"),
+            (
+                Some("https://evil.example"),
+                bad_utf8.clone(),
+                "ORIGIN_FORBIDDEN",
+            ),
+            (Some("https://acme.example"), bad_utf8, "INVALID_ENCODING"),
+        ] {
+            let response = post_form(
+                State(state.clone()),
+                Path(("acme".into(), "form-1".into())),
+                raw(origin, body),
+            )
+            .await;
+            let (status, _, value) = response_full(response).await;
+            assert_eq!(value["error"]["code"], code, "{value}");
+            assert_eq!(
+                status,
+                if code == "ORIGIN_FORBIDDEN" {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                },
+                "{value}"
+            );
+        }
+    }
 }

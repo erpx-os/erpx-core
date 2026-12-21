@@ -698,6 +698,57 @@ impl PosWorkspaceRepository for PgPosWorkspaceRead<'_> {
     }
 }
 
+pub struct PosRegisterHotelFact {
+    pub property_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub hotel_name: Option<String>,
+    pub hotel_state: Option<String>,
+    pub business_date: Option<String>,
+    pub finance_approved: bool,
+}
+
+fn merge_register_hotels(
+    registers: &[(String, String, String, Option<String>)],
+    facts: &[PosRegisterHotelFact],
+) -> Result<Vec<serde_json::Value>, Error> {
+    let mut by_property: std::collections::BTreeMap<&str, &PosRegisterHotelFact> =
+        std::collections::BTreeMap::new();
+    for fact in facts {
+        if fact.property_id.is_empty()
+            || by_property.insert(fact.property_id.as_str(), fact).is_some()
+        {
+            return Err(crate::domain::read::source_invalid().into());
+        }
+    }
+    registers
+        .iter()
+        .map(|(register_id, company_id, branch_id, property_id)| {
+            let fact = match property_id {
+                Some(property_id) => match by_property.get(property_id.as_str()) {
+                    Some(fact) => {
+                        if fact.company_id != *company_id
+                            || fact.branch_id.as_deref() != Some(branch_id.as_str())
+                        {
+                            return Err(crate::domain::read::source_invalid().into());
+                        }
+                        Some(*fact)
+                    }
+                    None => None,
+                },
+                None => None,
+            };
+            Ok(serde_json::json!({
+                "register_id": register_id,
+                "hotel_name": fact.and_then(|fact| fact.hotel_name.clone()),
+                "hotel_state": fact.and_then(|fact| fact.hotel_state.clone()),
+                "business_date": fact.and_then(|fact| fact.business_date.clone()),
+                "finance_approved": fact.map_or(false, |fact| fact.finance_approved),
+            }))
+        })
+        .collect()
+}
+
 impl PgPosWorkspaceRead<'_> {
     pub async fn catalogue_settings(
         &mut self,
@@ -714,8 +765,6 @@ impl PgPosWorkspaceRead<'_> {
             catalogue,
         })
     }
-    /// POS-owned standalone front facts. Cross-owner labels, prices, stock and
-    /// customers are supplied separately by composition on this transaction.
     pub async fn front_owned(
         &mut self,
         actor: &PosReadActor,
@@ -723,6 +772,39 @@ impl PgPosWorkspaceRead<'_> {
         allow_provider: bool,
         allow_live_provider: bool,
         now: TimestampMillis,
+    ) -> Result<crate::domain::read::PosFrontOwnedSource, Error> {
+        self.front_owned_inner(actor, query, allow_provider, allow_live_provider, now, None)
+            .await
+    }
+
+    pub async fn front_owned_with_register_hotels(
+        &mut self,
+        actor: &PosReadActor,
+        query: &PosWorkspaceQuery,
+        allow_provider: bool,
+        allow_live_provider: bool,
+        now: TimestampMillis,
+        register_hotels: &[PosRegisterHotelFact],
+    ) -> Result<crate::domain::read::PosFrontOwnedSource, Error> {
+        self.front_owned_inner(
+            actor,
+            query,
+            allow_provider,
+            allow_live_provider,
+            now,
+            Some(register_hotels),
+        )
+        .await
+    }
+
+    async fn front_owned_inner(
+        &mut self,
+        actor: &PosReadActor,
+        query: &PosWorkspaceQuery,
+        allow_provider: bool,
+        allow_live_provider: bool,
+        now: TimestampMillis,
+        register_hotels: Option<&[PosRegisterHotelFact]>,
     ) -> Result<crate::domain::read::PosFrontOwnedSource, Error> {
         use crate::domain::read::{PosFrontCatalogRow, PosFrontOwnedSource, PosWorkspaceTab};
         use serde_json::Value;
@@ -744,8 +826,11 @@ impl PgPosWorkspaceRead<'_> {
                     .await?,
             );
         }
-        source.register_hotels=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(row) FROM(SELECT r.id register_id,p.name hotel_name,p.state hotel_state,p.business_date,(p.config_json::jsonb->>'approvedBy' IS NOT NULL) finance_approved FROM pos_registers r LEFT JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\" FROM pms_properties) p ON p.id=r.property_id AND p.company_id=r.company_id AND p.branch_id=r.branch_id WHERE r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2) AND r.active=true ORDER BY r.id LIMIT 1001) row")
-            .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;
+        source.register_hotels = match register_hotels {
+            Some(facts) => self.register_hotel_facts(actor, facts).await?,
+            None => sqlx::query_scalar::<_,Value>("SELECT to_jsonb(row) FROM(SELECT r.id register_id,p.name hotel_name,p.state hotel_state,p.business_date,(p.config_json::jsonb->>'approvedBy' IS NOT NULL) finance_approved FROM pos_registers r LEFT JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\" FROM pms_properties) p ON p.id=r.property_id AND p.company_id=r.company_id AND p.branch_id=r.branch_id WHERE r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2) AND r.active=true ORDER BY r.id LIMIT 1001) row")
+            .bind(company).bind(branch).fetch_all(&mut *self.connection).await?,
+        };
         let raw: Option<String> =
             sqlx::query_scalar("SELECT service_policy_json FROM pos_settings WHERE company_id=$1")
                 .bind(company)
@@ -858,6 +943,34 @@ impl PgPosWorkspaceRead<'_> {
             }
         }
         Ok(source)
+    }
+
+    async fn register_hotel_facts(
+        &mut self,
+        actor: &PosReadActor,
+        facts: &[PosRegisterHotelFact],
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let rows = sqlx::query(
+            "SELECT r.id,r.company_id,r.branch_id,r.property_id FROM pos_registers r \
+             WHERE r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2) AND r.active=true \
+             ORDER BY r.id LIMIT 1001",
+        )
+        .bind(actor.company_id().as_str())
+        .bind(actor.branch_id().map(|b| b.as_str()))
+        .fetch_all(&mut *self.connection)
+        .await?;
+        let registers = rows
+            .iter()
+            .map(|row| {
+                Ok::<_, Error>((
+                    row.try_get::<String, _>("id")?,
+                    row.try_get::<String, _>("company_id")?,
+                    row.try_get::<String, _>("branch_id")?,
+                    row.try_get::<Option<String>, _>("property_id")?,
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        merge_register_hotels(&registers, facts)
     }
 }
 
@@ -1020,5 +1133,83 @@ mod tests {
         for sql in [&first, &forward, &backward] {
             assert!(!sql.contains(';'), "{sql}");
         }
+    }
+
+    fn hotel_fact(property_id: &str, approved: bool) -> PosRegisterHotelFact {
+        PosRegisterHotelFact {
+            property_id: property_id.into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            hotel_name: Some("Grand".into()),
+            hotel_state: Some("open".into()),
+            business_date: Some("2026-12-21".into()),
+            finance_approved: approved,
+        }
+    }
+
+    fn hotel_registers() -> Vec<(String, String, String, Option<String>)> {
+        vec![
+            (
+                "reg".to_string(),
+                "company".to_string(),
+                "branch".to_string(),
+                Some("prop".to_string()),
+            ),
+            (
+                "plain".to_string(),
+                "company".to_string(),
+                "branch".to_string(),
+                None,
+            ),
+        ]
+    }
+
+    #[test]
+    fn register_hotel_merge_matches_scoped_fact() {
+        let rows = match merge_register_hotels(&hotel_registers(), &[hotel_fact("prop", true)]) {
+            Ok(rows) => rows,
+            Err(_) => panic!("merge failed"),
+        };
+        assert_eq!(rows[0]["hotel_name"], "Grand");
+        assert_eq!(rows[0]["hotel_state"], "open");
+        assert_eq!(rows[0]["finance_approved"], true);
+        assert!(rows[1]["hotel_name"].is_null());
+        assert_eq!(rows[1]["finance_approved"], false);
+    }
+
+    #[test]
+    fn register_hotel_merge_unmatched_defaults_finance_approved_false() {
+        let rows = match merge_register_hotels(&hotel_registers(), &[]) {
+            Ok(rows) => rows,
+            Err(_) => panic!("merge failed"),
+        };
+        assert!(rows[0]["hotel_name"].is_null());
+        assert!(rows[0]["hotel_state"].is_null());
+        assert!(rows[0]["business_date"].is_null());
+        assert_eq!(rows[0]["finance_approved"], false);
+        assert!(rows[1]["hotel_name"].is_null());
+        assert_eq!(rows[1]["finance_approved"], false);
+        let rows = match merge_register_hotels(&hotel_registers(), &[hotel_fact("prop", false)]) {
+            Ok(rows) => rows,
+            Err(_) => panic!("merge failed"),
+        };
+        assert_eq!(rows[0]["hotel_name"], "Grand");
+        assert_eq!(rows[0]["finance_approved"], false);
+        assert!(rows[1]["hotel_name"].is_null());
+        assert_eq!(rows[1]["finance_approved"], false);
+    }
+
+    #[test]
+    fn register_hotel_merge_rejects_foreign_or_duplicate_fact() {
+        let mut foreign = hotel_fact("prop", false);
+        foreign.company_id = "other".into();
+        assert!(merge_register_hotels(&hotel_registers(), &[foreign]).is_err());
+        assert!(
+            merge_register_hotels(
+                &hotel_registers(),
+                &[hotel_fact("prop", false), hotel_fact("prop", false)],
+            )
+            .is_err()
+        );
     }
 }

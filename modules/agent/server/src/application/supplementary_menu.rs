@@ -1,16 +1,19 @@
 use crate::application::transport::GeneratedJson;
 use crate::domain::menu_impact::{
-    MenuHumanDecision, MenuImpact, MenuImpactAssessment, MenuImpactDecision, MenuImpactLevel,
-    MenuImpactReason, PermissionImpact, classify_menu_impact, permission_impact,
+    MenuApprovalRoute, MenuApprovalRouteKind, MenuApprover, MenuHumanDecision,
+    MenuImpactAssessment, MenuImpactDecision, MenuImpactLevel, MenuImpactReason, PermissionImpact,
+    classify_menu_impact, permission_impact, verify_menu_approval,
 };
 use crate::domain::quota::FundingSource;
 use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
 use crate::domain::supplementary_menu::{
-    ApprovedFields, MAX_FIELDS, MenuDefinition, MenuDefinitionState, MenuFieldKind,
-    MenuSubmission, MenuSubmissionValue, ValidatedMenuSubmission, identifier,
+    ApprovedFields, MAX_FIELDS, MenuDefinition, MenuDefinitionState, MenuFieldKind, MenuSubmission,
+    MenuSubmissionValue, ValidatedMenuSubmission, identifier,
 };
 use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
-use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage, loopback_base_url};
+use crate::domain::transport::{
+    AiContentPart, AiEndpoint, AiGatewayScope, AiMessage, AiMessageContent, loopback_base_url,
+};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -66,6 +69,9 @@ pub enum MenuPublishGateReason {
     MissingActor,
     MoneyWriteDenied,
     ApprovedToPublish,
+    ApprovalRouteNotSatisfied,
+    SelfApprovalDenied,
+    InvalidApprovalRoutes,
 }
 
 impl MenuPublishGateReason {
@@ -80,6 +86,9 @@ impl MenuPublishGateReason {
             Self::MissingActor => "missing-actor",
             Self::MoneyWriteDenied => "money-write-denied",
             Self::ApprovedToPublish => "approved-to-publish",
+            Self::ApprovalRouteNotSatisfied => "approval-route-not-satisfied",
+            Self::SelfApprovalDenied => "self-approval-denied",
+            Self::InvalidApprovalRoutes => "invalid-approval-routes",
         }
     }
 }
@@ -97,8 +106,7 @@ pub struct MenuPublishGate {
 }
 
 fn identity_matches(assessment: &MenuImpactAssessment, decision: &MenuImpactDecision) -> bool {
-    decision.assessment == *assessment
-        && decision.version_in_use == assessment.published_version
+    decision.assessment == *assessment && decision.version_in_use == assessment.published_version
 }
 
 fn has_actor(decision: &MenuImpactDecision) -> bool {
@@ -108,17 +116,64 @@ fn has_actor(decision: &MenuImpactDecision) -> bool {
         .is_some_and(|actor| !actor.trim().is_empty())
 }
 
+fn approval_gate_reason(error: &BusinessError) -> MenuPublishGateReason {
+    match error.code {
+        "MENU_APPROVAL_ROUTE_NOT_SATISFIED" => MenuPublishGateReason::ApprovalRouteNotSatisfied,
+        "MENU_APPROVAL_SEPARATION_OF_DUTIES" => MenuPublishGateReason::SelfApprovalDenied,
+        "MENU_APPROVAL_STALE_DECISION" => MenuPublishGateReason::IdentityMismatch,
+        "MENU_APPROVAL_UNTRUSTED_APPROVER" => MenuPublishGateReason::MissingActor,
+        _ => MenuPublishGateReason::InvalidApprovalRoutes,
+    }
+}
+
+fn approver_for(
+    assessment: &MenuImpactAssessment,
+    decision: &MenuImpactDecision,
+    approver_roles: &BTreeSet<String>,
+    organization_approver: bool,
+) -> MenuApprover {
+    MenuApprover {
+        actor_id: decision.actor_id.clone().unwrap_or_default(),
+        company_id: assessment.company_id.clone(),
+        roles: approver_roles.clone(),
+        organization_approver,
+    }
+}
+
 pub fn gate_menu_publish(
     assessment: &MenuImpactAssessment,
     decision: &MenuImpactDecision,
     has_publish_permission: bool,
+) -> MenuPublishGate {
+    gate_menu_publish_routed(
+        assessment,
+        decision,
+        has_publish_permission,
+        &BTreeSet::new(),
+        false,
+        None,
+    )
+}
+
+pub fn gate_menu_publish_routed(
+    assessment: &MenuImpactAssessment,
+    decision: &MenuImpactDecision,
+    has_publish_permission: bool,
+    approver_roles: &BTreeSet<String>,
+    organization_approver: bool,
+    author_id: Option<&str>,
 ) -> MenuPublishGate {
     let (outcome, reason) = if !identity_matches(assessment, decision) {
         (
             MenuPublishOutcome::Denied,
             MenuPublishGateReason::IdentityMismatch,
         )
-    } else if assessment.impact.level == MenuImpactLevel::High {
+    } else if assessment.impact.level == MenuImpactLevel::High
+        && !assessment
+            .routes
+            .iter()
+            .any(|route| route.kind == MenuApprovalRouteKind::Organization)
+    {
         (
             MenuPublishOutcome::Denied,
             MenuPublishGateReason::HighImpact,
@@ -148,10 +203,26 @@ pub fn gate_menu_publish(
             MenuPublishGateReason::MissingActor,
         )
     } else {
-        (
-            MenuPublishOutcome::Allowed,
-            MenuPublishGateReason::ApprovedToPublish,
-        )
+        let approver = approver_for(assessment, decision, approver_roles, organization_approver);
+        match verify_menu_approval(assessment, decision, &approver, author_id) {
+            Ok(())
+                if assessment.impact.level == MenuImpactLevel::High
+                    && !assessment
+                        .routes
+                        .iter()
+                        .any(|route| route.kind == MenuApprovalRouteKind::Organization) =>
+            {
+                (
+                    MenuPublishOutcome::Denied,
+                    MenuPublishGateReason::HighImpact,
+                )
+            }
+            Ok(()) => (
+                MenuPublishOutcome::Allowed,
+                MenuPublishGateReason::ApprovedToPublish,
+            ),
+            Err(error) => (MenuPublishOutcome::Denied, approval_gate_reason(&error)),
+        }
     };
     MenuPublishGate {
         assessment: assessment.clone(),
@@ -212,7 +283,10 @@ pub fn decode_menu_cursor(token: &str) -> Result<String, BusinessError> {
         .map_err(|_| menu_cursor_invalid())?;
     let text = std::str::from_utf8(&decoded).map_err(|_| menu_cursor_invalid())?;
     let menu_id = text.strip_prefix("v1:").ok_or_else(menu_cursor_invalid)?;
-    if menu_id.trim().is_empty() || menu_id.chars().count() > 180 || menu_id.chars().any(char::is_control) {
+    if menu_id.trim().is_empty()
+        || menu_id.chars().count() > 180
+        || menu_id.chars().any(char::is_control)
+    {
         return Err(menu_cursor_invalid());
     }
     Ok(menu_id.to_owned())
@@ -241,9 +315,7 @@ pub trait SupplementaryMenuPorts {
         &mut self,
         menu_id: &str,
         company_id: &str,
-    ) -> impl Future<
-        Output = Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error>,
-    > + Send;
+    ) -> impl Future<Output = Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error>> + Send;
 
     fn save_pending_review(
         &mut self,
@@ -335,9 +407,7 @@ pub trait SupplementaryMenuPorts {
             if read_all_records {
                 return Ok(rows);
             }
-            let actor = actor_id
-                .map(str::trim)
-                .filter(|actor| !actor.is_empty());
+            let actor = actor_id.map(str::trim).filter(|actor| !actor.is_empty());
             let reader = scope_reader(actor, branch_id, department_id);
             if reader.is_none() {
                 return Ok(Vec::new());
@@ -367,9 +437,7 @@ pub trait SupplementaryMenuPorts {
             let rows = self
                 .stored_submissions(menu_id, company_id, version, 100)
                 .await?;
-            let actor = actor_id
-                .map(str::trim)
-                .filter(|actor| !actor.is_empty());
+            let actor = actor_id.map(str::trim).filter(|actor| !actor.is_empty());
             let reader = scope_reader(actor, branch_id, department_id);
             Ok(rows.into_iter().find(|row| {
                 row.id == submission_id
@@ -435,11 +503,7 @@ pub(crate) fn same_placement(
     )
 }
 
-fn scope_visible(
-    reader: &Option<ScopeReader>,
-    tier_all: bool,
-    row: &StoredMenuSubmission,
-) -> bool {
+fn scope_visible(reader: &Option<ScopeReader>, tier_all: bool, row: &StoredMenuSubmission) -> bool {
     if tier_all {
         return true;
     }
@@ -623,6 +687,314 @@ fn snapshot_changed() -> BusinessError {
 
 const MENU_GENERATION_SYSTEM_PROMPT: &str = "You are ERPX's supplementary-menu designer. Return only a valid JSON object, without Markdown fences, describing one declarative supplementary menu definition with id, companyId, title, version, state, storage.collection, and fields[].name, fields[].label, fields[].kind (text, number, money, boolean, or date), fields[].required, and fields[].extensionField. Use only extension fields present in the projected schema. Never reference a Core screen, command, or table, and never include executable content. Base the draft only on the supplied projected schema and synthetic example rows, which contain no production data.";
 
+fn generation_outbound_rejected() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_GENERATION_OUTBOUND_REJECTED",
+        "The generation request contains data outside the approved projected schema or synthetic fixtures and was not sent to the AI provider.",
+    )
+}
+
+const GENERATION_OUTBOUND_KEYS: [&str; 6] = [
+    "instruction",
+    "menuId",
+    "companyId",
+    "sourceVersion",
+    "projectedSchema",
+    "syntheticRows",
+];
+
+fn generation_request(
+    input: &MenuGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+) -> Value {
+    let mut projected = projected.clone();
+    for field in &mut projected.fields {
+        field.default = None;
+        field.audience.clear();
+        field.read_audience.clear();
+        field.export_audience.clear();
+    }
+    json!({
+        "instruction": input.instruction,
+        "menuId": input.source.id,
+        "companyId": input.company_id,
+        "sourceVersion": input.source.version,
+        "projectedSchema": projected,
+        "syntheticRows": rows,
+    })
+}
+
+fn escaped_inner(value: &str) -> String {
+    let encoded = serde_json::to_string(value).unwrap_or_default();
+    encoded
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn unicode_inner(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        if ch < '\u{20}' || ch == '"' || ch == '\\' {
+            out.push_str(&format!("\\u{:04x}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn bounded_contains(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let first = needle.chars().next();
+    let last = needle.chars().next_back();
+    let mut start = 0usize;
+    while start < haystack.len() {
+        let Some(rel) = haystack[start..].find(needle) else {
+            return false;
+        };
+        let i = start + rel;
+        let j = i + needle.len();
+        let prev = haystack[..i].chars().next_back();
+        let left = match prev {
+            None => true,
+            Some(ch) if ch.is_alphanumeric() || ch == '_' => false,
+            Some('.') => {
+                let before = haystack[..i - 1].chars().next_back();
+                !(before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    && first.is_some_and(|ch| ch.is_alphanumeric() || ch == '_'))
+            }
+            Some(_) => true,
+        };
+        let next = haystack[j..].chars().next();
+        let right = match next {
+            None => true,
+            Some(ch) if ch.is_alphanumeric() || ch == '_' => false,
+            Some('.') => {
+                let after = haystack[j + 1..].chars().next();
+                !(after.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    && last.is_some_and(|ch| ch.is_alphanumeric() || ch == '_'))
+            }
+            Some(_) => true,
+        };
+        if left && right {
+            return true;
+        }
+        let step = haystack[i..].chars().next().map_or(1, |ch| ch.len_utf8());
+        start = i + step;
+    }
+    false
+}
+
+fn numeric_tokens(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let fresh = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.');
+        let minus = bytes[i] == b'-'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+            && fresh;
+        if (bytes[i].is_ascii_digit() && fresh) || minus {
+            let start = i;
+            if minus {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+                let mut k = i + 1;
+                if k < bytes.len() && (bytes[k] == b'+' || bytes[k] == b'-') {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k].is_ascii_digit() {
+                    i = k;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+            }
+            let embedded = i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_');
+            if !embedded {
+                tokens.push(text[start..i].to_owned());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    tokens
+}
+
+fn token_matches(token: &str, needle: &str) -> bool {
+    token == needle
+        || token
+            .parse::<i64>()
+            .ok()
+            .zip(needle.parse::<i64>().ok())
+            .is_some_and(|(a, b)| a == b)
+        || token
+            .parse::<f64>()
+            .ok()
+            .zip(needle.parse::<f64>().ok())
+            .is_some_and(|(a, b)| a.is_finite() && b.is_finite() && a == b)
+}
+
+fn default_copies(value: &Value, phrases: &mut Vec<String>, tokens: &mut Vec<String>) {
+    match value {
+        Value::String(text) => phrases.push(text.clone()),
+        Value::Number(number) => tokens.push(number.to_string()),
+        Value::Bool(flag) => tokens.push(flag.to_string()),
+        Value::Array(items) => {
+            for item in items {
+                default_copies(item, phrases, tokens);
+            }
+        }
+        Value::Object(entries) => {
+            for entry in entries.values() {
+                default_copies(entry, phrases, tokens);
+            }
+        }
+        Value::Null => {}
+    }
+}
+
+fn validate_generation_outbound(
+    input: &MenuGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+    endpoint: &AiEndpoint,
+) -> Result<(), BusinessError> {
+    let request = generation_request(input, projected, rows);
+    let object = request.as_object().ok_or_else(generation_outbound_rejected)?;
+    if object.len() != GENERATION_OUTBOUND_KEYS.len()
+        || GENERATION_OUTBOUND_KEYS
+            .iter()
+            .any(|key| !object.contains_key(*key))
+    {
+        return Err(generation_outbound_rejected());
+    }
+    let projected_names: BTreeSet<&str> = projected
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    for field in &projected.fields {
+        let source = input
+            .source
+            .fields
+            .iter()
+            .find(|candidate| candidate.name == field.name)
+            .ok_or_else(generation_outbound_rejected)?;
+        let grant = input
+            .field_access
+            .get(&field.name)
+            .ok_or_else(generation_outbound_rejected)?;
+        if field.default.is_some()
+            || !field.audience.is_empty()
+            || !field.read_audience.is_empty()
+            || !field.export_audience.is_empty()
+            || source.extension_field != field.extension_field
+            || !input
+                .approved_extension_fields
+                .contains(&field.extension_field)
+            || grant.locked
+            || !grant.readable
+            || (field.kind == MenuFieldKind::Money && !input.money_read)
+        {
+            return Err(generation_outbound_rejected());
+        }
+    }
+    for (index, row) in rows.iter().enumerate() {
+        if !row.synthetic
+            || row.id != format!("synthetic-{:04}", index + 1)
+            || row.values.is_empty()
+            || row.values.iter().any(|(name, value)| {
+                !projected_names.contains(name.as_str())
+                    || !(value.is_string() || value.is_i64() || value.is_boolean())
+            })
+        {
+            return Err(generation_outbound_rejected());
+        }
+    }
+    let instruction = input.instruction.as_str();
+    let mut phrases: Vec<String> = Vec::new();
+    let mut tokens: Vec<String> = Vec::new();
+    if let Some(key) = endpoint.api_key.as_deref().filter(|key| !key.is_empty()) {
+        phrases.push(key.to_owned());
+    }
+    for field in &input.source.fields {
+        if let Some(default) = field.default.as_ref() {
+            default_copies(default, &mut phrases, &mut tokens);
+        }
+        for tag in field
+            .audience
+            .iter()
+            .chain(field.read_audience.iter())
+            .chain(field.export_audience.iter())
+        {
+            phrases.push(tag.clone());
+        }
+        if !projected_names.contains(field.name.as_str()) {
+            phrases.push(field.label.clone());
+            phrases.push(field.extension_field.clone());
+            if input
+                .field_access
+                .get(&field.name)
+                .is_some_and(|grant| grant.locked)
+            {
+                phrases.push(field.name.clone());
+            }
+        }
+    }
+    let copied = phrases.iter().any(|needle| {
+        if needle.trim().is_empty() {
+            return false;
+        }
+        let escaped = escaped_inner(needle);
+        let unicode = unicode_inner(needle);
+        let forms: Vec<&str> = vec![needle.as_str(), escaped.as_str(), unicode.as_str()];
+        forms.iter().any(|form| {
+            let form = *form;
+            !form.is_empty()
+                && if form.chars().count() < 8 {
+                    bounded_contains(instruction, form)
+                } else {
+                    instruction.contains(form)
+                }
+        })
+    });
+    let numbers: Vec<&str> = tokens
+        .iter()
+        .map(String::as_str)
+        .filter(|needle| *needle != "true" && *needle != "false")
+        .collect();
+    let number_copied = !numbers.is_empty()
+        && numeric_tokens(instruction)
+            .iter()
+            .any(|token| numbers.iter().any(|needle| token_matches(token, needle)));
+    let word_copied = tokens
+        .iter()
+        .any(|needle| (needle.as_str() == "true" || needle.as_str() == "false") && bounded_contains(instruction, needle));
+    if copied || number_copied || word_copied {
+        return Err(generation_outbound_rejected());
+    }
+    Ok(())
+}
+
 fn generation_messages(
     input: &MenuGenerationInput,
     projected: &ProjectedSchema,
@@ -630,18 +1002,25 @@ fn generation_messages(
 ) -> Vec<AiMessage> {
     vec![
         AiMessage::system(MENU_GENERATION_SYSTEM_PROMPT),
-        AiMessage::user(
-            json!({
-                "instruction": input.instruction,
-                "menuId": input.source.id,
-                "companyId": input.company_id,
-                "sourceVersion": input.source.version,
-                "projectedSchema": projected,
-                "syntheticRows": rows,
-            })
-            .to_string(),
-        ),
+        AiMessage::user(generation_request(input, projected, rows).to_string()),
     ]
+}
+
+fn credential_in_messages(endpoint: &AiEndpoint, messages: &[AiMessage]) -> bool {
+    let Some(key) = endpoint
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| key.chars().count() >= 8)
+    else {
+        return false;
+    };
+    messages.iter().any(|message| match &message.content {
+        AiMessageContent::Text(text) => text.contains(key),
+        AiMessageContent::Parts(parts) => parts.iter().any(|part| match part {
+            AiContentPart::Text(text) | AiContentPart::ImageUrl(text) => text.contains(key),
+        }),
+    })
 }
 
 pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPorts>(
@@ -650,7 +1029,9 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
     input: &MenuGenerationInput,
 ) -> Result<MenuGenerationRecord, S::Error> {
     let bounded = |value: &str, max: usize| {
-        !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(char::is_control)
     };
     if !bounded(&input.holding_id, 180)
         || !bounded(&input.company_id, 180)
@@ -659,18 +1040,17 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
         || input.instruction.chars().count() > 4000
         || input.source.company_id != input.company_id
     {
-        return Err(
-            generation_invalid("Provide a bounded menu generation request for the selected Company.")
-                .into(),
-        );
+        return Err(generation_invalid(
+            "Provide a bounded menu generation request for the selected Company.",
+        )
+        .into());
     }
     let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
-    let projected = project_schema(
-        &input.source,
-        &approved,
-        &input.field_access,
-        input.money_read,
-    )?;
+    let mut source = input.source.clone();
+    for field in &mut source.fields {
+        field.default = None;
+    }
+    let projected = project_schema(&source, &approved, &input.field_access, input.money_read)?;
     if projected.fields.is_empty() {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
@@ -721,6 +1101,15 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
         });
     }
     let messages = generation_messages(input, &projected, &rows);
+    if credential_in_messages(&endpoint, &messages) {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "MENU_GENERATION_CREDENTIAL_IN_PROMPT",
+            "The menu generation prompt contains a provider credential; remove it and generate again.",
+        )
+        .into());
+    }
+    validate_generation_outbound(input, &projected, &rows, &endpoint)?;
     let generated = generation.generate(&endpoint, &messages).await?;
     if !generation.snapshot_holds(&resolved.snapshot).await? {
         return Err(snapshot_changed().into());
@@ -786,6 +1175,9 @@ pub struct MenuPublishInput {
     pub actor_id: Option<String>,
     pub has_publish_permission: bool,
     pub version_in_use: i64,
+    pub approver_roles: BTreeSet<String>,
+    pub organization_approver: bool,
+    pub author_id: Option<String>,
 }
 
 pub(crate) fn adjust_narrowing(
@@ -793,23 +1185,109 @@ pub(crate) fn adjust_narrowing(
     draft: &MenuDefinition,
     assessment: &MenuImpactAssessment,
 ) -> MenuImpactAssessment {
-    let narrowed = published.fields.iter().any(|before| {
-        let after = draft
-            .fields
-            .iter()
-            .find(|after| after.name == before.name);
-        let Some(after) = after else {
-            return false;
+    let mut published = published.clone();
+    published.materialize_audiences();
+    let mut draft = draft.clone();
+    draft.materialize_audiences();
+    let published = &published;
+    let draft = &draft;
+    let mut covered: BTreeSet<String> = BTreeSet::new();
+    let mut genuine: BTreeSet<String> = BTreeSet::new();
+    let mut narrowed = false;
+    for before in &published.fields {
+        let Some(after) = draft.fields.iter().find(|after| after.name == before.name) else {
+            continue;
         };
-        (before.audience.is_empty() && !after.audience.is_empty())
-            || (before.read_audience.is_empty() && !after.read_audience.is_empty())
-            || (before.export_audience.is_empty() && !after.export_audience.is_empty())
-    });
-    if !narrowed || assessment.impact.contains(MenuImpactReason::AudienceNarrowed) {
+        for (before_tags, after_tags) in [
+            (&before.audience, &after.audience),
+            (&before.read_audience, &after.read_audience),
+            (&before.export_audience, &after.export_audience),
+        ] {
+            if before_tags.is_empty() && !after_tags.is_empty() {
+                narrowed = true;
+                covered.extend(after_tags.iter().cloned());
+            } else {
+                let before_set: BTreeSet<&str> =
+                    before_tags.iter().map(String::as_str).collect();
+                genuine.extend(
+                    after_tags
+                        .iter()
+                        .filter(|tag| !before_set.contains(tag.as_str()))
+                        .cloned(),
+                );
+            }
+        }
+    }
+    if !narrowed {
         return assessment.clone();
     }
     let mut adjusted = assessment.clone();
-    adjusted.impact.reasons.push(MenuImpactReason::AudienceNarrowed);
+    if !adjusted
+        .impact
+        .contains(MenuImpactReason::AudienceNarrowed)
+    {
+        adjusted
+            .impact
+            .reasons
+            .push(MenuImpactReason::AudienceNarrowed);
+    }
+    if !adjusted
+        .routes
+        .iter()
+        .any(|route| route.reasons.contains(&MenuImpactReason::AudienceNarrowed))
+    {
+        adjusted.routes.push(MenuApprovalRoute {
+            kind: MenuApprovalRouteKind::Organization,
+            role: None,
+            reasons: vec![MenuImpactReason::AudienceNarrowed],
+        });
+    }
+    let spurious: BTreeSet<String> = covered.difference(&genuine).cloned().collect();
+    adjusted.routes = adjusted
+        .routes
+        .into_iter()
+        .filter_map(|mut route| {
+            if route.kind == MenuApprovalRouteKind::Role
+                && route
+                    .role
+                    .as_ref()
+                    .is_some_and(|role| spurious.contains(role))
+            {
+                route
+                    .reasons
+                    .retain(|reason| *reason != MenuImpactReason::AudienceWidened);
+            }
+            if route.reasons.is_empty() {
+                None
+            } else {
+                Some(route)
+            }
+        })
+        .collect();
+    adjusted.requires_reapproval = adjusted
+        .impact
+        .reasons
+        .iter()
+        .any(|reason| {
+            matches!(
+                reason,
+                MenuImpactReason::AudienceWidened
+                    | MenuImpactReason::AudienceWidenedToUniversal
+                    | MenuImpactReason::CoreStorageBinding
+                    | MenuImpactReason::CoreFieldBinding
+                    | MenuImpactReason::FieldBindingChanged
+                    | MenuImpactReason::StorageChanged
+            )
+        })
+        || adjusted.routes.iter().any(|route| {
+            route.reasons.iter().any(|reason| {
+                matches!(
+                    reason,
+                    MenuImpactReason::AudienceWidened
+                        | MenuImpactReason::AudienceWidenedToUniversal
+                )
+            })
+        });
     let rank = |level: &MenuImpactLevel| match *level {
         MenuImpactLevel::Low => 0,
         MenuImpactLevel::Medium => 1,
@@ -824,6 +1302,15 @@ pub(crate) fn adjust_narrowing(
         .max_by_key(rank)
         .unwrap_or(MenuImpactLevel::Low);
     adjusted
+}
+
+fn write_widened(published: &MenuDefinition, draft: &MenuDefinition) -> bool {
+    permission_impact(published, draft).is_ok_and(|impact| {
+        impact
+            .affected_fields
+            .iter()
+            .any(|field| !field.added && !field.write_gained.is_empty())
+    })
 }
 
 pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
@@ -900,13 +1387,20 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
                 )
             }
         }
-        None => assessment.clone().decide(
-            input.decision,
-            input.actor_id.clone(),
-            input.version_in_use,
-        ),
+        None => {
+            assessment
+                .clone()
+                .decide(input.decision, input.actor_id.clone(), input.version_in_use)
+        }
     };
-    let gate = gate_menu_publish(&assessment, &record, input.has_publish_permission);
+    let gate = gate_menu_publish_routed(
+        &assessment,
+        &record,
+        input.has_publish_permission,
+        &input.approver_roles,
+        input.organization_approver,
+        input.author_id.as_deref(),
+    );
     let gate = if gate.outcome == MenuPublishOutcome::Allowed
         && assessment.impact.level == MenuImpactLevel::Unknown
         && stored_gate.is_none()
@@ -914,6 +1408,48 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
         MenuPublishGate {
             outcome: MenuPublishOutcome::RequiresReview,
             reason: MenuPublishGateReason::UnknownImpact,
+            ..gate
+        }
+    } else {
+        gate
+    };
+    let gate = if stored_gate.is_some() && gate.outcome == MenuPublishOutcome::Allowed {
+        let approver = gate
+            .actor_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty());
+        let author = input
+            .author_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|author| !author.is_empty());
+        let self_approved = match (approver, author) {
+            (Some(approver), Some(author)) => approver == author,
+            _ => true,
+        };
+        if self_approved {
+            MenuPublishGate {
+                outcome: MenuPublishOutcome::Denied,
+                reason: MenuPublishGateReason::SelfApprovalDenied,
+                ..gate
+            }
+        } else {
+            gate
+        }
+    } else {
+        gate
+    };
+    let gate = if gate.outcome == MenuPublishOutcome::Allowed
+        && stored_gate
+            .as_ref()
+            .is_some_and(|stored| stored.decision == MenuHumanDecision::PublishApproved)
+        && input.decision != MenuHumanDecision::PublishApproved
+        && write_widened(&published, &draft)
+    {
+        MenuPublishGate {
+            outcome: MenuPublishOutcome::Denied,
+            reason: MenuPublishGateReason::IdentityMismatch,
             ..gate
         }
     } else {
@@ -980,19 +1516,10 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
     } else {
         None
     };
+    let assessment = MenuImpactAssessment::initial(&draft);
     if let Some(reason) = denied {
         let gate = MenuPublishGate {
-            assessment: MenuImpactAssessment {
-                menu_id: draft.id.clone(),
-                company_id: draft.company_id.clone(),
-                published_version: 0,
-                draft_version: draft.version,
-                impact: MenuImpact {
-                    level: MenuImpactLevel::Unknown,
-                    reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
-                },
-                content_hash: draft.content_hash(),
-            },
+            assessment,
             decision: input.decision,
             actor_id: input
                 .actor_id
@@ -1006,18 +1533,32 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
         ports.record_denied_gate(&gate).await?;
         return Ok(gate);
     }
+    let record = assessment
+        .clone()
+        .decide(input.decision, input.actor_id.clone(), 0);
+    let approver = approver_for(
+        &assessment,
+        &record,
+        &input.approver_roles,
+        input.organization_approver,
+    );
+    if let Err(error) =
+        verify_menu_approval(&assessment, &record, &approver, input.author_id.as_deref())
+    {
+        let gate = MenuPublishGate {
+            assessment,
+            decision: input.decision,
+            actor_id: input.actor_id.clone(),
+            has_publish_permission: input.has_publish_permission,
+            version_in_use: 0,
+            outcome: MenuPublishOutcome::Denied,
+            reason: approval_gate_reason(&error),
+        };
+        ports.record_denied_gate(&gate).await?;
+        return Ok(gate);
+    }
     let gate = MenuPublishGate {
-        assessment: MenuImpactAssessment {
-            menu_id: draft.id.clone(),
-            company_id: draft.company_id.clone(),
-            published_version: 0,
-            draft_version: draft.version,
-            impact: MenuImpact {
-                level: MenuImpactLevel::Unknown,
-                reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
-            },
-            content_hash: draft.content_hash(),
-        },
+        assessment,
         decision: input.decision,
         actor_id: input.actor_id.clone(),
         has_publish_permission: input.has_publish_permission,
@@ -1157,6 +1698,20 @@ fn submission_not_found() -> BusinessError {
     )
 }
 
+fn require_visible_published(
+    definition: &MenuDefinition,
+    menu_id: &str,
+    company_id: &str,
+) -> Result<(), BusinessError> {
+    if definition.id != menu_id
+        || definition.company_id != company_id
+        || definition.state != MenuDefinitionState::Published
+    {
+        return Err(submission_not_found());
+    }
+    Ok(())
+}
+
 fn submission_money_write_denied() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -1182,7 +1737,9 @@ pub async fn validate_menu_submission<P: SupplementaryMenuPorts>(
     input: &MenuSubmissionInput,
 ) -> Result<ValidatedMenuSubmission, P::Error> {
     let bounded = |value: &str, max: usize| {
-        !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(char::is_control)
     };
     if !bounded(&input.menu_id, 180) || !bounded(&input.company_id, 180) {
         return Err(submission_invalid(
@@ -1296,10 +1853,9 @@ pub async fn submit_menu_submission<P: SupplementaryMenuPorts>(
         return Err(submission_unauthenticated().into());
     }
     if actor_id.chars().count() > 180 || actor_id.chars().any(char::is_control) {
-        return Err(submission_invalid(
-            "Provide a bounded supplementary menu submission actor.",
-        )
-        .into());
+        return Err(
+            submission_invalid("Provide a bounded supplementary menu submission actor.").into(),
+        );
     }
     let idempotency_key = CommandKey::new(idempotency_key)?;
     let validated = validate_menu_submission(ports, input).await?;
@@ -1350,17 +1906,16 @@ pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
         return Err(submission_unauthenticated().into());
     }
     if actor_id.chars().count() > 180 || actor_id.chars().any(char::is_control) {
-        return Err(submission_invalid(
-            "Provide a bounded supplementary menu submission actor.",
-        )
-        .into());
+        return Err(
+            submission_invalid("Provide a bounded supplementary menu submission actor.").into(),
+        );
     }
     let bounded = |value: &str, max: usize| {
-        !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(char::is_control)
     };
-    if !bounded(&input.menu_id, 180)
-        || !bounded(&input.company_id, 180)
-        || input.submission_id < 1
+    if !bounded(&input.menu_id, 180) || !bounded(&input.company_id, 180) || input.submission_id < 1
     {
         return Err(submission_invalid(
             "Provide a bounded supplementary menu submission edit for the selected Company.",
@@ -1378,17 +1933,13 @@ pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
         );
     }
     if input.expected_version < 1 {
-        return Err(
-            submission_invalid("Provide a supplementary menu submission version.").into(),
-        );
+        return Err(submission_invalid("Provide a supplementary menu submission version.").into());
     }
     let definition = ports
         .published(&input.menu_id, &input.company_id)
         .await?
         .ok_or_else(|| submission_not_found().into())?;
-    if definition.id != input.menu_id || definition.company_id != input.company_id {
-        return Err(submission_not_found().into());
-    }
+    require_visible_published(&definition, &input.menu_id, &input.company_id)?;
     if input.expected_version != definition.version {
         return Err(BusinessError::new(
             FailureKind::Conflict,
@@ -1458,7 +2009,9 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
     export: bool,
 ) -> Result<Vec<VisibleMenuSubmission>, P::Error> {
     let bounded = |value: &str, max: usize| {
-        !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(char::is_control)
     };
     if !bounded(&input.menu_id, 180) || !bounded(&input.company_id, 180) {
         return Err(submission_invalid(
@@ -1477,17 +2030,13 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
         );
     }
     if input.expected_version < 1 {
-        return Err(
-            submission_invalid("Provide a supplementary menu submission version.").into(),
-        );
+        return Err(submission_invalid("Provide a supplementary menu submission version.").into());
     }
     let mut definition = ports
         .published(&input.menu_id, &input.company_id)
         .await?
         .ok_or_else(|| submission_not_found().into())?;
-    if definition.id != input.menu_id || definition.company_id != input.company_id {
-        return Err(submission_not_found().into());
-    }
+    require_visible_published(&definition, &input.menu_id, &input.company_id)?;
     definition.materialize_audiences();
     if input.expected_version != definition.version {
         return Err(BusinessError::new(
@@ -1530,8 +2079,7 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
             export,
             &row.values,
         )?;
-        let disclosed = input.read_all_records
-            || actor.is_some_and(|actor| row.actor_id == actor);
+        let disclosed = input.read_all_records || actor.is_some_and(|actor| row.actor_id == actor);
         visible.push(VisibleMenuSubmission {
             id: row.id,
             menu_id: definition.id.clone(),
@@ -1564,7 +2112,7 @@ mod tests {
     use crate::application::transport::{
         AiTransportPorts, DnsAnswer, DnsKind, WireResponse, generate_provider_json,
     };
-    use crate::domain::menu_impact::{classify_menu_impact, MenuImpact};
+    use crate::domain::menu_impact::{MenuImpact, classify_menu_impact};
     use crate::domain::providers::{AiProtocol, credential_unavailable};
     use crate::domain::quota::{FundingSource, QuotaOutcome};
     use crate::domain::supplementary_menu::{
@@ -1584,6 +2132,8 @@ mod tests {
                 reasons: Vec::new(),
             },
             content_hash: String::new(),
+            routes: Vec::new(),
+            requires_reapproval: false,
         }
     }
 
@@ -1644,10 +2194,7 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
         for permission in [false, true] {
-            for decision in [
-                MenuHumanDecision::Pending,
-                MenuHumanDecision::SentForReview,
-            ] {
+            for decision in [MenuHumanDecision::Pending, MenuHumanDecision::SentForReview] {
                 let gate = gated(MenuImpactLevel::Unknown, decision, permission);
                 assert_eq!(
                     gate.outcome,
@@ -1683,10 +2230,7 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
         for permission in [false, true] {
-            for decision in [
-                MenuHumanDecision::Pending,
-                MenuHumanDecision::SentForReview,
-            ] {
+            for decision in [MenuHumanDecision::Pending, MenuHumanDecision::SentForReview] {
                 let gate = gated(MenuImpactLevel::Medium, decision, permission);
                 assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
                 assert_eq!(gate.reason, MenuPublishGateReason::AwaitingDecision);
@@ -1718,10 +2262,7 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
         for permission in [false, true] {
-            for decision in [
-                MenuHumanDecision::Pending,
-                MenuHumanDecision::SentForReview,
-            ] {
+            for decision in [MenuHumanDecision::Pending, MenuHumanDecision::SentForReview] {
                 let gate = gated(MenuImpactLevel::Low, decision, permission);
                 assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
                 assert_eq!(gate.reason, MenuPublishGateReason::AwaitingDecision);
@@ -1739,13 +2280,11 @@ mod tests {
     #[test]
     fn gate_identity_mismatch_never_allowed() {
         let found = assessment(MenuImpactLevel::Low);
-        let record = found
-            .clone()
-            .decide(
-                MenuHumanDecision::PublishApproved,
-                Some("editor-1".to_owned()),
-                1,
-            );
+        let record = found.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("editor-1".to_owned()),
+            1,
+        );
         let mut other_menu = assessment(MenuImpactLevel::Low);
         other_menu.menu_id = "menu-other".to_owned();
         let gate = gate_menu_publish(&other_menu, &record, true);
@@ -1899,11 +2438,10 @@ mod tests {
         });
         let found = classify_menu_impact(&published, &medium);
         assert_eq!(found.impact.level, MenuImpactLevel::Medium);
-        let record = found.clone().decide(
-            MenuHumanDecision::Pending,
-            Some("editor-1".to_owned()),
-            1,
-        );
+        let record =
+            found
+                .clone()
+                .decide(MenuHumanDecision::Pending, Some("editor-1".to_owned()), 1);
         assert_eq!(
             gate_menu_publish(&found, &record, true).outcome,
             MenuPublishOutcome::RequiresReview
@@ -1932,6 +2470,18 @@ mod tests {
         );
         assert_eq!(
             gate_menu_publish(&found, &record, true).outcome,
+            MenuPublishOutcome::Denied
+        );
+        assert_eq!(
+            gate_menu_publish_routed(
+                &found,
+                &record,
+                true,
+                &BTreeSet::new(),
+                true,
+                Some("author-1"),
+            )
+            .outcome,
             MenuPublishOutcome::Allowed
         );
         assert_eq!(
@@ -1977,6 +2527,18 @@ mod tests {
             MenuPublishGateReason::ApprovedToPublish.as_str(),
             "approved-to-publish"
         );
+        assert_eq!(
+            MenuPublishGateReason::ApprovalRouteNotSatisfied.as_str(),
+            "approval-route-not-satisfied"
+        );
+        assert_eq!(
+            MenuPublishGateReason::SelfApprovalDenied.as_str(),
+            "self-approval-denied"
+        );
+        assert_eq!(
+            MenuPublishGateReason::InvalidApprovalRoutes.as_str(),
+            "invalid-approval-routes"
+        );
     }
 
     #[test]
@@ -1998,21 +2560,23 @@ mod tests {
         )
         .unwrap();
         validate_menu_definition(&definition, &approved).unwrap();
-        assert!(parse_menu_definition(
-            &json!({
-                "id": "menu-shift-record",
-                "companyId": "company",
-                "title": "Shift record",
-                "version": 1,
-                "storage": {"collection": "ext_shift_records"},
-                "fields": [
-                    {"name": "note", "label": "Note", "kind": "text",
-                     "extensionField": "shift.other"}
-                ]
-            }),
-            &approved,
-        )
-        .is_err());
+        assert!(
+            parse_menu_definition(
+                &json!({
+                    "id": "menu-shift-record",
+                    "companyId": "company",
+                    "title": "Shift record",
+                    "version": 1,
+                    "storage": {"collection": "ext_shift_records"},
+                    "fields": [
+                        {"name": "note", "label": "Note", "kind": "text",
+                         "extensionField": "shift.other"}
+                    ]
+                }),
+                &approved,
+            )
+            .is_err()
+        );
     }
 
     struct Fake {
@@ -2045,9 +2609,10 @@ mod tests {
             menu_id: &str,
             company_id: &str,
         ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, BusinessError> {
-            Ok(self.pending.clone().filter(|(value, _)| {
-                value.id == menu_id && value.company_id == company_id
-            }))
+            Ok(self
+                .pending
+                .clone()
+                .filter(|(value, _)| value.id == menu_id && value.company_id == company_id))
         }
 
         async fn save_pending_review(
@@ -2139,10 +2704,7 @@ mod tests {
             Ok(gates)
         }
 
-        async fn save_draft(
-            &mut self,
-            draft: &MenuDraftRecord,
-        ) -> Result<(), BusinessError> {
+        async fn save_draft(&mut self, draft: &MenuDraftRecord) -> Result<(), BusinessError> {
             self.draft = Some(draft.clone());
             Ok(())
         }
@@ -2152,10 +2714,9 @@ mod tests {
             menu_id: &str,
             company_id: &str,
         ) -> Result<Option<MenuDraftRecord>, BusinessError> {
-            Ok(self
-                .draft
-                .clone()
-                .filter(|value| value.definition.id == menu_id && value.definition.company_id == company_id))
+            Ok(self.draft.clone().filter(|value| {
+                value.definition.id == menu_id && value.definition.company_id == company_id
+            }))
         }
 
         async fn save_submission(
@@ -2189,8 +2750,7 @@ mod tests {
         ) -> Result<(), BusinessError> {
             let updated = {
                 let Some(row) = self.stored.iter_mut().find(|row| {
-                    row.id == record.submission_id
-                        && row.version == record.submission.version
+                    row.id == record.submission_id && row.version == record.submission.version
                 }) else {
                     return Err(submission_record_not_found());
                 };
@@ -2246,6 +2806,28 @@ mod tests {
         permission: bool,
         version_in_use: i64,
     ) -> MenuPublishInput {
+        publish_input_routed(
+            draft,
+            decision,
+            actor_id,
+            permission,
+            version_in_use,
+            &[],
+            false,
+            None,
+        )
+    }
+
+    fn publish_input_routed(
+        draft: &MenuDefinition,
+        decision: MenuHumanDecision,
+        actor_id: Option<String>,
+        permission: bool,
+        version_in_use: i64,
+        approver_roles: &[&str],
+        organization_approver: bool,
+        author_id: Option<&str>,
+    ) -> MenuPublishInput {
         MenuPublishInput {
             draft: serde_json::to_value(draft).unwrap(),
             approved_extension_fields: approved_fields(),
@@ -2253,6 +2835,9 @@ mod tests {
             actor_id,
             has_publish_permission: permission,
             version_in_use,
+            approver_roles: approver_roles.iter().map(|role| role.to_string()).collect(),
+            organization_approver,
+            author_id: author_id.map(str::to_owned),
         }
     }
 
@@ -2278,9 +2863,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn reread_pending(
-        fake: &mut Fake,
-    ) -> Option<(MenuDefinition, MenuPublishGate)> {
+    async fn reread_pending(fake: &mut Fake) -> Option<(MenuDefinition, MenuPublishGate)> {
         fake.pending_review("menu-shift-record", "company")
             .await
             .unwrap()
@@ -2316,8 +2899,7 @@ mod tests {
         assert_eq!(impact.affected_fields[0].write_lost, vec!["*".to_owned()]);
         assert!(impact.denied_by_change.iter().any(|change| {
             change.field == "note"
-                && change.action
-                    == crate::domain::menu_impact::FieldAccessAction::Write
+                && change.action == crate::domain::menu_impact::FieldAccessAction::Write
                 && change.tags == vec!["*".to_owned()]
         }));
         assert_eq!(impact.records_examined, 2);
@@ -2352,11 +2934,10 @@ mod tests {
         let mut fake = store();
         fake.published = None;
         let draft = definition(MenuDefinitionState::Draft, 1);
-        let error = preview_permission_impact(&mut fake, &draft).await.unwrap_err();
-        assert_eq!(
-            error.code,
-            "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION"
-        );
+        let error = preview_permission_impact(&mut fake, &draft)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION");
         assert!(fake.pending.is_none());
         assert!(fake.submissions.is_empty());
     }
@@ -2393,10 +2974,12 @@ mod tests {
         assert_eq!(saved.title, "Shift notes");
         let record = fake.published_gate.clone().unwrap();
         assert_eq!(record.assessment.impact.level, MenuImpactLevel::Low);
-        assert!(record
-            .assessment
-            .impact
-            .contains(crate::domain::menu_impact::MenuImpactReason::TitleChanged));
+        assert!(
+            record
+                .assessment
+                .impact
+                .contains(crate::domain::menu_impact::MenuImpactReason::TitleChanged)
+        );
         assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
         assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
         assert_eq!(record.assessment.published_version, 1);
@@ -2412,12 +2995,15 @@ mod tests {
         draft.fields.push(extra_field());
         let gate = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &draft,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -2429,6 +3015,222 @@ mod tests {
         assert_eq!(saved.fields.len(), 2);
         assert_eq!(saved.state, MenuDefinitionState::Published);
         assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_widening_requires_routed_role_and_distinct_author() {
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields[0].audience = vec!["managers".to_owned()];
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let found = classify_menu_impact(&published, &draft);
+        assert!(found.requires_reapproval);
+        let mut fake = store();
+        fake.published = Some(published.clone());
+        let unrouted = publish_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unrouted.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            unrouted.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(fake.published_gate.is_none());
+        let wrong_role = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+                &["managers"],
+                false,
+                Some("author-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(wrong_role.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        let self_approved = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(self_approved.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            self_approved.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        let unknown_author = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unknown_author.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            unknown_author.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        let approved = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("author-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(approved.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert!(approved.assessment.requires_reapproval);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 2);
+        assert_eq!(
+            saved.fields[0].audience,
+            vec!["managers".to_owned(), "auditors".to_owned()]
+        );
+    }
+
+    #[test]
+    fn gate_high_requires_organization_route_and_distinct_author() {
+        let mut found = assessment(MenuImpactLevel::High);
+        found.impact.reasons = vec![MenuImpactReason::CoreStorageBinding];
+        found.routes = vec![MenuApprovalRoute {
+            kind: MenuApprovalRouteKind::Organization,
+            role: None,
+            reasons: vec![MenuImpactReason::CoreStorageBinding],
+        }];
+        let record = found.clone().decide(
+            MenuHumanDecision::PublishApproved,
+            Some("approver-1".to_owned()),
+            1,
+        );
+        let denied = gate_menu_publish_routed(
+            &found,
+            &record,
+            true,
+            &BTreeSet::new(),
+            false,
+            Some("author-1"),
+        );
+        assert_eq!(denied.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            denied.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        let self_approved = gate_menu_publish_routed(
+            &found,
+            &record,
+            true,
+            &BTreeSet::new(),
+            true,
+            Some("approver-1"),
+        );
+        assert_eq!(self_approved.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            self_approved.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        let approved = gate_menu_publish_routed(
+            &found,
+            &record,
+            true,
+            &BTreeSet::new(),
+            true,
+            Some("author-1"),
+        );
+        assert_eq!(approved.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(approved.reason, MenuPublishGateReason::ApprovedToPublish);
+    }
+
+    #[tokio::test]
+    async fn publish_initial_requires_organization_approver_distinct_from_author() {
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        let mut fake = empty_store();
+        let unrouted = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unrouted.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            unrouted.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        assert!(
+            fake.published("menu-shift-record", "company")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let self_approved = publish_initial_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                0,
+                &[],
+                true,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(self_approved.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            self_approved.reason,
+            MenuPublishGateReason::SelfApprovalDenied
+        );
+        assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 2);
     }
 
     #[tokio::test]
@@ -2459,10 +3261,12 @@ mod tests {
         assert_eq!(pending.fields.len(), 2);
         assert_eq!(record.outcome, MenuPublishOutcome::RequiresReview);
         assert_eq!(record.assessment.impact.level, MenuImpactLevel::Medium);
-        assert!(record
-            .assessment
-            .impact
-            .contains(crate::domain::menu_impact::MenuImpactReason::FieldAdded));
+        assert!(
+            record
+                .assessment
+                .impact
+                .contains(crate::domain::menu_impact::MenuImpactReason::FieldAdded)
+        );
         assert_eq!(record.decision, MenuHumanDecision::Pending);
         assert_eq!(record.actor_id.as_deref(), Some("editor-1"));
         assert_eq!(record.assessment.published_version, 1);
@@ -2478,21 +3282,26 @@ mod tests {
         draft.fields[0].audience = vec!["managers".to_owned()];
         let raw = classify_menu_impact(&published, &draft);
         assert_eq!(raw.impact.level, MenuImpactLevel::Unknown);
-        assert!(raw
-            .impact
-            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceNarrowed));
-        assert!(!raw
-            .impact
-            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened));
+        assert!(
+            raw.impact
+                .contains(crate::domain::menu_impact::MenuImpactReason::AudienceNarrowed)
+        );
+        assert!(
+            !raw.impact
+                .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened)
+        );
         let mut fake = store();
         let gate = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &draft,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -2500,14 +3309,17 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
         assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
         assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
-        assert!(!gate
-            .assessment
-            .impact
-            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened));
-        assert!(gate
-            .assessment
-            .impact
-            .contains(crate::domain::menu_impact::MenuImpactReason::AudienceNarrowed));
+        assert!(
+            !gate
+                .assessment
+                .impact
+                .contains(crate::domain::menu_impact::MenuImpactReason::AudienceWidened)
+        );
+        assert!(
+            gate.assessment
+                .impact
+                .contains(crate::domain::menu_impact::MenuImpactReason::AudienceNarrowed)
+        );
         let saved = reread_published(&mut fake).await;
         assert_eq!(saved.version, 1);
         assert!(saved.fields[0].audience.is_empty());
@@ -2518,12 +3330,15 @@ mod tests {
         assert!(fake.published_gate.is_none());
         let again = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &draft,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -2543,24 +3358,66 @@ mod tests {
         assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
     }
 
+    #[test]
+    fn adjust_narrowing_uses_materialized_audiences_and_preserves_role_widening() {
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields[0].audience = vec!["managers".to_owned()];
+        let mut aliased = definition(MenuDefinitionState::Draft, 2);
+        aliased.fields[0].audience = vec!["managers".to_owned()];
+        aliased.fields[0].read_audience = vec!["managers".to_owned()];
+        let raw = classify_menu_impact(&published, &aliased);
+        assert_eq!(raw.impact.reasons, vec![MenuImpactReason::NoChange]);
+        assert_eq!(adjust_narrowing(&published, &aliased, &raw), raw);
+
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields[0].audience = vec!["auditors".to_owned()];
+        let mut protected = definition(MenuDefinitionState::Draft, 2);
+        protected.fields[0].audience = vec!["auditors".to_owned()];
+        protected.fields[0].read_audience = vec!["managers".to_owned()];
+        let raw = classify_menu_impact(&published, &protected);
+        assert!(raw.impact.contains(MenuImpactReason::AudienceWidened));
+        assert!(raw.impact.contains(MenuImpactReason::AudienceNarrowed));
+        assert!(raw.requires_reapproval);
+        let adjusted = adjust_narrowing(&published, &protected, &raw);
+        assert_eq!(adjusted, raw);
+        assert!(adjusted.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Role
+                && route.role.as_deref() == Some("managers")
+                && route
+                    .reasons
+                    .contains(&MenuImpactReason::AudienceWidened)
+        }));
+
+        let published = definition(MenuDefinitionState::Published, 1);
+        let mut narrowed = definition(MenuDefinitionState::Draft, 2);
+        narrowed.fields[0].read_audience = vec!["managers".to_owned()];
+        let raw = classify_menu_impact(&published, &narrowed);
+        let adjusted = adjust_narrowing(&published, &narrowed, &raw);
+        assert!(adjusted
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        assert!(!adjusted.requires_reapproval);
+        assert!(!adjusted.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Role
+                && route.role.as_deref() == Some("managers")
+        }));
+        assert!(adjusted.routes.iter().any(|route| {
+            route.kind == MenuApprovalRouteKind::Organization
+                && route
+                    .reasons
+                    .contains(&MenuImpactReason::AudienceNarrowed)
+        }));
+    }
+
     #[tokio::test]
     async fn publish_unknown_blocked_until_approved_then_publishes_exact_draft() {
         let mut fake = store();
         let mut draft = definition(MenuDefinitionState::Draft, 2);
         draft.fields[0].required = false;
-        for decision in [
-            MenuHumanDecision::Pending,
-            MenuHumanDecision::SentForReview,
-        ] {
+        for decision in [MenuHumanDecision::Pending, MenuHumanDecision::SentForReview] {
             let gate = publish_menu_definition(
                 &mut fake,
-                &publish_input(
-                    &draft,
-                    decision,
-                    Some("editor-1".to_owned()),
-                    true,
-                    1,
-                ),
+                &publish_input(&draft, decision, Some("editor-1".to_owned()), true, 1),
             )
             .await
             .unwrap();
@@ -2580,12 +3437,15 @@ mod tests {
         }
         let gate = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &draft,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -2776,10 +3636,11 @@ mod tests {
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
         assert_eq!(fake.denied_gates.len(), 3);
-        assert!(fake
-            .denied_gates
-            .iter()
-            .all(|gate| gate.reason == MenuPublishGateReason::MissingActor));
+        assert!(
+            fake.denied_gates
+                .iter()
+                .all(|gate| gate.reason == MenuPublishGateReason::MissingActor)
+        );
     }
 
     #[tokio::test]
@@ -2888,11 +3749,12 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "MENU_PUBLISH_NO_PUBLISHED_VERSION");
-        assert!(fake
-            .published("menu-shift-record", "company")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            fake.published("menu-shift-record", "company")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.denied_gates.is_empty());
     }
@@ -2916,12 +3778,15 @@ mod tests {
         let draft = definition(MenuDefinitionState::Draft, 1);
         let gate = publish_initial_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &draft,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 0,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -2933,10 +3798,11 @@ mod tests {
         assert_eq!(gate.assessment.menu_id, "menu-shift-record");
         assert_eq!(gate.assessment.company_id, "company");
         assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
-        assert!(gate
-            .assessment
-            .impact
-            .contains(MenuImpactReason::InitialPublicationNoBaseline));
+        assert!(
+            gate.assessment
+                .impact
+                .contains(MenuImpactReason::InitialPublicationNoBaseline)
+        );
         assert_eq!(
             MenuImpactReason::InitialPublicationNoBaseline.as_str(),
             "initial-publication-no-baseline"
@@ -2953,20 +3819,19 @@ mod tests {
         let record = fake.published_gate.clone().unwrap();
         assert_eq!(record.assessment.published_version, 0);
         assert_eq!(record.assessment.impact.level, MenuImpactLevel::Unknown);
-        assert!(record
-            .assessment
-            .impact
-            .contains(MenuImpactReason::InitialPublicationNoBaseline));
+        assert!(
+            record
+                .assessment
+                .impact
+                .contains(MenuImpactReason::InitialPublicationNoBaseline)
+        );
         assert_eq!(record.version_in_use, 0);
         assert!(reread_pending(&mut fake).await.is_none());
     }
 
     #[tokio::test]
     async fn publish_initial_pending_and_sent_for_review_records_denied_only() {
-        for decision in [
-            MenuHumanDecision::Pending,
-            MenuHumanDecision::SentForReview,
-        ] {
+        for decision in [MenuHumanDecision::Pending, MenuHumanDecision::SentForReview] {
             let mut fake = empty_store();
             let draft = definition(MenuDefinitionState::Draft, 1);
             let gate = publish_initial_menu_definition(
@@ -2978,11 +3843,12 @@ mod tests {
             assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
             assert_eq!(gate.reason, MenuPublishGateReason::AwaitingDecision);
             assert_eq!(gate.decision, decision);
-            assert!(fake
-                .published("menu-shift-record", "company")
-                .await
-                .unwrap()
-                .is_none());
+            assert!(
+                fake.published("menu-shift-record", "company")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
             assert!(reread_pending(&mut fake).await.is_none());
             assert!(fake.published_gate.is_none());
             assert_eq!(fake.denied_gates.len(), 1);
@@ -3011,11 +3877,12 @@ mod tests {
         .unwrap();
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
-        assert!(fake
-            .published("menu-shift-record", "company")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            fake.published("menu-shift-record", "company")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
         assert_eq!(fake.denied_gates.len(), 1);
@@ -3046,11 +3913,12 @@ mod tests {
         .unwrap();
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
-        assert!(fake
-            .published("menu-shift-record", "company")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            fake.published("menu-shift-record", "company")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
         assert_eq!(fake.denied_gates.len(), 1);
@@ -3058,10 +3926,7 @@ mod tests {
             fake.denied_gates[0].reason,
             MenuPublishGateReason::MissingPermission
         );
-        assert_eq!(
-            fake.denied_gates[0].actor_id.as_deref(),
-            Some("editor-1")
-        );
+        assert_eq!(fake.denied_gates[0].actor_id.as_deref(), Some("editor-1"));
     }
 
     #[tokio::test]
@@ -3077,11 +3942,12 @@ mod tests {
             .unwrap();
             assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
             assert_eq!(gate.reason, MenuPublishGateReason::MissingActor);
-            assert!(fake
-                .published("menu-shift-record", "company")
-                .await
-                .unwrap()
-                .is_none());
+            assert!(
+                fake.published("menu-shift-record", "company")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
             assert!(reread_pending(&mut fake).await.is_none());
             assert!(fake.published_gate.is_none());
             assert_eq!(fake.denied_gates.len(), 1);
@@ -3136,11 +4002,12 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
-        assert!(fake
-            .published("menu-shift-record", "company")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            fake.published("menu-shift-record", "company")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.denied_gates.is_empty());
         assert!(fake.published_gate.is_none());
@@ -3212,12 +4079,15 @@ mod tests {
         land_pending(&mut fake, &stored).await;
         let gate = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &stored,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -3335,12 +4205,15 @@ mod tests {
         );
         let gate = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &stored,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -3365,17 +4238,25 @@ mod tests {
             gate.assessment.content_hash = String::new();
         }
         assert_eq!(
-            reread_pending(&mut fake).await.unwrap().1.assessment.content_hash,
+            reread_pending(&mut fake)
+                .await
+                .unwrap()
+                .1
+                .assessment
+                .content_hash,
             ""
         );
         let gate = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &stored,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -3431,12 +4312,15 @@ mod tests {
         }
         let gate = publish_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &stored,
                 MenuHumanDecision::Pending,
                 Some("editor-1".to_owned()),
                 true,
                 1,
+                &[],
+                true,
+                Some("editor-1"),
             ),
         )
         .await
@@ -3455,6 +4339,165 @@ mod tests {
         assert_eq!(record.decision, MenuHumanDecision::PublishApproved);
         assert_eq!(record.actor_id.as_deref(), Some("reviewer-1"));
         assert!(reread_pending(&mut fake).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn publish_pending_completion_denies_self_approval_and_role_downgrade() {
+        let mut fake = store();
+        let stored = medium_draft();
+        land_pending(&mut fake, &stored).await;
+        for author in [Some("editor-1"), None] {
+            let gate = publish_menu_definition(
+                &mut fake,
+                &publish_input_routed(
+                    &stored,
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    1,
+                    &[],
+                    true,
+                    author,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert_eq!(reread_published(&mut fake).await.version, 1);
+            assert!(reread_pending(&mut fake).await.is_some());
+            assert!(fake.published_gate.is_none());
+        }
+        assert_eq!(fake.denied_gates.len(), 2);
+        let gate = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &stored,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                1,
+                &[],
+                true,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields[0].audience = vec!["managers".to_owned()];
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut fake = store();
+        fake.published = Some(published);
+        land_pending(&mut fake, &draft).await;
+        let downgraded = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                1,
+                &[],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(downgraded.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(
+            downgraded.reason,
+            MenuPublishGateReason::ApprovalRouteNotSatisfied
+        );
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_some());
+        assert!(fake.published_gate.is_none());
+        let restored = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+    }
+
+    #[tokio::test]
+    async fn publish_republish_widened_write_requires_renewed_approval() {
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields[0].audience = vec!["managers".to_owned()];
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].audience = vec!["managers".to_owned(), "auditors".to_owned()];
+        let mut fake = store();
+        fake.published = Some(published);
+        let impact = preview_permission_impact(&mut fake, &draft).await.unwrap();
+        assert!(impact.affected_fields.iter().any(|field| {
+            field.name == "note"
+                && !field.added
+                && field.write_gained == vec!["auditors".to_owned()]
+        }));
+        land_pending(&mut fake, &draft).await;
+        if let Some((_, gate)) = &mut fake.pending {
+            gate.decision = MenuHumanDecision::PublishApproved;
+            gate.actor_id = Some("reviewer-1".to_owned());
+            gate.version_in_use = 1;
+        }
+        let stale = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::Pending,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(stale.reason, MenuPublishGateReason::IdentityMismatch);
+        assert_eq!(reread_published(&mut fake).await.version, 1);
+        assert!(reread_pending(&mut fake).await.is_some());
+        assert!(fake.published_gate.is_none());
+        let renewed = publish_menu_definition(
+            &mut fake,
+            &publish_input_routed(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("reviewer-1".to_owned()),
+                true,
+                1,
+                &["auditors"],
+                false,
+                Some("editor-1"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(renewed.outcome, MenuPublishOutcome::Allowed);
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.version, 2);
+        assert_eq!(
+            saved.fields[0].audience,
+            vec!["managers".to_owned(), "auditors".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -3539,6 +4582,7 @@ mod tests {
         finish_outcome: Option<QuotaOutcome>,
         scopes: Vec<AiGatewayScope>,
         bodies: Vec<Value>,
+        headers: Vec<Vec<(String, String)>>,
         result: Option<Value>,
     }
 
@@ -3549,11 +4593,7 @@ mod tests {
             "menu-generation-test".to_owned()
         }
 
-        async fn dns(
-            &mut self,
-            _host: &str,
-            kind: DnsKind,
-        ) -> Result<DnsAnswer, BusinessError> {
+        async fn dns(&mut self, _host: &str, kind: DnsKind) -> Result<DnsAnswer, BusinessError> {
             Ok(DnsAnswer {
                 status: Some(0),
                 answers: match kind {
@@ -3567,10 +4607,11 @@ mod tests {
             &mut self,
             _url: &str,
             _addresses: &[String],
-            _headers: &[(String, String)],
+            headers: &[(String, String)],
             body: Option<&Value>,
             _timeout_ms: i64,
         ) -> Result<WireResponse, BusinessError> {
+            self.headers.push(headers.to_vec());
             self.bodies.push(body.cloned().unwrap_or(Value::Null));
             let text = self
                 .result
@@ -3639,9 +4680,7 @@ mod tests {
     }
 
     impl MenuGenerationPorts for FakeGeneration {
-        async fn resolve(
-            &mut self,
-        ) -> Result<MenuResolvedEndpoint, BusinessError> {
+        async fn resolve(&mut self) -> Result<MenuResolvedEndpoint, BusinessError> {
             self.resolved.take().expect("resolved once")
         }
 
@@ -3856,13 +4895,9 @@ mod tests {
         let mut generation =
             FakeGeneration::new(Ok(resolved_byok()), vec![true, true], provider_draft());
         let mut store = store();
-        let record = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap();
+        let record = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap();
         assert_eq!(record.funding, MenuGenerationFunding::Byok);
         assert_eq!(record.model, "byok-model");
         assert_eq!(record.provider, "api.example.com");
@@ -3989,9 +5024,11 @@ mod tests {
                 &definition.storage.collection
             ));
             for field in &definition.fields {
-                assert!(input
-                    .approved_extension_fields
-                    .contains(&field.extension_field));
+                assert!(
+                    input
+                        .approved_extension_fields
+                        .contains(&field.extension_field)
+                );
                 assert!(!crate::domain::supplementary_menu::core_reference(
                     &field.extension_field
                 ));
@@ -4033,15 +5070,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(denied.code, "MENU_LIFECYCLE_NOT_PERMITTED");
         assert_eq!(reread_published(&mut store).await, published_v2);
-        let anonymous = disable_menu_definition(
-            &mut store,
-            "menu-shift-record",
-            "company",
-            None,
-            true,
-        )
-        .await
-        .unwrap_err();
+        let anonymous =
+            disable_menu_definition(&mut store, "menu-shift-record", "company", None, true)
+                .await
+                .unwrap_err();
         assert_eq!(anonymous.code, "MENU_LIFECYCLE_MISSING_ACTOR");
         assert_eq!(reread_published(&mut store).await, published_v2);
         let disabled = disable_menu_definition(
@@ -4077,20 +5109,24 @@ mod tests {
         assert!(store.submissions.is_empty());
         assert!(store.stored.is_empty());
         assert!(store.edits.is_empty());
-        assert!(uninstall_menu_definition(
-            &mut store,
-            "menu-shift-record",
-            "company",
-            Some("editor-1"),
-            true,
-        )
-        .await
-        .unwrap());
-        assert!(store
-            .published("menu-shift-record", "company")
+        assert!(
+            uninstall_menu_definition(
+                &mut store,
+                "menu-shift-record",
+                "company",
+                Some("editor-1"),
+                true,
+            )
             .await
             .unwrap()
-            .is_none());
+        );
+        assert!(
+            store
+                .published("menu-shift-record", "company")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(reread_pending(&mut store).await.is_none());
         assert!(store.draft.is_none());
         assert!(store.published_gate.is_some());
@@ -4098,15 +5134,17 @@ mod tests {
         assert!(store.submissions.is_empty());
         assert!(store.stored.is_empty());
         assert!(store.edits.is_empty());
-        assert!(!uninstall_menu_definition(
-            &mut store,
-            "menu-shift-record",
-            "company",
-            Some("editor-1"),
-            true,
-        )
-        .await
-        .unwrap());
+        assert!(
+            !uninstall_menu_definition(
+                &mut store,
+                "menu-shift-record",
+                "company",
+                Some("editor-1"),
+                true,
+            )
+            .await
+            .unwrap()
+        );
         let missing = disable_menu_definition(
             &mut store,
             "menu-shift-record",
@@ -4124,13 +5162,9 @@ mod tests {
         let mut generation =
             FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], provider_draft());
         let mut store = store();
-        let record = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(true),
-        )
-        .await
-        .unwrap();
+        let record = generate_menu_draft(&mut generation, &mut store, &generation_input(true))
+            .await
+            .unwrap();
         assert_eq!(record.funding, MenuGenerationFunding::Erpx);
         assert_eq!(record.model, "deployment-model");
         assert_eq!(record.draft.provenance.snapshot_id, "deployment:abc123");
@@ -4139,6 +5173,17 @@ mod tests {
         assert_eq!(
             generation.transport.finish_outcome,
             Some(QuotaOutcome::Succeeded)
+        );
+        assert_eq!(generation.transport.bodies.len(), 1);
+        assert!(
+            !generation.transport.bodies[0]
+                .to_string()
+                .contains("test-key")
+        );
+        assert_eq!(generation.transport.headers.len(), 1);
+        assert!(
+            generation.transport.headers[0]
+                .contains(&("Authorization".to_owned(), "Bearer test-key".to_owned()))
         );
         let scope = &generation.transport.scopes[0];
         assert_eq!(scope.funding_source, FundingSource::Erpx);
@@ -4151,21 +5196,17 @@ mod tests {
         let mut generation =
             FakeGeneration::new(Ok(resolved_local()), vec![true, true], provider_draft());
         let mut store = store();
-        let record = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap();
+        let record = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap();
         assert_eq!(record.funding, MenuGenerationFunding::Local);
         assert_eq!(record.model, "local-model");
         assert_eq!(record.provider, "127.0.0.1");
-        assert_eq!(record.draft.provenance.funding, MenuGenerationFunding::Local);
         assert_eq!(
-            record.draft.provenance.snapshot_id,
-            "conn:conn-local:r1:s1"
+            record.draft.provenance.funding,
+            MenuGenerationFunding::Local
         );
+        assert_eq!(record.draft.provenance.snapshot_id, "conn:conn-local:r1:s1");
         assert_eq!(
             record.draft.provenance.connection_id.as_deref(),
             Some("conn-local")
@@ -4177,6 +5218,12 @@ mod tests {
             Some(QuotaOutcome::Succeeded)
         );
         assert_eq!(generation.transport.bodies.len(), 1);
+        assert_eq!(generation.transport.headers.len(), 1);
+        assert!(
+            !generation.transport.headers[0]
+                .iter()
+                .any(|(name, _)| name == "Authorization" || name == "x-api-key")
+        );
         let scope = &generation.transport.scopes[0];
         assert_eq!(scope.funding_source, FundingSource::Local);
         assert_eq!(scope.connection_id.as_deref(), Some("conn-local"));
@@ -4198,16 +5245,11 @@ mod tests {
     async fn generate_local_with_public_endpoint_denied_without_provider_call() {
         let mut resolved = resolved_local();
         resolved.endpoint.base_url = "https://api.example.com/v1".to_owned();
-        let mut generation =
-            FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
+        let mut generation = FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_ENDPOINT_MISMATCH");
         assert!(store.draft.is_none());
         assert!(generation.transport.bodies.is_empty());
@@ -4220,16 +5262,11 @@ mod tests {
     async fn generate_byok_with_loopback_endpoint_denied_without_provider_call() {
         let mut resolved = resolved_byok();
         resolved.endpoint.base_url = "http://127.0.0.1:11434/v1".to_owned();
-        let mut generation =
-            FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
+        let mut generation = FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_ENDPOINT_MISMATCH");
         assert!(store.draft.is_none());
         assert!(generation.transport.bodies.is_empty());
@@ -4241,21 +5278,16 @@ mod tests {
     #[tokio::test]
     async fn generate_unprojected_locked_field_rejected_and_not_saved() {
         let mut unprojected = provider_draft();
-        unprojected["fields"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"name": "locked_note", "label": "Locked Secret Label", "kind": "text",
-                          "required": false, "extensionField": "shift.locked"}));
+        unprojected["fields"].as_array_mut().unwrap().push(
+            json!({"name": "locked_note", "label": "Locked Secret Label", "kind": "text",
+                          "required": false, "extensionField": "shift.locked"}),
+        );
         let mut generation =
             FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], unprojected);
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_UNPROJECTED_FIELD");
         assert!(store.draft.is_none());
         assert_eq!(generation.transport.finish_calls, 1);
@@ -4267,16 +5299,11 @@ mod tests {
     async fn generate_rejects_non_draft_payload_and_saves_nothing() {
         let mut published = provider_draft();
         published["state"] = json!("published");
-        let mut generation =
-            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], published);
+        let mut generation = FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], published);
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_DEFINITION_NOT_DRAFT");
         assert!(store.draft.is_none());
         assert_eq!(generation.transport.finish_calls, 1);
@@ -4289,13 +5316,9 @@ mod tests {
         let mut generation =
             FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], unregistered);
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
         assert!(store.draft.is_none());
         assert_eq!(generation.transport.finish_calls, 1);
@@ -4305,16 +5328,11 @@ mod tests {
     async fn generate_rejects_kind_mismatch_against_projected_schema() {
         let mut mismatched = provider_draft();
         mismatched["fields"][0]["kind"] = json!("number");
-        let mut generation =
-            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], mismatched);
+        let mut generation = FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], mismatched);
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_UNPROJECTED_FIELD");
         assert!(store.draft.is_none());
     }
@@ -4339,19 +5357,12 @@ mod tests {
 
     #[tokio::test]
     async fn generate_snapshot_stale_after_generation_saves_nothing() {
-        let mut generation = FakeGeneration::new(
-            Ok(resolved_byok()),
-            vec![true, false],
-            provider_draft(),
-        );
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_byok()), vec![true, false], provider_draft());
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_SNAPSHOT_CHANGED");
         assert!(store.draft.is_none());
         assert_eq!(generation.holds_calls, 2);
@@ -4360,19 +5371,12 @@ mod tests {
 
     #[tokio::test]
     async fn generate_snapshot_stale_before_generation_skips_provider() {
-        let mut generation = FakeGeneration::new(
-            Ok(resolved_erpx()),
-            vec![false],
-            provider_draft(),
-        );
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![false], provider_draft());
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(true),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(true))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_SNAPSHOT_CHANGED");
         assert!(store.draft.is_none());
         assert!(generation.transport.bodies.is_empty());
@@ -4384,16 +5388,11 @@ mod tests {
     async fn generate_core_bound_draft_rejected_and_not_saved() {
         let mut core_draft = provider_draft();
         core_draft["storage"]["collection"] = json!("core_shift_records");
-        let mut generation =
-            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], core_draft);
+        let mut generation = FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], core_draft);
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(true),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(true))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
         assert!(store.draft.is_none());
         assert_eq!(generation.transport.finish_calls, 1);
@@ -4420,15 +5419,293 @@ mod tests {
             "shift.amount",
             "hours",
             "shift.hours",
+            "test-key",
+            "Bearer test-key",
         ] {
             assert!(!body.contains(forbidden), "{forbidden} in {body}");
+        }
+        assert_eq!(generation.transport.headers.len(), 1);
+        let headers = &generation.transport.headers[0];
+        assert!(
+            headers.contains(&("Authorization".to_owned(), "Bearer test-key".to_owned())),
+            "{headers:?}"
+        );
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(_, value)| value.contains("test-key"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_credential_in_instruction_without_provider_call() {
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_byok()), vec![true, true], provider_draft());
+        let mut store = store();
+        let mut input = generation_input(false);
+        input.instruction = "Draft a menu using test-key".to_owned();
+        let error = generate_menu_draft(&mut generation, &mut store, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_CREDENTIAL_IN_PROMPT");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert!(generation.transport.headers.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+    }
+
+    #[test]
+    fn generation_messages_send_only_projected_schema_and_synthetic_rows() {
+        let mut input = generation_input(false);
+        input.source.fields[0].default = Some(json!("PRODUCTION-SECRET-918273"));
+        input.source.fields[0].audience = vec!["managers".to_owned()];
+        let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &input.source,
+            &approved,
+            &input.field_access,
+            input.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, input.synthetic_row_count).unwrap();
+        let messages = generation_messages(&input, &projected, &rows);
+        assert_eq!(messages.len(), 2);
+        fn text(message: &AiMessage) -> &str {
+            match &message.content {
+                AiMessageContent::Text(text) => text.as_str(),
+                AiMessageContent::Parts(_) => "",
+            }
+        }
+        let payload: Value = serde_json::from_str(text(&messages[1])).unwrap();
+        let mut keys: Vec<&str> = payload
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "companyId",
+                "instruction",
+                "menuId",
+                "projectedSchema",
+                "sourceVersion",
+                "syntheticRows",
+            ]
+        );
+        assert_eq!(payload["menuId"], json!("menu-shift-record"));
+        assert_eq!(payload["sourceVersion"], json!(1));
+        let names: Vec<&str> = payload["projectedSchema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["note"]);
+        let sent_rows = payload["syntheticRows"].as_array().unwrap();
+        assert_eq!(sent_rows.len(), 2);
+        for (index, row) in sent_rows.iter().enumerate() {
+            assert_eq!(row["synthetic"], json!(true));
+            assert_eq!(row["id"], json!(format!("synthetic-{:04}", index + 1)));
+        }
+        let outbound = format!("{} {}", text(&messages[0]), text(&messages[1]));
+        for forbidden in [
+            "PRODUCTION-SECRET-918273",
+            "managers",
+            "\"default\"",
+            "\"audience\"",
+            "\"readAudience\"",
+            "\"exportAudience\"",
+            "Locked Secret Label",
+            "locked_note",
+            "shift.locked",
+            "Amount Label",
+            "shift.amount",
+            "hours",
+            "shift.hours",
+        ] {
+            assert!(!outbound.contains(forbidden), "{forbidden} in {outbound}");
+        }
+    }
+
+    #[test]
+    fn generation_outbound_guard_rejects_defaults_roles_and_free_rows() {
+        let mut crafted = generation_input(false);
+        crafted.source.fields[0].default = Some(json!("PRODUCTION-SECRET-918273"));
+        crafted.source.fields[0].audience = vec!["managers".to_owned()];
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let endpoint = resolved_byok().endpoint;
+        assert!(validate_generation_outbound(&crafted, &projected, &rows, &endpoint).is_ok());
+        let mut with_default = projected.clone();
+        with_default.fields[0].default =
+            Some(json!({"nested": ["PRODUCTION-SECRET-918273"]}));
+        assert_eq!(
+            validate_generation_outbound(&crafted, &with_default, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            "MENU_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut with_role = projected.clone();
+        with_role.fields[0].read_audience = vec!["managers".to_owned()];
+        assert_eq!(
+            validate_generation_outbound(&crafted, &with_role, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            "MENU_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut free_row = rows.clone();
+        free_row[0]
+            .values
+            .insert("live_record".to_owned(), json!("production-value"));
+        assert_eq!(
+            validate_generation_outbound(&crafted, &projected, &free_row, &endpoint)
+                .unwrap_err()
+                .code,
+            "MENU_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut untagged = rows.clone();
+        untagged[0].synthetic = false;
+        assert_eq!(
+            validate_generation_outbound(&crafted, &projected, &untagged, &endpoint)
+                .unwrap_err()
+                .code,
+            "MENU_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut nested = rows.clone();
+        nested[0].values.insert("note".to_owned(), json!({"free": "data"}));
+        assert_eq!(
+            validate_generation_outbound(&crafted, &projected, &nested, &endpoint)
+                .unwrap_err()
+                .code,
+            "MENU_GENERATION_OUTBOUND_REJECTED"
+        );
+    }
+
+    #[tokio::test]
+    async fn generation_instruction_carrying_defaults_or_roles_is_rejected_before_provider() {
+        for instruction in [
+            "Use PRODUCTION-SECRET-918273 as the note text.".to_owned(),
+            "Show Locked Secret Label in the menu.".to_owned(),
+            "Bind shift.locked and locked_note here.".to_owned(),
+            "Restrict the note to managers.".to_owned(),
+        ] {
+            let mut generation = FakeGeneration::new(
+                Ok(resolved_byok()),
+                vec![true, true],
+                provider_draft(),
+            );
+            let mut store = store();
+            let mut input = generation_input(false);
+            input.source.fields[0].default =
+                Some(json!({"nested": {"deep": "PRODUCTION-SECRET-918273"}}));
+            input.source.fields[0].audience = vec!["managers".to_owned()];
+            input.instruction = instruction;
+            let error = generate_menu_draft(&mut generation, &mut store, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
+            assert!(store.draft.is_none());
+            assert!(generation.transport.bodies.is_empty());
+            assert_eq!(generation.transport.reserve_calls, 0);
+            assert_eq!(generation.transport.finish_calls, 0);
         }
     }
 
     #[tokio::test]
+    async fn generation_rejects_copied_numeric_nested_and_escaped_defaults_before_provider() {
+        let escaped = "a005auth\"918273\\tail\nline";
+        for instruction in [
+            "Use 918273 as the hours value.".to_owned(),
+            "Set the limit to 918273.".to_owned(),
+            format!("Use {escaped} as the note text."),
+            format!("Use {} as the note text.", escaped_inner(escaped)),
+        ] {
+            let mut generation = FakeGeneration::new(
+                Ok(resolved_byok()),
+                vec![true, true],
+                provider_draft(),
+            );
+            let mut store = store();
+            let mut input = generation_input(false);
+            input.source.fields[3].default = Some(json!(918273));
+            input.source.fields[0].default =
+                Some(json!({"limit": [918273, "a005auth\"918273\\tail\nline"]}));
+            input.instruction = instruction;
+            let error = generate_menu_draft(&mut generation, &mut store, &input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
+            assert!(store.draft.is_none());
+            assert!(generation.transport.bodies.is_empty());
+            assert_eq!(generation.transport.reserve_calls, 0);
+            assert_eq!(generation.transport.finish_calls, 0);
+        }
+        let clean = generation_input(false);
+        let approved = ApprovedFields::new(clean.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &clean.source,
+            &approved,
+            &clean.field_access,
+            clean.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let mut crafted = projected.clone();
+        crafted.fields[0].default =
+            Some(json!({"limit": [918273, "a005auth\"918273\\tail\nline"]}));
+        crafted.fields[0].audience = vec!["managers".to_owned()];
+        let messages = generation_messages(&clean, &crafted, &rows);
+        let outbound = messages
+            .iter()
+            .map(|message| match &message.content {
+                AiMessageContent::Text(text) => text.as_str(),
+                AiMessageContent::Parts(_) => "",
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        for forbidden in ["\"default\"", "\"audience\"", "918273", "a005auth"] {
+            assert!(!outbound.contains(forbidden), "{forbidden} in {outbound}");
+        }
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_byok()), vec![true, true], provider_draft());
+        let mut store = store();
+        let mut input = generation_input(false);
+        input.source.fields[3].default = Some(json!(918273));
+        input.source.fields[0].default =
+            Some(json!({"limit": [918273, "a005auth\"918273\\tail\nline"]}));
+        input.source.fields[0].audience = vec!["managers".to_owned()];
+        input.instruction = "Show in 2 columns on page 12 of 300.".to_owned();
+        generate_menu_draft(&mut generation, &mut store, &input)
+            .await
+            .unwrap();
+        assert_eq!(generation.transport.bodies.len(), 1);
+        let body = generation.transport.bodies[0].to_string();
+        for forbidden in ["default", "audience", "918273", "a005auth", "managers"] {
+            assert!(!body.contains(forbidden), "{forbidden} in {body}");
+        }
+        assert!(body.contains("shift.note"), "{body}");
+    }
+
+    #[tokio::test]
     async fn generate_simulation_never_reserves() {
-        let mut endpoint =
-            AiEndpoint::new("simulation://thai-hotel-v1", "thai-hotel-v1-ai-deterministic-v1");
+        let mut endpoint = AiEndpoint::new(
+            "simulation://thai-hotel-v1",
+            "thai-hotel-v1-ai-deterministic-v1",
+        );
         endpoint.protocol = AiProtocol::ChatCompletions;
         let resolved = MenuResolvedEndpoint {
             snapshot: MenuProviderSnapshot {
@@ -4440,23 +5717,16 @@ mod tests {
                 connection_id: None,
                 revision: 1,
                 settings_version: 0,
-                deployment_digest: Some(
-                    "simulation:thai-hotel-v1-ai-deterministic-v1".to_owned(),
-                ),
+                deployment_digest: Some("simulation:thai-hotel-v1-ai-deterministic-v1".to_owned()),
             },
             endpoint,
         };
-        let mut generation =
-            FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
+        let mut generation = FakeGeneration::new(Ok(resolved), vec![true, true], provider_draft());
         generation.simulation_result = Some(provider_draft());
         let mut store = store();
-        let record = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap();
+        let record = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap();
         assert_eq!(record.funding, MenuGenerationFunding::Simulation);
         assert_eq!(
             record.draft.provenance.funding,
@@ -4465,6 +5735,7 @@ mod tests {
         assert_eq!(generation.transport.reserve_calls, 0);
         assert_eq!(generation.transport.finish_calls, 0);
         assert!(generation.transport.bodies.is_empty());
+        assert!(generation.transport.headers.is_empty());
         assert!(store.draft.is_some());
     }
 
@@ -4476,16 +5747,13 @@ mod tests {
             provider_draft(),
         );
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(false),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "AI_CREDENTIAL_STORAGE_UNAVAILABLE");
         assert!(store.draft.is_none());
         assert!(generation.transport.bodies.is_empty());
+        assert!(generation.transport.headers.is_empty());
         assert_eq!(generation.transport.reserve_calls, 0);
         assert_eq!(generation.transport.finish_calls, 0);
     }
@@ -4494,16 +5762,11 @@ mod tests {
     async fn generate_identity_mismatch_saves_nothing() {
         let mut other = provider_draft();
         other["id"] = json!("menu-other");
-        let mut generation =
-            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], other);
+        let mut generation = FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], other);
         let mut store = store();
-        let error = generate_menu_draft(
-            &mut generation,
-            &mut store,
-            &generation_input(true),
-        )
-        .await
-        .unwrap_err();
+        let error = generate_menu_draft(&mut generation, &mut store, &generation_input(true))
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_IDENTITY_MISMATCH");
         assert!(store.draft.is_none());
     }
@@ -4717,10 +5980,7 @@ mod tests {
             Ok(())
         }
 
-        async fn save_draft(
-            &mut self,
-            _draft: &MenuDraftRecord,
-        ) -> Result<(), BusinessError> {
+        async fn save_draft(&mut self, _draft: &MenuDraftRecord) -> Result<(), BusinessError> {
             Ok(())
         }
 
@@ -4880,9 +6140,12 @@ mod tests {
                 actor_id: "editor-1".to_owned(),
                 branch_id: None,
                 department_id: None,
-                values: [("note".to_owned(), json!("Morning shift")), ("amount".to_owned(), json!(1250))]
-                    .into_iter()
-                    .collect(),
+                values: [
+                    ("note".to_owned(), json!("Morning shift")),
+                    ("amount".to_owned(), json!(1250)),
+                ]
+                .into_iter()
+                .collect(),
             },
             StoredMenuSubmission {
                 id: 8,
@@ -4890,7 +6153,9 @@ mod tests {
                 actor_id: "editor-1".to_owned(),
                 branch_id: None,
                 department_id: None,
-                values: [("note".to_owned(), json!("Old version"))].into_iter().collect(),
+                values: [("note".to_owned(), json!("Old version"))]
+                    .into_iter()
+                    .collect(),
             },
         ];
         fake
@@ -4909,7 +6174,9 @@ mod tests {
         assert_eq!(rows[0].values.len(), 2);
         let mut staff_input = read_input(&["staff"], &["note", "amount"], true);
         staff_input.approved_extension_fields = approved.clone();
-        let rows = read_menu_submissions(&mut fake, &staff_input).await.unwrap();
+        let rows = read_menu_submissions(&mut fake, &staff_input)
+            .await
+            .unwrap();
         assert_eq!(rows[0].values.len(), 1);
         assert!(rows[0].values.contains_key("note"));
         let mut no_money = read_input(&["auditors"], &["note", "amount"], false);
@@ -4954,7 +6221,9 @@ mod tests {
                 .collect(),
         });
         let mut input = read_input(&["auditors"], &["note"], true);
-        input.approved_extension_fields.insert("shift.amount".to_owned());
+        input
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
         let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![7]);
         input.actor_id = Some("other-1".to_owned());
@@ -4968,7 +6237,10 @@ mod tests {
         assert!(rows.is_empty());
         input.read_all_records = true;
         let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
-        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![7, 9]);
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![7, 9]
+        );
         input.actor_id = Some("other-1".to_owned());
         input.read_all_records = false;
         let exported = export_menu_submissions(&mut fake, &input).await.unwrap();
@@ -5003,14 +6275,19 @@ mod tests {
             placed(13, "other-4", None, None),
         ];
         let mut input = read_input(&["auditors"], &["note"], true);
-        input.approved_extension_fields.insert("shift.amount".to_owned());
+        input
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
         input.branch_id = Some("branch-1".to_owned());
         input.department_id = Some("department-1".to_owned());
         let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![10]);
         assert_eq!(rows[0].actor_id, None);
         let exported = export_menu_submissions(&mut fake, &input).await.unwrap();
-        assert_eq!(exported.iter().map(|row| row.id).collect::<Vec<_>>(), vec![10]);
+        assert_eq!(
+            exported.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![10]
+        );
         assert_eq!(exported[0].actor_id, None);
         input.branch_id = Some("branch-2".to_owned());
         let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
@@ -5028,7 +6305,10 @@ mod tests {
         input.branch_id = Some("branch-1".to_owned());
         input.department_id = Some("department-1".to_owned());
         let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
-        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![10, 13]);
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![10, 13]
+        );
         assert_eq!(rows[0].actor_id, None);
         assert_eq!(rows[1].actor_id.as_deref(), Some("other-4"));
         input.read_all_records = true;
@@ -5072,7 +6352,10 @@ mod tests {
             let err = edit_menu_submission(&mut fake, &input, "colleague-1")
                 .await
                 .unwrap_err();
-            assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND", "{branch}/{department}");
+            assert_eq!(
+                err.code, "MENU_SUBMISSION_NOT_FOUND",
+                "{branch}/{department}"
+            );
             assert_eq!(err.kind, FailureKind::NotFound);
         }
         assert_eq!(fake.stored[1].values["note"], json!("Other shift"));
@@ -5090,14 +6373,33 @@ mod tests {
         let mut ports = UnpersistedPorts {
             published: Some(definition(MenuDefinitionState::Published, 1)),
         };
-        let err = read_menu_submissions(
-            &mut ports,
-            &read_input(&["auditors"], &["note"], true),
-        )
-        .await
-        .unwrap_err();
+        let err = read_menu_submissions(&mut ports, &read_input(&["auditors"], &["note"], true))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_READ_UNAVAILABLE");
         assert_eq!(err.kind, FailureKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn read_export_and_edit_reject_unpublished_stored_definition() {
+        for state in [MenuDefinitionState::Draft, MenuDefinitionState::Disabled] {
+            let mut fake = read_store();
+            fake.published.as_mut().unwrap().state = state;
+            let input = read_input(&["auditors"], &["note"], true);
+            let err = read_menu_submissions(&mut fake, &input).await.unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND", "{state:?}");
+            assert_eq!(err.kind, FailureKind::NotFound, "{state:?}");
+            let err = export_menu_submissions(&mut fake, &input).await.unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND", "{state:?}");
+            assert_eq!(err.kind, FailureKind::NotFound, "{state:?}");
+            let edit = edit_input(7, 1, true, json!({"note": "Forged shift"}));
+            let err = edit_menu_submission(&mut fake, &edit, "editor-1")
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND", "{state:?}");
+            assert_eq!(err.kind, FailureKind::NotFound, "{state:?}");
+            assert!(fake.edits.is_empty(), "{state:?}");
+        }
     }
 
     #[tokio::test]
@@ -5107,12 +6409,15 @@ mod tests {
         draft.fields[0].audience = vec!["managers".to_owned()];
         publish_initial_menu_definition(
             &mut fake,
-            &publish_input(
+            &publish_input_routed(
                 &draft,
                 MenuHumanDecision::PublishApproved,
                 Some("editor-1".to_owned()),
                 true,
                 0,
+                &[],
+                true,
+                Some("author-1"),
             ),
         )
         .await
@@ -5120,20 +6425,13 @@ mod tests {
         let saved = reread_published(&mut fake).await;
         assert_eq!(saved.fields[0].audience, vec!["managers".to_owned()]);
         assert_eq!(saved.fields[0].read_audience, vec!["managers".to_owned()]);
-        assert_eq!(
-            saved.fields[0].export_audience,
-            vec!["managers".to_owned()]
-        );
+        assert_eq!(saved.fields[0].export_audience, vec!["managers".to_owned()]);
     }
 
     #[tokio::test]
     async fn read_submissions_materialize_legacy_audiences_before_filtering() {
         let mut fake = read_store();
-        fake.published
-            .as_mut()
-            .unwrap()
-            .fields[0]
-            .audience = vec!["managers".to_owned()];
+        fake.published.as_mut().unwrap().fields[0].audience = vec!["managers".to_owned()];
         let mut staff = read_input(&["staff"], &["note"], true);
         staff
             .approved_extension_fields
@@ -5348,10 +6646,7 @@ mod tests {
             Ok(())
         }
 
-        async fn save_draft(
-            &mut self,
-            _draft: &MenuDraftRecord,
-        ) -> Result<(), BusinessError> {
+        async fn save_draft(&mut self, _draft: &MenuDraftRecord) -> Result<(), BusinessError> {
             Ok(())
         }
 
@@ -5443,10 +6738,7 @@ mod tests {
             Ok(())
         }
 
-        async fn save_draft(
-            &mut self,
-            _draft: &MenuDraftRecord,
-        ) -> Result<(), BusinessError> {
+        async fn save_draft(&mut self, _draft: &MenuDraftRecord) -> Result<(), BusinessError> {
             Ok(())
         }
 
@@ -5528,5 +6820,4 @@ mod tests {
         assert_eq!(ports.edits.len(), 1);
         assert_eq!(ports.edits[0].editor_id, "colleague-1");
     }
-
 }

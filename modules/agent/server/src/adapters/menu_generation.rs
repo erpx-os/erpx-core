@@ -8,14 +8,18 @@ use crate::application::supplementary_menu::{
     MenuResolvedEndpoint,
 };
 use crate::application::transport::GeneratedJson;
+use crate::application::workspace_generation::WORKSPACE_GENERATION_FEATURE;
 use crate::domain::quota::FundingSource;
 use crate::domain::schema_projection::ProjectedSchema;
-use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage, AiMessageContent, host_of};
+use crate::domain::transport::{
+    AiContentPart, AiEndpoint, AiGatewayScope, AiMessage, AiMessageContent, AiRole, host_of,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -100,6 +104,7 @@ const MAX_MEASURED_TOKENS: i64 = 9_007_199_254_740_991;
 
 struct MeasuredUsage<'a> {
     id: &'a str,
+    feature: &'a str,
     branch_id: Option<&'a str>,
 }
 
@@ -130,7 +135,10 @@ fn measured_usage<'a>(
     }
     let scope: &AiGatewayScope = endpoint.gateway.as_ref()?;
     if scope.company_id != company_id
-        || scope.feature != MENU_GENERATION_FEATURE
+        || !matches!(
+            scope.feature.as_str(),
+            MENU_GENERATION_FEATURE | WORKSPACE_GENERATION_FEATURE
+        )
         || !bounded(&scope.holding_id, 180)
         || !bounded(scope.usage_id(), 180)
         || scope
@@ -157,6 +165,7 @@ fn measured_usage<'a>(
     }
     Some(MeasuredUsage {
         id: scope.usage_id(),
+        feature: scope.feature.as_str(),
         branch_id: scope.branch_id.as_deref(),
     })
 }
@@ -169,6 +178,446 @@ fn measured_tokens(input_tokens: i64, output_tokens: i64) -> Option<(i64, i64)> 
     } else {
         None
     }
+}
+
+fn outbound_rejected() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_GENERATION_OUTBOUND_REJECTED",
+        "The generation request contains data outside the approved projected schema or synthetic fixtures and was not sent to the AI provider.",
+    )
+}
+
+fn credential_rejected() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_GENERATION_CREDENTIAL_IN_PROMPT",
+        "The menu generation prompt contains a provider credential; remove it and generate again.",
+    )
+}
+
+const EXECUTABLE_KEYS: [&str; 12] = [
+    "script",
+    "command",
+    "onclick",
+    "onchange",
+    "oninput",
+    "onsubmit",
+    "formula",
+    "expression",
+    "handler",
+    "eval",
+    "javascript",
+    "action",
+];
+
+fn has_executable(value: &Value) -> bool {
+    match value {
+        Value::Object(entries) => entries.iter().any(|(key, entry)| {
+            let lowered = key.to_ascii_lowercase();
+            EXECUTABLE_KEYS.contains(&lowered.as_str()) || has_executable(entry)
+        }),
+        Value::Array(items) => items.iter().any(has_executable),
+        Value::String(text) => {
+            let lowered = text.trim().to_ascii_lowercase();
+            lowered.starts_with("javascript:")
+        }
+        _ => false,
+    }
+}
+
+fn endpoint_key(endpoint: &AiEndpoint) -> Option<&str> {
+    endpoint
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| key.chars().count() >= 8)
+}
+
+fn credential_in(endpoint: &AiEndpoint, messages: &[AiMessage]) -> bool {
+    let Some(key) = endpoint_key(endpoint) else {
+        return false;
+    };
+    messages.iter().any(|message| match &message.content {
+        AiMessageContent::Text(text) => text.contains(key),
+        AiMessageContent::Parts(parts) => parts.iter().any(|part| match part {
+            AiContentPart::Text(text) | AiContentPart::ImageUrl(text) => text.contains(key),
+        }),
+    })
+}
+
+fn credential_shaped(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    if lower.contains("bearer ")
+        || lower.contains("bearer\t")
+        || lower.contains("bearer\n")
+        || lower.contains("bearer\r")
+        || lower.contains("-----begin")
+        || ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxr-"]
+            .iter()
+            .any(|prefix| lower.contains(prefix))
+    {
+        return true;
+    }
+    let mut from = 0;
+    while from < lower.len() {
+        let start = match (
+            lower[from..].find("sk-").map(|at| from + at),
+            lower[from..].find("sk_").map(|at| from + at),
+        ) {
+            (Some(dash), Some(under)) => dash.min(under),
+            (Some(start), None) | (None, Some(start)) => start,
+            (None, None) => break,
+        };
+        let tail = lower[start + 3..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .filter(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 16 {
+            return true;
+        }
+        from = start + 3;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("akia") {
+        let start = from + at;
+        let tail = lower[start + 4..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+        from = start + 4;
+    }
+    let mut from = 0;
+    while let Some(scheme) = lower[from..].find("://") {
+        let start = from + scheme;
+        let rest = &lower[start + 3..];
+        let end = rest.find('/').unwrap_or(rest.len());
+        if rest[..end].contains('@') {
+            return true;
+        }
+        from = start + 3;
+    }
+    const KEYS: [&str; 20] = [
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_token",
+        "access-token",
+        "accesskey",
+        "auth_token",
+        "secret_key",
+        "secret-key",
+        "secretkey",
+        "client_secret",
+        "private_key",
+        "privatekey",
+        "token",
+        "secret",
+        "authorization",
+        "credential",
+        "credentials",
+    ];
+    KEYS.iter().any(|key| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let mut rest = lower[from + at + key.len()..].trim_start();
+            if rest.starts_with(['"', '\'', '`']) {
+                rest = rest[1..].trim_start();
+            }
+            if rest.starts_with('=') || rest.starts_with(':') {
+                return true;
+            }
+            from += at + key.len();
+        }
+        false
+    })
+}
+
+fn shaped_in(value: &Value) -> bool {
+    match value {
+        Value::Object(entries) => entries
+            .iter()
+            .any(|(key, entry)| credential_shaped(key) || shaped_in(entry)),
+        Value::Array(items) => items.iter().any(shaped_in),
+        Value::String(text) => credential_shaped(text),
+        _ => false,
+    }
+}
+
+const MENU_REQUEST_KEYS: [&str; 6] = [
+    "instruction",
+    "menuId",
+    "companyId",
+    "sourceVersion",
+    "projectedSchema",
+    "syntheticRows",
+];
+
+const WORKSPACE_REQUEST_KEYS: [&str; 8] = [
+    "instruction",
+    "workspaceId",
+    "companyId",
+    "menuId",
+    "sourceVersion",
+    "menuVersion",
+    "projectedSchema",
+    "syntheticRows",
+];
+
+const FIELD_KEYS: [&str; 10] = [
+    "name",
+    "label",
+    "kind",
+    "required",
+    "validation",
+    "default",
+    "audience",
+    "readAudience",
+    "exportAudience",
+    "extensionField",
+];
+
+const ROW_KEYS: [&str; 3] = ["id", "synthetic", "values"];
+
+const FIELD_TYPE_KEYS: [&str; 6] = [
+    "kind",
+    "valueType",
+    "money",
+    "lengthBounds",
+    "valueBounds",
+    "fixedLength",
+];
+
+const VALIDATION_KEYS: [&str; 4] = ["minLength", "maxLength", "minValue", "maxValue"];
+
+fn validate_request(value: &Value, feature: Option<&str>) -> Result<(), BusinessError> {
+    if has_executable(value) {
+        return Err(outbound_rejected());
+    }
+    if shaped_in(value) {
+        return Err(credential_rejected());
+    }
+    let Some(request) = value.as_object() else {
+        return Err(outbound_rejected());
+    };
+    let allowed: &[&str] = match feature {
+        Some(MENU_GENERATION_FEATURE) => &MENU_REQUEST_KEYS,
+        Some(WORKSPACE_GENERATION_FEATURE) => &WORKSPACE_REQUEST_KEYS,
+        Some(_) => return Err(outbound_rejected()),
+        None => &WORKSPACE_REQUEST_KEYS,
+    };
+    if !request
+        .keys()
+        .all(|key| allowed.contains(&key.as_str()))
+    {
+        return Err(outbound_rejected());
+    }
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    if !request.contains_key("projectedSchema") {
+        return Err(outbound_rejected());
+    }
+    if let Some(schema) = request.get("projectedSchema") {
+        let Some(schema) = schema.as_object() else {
+            return Err(outbound_rejected());
+        };
+        if !schema
+            .keys()
+            .all(|key| matches!(key.as_str(), "fields" | "fieldTypes"))
+        {
+            return Err(outbound_rejected());
+        }
+        let Some(fields) = schema.get("fields").and_then(Value::as_array) else {
+            return Err(outbound_rejected());
+        };
+        if fields.is_empty() {
+            return Err(outbound_rejected());
+        }
+        for field in fields {
+            let Some(field) = field.as_object() else {
+                return Err(outbound_rejected());
+            };
+            if !field.keys().all(|key| FIELD_KEYS.contains(&key.as_str())) {
+                return Err(outbound_rejected());
+            }
+            if field
+                .get("default")
+                .is_some_and(|default| !default.is_null())
+            {
+                return Err(outbound_rejected());
+            }
+            if let Some(validation) = field.get("validation") {
+                let Some(validation) = validation.as_object() else {
+                    return Err(outbound_rejected());
+                };
+                if !validation
+                    .keys()
+                    .all(|key| VALIDATION_KEYS.contains(&key.as_str()))
+                    || validation.values().any(|value| value.as_i64().is_none())
+                {
+                    return Err(outbound_rejected());
+                }
+            }
+            for audience_key in ["audience", "readAudience", "exportAudience"] {
+                if field.get(audience_key).is_some_and(|audience| {
+                    !audience
+                        .as_array()
+                        .is_some_and(|items| items.is_empty())
+                }) {
+                    return Err(outbound_rejected());
+                }
+            }
+            if ["label", "kind", "extensionField"]
+                .iter()
+                .any(|key| field.get(*key).is_some_and(|entry| !entry.is_string()))
+                || field
+                    .get("required")
+                    .is_some_and(|entry| !entry.is_boolean())
+            {
+                return Err(outbound_rejected());
+            }
+            let Some(name) = field.get("name").and_then(Value::as_str) else {
+                return Err(outbound_rejected());
+            };
+            if !names.insert(name.to_owned()) {
+                return Err(outbound_rejected());
+            }
+        }
+        if let Some(field_types) = schema.get("fieldTypes") {
+            let Some(field_types) = field_types.as_array() else {
+                return Err(outbound_rejected());
+            };
+            for descriptor in field_types {
+                let Some(descriptor) = descriptor.as_object() else {
+                    return Err(outbound_rejected());
+                };
+                if !descriptor
+                    .keys()
+                    .all(|key| FIELD_TYPE_KEYS.contains(&key.as_str()))
+                {
+                    return Err(outbound_rejected());
+                }
+                if descriptor.get("kind").is_some_and(|value| {
+                    !matches!(
+                        value.as_str(),
+                        Some("text" | "number" | "money" | "boolean" | "date")
+                    )
+                }) || descriptor.get("valueType").is_some_and(|value| {
+                    !matches!(value.as_str(), Some("string" | "integer" | "boolean"))
+                }) {
+                    return Err(outbound_rejected());
+                }
+                if ["money", "lengthBounds", "valueBounds"]
+                    .iter()
+                    .any(|key| {
+                        descriptor
+                            .get(*key)
+                            .is_some_and(|value| !value.is_boolean())
+                    })
+                {
+                    return Err(outbound_rejected());
+                }
+                if descriptor
+                    .get("fixedLength")
+                    .is_some_and(|value| value.as_u64().is_none())
+                {
+                    return Err(outbound_rejected());
+                }
+            }
+        }
+    }
+    if let Some(rows) = request.get("syntheticRows") {
+        if !request.contains_key("projectedSchema") {
+            return Err(outbound_rejected());
+        }
+        let Some(rows) = rows.as_array() else {
+            return Err(outbound_rejected());
+        };
+        for (index, row) in rows.iter().enumerate() {
+            let Some(row) = row.as_object() else {
+                return Err(outbound_rejected());
+            };
+            if !row.keys().all(|key| ROW_KEYS.contains(&key.as_str())) {
+                return Err(outbound_rejected());
+            }
+            if row.get("synthetic") != Some(&Value::Bool(true)) {
+                return Err(outbound_rejected());
+            }
+            let expected = format!("synthetic-{:04}", index + 1);
+            if row.get("id").and_then(Value::as_str) != Some(expected.as_str()) {
+                return Err(outbound_rejected());
+            }
+            let Some(values) = row.get("values").and_then(Value::as_object) else {
+                return Err(outbound_rejected());
+            };
+            if values.is_empty()
+                || values.iter().any(|(name, entry)| {
+                    !names.contains(name.as_str())
+                        || !(entry.is_string() || entry.is_boolean() || entry.as_i64().is_some())
+                })
+            {
+                return Err(outbound_rejected());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_outbound(
+    endpoint: &AiEndpoint,
+    messages: &[AiMessage],
+) -> Result<(), BusinessError> {
+    if credential_in(endpoint, messages) {
+        return Err(credential_rejected());
+    }
+    for message in messages {
+        match &message.content {
+            AiMessageContent::Parts(_) => return Err(outbound_rejected()),
+            AiMessageContent::Text(text) => {
+                if message.role != AiRole::User && credential_shaped(text) {
+                    return Err(credential_rejected());
+                }
+                if message.role == AiRole::User {
+                    let value: Value =
+                        serde_json::from_str(text).map_err(|_| outbound_rejected())?;
+                    validate_request(
+                        &value,
+                        endpoint
+                            .gateway
+                            .as_ref()
+                            .map(|scope| scope.feature.as_str()),
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_generated(
+    endpoint: &AiEndpoint,
+    generated: &GeneratedJson,
+) -> Result<(), BusinessError> {
+    if has_executable(&generated.result) {
+        return Err(BusinessError::invalid(
+            "MENU_GENERATION_INVALID",
+            "The AI provider returned a draft containing executable content.",
+        ));
+    }
+    if let Some(key) = endpoint_key(endpoint) {
+        if serde_json::to_string(&generated.result).is_ok_and(|text| text.contains(key)) {
+            return Err(credential_rejected());
+        }
+    }
+    if shaped_in(&generated.result) {
+        return Err(credential_rejected());
+    }
+    Ok(())
 }
 
 fn now_ms() -> Option<i64> {
@@ -234,6 +683,12 @@ fn simulation_draft(
         .and_then(Value::as_i64)
         .filter(|value| *value >= 1)
         .ok_or_else(|| simulation_invalid(invalid_request))?;
+    if let Err(error) = validate_request(&request, None) {
+        if error.code == "MENU_GENERATION_CREDENTIAL_IN_PROMPT" {
+            return Err(error);
+        }
+        return Err(simulation_invalid(invalid_request));
+    }
     let projected_schema = request
         .get("projectedSchema")
         .ok_or_else(|| simulation_invalid(invalid_request))?;
@@ -320,6 +775,7 @@ impl PgMenuGeneration {
         let measured =
             measured_usage(&snapshot, &self.company_id, endpoint).ok_or_else(unavailable)?;
         let id = measured.id.to_owned();
+        let feature = measured.feature.to_owned();
         let branch_id = measured.branch_id.map(str::to_owned);
         let now = now_ms().ok_or_else(unavailable)?;
         let result: Result<(), PgTransactionError<BusinessError>> =
@@ -334,7 +790,7 @@ impl PgMenuGeneration {
                             AiUsageStatement {
                                 id: &id,
                                 snapshot: &snapshot,
-                                feature: MENU_GENERATION_FEATURE,
+                                feature: &feature,
                                 status,
                                 input_tokens: tokens.0,
                                 output_tokens: tokens.1,
@@ -412,18 +868,32 @@ impl MenuGenerationPorts for PgMenuGeneration {
                 return Err(unavailable());
             }
         }
+        validate_outbound(endpoint, messages)?;
         let generated = self.transport.generate(endpoint, messages, 2_000).await;
         match generated {
             Ok(generated) => {
+                if let Err(error) = validate_generated(endpoint, &generated) {
+                    if endpoint.gateway.is_some() {
+                        let _ = self
+                            .record_measured_usage(endpoint, AiUsageStatus::Failed, (0, 0))
+                            .await;
+                    }
+                    return Err(error);
+                }
                 if endpoint.gateway.is_some() {
-                    let tokens =
-                        measured_tokens(generated.input_tokens, generated.output_tokens)
-                            .ok_or_else(|| {
-                                BusinessError::invalid(
-                                    "AI_USAGE_INVALID",
-                                    "The AI provider returned invalid usage counts.",
-                                )
-                            })?;
+                    let tokens = measured_tokens(generated.input_tokens, generated.output_tokens);
+                    let tokens = match tokens {
+                        Some(tokens) => tokens,
+                        None => {
+                            let _ = self
+                                .record_measured_usage(endpoint, AiUsageStatus::Failed, (0, 0))
+                                .await;
+                            return Err(BusinessError::invalid(
+                                "AI_USAGE_INVALID",
+                                "The AI provider returned invalid usage counts.",
+                            ));
+                        }
+                    };
                     self.record_measured_usage(endpoint, AiUsageStatus::Succeeded, tokens)
                         .await?;
                 }
@@ -823,7 +1293,10 @@ mod tests {
         let generated = value
             .generate(
                 &endpoint,
-                &[AiMessage::system("design"), AiMessage::user("menu")],
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
             )
             .await
             .unwrap();
@@ -953,7 +1426,10 @@ mod tests {
         let error = value
             .generate(
                 &endpoint,
-                &[AiMessage::system("design"), AiMessage::user("menu")],
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
             )
             .await
             .unwrap_err();
@@ -970,7 +1446,10 @@ mod tests {
         let error = value
             .generate(
                 &endpoint,
-                &[AiMessage::system("design"), AiMessage::user("menu")],
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
             )
             .await
             .unwrap_err();
@@ -988,7 +1467,10 @@ mod tests {
         let error = value
             .generate(
                 &endpoint,
-                &[AiMessage::system("design"), AiMessage::user("menu")],
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
             )
             .await
             .unwrap_err();
@@ -1004,7 +1486,10 @@ mod tests {
         let error = value
             .generate(
                 &endpoint,
-                &[AiMessage::system("design"), AiMessage::user("menu")],
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
             )
             .await
             .unwrap_err();
@@ -1021,7 +1506,10 @@ mod tests {
         let error = value
             .generate(
                 &endpoint,
-                &[AiMessage::system("design"), AiMessage::user("menu")],
+                &[
+                    AiMessage::system("design"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
             )
             .await
             .unwrap_err();
@@ -1042,5 +1530,458 @@ mod tests {
         assert_eq!(generated.output_tokens, 0);
         assert_eq!(generated.result["id"], json!("menu-shift-record"));
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    struct CapturingTransport {
+        texts: Arc<Mutex<Vec<String>>>,
+        result: Value,
+    }
+
+    impl MenuGenerationTransport for CapturingTransport {
+        fn generate<'a>(
+            &'a self,
+            _endpoint: &'a AiEndpoint,
+            messages: &'a [AiMessage],
+            _max_tokens: i64,
+        ) -> MenuGenerationTransportFuture<'a> {
+            for message in messages {
+                match &message.content {
+                    AiMessageContent::Text(text) => {
+                        self.texts.lock().unwrap().push(text.clone())
+                    }
+                    AiMessageContent::Parts(parts) => {
+                        for part in parts {
+                            match part {
+                                AiContentPart::Text(text) | AiContentPart::ImageUrl(text) => {
+                                    self.texts.lock().unwrap().push(text.clone())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let result = self.result.clone();
+            Box::pin(async move {
+                Ok(GeneratedJson {
+                    result,
+                    input_tokens: 11,
+                    output_tokens: 7,
+                })
+            })
+        }
+    }
+
+    fn capturing_generation(
+        texts: Arc<Mutex<Vec<String>>>,
+        result: Value,
+    ) -> PgMenuGeneration {
+        let mut value = PgMenuGeneration::new(
+            lazy_pool(),
+            "company",
+            "acme",
+            AiProviderEnv::default(),
+            None,
+            Arc::new(CapturingTransport { texts, result }),
+        );
+        value.snapshot = Some(byok_snapshot());
+        value
+    }
+
+    fn clean_value() -> Value {
+        json!({
+            "instruction": "design a shift record menu",
+            "menuId": "menu-shift-record",
+            "companyId": "company",
+            "sourceVersion": 1,
+            "projectedSchema": {
+                "fields": [
+                    {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+                ],
+                "fieldTypes": []
+            },
+            "syntheticRows": [
+                {"id": "synthetic-0001", "synthetic": true, "values": {"note": "synthetic note 1"}}
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn generate_captures_clean_fake_request_without_forbidden_content() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value = capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+        let mut endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        endpoint.api_key = Some("test-key-123456".to_owned());
+        let generated = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a menu"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(generated.result, json!({"id": "menu-shift-record"}));
+        let captured = texts.lock().unwrap().join("\n");
+        assert!(captured.contains("synthetic-0001"), "{captured}");
+        assert!(captured.contains("\"note\""), "{captured}");
+        for forbidden in [
+            "test-key-123456",
+            "copied production value",
+            "live secret",
+            "\"default\"",
+            "\"audience\"",
+            "secret_note",
+        ] {
+            assert!(!captured.contains(forbidden), "{forbidden} in {captured}");
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_credential_in_prompt_without_transport() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value = capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+        let mut endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        endpoint.api_key = Some("test-key-123456".to_owned());
+        let mut poisoned = clean_value();
+        poisoned["instruction"] = json!("Draft using test-key-123456");
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a menu"),
+                    AiMessage::user(poisoned.to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_CREDENTIAL_IN_PROMPT");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(texts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_credential_shaped_inputs_without_transport() {
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        let mut instruction = clean_value();
+        instruction["instruction"] = json!("Draft using sk-live-1234567890abcdef");
+        let mut label = clean_value();
+        label["projectedSchema"]["fields"][0]["label"] = json!("api_key=prod-value");
+        let mut extension = clean_value();
+        extension["projectedSchema"]["fields"][0]["extensionField"] =
+            json!("ghp_1234567890abcdef");
+        let mut synthetic = clean_value();
+        synthetic["syntheticRows"][0]["values"]["note"] = json!("Bearer abcdefghijklmnop");
+        for poisoned in [instruction, label, extension, synthetic] {
+            let texts = Arc::new(Mutex::new(Vec::new()));
+            let mut value =
+                capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+            let error = value
+                .generate(
+                    &endpoint,
+                    &[
+                        AiMessage::system("design a menu"),
+                        AiMessage::user(poisoned.to_string()),
+                    ],
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_CREDENTIAL_IN_PROMPT");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert!(texts.lock().unwrap().is_empty());
+        }
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value = capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("sk-live-1234567890abcdef"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_CREDENTIAL_IN_PROMPT");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(texts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_defaults_live_rows_and_executable_keys_without_transport() {
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        let mut with_default = clean_value();
+        with_default["projectedSchema"]["fields"][0]["default"] =
+            json!("copied production value");
+        let mut with_audience = clean_value();
+        with_audience["projectedSchema"]["fields"][0]["audience"] = json!(["managers"]);
+        let mut live_row = clean_value();
+        live_row["syntheticRows"][0]["synthetic"] = json!(false);
+        live_row["syntheticRows"][0]["id"] = json!("record-1");
+        live_row["syntheticRows"][0]["values"]["note"] = json!("live secret");
+        let mut unprojected_row = clean_value();
+        unprojected_row["syntheticRows"][0]["values"] = json!({"secret_note": "live secret"});
+        let mut extra_records = clean_value();
+        extra_records["records"] = json!([{"note": "live secret"}]);
+        let mut executable_field = clean_value();
+        executable_field["projectedSchema"]["fields"][0]["onClick"] = json!("alert(1)");
+        let mut typed_note = clean_value();
+        typed_note["projectedSchema"]["fieldTypes"] = json!([{"note": "live secret"}]);
+        let mut typed_bad_type = clean_value();
+        typed_bad_type["projectedSchema"]["fieldTypes"] =
+            json!([{"kind": "text", "valueType": "string", "money": "live secret"}]);
+        let mut validation_note = clean_value();
+        validation_note["projectedSchema"]["fields"][0]["validation"] =
+            json!({"note": "live secret"});
+        let mut validation_bad_type = clean_value();
+        validation_bad_type["projectedSchema"]["fields"][0]["validation"] =
+            json!({"minLength": "live secret"});
+        for poisoned in [
+            with_default,
+            with_audience,
+            live_row,
+            unprojected_row,
+            extra_records,
+            executable_field,
+            typed_note,
+            typed_bad_type,
+            validation_note,
+            validation_bad_type,
+        ] {
+            let texts = Arc::new(Mutex::new(Vec::new()));
+            let mut value =
+                capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+            let error = value
+                .generate(
+                    &endpoint,
+                    &[
+                        AiMessage::system("design a menu"),
+                        AiMessage::user(poisoned.to_string()),
+                    ],
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert!(texts.lock().unwrap().is_empty());
+        }
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value = capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+        let error = value
+            .generate(
+                &endpoint,
+                &[AiMessage::user_parts(vec![AiContentPart::Text(
+                    "live secret".to_owned(),
+                )])],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
+        assert!(texts.lock().unwrap().is_empty());
+        for text in [
+            "live secret in plain user text",
+            "{\"instruction\":\"design\",\"projectedSchema\":{",
+        ] {
+            let texts = Arc::new(Mutex::new(Vec::new()));
+            let mut value =
+                capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+            let error = value
+                .generate(
+                    &endpoint,
+                    &[
+                        AiMessage::system("design a menu"),
+                        AiMessage::user(text),
+                    ],
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert!(texts.lock().unwrap().is_empty());
+        }
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value = capturing_generation(texts.clone(), json!({"id": "menu-shift-record"}));
+        let mut valid_typed = clean_value();
+        valid_typed["projectedSchema"]["fieldTypes"] = json!([{
+            "kind": "text",
+            "valueType": "string",
+            "money": false,
+            "lengthBounds": true,
+            "valueBounds": false
+        }]);
+        valid_typed["projectedSchema"]["fields"][0]["validation"] =
+            json!({"minLength": 1, "maxLength": 200});
+        let generated = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a menu"),
+                    AiMessage::user(valid_typed.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(generated.result, json!({"id": "menu-shift-record"}));
+        assert_eq!(texts.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_executable_controls_in_provider_output() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let result = json!({
+            "id": "menu-shift-record",
+            "fields": [{"name": "note", "script": "alert(1)"}]
+        });
+        let mut value = capturing_generation(texts.clone(), result);
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a menu"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(texts.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn generate_scoped_rejected_output_keeps_original_error() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let result = json!({
+            "id": "menu-shift-record",
+            "fields": [{"name": "note", "script": "alert(1)"}]
+        });
+        let mut value = capturing_generation(texts.clone(), result);
+        let endpoint = scoped_endpoint(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a menu"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(texts.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_credential_echoed_in_provider_output() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value =
+            capturing_generation(texts.clone(), json!({"id": "test-key-123456"}));
+        let mut endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        endpoint.api_key = Some("test-key-123456".to_owned());
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a menu"),
+                    AiMessage::user(clean_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_CREDENTIAL_IN_PROMPT");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(texts.lock().unwrap().len(), 2);
+    }
+
+    fn workspace_value() -> Value {
+        json!({
+            "instruction": "design a shift workspace",
+            "workspaceId": "workspace-shift",
+            "companyId": "company",
+            "menuId": "menu-shift-record",
+            "sourceVersion": 1,
+            "menuVersion": 2,
+            "projectedSchema": {
+                "fields": [
+                    {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+                ],
+                "fieldTypes": []
+            },
+            "syntheticRows": [
+                {"id": "synthetic-0001", "synthetic": true, "values": {"note": "synthetic note 1"}}
+            ]
+        })
+    }
+
+    fn workspace_scope() -> AiGatewayScope {
+        let mut scope = gateway_scope(FundingSource::Byok, Some("conn-1"));
+        scope.feature = WORKSPACE_GENERATION_FEATURE.to_owned();
+        scope
+    }
+
+    #[test]
+    fn measured_usage_accepts_workspace_feature() {
+        let snapshot = byok_snapshot();
+        let endpoint = scoped_endpoint(workspace_scope());
+        let measured = measured_usage(&snapshot, "company", &endpoint).unwrap();
+        assert_eq!(measured.feature, WORKSPACE_GENERATION_FEATURE);
+        assert_eq!(measured.id, "menu-key-1");
+    }
+
+    #[tokio::test]
+    async fn generate_accepts_workspace_request_without_scope() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value = capturing_generation(texts.clone(), json!({"id": "workspace-shift"}));
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        let generated = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a workspace"),
+                    AiMessage::user(workspace_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(generated.result, json!({"id": "workspace-shift"}));
+        assert_eq!(texts.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_workspace_keys_under_menu_scope_without_transport() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let mut value = capturing_generation(texts.clone(), json!({"id": "workspace-shift"}));
+        let endpoint = scoped_endpoint(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        let error = value
+            .generate(
+                &endpoint,
+                &[
+                    AiMessage::system("design a workspace"),
+                    AiMessage::user(workspace_value().to_string()),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(texts.lock().unwrap().is_empty());
+        let workspace_endpoint = scoped_endpoint(workspace_scope());
+        assert!(
+            validate_outbound(
+                &workspace_endpoint,
+                &[AiMessage::user(workspace_value().to_string())],
+            )
+            .is_ok()
+        );
+        let mut poisoned = workspace_value();
+        poisoned["records"] = json!([{"note": "live secret"}]);
+        let error = validate_outbound(
+            &workspace_endpoint,
+            &[AiMessage::user(poisoned.to_string())],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_OUTBOUND_REJECTED");
     }
 }

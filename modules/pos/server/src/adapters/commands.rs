@@ -22,17 +22,128 @@ use crate::domain::service_policy::{
     service_charge_amounts,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 type Fut<'a, T> = PosFuture<'a, T, Error>;
+
+pub struct FinanceChart {
+    pub id: String,
+    pub company_id: String,
+    pub base_currency: String,
+    pub status: String,
+}
+
+pub struct FinanceAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub company_id: String,
+    pub code: String,
+    pub category: String,
+    pub currency: Option<String>,
+    pub control_kind: String,
+    pub status: String,
+}
+
+pub struct FinanceParty {
+    pub company_id: String,
+    pub kind: String,
+    pub status: String,
+    pub name: String,
+    pub phone: Option<String>,
+    pub notification_email: Option<String>,
+}
+
+pub struct FinanceFacts {
+    pub charts: Vec<FinanceChart>,
+    pub accounts: Vec<FinanceAccount>,
+    pub parties: Vec<FinanceParty>,
+}
+
+pub enum FinanceWrite {
+    Customer {
+        customer_id: String,
+        company: CompanyId,
+        code: String,
+        name: String,
+        currency: String,
+        phone: Option<String>,
+        email: Option<String>,
+        address_json: String,
+        now: TimestampMillis,
+    },
+    BootstrapAccount {
+        account_id: String,
+        chart_id: String,
+        company: CompanyId,
+        code: String,
+        name: String,
+        category: String,
+        currency: Option<String>,
+        is_control: bool,
+        control_kind: String,
+        now: TimestampMillis,
+    },
+}
+
+#[allow(dead_code)]
+enum FinanceSource {
+    Unbound,
+    Legacy,
+    Supplied(FinanceFacts),
+}
+
+impl Default for FinanceSource {
+    fn default() -> Self {
+        Self::Legacy
+    }
+}
+
+fn supplied_duplicate_party<'a>(
+    facts: &'a FinanceFacts,
+    company: &str,
+    name: &str,
+    phone_digits: &str,
+    email: &str,
+) -> Option<&'a FinanceParty> {
+    facts.parties.iter().find(|party| {
+        party.company_id == company
+            && party.kind == "customer"
+            && party.status == "active"
+            && (party.name.trim().to_lowercase() == name.to_lowercase()
+                || (!phone_digits.is_empty()
+                    && party
+                        .phone
+                        .as_deref()
+                        .unwrap_or_default()
+                        .chars()
+                        .filter(|character| character.is_ascii_digit())
+                        .collect::<String>()
+                        == phone_digits)
+                || (!email.is_empty()
+                    && party.notification_email.as_deref().is_some_and(|stored| {
+                        stored.to_lowercase() == email.to_lowercase()
+                    })))
+    })
+}
+
+fn split_finance_required() -> Error {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_SPLIT_PORT_REQUIRED",
+        "The split POS Finance port is not bound.",
+    )
+    .into()
+}
 
 pub struct PgPosCommandRepository<'c> {
     connection: &'c mut PgConnection,
     sale_documents: Vec<crate::domain::commands::PosSaleDocumentRequest>,
     stripe_realm: Option<crate::domain::stripe::StripeRealm>,
     stripe_binding: Option<String>,
+    finance_source: FinanceSource,
+    finance_writes: Vec<FinanceWrite>,
 }
 
 impl<'c> PgPosCommandRepository<'c> {
@@ -42,6 +153,8 @@ impl<'c> PgPosCommandRepository<'c> {
             sale_documents: Vec::new(),
             stripe_realm: None,
             stripe_binding: None,
+            finance_source: FinanceSource::default(),
+            finance_writes: Vec::new(),
         }
     }
     pub fn with_stripe_binding(mut self, binding: String) -> Self {
@@ -52,8 +165,25 @@ impl<'c> PgPosCommandRepository<'c> {
         self.stripe_realm = realm;
         self
     }
+    pub fn with_legacy_finance(mut self) -> Self {
+        self.finance_source = FinanceSource::Legacy;
+        self
+    }
+    pub fn with_finance_facts(mut self, facts: FinanceFacts) -> Self {
+        self.finance_source = FinanceSource::Supplied(facts);
+        self
+    }
     pub fn take_sale_documents(&mut self) -> Vec<crate::domain::commands::PosSaleDocumentRequest> {
         std::mem::take(&mut self.sale_documents)
+    }
+    pub fn take_finance_writes(&mut self) -> Vec<FinanceWrite> {
+        std::mem::take(&mut self.finance_writes)
+    }
+    fn legacy_finance(&self) -> bool {
+        matches!(self.finance_source, FinanceSource::Legacy)
+    }
+    fn supplied_finance(&self) -> bool {
+        matches!(self.finance_source, FinanceSource::Supplied(_))
     }
     async fn ready(&mut self) -> Result<(), Error> {
         if !self.connection.is_in_transaction()
@@ -1386,6 +1516,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
     ) -> Fut<'a, Option<String>> {
         Box::pin(async move {
             self.ready().await?;
+            if self.legacy_finance() {
             // finance_rd_pos_customer_by_contact ($n form).
             Ok(sqlx::query_scalar::<_, String>(
                 "SELECT name FROM finance_parties WHERE company_id=$1 AND kind='customer' AND status='active' \
@@ -1400,6 +1531,19 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .bind(email)
             .fetch_optional(&mut *self.connection)
             .await?)
+            } else {
+                match &self.finance_source {
+                    FinanceSource::Supplied(facts) => Ok(supplied_duplicate_party(
+                        facts,
+                        company.as_str(),
+                        name,
+                        phone_digits,
+                        email,
+                    )
+                    .map(|party| party.name.clone())),
+                    _ => Err(split_finance_required()),
+                }
+            }
         })
     }
     fn insert_pos_customer<'a>(
@@ -1416,6 +1560,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
     ) -> Fut<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
+            if self.legacy_finance() {
             // finance_pos_party ($n form).
             sqlx::query(
                 "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,phone,notification_email,address_json,created_at,updated_at) \
@@ -1434,6 +1579,22 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .execute(&mut *self.connection)
             .await?;
             Ok(())
+            } else if self.supplied_finance() {
+                self.finance_writes.push(FinanceWrite::Customer {
+                    customer_id: customer_id.to_owned(),
+                    company: company.clone(),
+                    code: code.to_owned(),
+                    name: name.to_owned(),
+                    currency: currency.to_owned(),
+                    phone: phone.map(str::to_owned),
+                    email: email.map(str::to_owned),
+                    address_json: address_json.to_owned(),
+                    now,
+                });
+                Ok(())
+            } else {
+                Err(split_finance_required())
+            }
         })
     }
     fn bootstrap_company_exists<'a>(
@@ -1536,6 +1697,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
     ) -> Fut<'a, Option<String>> {
         Box::pin(async move {
             self.ready().await?;
+            if self.legacy_finance() {
             // finance_lock_charts_base_rows.
             Ok(sqlx::query_scalar::<_, String>(
                 "SELECT base_currency FROM finance_charts WHERE id=$1 AND company_id=$2 AND status='active' FOR SHARE",
@@ -1544,6 +1706,20 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .bind(company.as_str())
             .fetch_optional(&mut *self.connection)
             .await?)
+            } else {
+                match &self.finance_source {
+                    FinanceSource::Supplied(facts) => Ok(facts
+                        .charts
+                        .iter()
+                        .find(|chart| {
+                            chart.id == chart_id
+                                && chart.company_id == company.as_str()
+                                && chart.status == "active"
+                        })
+                        .map(|chart| chart.base_currency.clone())),
+                    _ => Err(split_finance_required()),
+                }
+            }
         })
     }
     fn bootstrap_account_exists<'a>(
@@ -1556,6 +1732,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
     ) -> Fut<'a, bool> {
         Box::pin(async move {
             self.ready().await?;
+            if self.legacy_finance() {
             // finance_lock_pos_account_by_id_rows.
             Ok(sqlx::query_scalar::<_, String>(
                 "SELECT id FROM finance_accounts WHERE id=$1 AND company_id=$2 AND chart_id=$3 AND category=$4 \
@@ -1569,6 +1746,22 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .fetch_optional(&mut *self.connection)
             .await?
             .is_some())
+            } else {
+                match &self.finance_source {
+                    FinanceSource::Supplied(facts) => Ok(facts.accounts.iter().any(|account| {
+                        account.id == account_id
+                            && account.company_id == company.as_str()
+                            && account.chart_id == chart_id
+                            && account.category == category
+                            && account.status == "active"
+                            && account
+                                .currency
+                                .as_deref()
+                                .map_or(true, |stored| stored == currency)
+                    })),
+                    _ => Err(split_finance_required()),
+                }
+            }
         })
     }
     fn bootstrap_warehouse_in_branch<'a>(
@@ -1618,6 +1811,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
     ) -> Fut<'a, Vec<String>> {
         Box::pin(async move {
             self.ready().await?;
+            if self.legacy_finance() {
             // finance_lock_pos_bank_accounts_rowu.
             Ok(sqlx::query_scalar::<_, String>(
                 "SELECT id FROM finance_accounts WHERE company_id=$1 AND chart_id=$2 AND category='asset' \
@@ -1628,6 +1822,36 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .bind(currency)
             .fetch_all(&mut *self.connection)
             .await?)
+            } else {
+                match &self.finance_source {
+                    FinanceSource::Supplied(facts) => {
+                        let mut accounts: Vec<&FinanceAccount> = facts
+                            .accounts
+                            .iter()
+                            .filter(|account| {
+                                account.company_id == company.as_str()
+                                    && account.chart_id == chart_id
+                                    && account.category == "asset"
+                                    && account.control_kind == "bank"
+                                    && account.status == "active"
+                                    && account
+                                        .currency
+                                        .as_deref()
+                                        .map_or(true, |stored| stored == currency)
+                            })
+                            .collect();
+                        accounts.sort_by(|left, right| {
+                            (left.code.as_str(), left.id.as_str())
+                                .cmp(&(right.code.as_str(), right.id.as_str()))
+                        });
+                        Ok(accounts
+                            .into_iter()
+                            .map(|account| account.id.clone())
+                            .collect())
+                    }
+                    _ => Err(split_finance_required()),
+                }
+            }
         })
     }
     fn bootstrap_account_code_exists<'a>(
@@ -1637,6 +1861,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
     ) -> Fut<'a, bool> {
         Box::pin(async move {
             self.ready().await?;
+            if self.legacy_finance() {
             // finance_rd_pos_account_id_by_chart_code.
             Ok(sqlx::query_scalar::<_, String>(
                 "SELECT id FROM finance_accounts WHERE chart_id=$1 AND code=$2",
@@ -1646,6 +1871,15 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .fetch_optional(&mut *self.connection)
             .await?
             .is_some())
+            } else {
+                match &self.finance_source {
+                    FinanceSource::Supplied(facts) => Ok(facts
+                        .accounts
+                        .iter()
+                        .any(|account| account.chart_id == chart_id && account.code == code)),
+                    _ => Err(split_finance_required()),
+                }
+            }
         })
     }
     fn insert_bootstrap_account<'a>(
@@ -1663,6 +1897,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
     ) -> Fut<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
+            if self.legacy_finance() {
             // pos_account_insert ($n form).
             sqlx::query(
                 "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) \
@@ -1682,6 +1917,23 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .execute(&mut *self.connection)
             .await?;
             Ok(())
+            } else if self.supplied_finance() {
+                self.finance_writes.push(FinanceWrite::BootstrapAccount {
+                    account_id: account_id.to_owned(),
+                    chart_id: chart_id.to_owned(),
+                    company: company.clone(),
+                    code: code.to_owned(),
+                    name: name.to_owned(),
+                    category: category.to_owned(),
+                    currency: currency.map(str::to_owned),
+                    is_control,
+                    control_kind: control_kind.to_owned(),
+                    now,
+                });
+                Ok(())
+            } else {
+                Err(split_finance_required())
+            }
         })
     }
     fn bootstrap_register_name_exists<'a>(
@@ -4365,5 +4617,62 @@ impl PgPosCommandRepository<'_> {
         )?;
         sqlx::query("INSERT INTO pos_sale_documents(sale_id,company_id,branch_id,snapshot_json,created_at) VALUES($1,$2,$3,$4::jsonb,$5)").bind(&request.sale_id).bind(request.company_id.as_str()).bind(request.branch_id.as_str()).bind(&snapshot).bind(request.now.get()).execute(&mut *self.connection).await?;
         Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn party(company: &str, kind: &str, status: &str, name: &str) -> FinanceParty {
+        FinanceParty {
+            company_id: company.to_owned(),
+            kind: kind.to_owned(),
+            status: status.to_owned(),
+            name: name.to_owned(),
+            phone: Some("+66 81-234".to_owned()),
+            notification_email: Some("A@B.co".to_owned()),
+        }
+    }
+
+    fn facts(parties: Vec<FinanceParty>) -> FinanceFacts {
+        FinanceFacts {
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            parties,
+        }
+    }
+
+    #[test]
+    fn plain_repository_source_defaults_to_legacy() {
+        assert!(matches!(FinanceSource::default(), FinanceSource::Legacy));
+    }
+
+    #[test]
+    fn supplied_duplicate_matches_name_phone_and_email() {
+        let supplied = facts(vec![party("co", "customer", "active", "  Acme Co ")]);
+        assert!(supplied_duplicate_party(&supplied, "co", "acme co", "", "").is_some());
+        assert!(supplied_duplicate_party(&supplied, "co", "other", "6681234", "").is_some());
+        assert!(supplied_duplicate_party(&supplied, "co", "other", "", "a@b.co").is_some());
+        assert!(supplied_duplicate_party(&supplied, "co", "other", "", "").is_none());
+    }
+
+    #[test]
+    fn supplied_duplicate_respects_company_kind_and_status() {
+        let supplied = facts(vec![
+            party("other", "customer", "active", "Acme Co"),
+            party("co", "supplier", "active", "Acme Co"),
+            party("co", "customer", "inactive", "Acme Co"),
+        ]);
+        assert!(supplied_duplicate_party(&supplied, "co", "acme co", "6681234", "a@b.co").is_none());
+    }
+
+    #[test]
+    fn supplied_duplicate_ignores_empty_phone_and_email() {
+        let mut bare = party("co", "customer", "active", "Bare");
+        bare.phone = None;
+        bare.notification_email = None;
+        let supplied = facts(vec![bare]);
+        assert!(supplied_duplicate_party(&supplied, "co", "other", "", "").is_none());
     }
 }

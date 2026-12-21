@@ -11,6 +11,7 @@ pub const MAX_NODES: usize = 512;
 pub const MAX_TOKENS: usize = 64;
 pub const MAX_STEPS: u64 = 100_000;
 pub const MAX_ID_CHARS: usize = 128;
+pub const MAX_SUBFLOW_DEPTH: usize = 16;
 const SIM_TENANT: &str = "sim";
 const SIM_RUN: &str = "sim";
 
@@ -49,6 +50,13 @@ fn terminated() -> BusinessError {
     )
 }
 
+fn pin_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SIMULATION_SUBFLOW_PIN_INVALID",
+        "Provide a pinned subflow workflow, nonzero version, and 64-character lowercase hex digest.",
+    )
+}
+
 fn overflow() -> BusinessError {
     BusinessError::invalid(
         "GRAPH_SIMULATION_OVERFLOW",
@@ -74,6 +82,13 @@ fn loop_failed(error: &BusinessError) -> BusinessError {
     BusinessError::invalid(error.code, "A bounded loop cannot advance this simulation.")
 }
 
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_ID_CHARS
@@ -90,6 +105,72 @@ pub enum Kind {
     Split,
     Join,
     Loop,
+    Subflow,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimSubflowPin {
+    workflow_id: String,
+    version: u32,
+    digest: String,
+}
+
+impl SimSubflowPin {
+    pub fn new(workflow_id: &str, version: u32, digest: &str) -> Result<Self, BusinessError> {
+        let pin = Self {
+            workflow_id: workflow_id.to_owned(),
+            version,
+            digest: digest.to_owned(),
+        };
+        pin.validate()?;
+        Ok(pin)
+    }
+
+    fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_id(&self.workflow_id) || self.version == 0 || !valid_digest(&self.digest) {
+            return Err(pin_invalid());
+        }
+        Ok(())
+    }
+
+    fn key(&self) -> (String, u32, String) {
+        (self.workflow_id.clone(), self.version, self.digest.clone())
+    }
+
+    pub fn workflow_id(&self) -> &str {
+        &self.workflow_id
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubflowFixture {
+    pin: SimSubflowPin,
+    graph: SimGraph,
+}
+
+impl SubflowFixture {
+    pub fn new(pin: SimSubflowPin, graph: SimGraph) -> Result<Self, BusinessError> {
+        pin.validate()?;
+        graph.validate()?;
+        Ok(Self { pin, graph })
+    }
+
+    pub fn pin(&self) -> &SimSubflowPin {
+        &self.pin
+    }
+
+    pub fn graph(&self) -> &SimGraph {
+        &self.graph
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -111,6 +192,8 @@ pub struct SimNode {
     limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<BranchPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<SimSubflowPin>,
 }
 
 fn node_id(id: &str) -> Result<String, BusinessError> {
@@ -137,6 +220,7 @@ impl SimNode {
             exit: None,
             limit: None,
             plan: None,
+            pin: None,
         })
     }
 
@@ -195,6 +279,14 @@ impl SimNode {
         Ok(node)
     }
 
+    pub fn subflow(id: &str, next: &str, pin: SimSubflowPin) -> Result<Self, BusinessError> {
+        pin.validate()?;
+        let mut node = Self::build(Kind::Subflow, id)?;
+        node.next = Some(node_ref(next)?);
+        node.pin = Some(pin);
+        Ok(node)
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -229,6 +321,10 @@ impl SimNode {
 
     pub fn plan(&self) -> Option<&BranchPlan> {
         self.plan.as_ref()
+    }
+
+    pub fn pin(&self) -> Option<&SimSubflowPin> {
+        self.pin.as_ref()
     }
 }
 
@@ -352,6 +448,13 @@ impl SimGraph {
                         return Err(invalid());
                     }
                 }
+                Kind::Subflow => {
+                    let pin = node.pin.as_ref().ok_or_else(pin_invalid)?;
+                    pin.validate()?;
+                    if node.next.is_none() {
+                        return Err(invalid());
+                    }
+                }
                 Kind::Loop => {
                     let limit = node.limit.ok_or_else(invalid)?;
                     LoopState::new(&node.id, limit).map_err(|_| limit_invalid())?;
@@ -423,6 +526,19 @@ pub enum TraceEvent {
     BreakpointHit {
         node: String,
     },
+    SubflowPaused {
+        node: String,
+        workflow_id: String,
+        version: u32,
+        digest: String,
+    },
+    SubflowCompleted {
+        node: String,
+        workflow_id: String,
+        version: u32,
+        digest: String,
+        steps: u64,
+    },
     Finished {
         node: String,
     },
@@ -490,6 +606,9 @@ pub struct Simulator {
     breakpoints: BTreeSet<String>,
     paused: Option<(u64, String)>,
     skip_breakpoint: Option<(u64, String)>,
+    fixtures: BTreeMap<(String, u32, String), SubflowFixture>,
+    subflow_waiting: Option<(u64, String)>,
+    subflow_depth: usize,
     finished: bool,
     last_node: Option<String>,
 }
@@ -525,6 +644,9 @@ impl Simulator {
             breakpoints: BTreeSet::new(),
             paused: None,
             skip_breakpoint: None,
+            fixtures: BTreeMap::new(),
+            subflow_waiting: None,
+            subflow_depth: 0,
             finished: false,
             last_node: None,
         };
@@ -543,7 +665,7 @@ impl Simulator {
     pub fn status(&self) -> Status {
         if self.finished {
             Status::Finished
-        } else if self.paused.is_some() {
+        } else if self.paused.is_some() || self.subflow_waiting.is_some() {
             Status::Paused
         } else {
             Status::Running
@@ -575,7 +697,7 @@ impl Simulator {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.paused.is_some()
+        self.paused.is_some() || self.subflow_waiting.is_some()
     }
 
     pub fn last_node(&self) -> Option<&str> {
@@ -583,7 +705,27 @@ impl Simulator {
     }
 
     pub fn paused_node(&self) -> Option<&str> {
-        self.paused.as_ref().map(|(_, node)| node.as_str())
+        if let Some((_, node)) = &self.paused {
+            return Some(node.as_str());
+        }
+        self.subflow_waiting.as_ref().map(|(_, node)| node.as_str())
+    }
+
+    pub fn subflow_waiting_node(&self) -> Option<&str> {
+        self.subflow_waiting
+            .as_ref()
+            .map(|(_, node)| node.as_str())
+    }
+
+    pub fn add_subflow_fixture(&mut self, fixture: SubflowFixture) -> Result<(), BusinessError> {
+        fixture.pin.validate()?;
+        fixture.graph.validate()?;
+        let key = fixture.pin.key();
+        if self.fixtures.contains_key(&key) {
+            return Err(invalid());
+        }
+        self.fixtures.insert(key, fixture);
+        Ok(())
     }
 
     pub fn breakpoints(&self) -> &BTreeSet<String> {
@@ -613,6 +755,7 @@ impl Simulator {
         if let Some(paused) = self.paused.take() {
             self.skip_breakpoint = Some(paused);
         }
+        self.subflow_waiting = None;
     }
 
     fn outcome(&self, node: &str, breakpoint: bool) -> StepOutcome {
@@ -657,6 +800,9 @@ impl Simulator {
         if let Some((_, node)) = &self.paused {
             return Ok(self.outcome(node, true));
         }
+        if let Some((_, node)) = &self.subflow_waiting {
+            return Ok(self.outcome(node, false));
+        }
         let token = self.tokens.first().cloned().ok_or_else(invalid)?;
         let node = self.graph.node(&token.node).cloned().ok_or_else(invalid)?;
         let skip = self.skip_breakpoint.clone();
@@ -691,12 +837,12 @@ impl Simulator {
                 self.trace.push(TraceEvent::Executed {
                     node: node.id.clone(),
                 });
-                self.trace.push(TraceEvent::Finished {
-                    node: node.id.clone(),
-                });
                 self.last_node = Some(node.id.clone());
                 if self.tokens.is_empty() {
                     self.finished = true;
+                    self.trace.push(TraceEvent::Finished {
+                        node: node.id.clone(),
+                    });
                 }
                 Ok(self.outcome(&node.id, false))
             }
@@ -723,6 +869,7 @@ impl Simulator {
             Kind::Split => self.step_split(&token, &node),
             Kind::Join => self.step_join(&token, &node),
             Kind::Loop => self.step_loop(&token, &node),
+            Kind::Subflow => self.step_subflow(&token, &node),
         }
     }
 
@@ -857,6 +1004,105 @@ impl Simulator {
         self.trace.push(TraceEvent::LoopBody {
             node: node.id.clone(),
             iteration,
+        });
+        self.last_node = Some(node.id.clone());
+        Ok(self.outcome(&node.id, false))
+    }
+
+    fn pause_subflow(&mut self, token_id: u64, node_id: &str, pin: &SimSubflowPin) {
+        self.subflow_waiting = Some((token_id, node_id.to_owned()));
+        let dup = match self.trace.last() {
+            Some(TraceEvent::SubflowPaused {
+                node,
+                workflow_id,
+                version,
+                digest,
+            }) => {
+                node.as_str() == node_id
+                    && workflow_id.as_str() == pin.workflow_id.as_str()
+                    && *version == pin.version
+                    && digest.as_str() == pin.digest.as_str()
+            }
+            _ => false,
+        };
+        if !dup {
+            self.trace.push(TraceEvent::SubflowPaused {
+                node: node_id.to_owned(),
+                workflow_id: pin.workflow_id.clone(),
+                version: pin.version,
+                digest: pin.digest.clone(),
+            });
+        }
+        self.last_node = Some(node_id.to_owned());
+    }
+
+    fn step_subflow(&mut self, token: &Token, node: &SimNode) -> Result<StepOutcome, BusinessError> {
+        let next = node.next.clone().ok_or_else(invalid)?;
+        let pin = node.pin.clone().ok_or_else(pin_invalid)?;
+        pin.validate()?;
+        if self.subflow_depth >= MAX_SUBFLOW_DEPTH {
+            return Err(limit_invalid());
+        }
+        let Some(fixture) = self.fixtures.get(&pin.key()).cloned() else {
+            self.pause_subflow(token.id, &node.id, &pin);
+            return Ok(self.outcome(&node.id, false));
+        };
+        let remaining = self
+            .max_steps
+            .checked_sub(self.steps)
+            .ok_or_else(overflow)?;
+        if remaining <= 1 {
+            return Err(budget_exhausted());
+        }
+        let child_budget = remaining - 1;
+        let mut child = Simulator::new(
+            fixture.graph.clone(),
+            self.record.clone(),
+            self.policy.clone(),
+            self.limits.clone(),
+            child_budget,
+        )?;
+        child.subflow_depth = self.subflow_depth + 1;
+        for entry in self.fixtures.values().cloned().collect::<Vec<_>>() {
+            child.add_subflow_fixture(entry)?;
+        }
+        let status = match child.run(child_budget) {
+            Ok(status) => status,
+            Err(error) => {
+                self.steps = self
+                    .steps
+                    .checked_add(child.steps())
+                    .ok_or_else(overflow)?;
+                return Err(error);
+            }
+        };
+        let spent = child.steps();
+        if status != Status::Finished {
+            let total = self.steps.checked_add(spent).ok_or_else(overflow)?;
+            if total > self.max_steps {
+                return Err(budget_exhausted());
+            }
+            self.steps = total;
+            self.pause_subflow(token.id, &node.id, &pin);
+            return Ok(self.outcome(&node.id, false));
+        }
+        let advance = spent.checked_add(1).ok_or_else(overflow)?;
+        let total = self.steps.checked_add(advance).ok_or_else(overflow)?;
+        if total > self.max_steps {
+            return Err(budget_exhausted());
+        }
+        self.steps = total;
+        self.tokens[0].node = next;
+        self.rotate_front();
+        self.trace.push(TraceEvent::Executed {
+            node: node.id.clone(),
+        });
+        self.trace.push(TraceEvent::SubflowCompleted {
+            node: node.id.clone(),
+            workflow_id: pin.workflow_id.clone(),
+            version: pin.version,
+            digest: pin.digest.clone(),
+            steps: child.steps(),
         });
         self.last_node = Some(node.id.clone());
         Ok(self.outcome(&node.id, false))
@@ -1124,6 +1370,53 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_budget_in_nested_branch_never_marks_partial_trace_finished() {
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sp").unwrap(),
+            SimNode::split("sp", &["sp2", "b"], "j").unwrap(),
+            SimNode::task("b", "e").unwrap(),
+            SimNode::split("sp2", &["a2", "a1"], "j2").unwrap(),
+            SimNode::task("a1", "e").unwrap(),
+            SimNode::task("a2", "e").unwrap(),
+            SimNode::join("j2", "j").unwrap(),
+            SimNode::join("j", "e").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let mut partial = sim(graph.clone(), 0, 5);
+        assert_eq!(
+            code(partial.run(100)),
+            "GRAPH_SIMULATION_BUDGET_EXHAUSTED"
+        );
+        assert_eq!(partial.steps(), 5);
+        assert_eq!(partial.status(), Status::Running);
+        assert!(!partial.is_finished());
+        assert_eq!(partial.pending(), ["a1", "a2"]);
+        assert_eq!(partial.trace().len(), 7);
+        assert_eq!(events(&partial, "finished"), 0);
+        assert_eq!(code(partial.step()), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(partial.steps(), 5);
+        assert_eq!(partial.trace().len(), 7);
+        assert_eq!(events(&partial, "finished"), 0);
+        let mut last_step = sim(graph.clone(), 0, 8);
+        assert_eq!(
+            code(last_step.run(100)),
+            "GRAPH_SIMULATION_BUDGET_EXHAUSTED"
+        );
+        assert_eq!(last_step.steps(), 8);
+        assert_eq!(last_step.pending(), ["e"]);
+        assert_eq!(last_step.trace().len(), 10);
+        assert_eq!(events(&last_step, "finished"), 0);
+        assert_eq!(last_step.status(), Status::Running);
+        let mut complete = sim(graph, 0, 100);
+        assert_eq!(complete.run(100).unwrap(), Status::Finished);
+        assert_eq!(complete.steps(), 9);
+        assert_eq!(complete.trace().len(), 12);
+        assert_eq!(events(&complete, "finished"), 1);
+        assert!(complete.pending().is_empty());
+    }
+
+    #[test]
     fn task_cycle_cannot_bypass_step_budget() {
         let graph = SimGraph::new(vec![
             SimNode::start("s", "a").unwrap(),
@@ -1388,5 +1681,309 @@ mod tests {
         sim.resume();
         assert_eq!(sim.run(10).unwrap(), Status::Finished);
         assert_eq!(events(&sim, "breakpoint"), 2);
+    }
+
+    fn approval_plan(denied: bool) -> BranchPlan {
+        let field = if denied { "secret" } else { "amt" };
+        BranchPlan::new(vec![
+            Branch::guarded("b-approve", "ok", 10, guard(field, 40)).unwrap(),
+            Branch::fallback("b-retry", "retry", 0).unwrap(),
+        ])
+        .unwrap()
+    }
+
+    fn cross_product_graph(denied: bool) -> SimGraph {
+        SimGraph::new(vec![
+            SimNode::start("s", "sp").unwrap(),
+            SimNode::split("sp", &["inv", "fin"], "j").unwrap(),
+            SimNode::task("fin", "j").unwrap(),
+            SimNode::task("inv", "j").unwrap(),
+            SimNode::join("j", "c").unwrap(),
+            SimNode::cond("c", approval_plan(denied)).unwrap(),
+            SimNode::task("ok", "e").unwrap(),
+            SimNode::task("retry", "e").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn cross_product_split_approval_denied_retry_noop_restart_completes() {
+        let mut denied = sim(cross_product_graph(true), 42, 100);
+        denied.step().unwrap();
+        denied.step().unwrap();
+        assert_eq!(events(&denied, "split"), 1);
+        assert_eq!(denied.pending(), ["fin", "inv"]);
+        assert_eq!(denied.token_count(), 2);
+        denied.step().unwrap();
+        denied.step().unwrap();
+        assert_eq!(denied.pending(), ["j", "j"]);
+        assert_eq!(events(&denied, "joined"), 0);
+        let first = denied.step().unwrap();
+        assert_eq!(first.node(), "j");
+        assert_eq!(events(&denied, "pending"), 1);
+        assert_eq!(events(&denied, "joined"), 0);
+        assert_eq!(events(&denied, "finished"), 0);
+        assert_eq!(denied.status(), Status::Running);
+        assert_eq!(denied.pending(), ["j"]);
+        assert_eq!(denied.steps(), 5);
+        let second = denied.step().unwrap();
+        assert_eq!(second.node(), "j");
+        assert_eq!(events(&denied, "joined"), 1);
+        assert_eq!(events(&denied, "finished"), 0);
+        assert_eq!(denied.pending(), ["c"]);
+        assert_eq!(denied.steps(), 6);
+        assert_eq!(code(denied.step()), "GRAPH_BRANCH_GUARD_DENIED");
+        assert_eq!(denied.steps(), 6);
+        assert_eq!(denied.trace().len(), 9);
+        assert_eq!(denied.pending(), ["c"]);
+        assert_eq!(code(denied.step()), "GRAPH_BRANCH_GUARD_DENIED");
+        assert_eq!(code(denied.run(10)), "GRAPH_BRANCH_GUARD_DENIED");
+        assert_eq!(denied.steps(), 6);
+        assert_eq!(denied.trace().len(), 9);
+        assert_eq!(events(&denied, "joined"), 1);
+        assert_eq!(events(&denied, "finished"), 0);
+        assert_eq!(denied.status(), Status::Running);
+        assert!(chosen(&denied).is_empty());
+        let mut approved = sim(cross_product_graph(false), 42, 100);
+        assert_eq!(approved.run(100).unwrap(), Status::Finished);
+        assert_eq!(approved.steps(), 9);
+        assert_eq!(approved.trace().len(), 14);
+        assert_eq!(
+            chosen(&approved),
+            vec![("b-approve".to_string(), "ok".to_string(), false)]
+        );
+        assert_eq!(events(&approved, "split"), 1);
+        assert_eq!(events(&approved, "pending"), 1);
+        assert_eq!(events(&approved, "joined"), 1);
+        assert_eq!(events(&approved, "finished"), 1);
+        assert_eq!(
+            approved
+                .trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::Executed { node } if node.as_str() == "ok"))
+                .count(),
+            1
+        );
+        assert!(approved.pending().is_empty());
+        let mut refused = sim(cross_product_graph(false), 1, 100);
+        assert_eq!(refused.run(100).unwrap(), Status::Finished);
+        assert_eq!(refused.steps(), 9);
+        assert_eq!(
+            chosen(&refused),
+            vec![("b-retry".to_string(), "retry".to_string(), true)]
+        );
+        assert_eq!(events(&refused, "joined"), 1);
+        assert_eq!(events(&refused, "finished"), 1);
+        assert!(refused.pending().is_empty());
+    }
+
+    #[test]
+    fn pinned_subflow_pauses_without_fixture_then_simulates_fixture() {
+        let digest = "a".repeat(64);
+        let pin = SimSubflowPin::new("child", 2, &digest).unwrap();
+        assert_eq!(pin.workflow_id(), "child");
+        assert_eq!(pin.version(), 2);
+        assert_eq!(pin.digest(), digest.as_str());
+        assert_eq!(
+            code(SimSubflowPin::new("child", 0, &digest)),
+            "GRAPH_SIMULATION_SUBFLOW_PIN_INVALID"
+        );
+        assert_eq!(
+            code(SimSubflowPin::new("bad id", 1, &digest)),
+            "GRAPH_SIMULATION_SUBFLOW_PIN_INVALID"
+        );
+        assert_eq!(
+            code(SimSubflowPin::new("child", 1, "xyz")),
+            "GRAPH_SIMULATION_SUBFLOW_PIN_INVALID"
+        );
+        assert_eq!(
+            code(SimSubflowPin::new("child", 1, &"A".repeat(64))),
+            "GRAPH_SIMULATION_SUBFLOW_PIN_INVALID"
+        );
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(graph.node("sub").and_then(SimNode::pin), Some(&pin));
+        let mut sim = sim(graph.clone(), 0, 100);
+        sim.step().unwrap();
+        let paused = sim.step().unwrap();
+        assert_eq!(paused.node(), "sub");
+        assert_eq!(paused.status(), Status::Paused);
+        assert!(!paused.is_breakpoint());
+        assert_eq!(sim.status(), Status::Paused);
+        assert!(sim.is_paused());
+        assert_eq!(sim.paused_node(), Some("sub"));
+        assert_eq!(sim.subflow_waiting_node(), Some("sub"));
+        assert_eq!(sim.steps(), 1);
+        assert_eq!(sim.pending(), ["sub"]);
+        sim.step().unwrap();
+        assert_eq!(sim.run(10).unwrap(), Status::Paused);
+        assert_eq!(sim.steps(), 1);
+        assert_eq!(sim.pending(), ["sub"]);
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::SubflowPaused { .. }))
+                .count(),
+            1
+        );
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "ct").unwrap(),
+            SimNode::task("ct", "ce").unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let alien = SimSubflowPin::new("child", 2, &"b".repeat(64)).unwrap();
+        sim.add_subflow_fixture(SubflowFixture::new(alien, child_graph.clone()).unwrap())
+            .unwrap();
+        sim.resume();
+        let still = sim.step().unwrap();
+        assert_eq!(still.status(), Status::Paused);
+        assert_eq!(sim.subflow_waiting_node(), Some("sub"));
+        assert_eq!(sim.steps(), 1);
+        sim.add_subflow_fixture(SubflowFixture::new(pin.clone(), child_graph).unwrap())
+            .unwrap();
+        assert_eq!(
+            code(sim.add_subflow_fixture(
+                SubflowFixture::new(pin.clone(), graph.clone()).unwrap()
+            )),
+            "GRAPH_SIMULATION_INVALID"
+        );
+        sim.resume();
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(sim.subflow_waiting_node(), None);
+        assert_eq!(sim.steps(), 6);
+        assert!(sim.pending().is_empty());
+        assert_eq!(sim.last_node(), Some("e"));
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter_map(|event| match event {
+                    TraceEvent::SubflowCompleted { steps, .. } => Some(*steps),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [3]
+        );
+        assert_eq!(events(&sim, "finished"), 1);
+    }
+
+    #[test]
+    fn subflow_pause_retry_after_resume_does_not_grow_trace() {
+        let pin = SimSubflowPin::new("child", 2, &"a".repeat(64)).unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "ct").unwrap(),
+            SimNode::task("ct", "ce").unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let pauses = |sim: &Simulator| {
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::SubflowPaused { .. }))
+                .count()
+        };
+        let mut sim = sim(graph, 0, 100);
+        sim.set_breakpoint("sub").unwrap();
+        sim.step().unwrap();
+        let hit = sim.step().unwrap();
+        assert!(hit.is_breakpoint());
+        assert_eq!(sim.steps(), 1);
+        assert_eq!(sim.pending(), ["sub"]);
+        assert_eq!(sim.subflow_waiting_node(), None);
+        sim.resume();
+        let paused = sim.step().unwrap();
+        assert_eq!(paused.status(), Status::Paused);
+        assert!(!paused.is_breakpoint());
+        assert_eq!(sim.subflow_waiting_node(), Some("sub"));
+        assert_eq!(pauses(&sim), 1);
+        sim.resume();
+        assert_eq!(sim.step().unwrap().status(), Status::Paused);
+        assert_eq!(pauses(&sim), 1);
+        assert_eq!(sim.steps(), 1);
+        assert_eq!(sim.pending(), ["sub"]);
+        let alien = SimSubflowPin::new("child", 2, &"b".repeat(64)).unwrap();
+        sim.add_subflow_fixture(SubflowFixture::new(alien, child_graph.clone()).unwrap())
+            .unwrap();
+        sim.resume();
+        assert_eq!(sim.step().unwrap().status(), Status::Paused);
+        assert_eq!(pauses(&sim), 1);
+        sim.add_subflow_fixture(SubflowFixture::new(pin, child_graph).unwrap())
+            .unwrap();
+        sim.resume();
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(pauses(&sim), 1);
+        assert_eq!(events(&sim, "breakpoint"), 1);
+        assert_eq!(events(&sim, "finished"), 1);
+        assert_eq!(sim.steps(), 6);
+        assert!(sim.pending().is_empty());
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter_map(|event| match event {
+                    TraceEvent::SubflowCompleted { steps, .. } => Some(*steps),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [3]
+        );
+    }
+
+    #[test]
+    fn repeated_paused_nested_subflow_steps_hit_parent_budget() {
+        let child_pin = SimSubflowPin::new("child", 1, &"a".repeat(64)).unwrap();
+        let grand_pin = SimSubflowPin::new("grandchild", 1, &"b".repeat(64)).unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "csub").unwrap(),
+            SimNode::subflow("csub", "ce", grand_pin).unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", child_pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 0, 5);
+        sim.add_subflow_fixture(SubflowFixture::new(child_pin, child_graph).unwrap())
+            .unwrap();
+        sim.step().unwrap();
+        assert_eq!(sim.steps(), 1);
+        let paused = sim.step().unwrap();
+        assert_eq!(paused.status(), Status::Paused);
+        assert_eq!(sim.steps(), 2);
+        assert_eq!(sim.pending(), ["sub"]);
+        sim.resume();
+        assert_eq!(sim.step().unwrap().status(), Status::Paused);
+        assert_eq!(sim.steps(), 3);
+        sim.resume();
+        assert_eq!(sim.step().unwrap().status(), Status::Paused);
+        assert_eq!(sim.steps(), 4);
+        sim.resume();
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(sim.steps(), 4);
+        assert_eq!(sim.pending(), ["sub"]);
+        assert_eq!(sim.status(), Status::Running);
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    TraceEvent::SubflowCompleted { .. } | TraceEvent::Finished { .. }
+                ))
+                .count(),
+            0
+        );
     }
 }

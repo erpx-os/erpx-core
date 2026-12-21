@@ -719,10 +719,27 @@ async fn read_channels(
         .collect()
 }
 
+async fn read_pms_journal_ids(
+    c: &mut PgConnection,
+    property_id: &str,
+) -> Result<Vec<String>, Error> {
+    let rows = sqlx::query(
+        "SELECT journal_id FROM pms_postings WHERE property_id=$1 \
+         UNION SELECT opening_journal_id journal_id FROM pms_import_batches \
+         WHERE property_id=$1 AND state='applied' AND opening_journal_id IS NOT NULL",
+    )
+    .bind(property_id)
+    .fetch_all(&mut *c)
+    .await?;
+    rows.iter()
+        .map(|row| Ok(row.try_get("journal_id")?))
+        .collect()
+}
+
 /// Existing `pms_reporting_facts` journal-line port. The PMS-owned postings
 /// and import-batch column projections are inlined so no caller supplies SQL
 /// or a table name; only posted journals up to the closing date contribute.
-async fn read_finance_balance_rows(
+async fn read_finance_balance_rows_legacy(
     c: &mut PgConnection,
     property_id: &str,
     to: &str,
@@ -869,14 +886,55 @@ async fn read_entries(
         .collect()
 }
 
+pub trait PmsFinanceBalancesPort: Send + Sync {
+    fn posted_journal_balances<'a>(
+        &'a self,
+        journal_ids: &'a [String],
+        to: &'a str,
+    ) -> PmsReportHttpFuture<'a, Vec<PmsFinanceBalanceRow>>;
+}
+
+fn finance_port_unbound() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PMS_FINANCE_PORT_UNBOUND",
+        "The Finance balance read is not bound in this deployment.",
+    )
+}
+
 /// Read-only PMS report repository bound to the caller's connection.
 pub struct PgPmsReportRead<'a> {
     connection: &'a mut PgConnection,
+    finance: Option<Arc<dyn PmsFinanceBalancesPort>>,
+    legacy_finance: bool,
 }
 
 impl<'a> PgPmsReportRead<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            finance: None,
+            legacy_finance: false,
+        }
+    }
+
+    pub fn with_finance_port(
+        connection: &'a mut PgConnection,
+        finance: Arc<dyn PmsFinanceBalancesPort>,
+    ) -> Self {
+        Self {
+            connection,
+            finance: Some(finance),
+            legacy_finance: false,
+        }
+    }
+
+    pub fn legacy_shared_database(connection: &'a mut PgConnection) -> Self {
+        Self {
+            connection,
+            finance: None,
+            legacy_finance: true,
+        }
     }
 }
 
@@ -943,7 +1001,21 @@ impl PmsReportRepository for PgPmsReportRead<'_> {
         property_id: &'a str,
         to: &'a str,
     ) -> PmsReportFuture<'a, Vec<PmsFinanceBalanceRow>, Self::Error> {
-        Box::pin(async move { read_finance_balance_rows(self.connection, property_id, to).await })
+        Box::pin(async move {
+            if self.legacy_finance {
+                return read_finance_balance_rows_legacy(self.connection, property_id, to).await;
+            }
+            let finance = self
+                .finance
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| Error::from(finance_port_unbound()))?;
+            let journal_ids = read_pms_journal_ids(self.connection, property_id).await?;
+            finance
+                .posted_journal_balances(&journal_ids, to)
+                .await
+                .map_err(Error::from)
+        })
     }
 
     fn night_read<'a>(

@@ -18,6 +18,18 @@ use erpx_workflow_server::public::commands::{CommandEventScope, CommandJson, com
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
 
+const KEEP_CREDENTIAL_SQL: &str = "SELECT r.credential_json FROM ai_connection_revisions r \
+     JOIN ai_connections c ON c.id=r.connection_id \
+     WHERE r.connection_id=$1 AND r.revision=$2 AND c.company_id=$3 AND c.deleted_at IS NULL";
+const OPEN_KEY_SQL: &str = "SELECT r.credential_json FROM ai_connections c \
+     JOIN ai_connection_revisions r ON r.connection_id=c.id AND r.revision=c.draft_revision \
+     WHERE c.id=$1 AND c.company_id=$2 AND c.deleted_at IS NULL AND c.disabled=0";
+const REVISION_SQL: &str = "SELECT r.connection_id,r.revision,r.base_url,r.auth_mode,r.provider_preset,\
+     r.text_protocol,r.image_protocol,r.text_model,r.image_model,r.text_verified,r.image_verified,\
+     r.tested_at,r.test_error,r.credential_json IS NOT NULL has_credential \
+     FROM ai_connection_revisions r JOIN ai_connections c ON c.id=r.connection_id \
+     WHERE r.connection_id=$1 AND r.revision=$2 AND c.company_id=$3 AND c.deleted_at IS NULL";
+
 pub type AiProviderError = PgTransactionError<BusinessError>;
 
 fn conflict() -> BusinessError {
@@ -205,9 +217,10 @@ impl AiProviderPorts for PgAiProvider<'_> {
         input: &CommandJson,
     ) -> Result<Option<Value>, Self::Error> {
         let row = sqlx::query(
-            "SELECT operation,request_hash,result_json FROM command_receipts WHERE command_id=$1",
+            "SELECT operation,request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2",
         )
         .bind(key)
+        .bind(self.actor.user_id())
         .fetch_optional(&mut *self.connection)
         .await?;
         let Some(row) = row else {
@@ -303,13 +316,13 @@ impl AiProviderPorts for PgAiProvider<'_> {
         let Some(revision) = revision else {
             return Ok(None);
         };
-        let row = sqlx::query(
-            "SELECT connection_id,revision,base_url,auth_mode,provider_preset,text_protocol,image_protocol,\
-             text_model,image_model,text_verified,image_verified,tested_at,test_error,credential_json IS NOT NULL has_credential \
-             FROM ai_connection_revisions WHERE connection_id=$1 AND revision=$2",
-        )
-        .bind(&connection.id)
-        .bind(revision)
+        if connection.company_id.as_str() != self.actor.company_id() {
+            return Ok(None);
+        }
+        let row = sqlx::query(REVISION_SQL)
+            .bind(&connection.id)
+            .bind(revision)
+            .bind(self.actor.company_id())
         .fetch_optional(&mut *self.connection)
         .await?;
         match row {
@@ -397,11 +410,7 @@ impl AiProviderPorts for PgAiProvider<'_> {
         let Some(keys) = self.credential_keys.clone() else {
             return Err(credential_unavailable().into());
         };
-        let sealed: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT r.credential_json FROM ai_connections c \
-             JOIN ai_connection_revisions r ON r.connection_id=c.id AND r.revision=c.draft_revision \
-             WHERE c.id=$1 AND c.company_id=$2 AND c.deleted_at IS NULL",
-        )
+        let sealed: Option<Option<String>> = sqlx::query_scalar(OPEN_KEY_SQL)
         .bind(connection_id)
         .bind(self.actor.company_id())
         .fetch_optional(&mut *self.connection)
@@ -469,11 +478,10 @@ impl AiProviderPorts for PgAiProvider<'_> {
                     SealedCredential::Replace(value) => Some(value.clone()),
                     SealedCredential::Clear => None,
                     SealedCredential::Keep => {
-                        let from_revision: Option<String> = sqlx::query_scalar(
-                            "SELECT credential_json FROM ai_connection_revisions WHERE connection_id=$1 AND revision=$2",
-                        )
-                        .bind(record_id)
-                        .bind(previous.as_ref().map(|revision| revision.revision))
+                        let from_revision: Option<String> = sqlx::query_scalar(KEEP_CREDENTIAL_SQL)
+                            .bind(record_id)
+                            .bind(previous.as_ref().map(|revision| revision.revision))
+                            .bind(&company)
                         .fetch_optional(&mut *self.connection)
                         .await?
                         .flatten();
@@ -642,9 +650,11 @@ impl AiProviderPorts for PgAiProvider<'_> {
                 }
                 if *remove {
                     sqlx::query(
-                        "UPDATE ai_connection_revisions SET credential_json=NULL WHERE connection_id=$1",
+                        "UPDATE ai_connection_revisions SET credential_json=NULL WHERE connection_id=$1 \
+                         AND EXISTS(SELECT 1 FROM ai_connections c WHERE c.id=ai_connection_revisions.connection_id AND c.company_id=$2)",
                     )
                     .bind(connection_id)
+                    .bind(&company)
                     .execute(&mut *self.connection)
                     .await
                     .map_err(statement_error)?;
@@ -771,4 +781,28 @@ pub async fn social_ai_display_name(
         .fetch_optional(connection)
         .await?;
     Ok(name.unwrap_or_else(|| crate::domain::providers::DEFAULT_AI_NAME.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEEP_CREDENTIAL_SQL, OPEN_KEY_SQL, REVISION_SQL};
+
+    #[test]
+    fn revision_lookup_is_scoped_to_actor_company() {
+        assert!(REVISION_SQL.contains("c.company_id=$3"));
+        assert!(REVISION_SQL.contains("c.deleted_at IS NULL"));
+    }
+
+    #[test]
+    fn open_key_refuses_other_company_and_revoked_connection() {
+        assert!(OPEN_KEY_SQL.contains("c.company_id=$2"));
+        assert!(OPEN_KEY_SQL.contains("c.deleted_at IS NULL"));
+        assert!(OPEN_KEY_SQL.contains("c.disabled=0"));
+    }
+
+    #[test]
+    fn kept_credential_copy_is_scoped_to_actor_company() {
+        assert!(KEEP_CREDENTIAL_SQL.contains("c.company_id=$3"));
+        assert!(KEEP_CREDENTIAL_SQL.contains("c.deleted_at IS NULL"));
+    }
 }

@@ -237,6 +237,11 @@ pub fn compile_owner_actions(
                 published.schema_version(),
             ));
         }
+        for field in published.output() {
+            if field.required() && !binding.output_fields.contains(&field.name()) {
+                return Err(GraphActionError::MissingField(field.name().to_owned()));
+            }
+        }
         resolved.push((kind, action));
     }
     let actions: Vec<ActionBinding<'_>> = bindings
@@ -555,6 +560,83 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(unknown.code(), "GRAPH_ACTION_UNKNOWN_FIELD");
+    }
+
+    #[test]
+    fn owner_binding_requires_every_required_output() {
+        let catalogue = owner_catalogue().unwrap();
+        let missing_status = compile_owner_actions(
+            &document(&["t"]),
+            &[OwnerActionBinding {
+                node_id: "t",
+                operation: JOURNAL_POST_OPERATION,
+                record_id: "journal-1",
+                schema_version: SCHEMA_VERSION,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "version"],
+            }],
+            &catalogue,
+        )
+        .unwrap_err();
+        assert_eq!(missing_status.code(), "GRAPH_ACTION_MISSING_FIELD");
+        assert!(matches!(
+            &missing_status,
+            GraphActionError::MissingField(field) if field == "status"
+        ));
+        let missing_version = compile_owner_actions(
+            &document(&["t"]),
+            &[OwnerActionBinding {
+                node_id: "t",
+                operation: JOURNAL_POST_OPERATION,
+                record_id: "journal-1",
+                schema_version: SCHEMA_VERSION,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status"],
+            }],
+            &catalogue,
+        )
+        .unwrap_err();
+        assert_eq!(missing_version.code(), "GRAPH_ACTION_MISSING_FIELD");
+        assert!(matches!(
+            &missing_version,
+            GraphActionError::MissingField(field) if field == "version"
+        ));
+        let missing_status_and_version = compile_owner_actions(
+            &document(&["t"]),
+            &[OwnerActionBinding {
+                node_id: "t",
+                operation: JOURNAL_POST_OPERATION,
+                record_id: "journal-1",
+                schema_version: SCHEMA_VERSION,
+                fields: &["expectedVersion"],
+                output_fields: &["id"],
+            }],
+            &catalogue,
+        )
+        .unwrap_err();
+        assert_eq!(
+            missing_status_and_version.code(),
+            "GRAPH_ACTION_MISSING_FIELD"
+        );
+        assert!(matches!(
+            &missing_status_and_version,
+            GraphActionError::MissingField(field) if field == "status"
+        ));
+        assert!(
+            compile_owner_actions(
+                &document(&["t"]),
+                &[OwnerActionBinding {
+                    node_id: "t",
+                    operation: JOURNAL_POST_OPERATION,
+                    record_id: "journal-1",
+                    schema_version: SCHEMA_VERSION,
+                    fields: &["expectedVersion"],
+                    output_fields: &["id", "status", "version"],
+                }],
+                &catalogue,
+            )
+            .is_ok()
+        );
     }
 
     #[test]

@@ -12,7 +12,9 @@ use crate::domain::target::{
     TargetBillingPeriodView,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis, UserId};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, HoldingId, TimestampMillis, UserId,
+};
 use sqlx::{Connection, PgConnection, Row};
 use std::future::Future;
 
@@ -125,6 +127,7 @@ fn statement(
 
 pub struct LicenseProof {
     actor_user_id: UserId,
+    assignment_id: AssignmentId,
     holding_id: HoldingId,
     entitled: bool,
 }
@@ -144,25 +147,90 @@ impl<'c> PgTargetBillingRepository<'c> {
 
     pub fn license_proof(
         actor_user_id: UserId,
+        assignment_id: AssignmentId,
         holding_id: HoldingId,
         entitled: bool,
     ) -> LicenseProof {
         LicenseProof {
             actor_user_id,
+            assignment_id,
             holding_id,
             entitled,
         }
     }
 
-    pub fn new_with_license_proof(
-        connection: &'c mut PgConnection,
-        proof: LicenseProof,
-    ) -> Self {
+    pub fn new_with_license_proof(connection: &'c mut PgConnection, proof: LicenseProof) -> Self {
         Self {
             connection,
             license_proof: Some(proof),
         }
     }
+
+    fn license_allows(
+        proof: Option<&LicenseProof>,
+        actor: &crate::domain::actor::BillingActor,
+        target: &HoldingId,
+    ) -> bool {
+        let Some(proof) = proof else {
+            return false;
+        };
+        if !proof.entitled
+            || proof.actor_user_id != actor.user_id
+            || proof.assignment_id != actor.assignment_id
+            || proof.holding_id != *target
+            || !(actor.holding_id.is_none() || actor.holding_id.as_ref() == Some(target))
+        {
+            return false;
+        }
+        if actor.platform {
+            actor.role == "platform_admin"
+        } else {
+            actor.role == "holding_owner" && actor.holding_id.as_ref() == Some(target)
+        }
+    }
+}
+
+const PLATFORM_LICENSE_SQL: &str = "WITH server_now AS \
+ (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms) \
+ SELECT EXISTS(SELECT 1 FROM platform_assignments a CROSS JOIN server_now n \
+ WHERE a.id=$1 AND a.user_id=$2 AND a.role='platform_admin' AND a.revoked_at IS NULL \
+ AND a.valid_from<=n.now_ms AND (a.valid_until IS NULL OR a.valid_until>n.now_ms) \
+ AND iam_assignment_active(a.id,n.now_ms) \
+ AND iam_principal_active(a.user_id,'platform',n.now_ms) \
+ AND EXISTS(SELECT 1 FROM holding_bindings b WHERE b.holding_id=$3 AND b.status='active'))";
+
+const HOLDING_LICENSE_SQL: &str = "WITH server_now AS \
+ (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms) \
+ SELECT EXISTS(SELECT 1 FROM holding_bindings b CROSS JOIN server_now n \
+ WHERE b.holding_id=$1 AND b.status='active' \
+ AND EXISTS(SELECT 1 FROM assignments a \
+ WHERE a.id=$2 AND a.user_id=$3 AND a.role='holding_owner' AND a.scope_kind='holding' \
+ AND a.revoked_at IS NULL AND a.valid_from<=n.now_ms \
+ AND (a.valid_until IS NULL OR a.valid_until>n.now_ms) \
+ AND iam_assignment_active(a.id,n.now_ms) \
+ AND iam_principal_active(a.user_id,a.company_id,n.now_ms)))";
+
+async fn license_active(
+    connection: &mut PgConnection,
+    actor: &crate::domain::actor::BillingActor,
+    target: &HoldingId,
+) -> Result<bool, PgTransactionError<BusinessError>> {
+    let entitled = if actor.platform {
+        sqlx::query_scalar::<_, bool>(PLATFORM_LICENSE_SQL)
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(target.as_str())
+            .fetch_one(connection)
+            .await?
+    } else {
+        sqlx::query_scalar::<_, bool>(HOLDING_LICENSE_SQL)
+            .bind(target.as_str())
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .fetch_one(connection)
+            .await?
+    };
+    Ok(entitled)
 }
 
 impl TargetBillingRepository for PgTargetBillingRepository<'_> {
@@ -684,15 +752,10 @@ impl crate::application::target_rate_command::RateTargetRepository
     ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            Ok(match &self.license_proof {
-                Some(proof) => {
-                    proof.entitled
-                        && proof.actor_user_id == actor.user_id
-                        && proof.holding_id == *target
-                        && actor.holding_id.as_ref() == Some(target)
-                }
-                None => false,
-            })
+            if !Self::license_allows(self.license_proof.as_ref(), actor, target) {
+                return Ok(false);
+            }
+            license_active(&mut *self.connection, actor, target).await
         })
     }
 
@@ -994,6 +1057,20 @@ pub async fn execute_rate_target(
 type ApproveError = PgTransactionError<BusinessError>;
 
 impl crate::application::approve_target::ApproveTargetRepository for PgTargetBillingRepository<'_> {
+    fn license_entitled<'a>(
+        &'a mut self,
+        actor: &'a crate::domain::actor::BillingActor,
+        target: &'a HoldingId,
+    ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            serializable(&mut *self.connection).await?;
+            if !Self::license_allows(self.license_proof.as_ref(), actor, target) {
+                return Ok(false);
+            }
+            license_active(&mut *self.connection, actor, target).await
+        })
+    }
+
     fn digest<'a>(
         &'a mut self,
         value: &'a str,
@@ -1712,4 +1789,144 @@ where
         now,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor(
+        holding_id: Option<&str>,
+        platform: bool,
+        role: &str,
+    ) -> crate::domain::actor::BillingActor {
+        crate::domain::actor::BillingActor {
+            user_id: UserId::new("u001").unwrap(),
+            assignment_id: AssignmentId::new("a001").unwrap(),
+            holding_id: holding_id.map(|holding| HoldingId::new(holding).unwrap()),
+            platform,
+            role: role.to_owned(),
+            expires_at: None,
+        }
+    }
+
+    fn proof(user_id: &str, assignment_id: &str, holding_id: &str, entitled: bool) -> LicenseProof {
+        PgTargetBillingRepository::license_proof(
+            UserId::new(user_id).unwrap(),
+            AssignmentId::new(assignment_id).unwrap(),
+            HoldingId::new(holding_id).unwrap(),
+            entitled,
+        )
+    }
+
+    #[test]
+    fn matching_proof_allows_platform_actor_without_holding() {
+        let target = HoldingId::new("h001").unwrap();
+        let actor = actor(None, true, "platform_admin");
+        let proof = proof("u001", "a001", "h001", true);
+        assert!(PgTargetBillingRepository::license_allows(
+            Some(&proof),
+            &actor,
+            &target
+        ));
+    }
+
+    #[test]
+    fn matching_proof_allows_holding_owner_bound_to_target() {
+        let target = HoldingId::new("h001").unwrap();
+        let actor = actor(Some("h001"), false, "holding_owner");
+        let proof = proof("u001", "a001", "h001", true);
+        assert!(PgTargetBillingRepository::license_allows(
+            Some(&proof),
+            &actor,
+            &target
+        ));
+    }
+
+    #[test]
+    fn missing_or_unentitled_proof_denies_platform_actor() {
+        let target = HoldingId::new("h001").unwrap();
+        let actor = actor(None, true, "platform_admin");
+        assert!(!PgTargetBillingRepository::license_allows(
+            None, &actor, &target
+        ));
+        let proof = proof("u001", "a001", "h001", false);
+        assert!(!PgTargetBillingRepository::license_allows(
+            Some(&proof),
+            &actor,
+            &target
+        ));
+    }
+
+    #[test]
+    fn mismatched_proof_binding_denies() {
+        let target = HoldingId::new("h001").unwrap();
+        let platform_actor = actor(None, true, "platform_admin");
+        for proof in [
+            proof("u002", "a001", "h001", true),
+            proof("u001", "a002", "h001", true),
+            proof("u001", "a001", "h002", true),
+        ] {
+            assert!(!PgTargetBillingRepository::license_allows(
+                Some(&proof),
+                &platform_actor,
+                &target
+            ));
+        }
+        let owner_actor = actor(Some("h002"), false, "holding_owner");
+        let proof = proof("u001", "a001", "h001", true);
+        assert!(!PgTargetBillingRepository::license_allows(
+            Some(&proof),
+            &owner_actor,
+            &target
+        ));
+    }
+
+    #[test]
+    fn forged_entitled_claim_denies_unlicensed_actor_shapes() {
+        let target = HoldingId::new("h001").unwrap();
+        let proof = proof("u001", "a001", "h001", true);
+        for actor in [
+            actor(None, true, "platform_auditor"),
+            actor(Some("h001"), true, "holding_owner"),
+            actor(Some("h001"), false, "platform_admin"),
+            actor(Some("h001"), false, "viewer"),
+            actor(Some("h002"), true, "platform_admin"),
+        ] {
+            assert!(!PgTargetBillingRepository::license_allows(
+                Some(&proof),
+                &actor,
+                &target
+            ));
+        }
+    }
+
+    #[test]
+    fn license_sql_rechecks_server_active_facts() {
+        assert!(PLATFORM_LICENSE_SQL.contains("FROM platform_assignments"));
+        assert!(PLATFORM_LICENSE_SQL.contains("revoked_at IS NULL"));
+        assert!(PLATFORM_LICENSE_SQL.contains("iam_assignment_active"));
+        assert!(PLATFORM_LICENSE_SQL.contains("iam_principal_active"));
+        assert!(PLATFORM_LICENSE_SQL.contains("clock_timestamp"));
+        assert!(PLATFORM_LICENSE_SQL.contains("FROM holding_bindings b"));
+        assert!(PLATFORM_LICENSE_SQL.contains("b.status='active'"));
+        assert!(HOLDING_LICENSE_SQL.contains("FROM holding_bindings"));
+        assert!(HOLDING_LICENSE_SQL.contains("status='active'"));
+        assert!(HOLDING_LICENSE_SQL.contains("FROM assignments a"));
+        assert!(HOLDING_LICENSE_SQL.contains("iam_assignment_active"));
+        assert!(HOLDING_LICENSE_SQL.contains("iam_principal_active(a.user_id,a.company_id"));
+    }
+
+    #[test]
+    fn license_sql_denies_cross_namespace_role_and_expired_actor() {
+        assert!(PLATFORM_LICENSE_SQL.contains("a.role='platform_admin'"));
+        assert!(!PLATFORM_LICENSE_SQL.contains("a.role=$3"));
+        assert!(!PLATFORM_LICENSE_SQL.contains("::bigint>n.now_ms"));
+        assert!(PLATFORM_LICENSE_SQL.contains("a.valid_until IS NULL"));
+        assert!(!HOLDING_LICENSE_SQL.contains("::bigint>n.now_ms"));
+        assert!(HOLDING_LICENSE_SQL.contains("a.role='holding_owner'"));
+        assert!(HOLDING_LICENSE_SQL.contains("a.scope_kind='holding'"));
+        assert!(HOLDING_LICENSE_SQL.contains("a.revoked_at IS NULL"));
+        assert!(HOLDING_LICENSE_SQL.contains("a.valid_until IS NULL"));
+    }
 }

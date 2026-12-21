@@ -5,6 +5,10 @@ pub use crate::domain::graph_recovery::MAX_ID_CHARS as GRAPH_RECOVERY_MAX_ID_CHA
 pub use crate::domain::graph_recovery::MAX_KEY_CHARS as GRAPH_RECOVERY_MAX_KEY_CHARS;
 pub use crate::domain::graph_recovery::MAX_RETRY_ATTEMPTS as GRAPH_RECOVERY_MAX_RETRY_ATTEMPTS;
 pub use crate::domain::graph_recovery::SCHEMA_VERSION as GRAPH_RECOVERY_SCHEMA_VERSION;
+pub use crate::application::graph_compensation::plan as plan_compensation;
+pub use crate::application::graph_compensation::{
+    CompensationCommand, CompensationOutcome, CompensationScope, ManualReview,
+};
 pub use crate::domain::graph_recovery::{
     ActionRecord, BlockedAction, CompensationPlan, CompensationStep, ManualItem, ManualItemReason,
     Outcome, ProbeResult, RecoveryDecision, RecoveryState, RetryPolicy,
@@ -93,5 +97,66 @@ mod tests {
         let record: &ActionRecord = flow.record("a").unwrap();
         assert_eq!(record.outcome(), Outcome::ConfirmedSuccess);
         assert!(record.reversible());
+    }
+
+    #[test]
+    fn external_consumer_plans_compensation_via_public_exports() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("b", "nb", false, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let scope = CompensationScope::new("tenant-1", "flow-1").unwrap();
+        let revision = flow.revision();
+        let outcome: CompensationOutcome =
+            plan_compensation(&mut flow, &scope, revision, 10).unwrap();
+        assert_eq!(outcome.failed_key, "d");
+        let keys: Vec<&str> = outcome
+            .commands
+            .iter()
+            .map(|command: &CompensationCommand| command.compensation_key.as_str())
+            .collect();
+        assert_eq!(keys, ["comp:c", "comp:a"]);
+        assert!(outcome.commands.iter().all(|command| {
+            command.tenant_id == "tenant-1"
+                && command.flow_id == "flow-1"
+                && command.failed_key == "d"
+                && command.revision == flow.revision()
+        }));
+        assert_eq!(outcome.remaining, 0);
+        assert!(!outcome.complete);
+        let reviews: Vec<(&str, ManualItemReason)> = outcome
+            .reviews
+            .iter()
+            .map(|review: &ManualReview| (review.action_key.as_str(), review.reason))
+            .collect();
+        assert_eq!(
+            reviews,
+            [
+                ("d", ManualItemReason::RetriesExhausted),
+                ("b", ManualItemReason::UncompensableIrreversible),
+            ]
+        );
+    }
+
+    #[test]
+    fn external_consumer_unknown_prior_never_auto_compensates() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("b", "nb", true, 1, Outcome::Unknown)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        let scope = CompensationScope::new("tenant-1", "flow-1").unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan_compensation(&mut flow, &scope, revision, 10)),
+            "GRAPH_RECOVERY_COMPENSATION_BLOCKED"
+        );
     }
 }

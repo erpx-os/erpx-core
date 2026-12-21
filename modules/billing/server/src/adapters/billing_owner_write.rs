@@ -39,6 +39,7 @@ fn invalid() -> BusinessError {
 const TARGET_SNAPSHOT_LOCK_SQL: &str = r####"SELECT snapshot_id FROM (SELECT "holding_id","month","snapshot_id","refreshed_at","source_count","ai_coverage","storage_coverage","unreconciled_originals","seat_coverage","seat_source_count","active_seat_count","active_seat_observed_at" FROM billing_usage_snapshots) billing_usage_snapshots WHERE holding_id=$1 AND month=$2 FOR UPDATE"####;
 const ADVISORY_XACT_LOCK_SQL: &str = r####"SELECT pg_advisory_xact_lock(hashtextextended($1,0))"####;
 const ADVISORY_UNLOCK_SQL: &str = r####"SELECT pg_advisory_unlock(hashtextextended($1,0))"####;
+const INCREMENT_ACCOUNT_VERSION_CAS_SQL: &str = r####"UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1 AND version=$2 RETURNING version"####;
 
 /// Return the authoritative SQL for an allow-listed owner write kind.
 fn sql(kind: &str) -> Option<&'static str> {
@@ -122,7 +123,7 @@ fn sql(kind: &str) -> Option<&'static str> {
         QUEUE_TARGET_ISSUE => r####"INSERT INTO billing_jobs(id,holding_id,invoice_id,kind,next_at,created_at) VALUES($1,$2,$3,'issue',$4,$4)"####,
         INCREMENT_ACCOUNT_VERSION => r####"UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1"####,
         RECORD_COMMAND_AUDIT => r####"INSERT INTO billing_audit VALUES($1,$2,$3,$4,$5,$6,$7)"####,
-        RECORD_COMMAND_RECEIPT => r####"INSERT INTO billing_receipts VALUES($1,$2,$3,$4)"####,
+        RECORD_COMMAND_RECEIPT => r####"INSERT INTO billing_receipts VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING"####,
         BILLING_RD_TARGET_SNAPSHOT_LOCK => TARGET_SNAPSHOT_LOCK_SQL,
         BILLING_RD_ADVISORY_XACT_LOCK => ADVISORY_XACT_LOCK_SQL,
         BILLING_RD_ADVISORY_UNLOCK => ADVISORY_UNLOCK_SQL,
@@ -395,7 +396,15 @@ pub fn billing_owner_statement(
     {
         return Err(invalid());
     }
-    let statement = sql(kind.as_str()).ok_or_else(invalid)?;
+    let legacy = sql(kind.as_str()).ok_or_else(invalid)?;
+    let statement = if kind.as_str() == INCREMENT_ACCOUNT_VERSION && input.values.len() == 2 {
+        match input.values[1].as_i64() {
+            Some(version) if version >= 0 => INCREMENT_ACCOUNT_VERSION_CAS_SQL,
+            _ => return Err(invalid()),
+        }
+    } else {
+        legacy
+    };
     let expected = placeholder_count(statement);
     if input.values.len() != expected
         || (expected == 0 && !FIXED_STATEMENT_KINDS.contains(&kind.as_str()))
@@ -1201,5 +1210,79 @@ mod tests {
             vec![serde_json::json!("receipt-1")],
         )
         .is_ok());
+    }
+    #[test]
+    fn increment_account_version_single_bind_keeps_legacy_sql() {
+        let holding = HoldingId::new("h001").unwrap();
+        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: INCREMENT_ACCOUNT_VERSION.into(),
+            values: vec![serde_json::json!("h001")],
+            now: 1,
+        })
+        .expect("single-bind increment keeps the existing caller contract");
+        assert_eq!(
+            statement.sql,
+            "UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1"
+        );
+        assert_eq!(statement.values, vec![serde_json::json!("h001")]);
+    }
+    #[test]
+    fn increment_account_version_two_binds_select_cas_sql() {
+        let holding = HoldingId::new("h001").unwrap();
+        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: INCREMENT_ACCOUNT_VERSION.into(),
+            values: vec![serde_json::json!("h001"), serde_json::json!(3)],
+            now: 1,
+        })
+        .expect("two-bind increment selects the CAS statement");
+        assert_eq!(
+            statement.sql,
+            "UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1 AND version=$2 RETURNING version"
+        );
+        assert_eq!(
+            statement.values,
+            vec![serde_json::json!("h001"), serde_json::json!(3)]
+        );
+        for values in [
+            vec![serde_json::json!("h002"), serde_json::json!(3)],
+            vec![serde_json::json!("h001"), serde_json::json!(-1)],
+            vec![serde_json::json!("h001"), serde_json::json!("3")],
+            vec![serde_json::json!("h001"), serde_json::json!(3), serde_json::json!("extra")],
+            vec![],
+        ] {
+            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
+                kind: INCREMENT_ACCOUNT_VERSION.into(),
+                values,
+                now: 1,
+            })
+            .is_err());
+        }
+    }
+    #[test]
+    fn record_command_receipt_insert_is_idempotent() {
+        let holding = HoldingId::new("h001").unwrap();
+        let values = vec![
+            serde_json::json!("key-1"),
+            serde_json::json!("digest-1"),
+            serde_json::json!("{}"),
+            serde_json::json!(1),
+        ];
+        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: RECORD_COMMAND_RECEIPT.into(),
+            values: values.clone(),
+            now: 1,
+        })
+        .expect("record_command_receipt is an allow-listed owner write kind");
+        assert_eq!(
+            statement.sql,
+            "INSERT INTO billing_receipts VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING"
+        );
+        assert_eq!(statement.values, values);
+        assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: RECORD_COMMAND_RECEIPT.into(),
+            values: vec![serde_json::json!("key-1")],
+            now: 1,
+        })
+        .is_err());
     }
 }

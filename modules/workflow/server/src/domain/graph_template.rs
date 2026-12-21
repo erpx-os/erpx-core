@@ -83,6 +83,49 @@ const ACTIVATION_KEYS: [&str; 20] = [
     "resumetoken",
     "startedat",
 ];
+const RUNTIME_EXACT: &[&str] = &[
+    "tenantid",
+    "tenantcode",
+    "tenantkey",
+    "organizationid",
+    "organisationid",
+    "companyid",
+    "workspaceid",
+    "actorid",
+    "decidedby",
+    "decisionby",
+    "signedby",
+    "signatoryid",
+    "submittedby",
+    "initiatedby",
+    "startedby",
+    "completedby",
+    "executedby",
+    "triggeredby",
+];
+const RUNTIME_BENIGN: &[&str] = &[
+    "separateapprover",
+    "executioncount",
+    "executiontotal",
+    "executionlimit",
+    "executionusage",
+    "executiontype",
+    "executionkind",
+    "executionformat",
+    "executionversion",
+    "executionscount",
+    "executionstotal",
+    "instancecount",
+    "instancetotal",
+    "instancelimit",
+    "instanceusage",
+    "instancetype",
+    "instancekind",
+    "instanceformat",
+    "instanceversion",
+    "instancescount",
+    "instancestotal",
+];
 const TOKEN_OK: &[&str] = &[
     "count",
     "total",
@@ -275,7 +318,47 @@ fn valid_name(value: &str) -> bool {
 }
 
 fn valid_field(value: &str) -> bool {
-    valid_id(value) && !exec_key(value)
+    valid_id(value) && !exec_key(value) && !runtime_key(value)
+}
+
+fn value_has_subflow(value: &Value, depth: usize) -> bool {
+    if depth > MAX_SCAN_DEPTH {
+        return true;
+    }
+    match value {
+        Value::Array(items) => items.iter().any(|item| value_has_subflow(item, depth + 1)),
+        Value::Object(fields) => {
+            let pinned = fields.keys().any(|key| key_norm(key) == "workflowid")
+                && fields.keys().any(|key| key_norm(key) == "digest");
+            let marked = fields.iter().any(|(key, item)| {
+                let name = key_norm(key);
+                name.contains("subflow")
+                    || (matches!(name.as_str(), "kind" | "type" | "nodekind")
+                        && item
+                            .as_str()
+                            .is_some_and(|text| key_norm(text) == "subflow"))
+            });
+            pinned
+                || marked
+                || fields.values().any(|item| value_has_subflow(item, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+fn config_has_subflow(config: Option<&Value>) -> bool {
+    config.is_some_and(|value| value_has_subflow(value, 0))
+}
+
+fn has_subflow(document: &GraphDocument) -> bool {
+    document
+        .nodes
+        .iter()
+        .any(|node| node.kind == NodeKind::Subflow || config_has_subflow(node.config.as_ref()))
+        || document
+            .edges
+            .iter()
+            .any(|edge| config_has_subflow(edge.config.as_ref()))
 }
 
 fn key_norm(key: &str) -> String {
@@ -431,8 +514,129 @@ fn secret_value(value: &str) -> bool {
         && !text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+fn stem(word: &str) -> &str {
+    word.trim_end_matches(|ch: char| ch.is_ascii_digit())
+}
+
+fn benign_tail(word: &str) -> bool {
+    TOKEN_OK.contains(&word) || matches!(word, "type" | "kind" | "format" | "version")
+}
+
+fn runtime_key(key: &str) -> bool {
+    let norm = key_norm(key);
+    if RUNTIME_BENIGN.contains(&norm.as_str()) {
+        return false;
+    }
+    if RUNTIME_EXACT.contains(&norm.as_str()) {
+        return true;
+    }
+    let segs = parts(key);
+    for (index, seg) in segs.iter().enumerate() {
+        let seg = stem(seg);
+        let rest = &segs[index + 1..];
+        let benign_rest = !rest.is_empty() && rest.iter().all(|word| benign_tail(stem(word)));
+        if seg.starts_with("approv") {
+            return true;
+        }
+        if matches!(seg, "execution" | "executions" | "instance" | "instances") && !benign_rest {
+            return true;
+        }
+        if seg == "run"
+            && rest.iter().any(|word| {
+                matches!(
+                    stem(word),
+                    "id" | "identifier"
+                        | "key"
+                        | "token"
+                        | "ref"
+                        | "reference"
+                        | "instance"
+                        | "instances"
+                        | "execution"
+                        | "executions"
+                        | "status"
+                        | "state"
+                        | "at"
+                        | "by"
+                )
+            })
+        {
+            return true;
+        }
+        if matches!(
+            seg,
+            "checkpoint"
+                | "lease"
+                | "resume"
+                | "currentnode"
+                | "tenant"
+                | "company"
+                | "workspace"
+                | "organization"
+                | "organisation"
+        ) && !benign_rest
+        {
+            return true;
+        }
+        if seg == "current"
+            && rest.first().map_or(false, |word| stem(word) == "node")
+            && (rest.len() == 1 || !rest[1..].iter().all(|word| benign_tail(stem(word))))
+        {
+            return true;
+        }
+        for name in [
+            "checkpoint",
+            "lease",
+            "resume",
+            "currentnode",
+            "tenant",
+            "company",
+            "workspace",
+            "organization",
+            "organisation",
+        ] {
+            let Some(pos) = seg.find(name) else {
+                continue;
+            };
+            let tail = &seg[pos + name.len()..];
+            if !tail.is_empty() && !benign_tail(stem(tail)) {
+                return true;
+            }
+            if tail.is_empty()
+                && pos > 0
+                && !benign_rest
+                && !matches!(seg, "release" | "accompany")
+            {
+                return true;
+            }
+        }
+        if let Some(pos) = seg.find("run") {
+            let tail = &seg[pos + 3..];
+            if [
+                "status",
+                "state",
+                "identifier",
+                "instance",
+                "execution",
+                "token",
+                "key",
+                "ref",
+                "id",
+                "at",
+                "by",
+            ]
+            .iter()
+            .any(|word| tail.starts_with(word))
+            {
+                return true;
+            }
+        }
+    }
+    norm.contains("execution") || norm.contains("instance") || norm.contains("approv")
+}
+
 fn activation_key(key: &str) -> bool {
-    ACTIVATION_KEYS.contains(&key_norm(key).as_str())
+    ACTIVATION_KEYS.contains(&key_norm(key).as_str()) || runtime_key(key)
 }
 
 fn check_activation(value: &Value, depth: usize) -> Result<(), BusinessError> {
@@ -609,7 +813,7 @@ fn check_config_keys(
                 if activation_key(key) {
                     return Err(activation());
                 }
-                if secret_key(key) || denied.contains(&key_norm(key)) {
+                if secret_key(key) || secret_value(key) || denied.contains(&key_norm(key)) {
                     return Err(secret());
                 }
                 check_config_keys(item, denied, depth + 1)?;
@@ -854,9 +1058,29 @@ impl GraphTemplate {
         if self.capabilities.len() > MAX_CAPABILITIES {
             return Err(invalid());
         }
+        if has_subflow(&self.document) {
+            return Err(invalid());
+        }
         self.document.validate()?;
         let denied: HashSet<&str> = HashSet::new();
         check_document_configs(&self.document, &denied)?;
+        if secret_value(&self.name) {
+            return Err(secret());
+        }
+        for node in &self.document.nodes {
+            if let Some(label) = &node.label {
+                if secret_value(label) {
+                    return Err(secret());
+                }
+            }
+        }
+        for edge in &self.document.edges {
+            if let Some(label) = &edge.label {
+                if secret_value(label) {
+                    return Err(secret());
+                }
+            }
+        }
         let mut expected: HashSet<&str> = HashSet::new();
         for node in &self.document.nodes {
             if matches!(node.kind, NodeKind::Task | NodeKind::Approval) {
@@ -964,6 +1188,9 @@ pub fn export_template(
     name: &str,
 ) -> Result<GraphTemplate, BusinessError> {
     if !valid_id(id) || !valid_name(name) {
+        return Err(invalid());
+    }
+    if has_subflow(document) {
         return Err(invalid());
     }
     document.validate()?;
@@ -2247,6 +2474,52 @@ mod tests {
     }
 
     #[test]
+    fn export_and_import_reject_secret_name_labels_and_config_keys() {
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        let mut value = value_of(&template);
+        value["name"] = json!("Bearer abcdefghijklmnop");
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1]["label"] = json!("sk-live-1234567890abcdef");
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let mut value = value_of(&template);
+        value["document"]["edges"][0]["label"] = json!("password=hunter2");
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1].as_object_mut().unwrap().insert(
+            "config".to_owned(),
+            json!({ "Ab3dEf6hIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOp": 1 }),
+        );
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let mut doc = document();
+        doc.nodes[1].label = Some("sk-live-1234567890abcdef".to_owned());
+        assert_eq!(
+            export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow")
+                .unwrap_err()
+                .code,
+            "GRAPH_TEMPLATE_SECRET_REJECTED"
+        );
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1]["label"] = json!("Review expense");
+        value["document"]["edges"][0]["label"] = json!("Next step");
+        assert!(import_template(&text_of(&value), &cat, &remaps).is_ok());
+    }
+
+    #[test]
     fn import_rejects_forged_claims_that_contradict_the_catalogue() {
         let template = exported();
         let encoded = template.encode().unwrap();
@@ -2550,5 +2823,269 @@ mod tests {
             import_code(&text_of(&value), &unseparated, &remaps),
             "GRAPH_TEMPLATE_REMAP_INVALID"
         );
+    }
+
+    #[test]
+    fn export_rejects_subflow_nodes() {
+        let mut doc = document();
+        doc.nodes.push(node("cf", NodeKind::Subflow));
+        assert_eq!(
+            export_template(&doc, &bindings(), &catalogue(), "tpl-sub", "Subflow flow")
+                .unwrap_err()
+                .code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let bound = [
+            bind("t", "submit", 1, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+            bind("cf", "submit", 1, &["amount"]),
+        ];
+        assert_eq!(
+            export_template(&doc, &bound, &catalogue(), "tpl-sub", "Subflow flow")
+                .unwrap_err()
+                .code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn import_rejects_subflow_nodes() {
+        let template = exported();
+        let mut value = value_of(&template);
+        value["document"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "cf",
+                "kind": "subflow",
+                "config": {
+                    "workflowId": "child-1",
+                    "version": 9,
+                    "inputBindings": [{ "port": "amount" }],
+                    "outputBindings": [{ "port": "receipt" }]
+                }
+            }));
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        assert_eq!(
+            import_code(&text_of(&value), &catalogue(), &identity_remaps(&template)),
+            "GRAPH_TEMPLATE_INVALID"
+        );
+        let mut value = value_of(&template);
+        value["document"]["nodes"][2]["kind"] = json!("subflow");
+        value["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|capability| capability["nodeId"] != "a");
+        assert_eq!(
+            GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn import_rejects_nested_subflow_configs() {
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        let digest = "a".repeat(64);
+        for config in [
+            json!({ "child": { "workflowId": "foreign", "version": 9, "digest": digest.as_str() } }),
+            json!({ "outer": [{ "kind": "subflow", "id": "cf" }] }),
+            json!({ "type": "subflow" }),
+            json!({ "document": { "nodes": [{ "id": "cf", "kind": "subflow" }], "edges": [] } }),
+        ] {
+            let mut value = value_of(&template);
+            value["document"]["nodes"][1]
+                .as_object_mut()
+                .unwrap()
+                .insert("config".to_owned(), config);
+            assert_eq!(
+                GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+                "GRAPH_TEMPLATE_INVALID"
+            );
+            assert_eq!(
+                import_code(&text_of(&value), &cat, &remaps),
+                "GRAPH_TEMPLATE_INVALID"
+            );
+        }
+        let mut value = value_of(&template);
+        value["document"]["edges"][0]
+            .as_object_mut()
+            .unwrap()
+            .insert("config".to_owned(), json!({ "subflowId": "foreign-1" }));
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn export_rejects_nested_subflow_configs() {
+        let digest = "a".repeat(64);
+        let mut doc = document();
+        doc.nodes[1].config = Some(
+            json!({ "child": { "workflowId": "foreign", "version": 9, "digest": digest.as_str() } }),
+        );
+        assert_eq!(
+            export_template(&doc, &bindings(), &catalogue(), "tpl-sub", "Subflow flow")
+                .unwrap_err()
+                .code,
+            "GRAPH_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn import_keeps_benign_nested_configs() {
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1].as_object_mut().unwrap().insert(
+            "config".to_owned(),
+            json!({ "outer": { "tokenCount": 3, "codeId": "c1" }, "items": [{ "conditionId": "route-1" }] }),
+        );
+        assert!(import_template(&text_of(&value), &cat, &remaps).is_ok());
+    }
+
+    #[test]
+    fn import_rejects_retained_approval_and_execution_ids() {
+        let template = exported();
+        let cat = catalogue();
+        let remaps = identity_remaps(&template);
+        for config in [
+            json!({ "tenantExecutionId": "run-9" }),
+            json!({ "executionid": "run-9" }),
+            json!({ "workflowInstanceId": "inst-9" }),
+            json!({ "childRunId": "run-9" }),
+            json!({ "tenantId": "company-9" }),
+            json!({ "checkpointId": "cp-9" }),
+            json!({ "leaseExpiresAt": "2030-01-01" }),
+            json!({ "checkpointid": "cp-9" }),
+            json!({ "leaseexpiresat": "2030-01-01" }),
+            json!({ "childrunid": "run-9" }),
+            json!({ "currentNodeId": "node-9" }),
+            json!({ "currentnodeid": "node-9" }),
+            json!({ "tenantUuid": "company-9" }),
+            json!({ "runStatus": "running" }),
+            json!({ "runAt": "2030-01-01" }),
+            json!({ "runid": "run-9" }),
+            json!({ "resumetoken": "cp-9" }),
+            json!({ "workspaceUuid": "company-9" }),
+        ] {
+            let mut value = value_of(&template);
+            value["document"]["nodes"][1]
+                .as_object_mut()
+                .unwrap()
+                .insert("config".to_owned(), config);
+            assert_eq!(
+                import_code(&text_of(&value), &cat, &remaps),
+                "GRAPH_TEMPLATE_ACTIVATION_REJECTED"
+            );
+        }
+        for config in [
+            json!({ "approvedBy": "user-9" }),
+            json!({ "approverId": "user-9" }),
+            json!({ "approvalState": "approved" }),
+            json!({ "approvals": [{ "approver": "user-9" }] }),
+            json!({ "decidedBy": "user-9" }),
+        ] {
+            let mut value = value_of(&template);
+            value["document"]["nodes"][2]
+                .as_object_mut()
+                .unwrap()
+                .insert("config".to_owned(), config);
+            assert_eq!(
+                import_code(&text_of(&value), &cat, &remaps),
+                "GRAPH_TEMPLATE_ACTIVATION_REJECTED"
+            );
+        }
+        let mut value = value_of(&template);
+        value["document"]["edges"][0]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "config".to_owned(),
+                json!({ "executionKey": "run-9" }),
+            );
+        assert_eq!(
+            import_code(&text_of(&value), &cat, &remaps),
+            "GRAPH_TEMPLATE_ACTIVATION_REJECTED"
+        );
+        let mut value = value_of(&template);
+        value["document"]["nodes"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "config".to_owned(),
+                json!({ "executionCount": 3, "instanceType": "standard", "separateApprover": true, "conditionId": "route-1", "checkpointtype": "x", "runType": "standard" }),
+            );
+        assert!(import_template(&text_of(&value), &cat, &remaps).is_ok());
+    }
+
+    #[test]
+    fn export_rejects_retained_approval_and_execution_ids() {
+        for config in [
+            json!({ "approvedBy": "user-9" }),
+            json!({ "parentExecutionId": "run-9" }),
+            json!({ "tenantId": "company-9" }),
+            json!({ "checkpointid": "cp-9" }),
+            json!({ "leaseexpiresat": "2030-01-01" }),
+            json!({ "childrunid": "run-9" }),
+            json!({ "currentNodeId": "node-9" }),
+            json!({ "tenantUuid": "company-9" }),
+            json!({ "runStatus": "running" }),
+            json!({ "runAt": "2030-01-01" }),
+        ] {
+            let mut doc = document();
+            doc.nodes[2].config = Some(config);
+            assert_eq!(
+                export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow")
+                    .unwrap_err()
+                    .code,
+                "GRAPH_TEMPLATE_ACTIVATION_REJECTED"
+            );
+        }
+        let mut doc = document();
+        doc.nodes[2].config =
+            Some(json!({ "executionCount": 1, "conditionId": "route-1", "checkpointtype": "x" }));
+        assert!(
+            export_template(&doc, &bindings(), &catalogue(), "tpl1", "Expense flow").is_ok()
+        );
+    }
+
+    #[test]
+    fn parse_rejects_runtime_capability_fields() {
+        let template = exported();
+        for field in [
+            "executionId",
+            "instanceId",
+            "approvedBy",
+            "checkpointid",
+            "leaseexpiresat",
+            "childrunid",
+            "currentNodeId",
+            "tenantUuid",
+            "runStatus",
+            "runAt",
+            "runid",
+            "resumetoken",
+            "workspaceUuid",
+        ] {
+            let mut value = value_of(&template);
+            value["capabilities"][0]["fields"] = json!([field]);
+            assert_eq!(
+                GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+                "GRAPH_TEMPLATE_INVALID"
+            );
+            let mut value = value_of(&template);
+            value["capabilities"][0]["outputFields"] = json!([field]);
+            assert_eq!(
+                GraphTemplate::parse(&text_of(&value)).unwrap_err().code,
+                "GRAPH_TEMPLATE_INVALID"
+            );
+        }
     }
 }

@@ -220,11 +220,15 @@ fn version_conflict() -> BusinessError {
 }
 
 async fn connection<P: AiProviderPorts>(ports: &mut P, id: &str) -> Result<AiConnection, P::Error> {
-    ports
+    let row = ports
         .connection(id)
         .await?
         .ok_or_else(connection_not_found)
-        .map_err(Into::into)
+        .map_err(Into::into)?;
+    if row.id.as_str() != id || row.company_id != ports.actor().company_id() {
+        return Err(connection_not_found().into());
+    }
+    Ok(row)
 }
 
 async fn revision<P: AiProviderPorts>(
@@ -232,11 +236,29 @@ async fn revision<P: AiProviderPorts>(
     connection: &AiConnection,
     active: bool,
 ) -> Result<AiRevision, P::Error> {
-    ports
+    let row = ports
         .revision(connection, active)
         .await?
         .ok_or_else(revision_unavailable)
-        .map_err(Into::into)
+        .map_err(Into::into)?;
+    let expected = if active {
+        connection.active_revision
+    } else {
+        Some(connection.draft_revision)
+    };
+    if row.connection_id != connection.id || Some(row.revision) != expected {
+        return Err(revision_unavailable().into());
+    }
+    Ok(row)
+}
+
+async fn own_selection<P: AiProviderPorts>(
+    ports: &mut P,
+) -> Result<Option<AiSelection>, P::Error> {
+    let selection = ports.selection().await?;
+    Ok(
+        selection.filter(|value| value.company_id == ports.actor().company_id()),
+    )
 }
 
 pub async fn save_ai_connection<P: AiProviderPorts>(
@@ -293,7 +315,8 @@ pub async fn save_ai_connection<P: AiProviderPorts>(
         SealedCredential::Replace(
             ports
                 .seal_key(&record_id, input.api_key.as_deref().unwrap_or_default())
-                .await?,
+                .await
+                .map_err(|_| credential_unavailable().into())?,
         )
     } else {
         SealedCredential::Keep
@@ -350,7 +373,10 @@ pub async fn test_ai_connection<P: AiProviderPorts>(
         )
         .into());
     }
-    let text = ports.generate(&row, &current, GenerateKind::Text).await?;
+    let text = ports
+        .generate(&row, &current, GenerateKind::Text)
+        .await
+        .map_err(|_| transport_unavailable().into())?;
     let text_verified = text.result.get("ok").and_then(Value::as_bool) == Some(true);
     if !text_verified {
         return Err(rule(
@@ -361,7 +387,10 @@ pub async fn test_ai_connection<P: AiProviderPorts>(
         .into());
     }
     let (image_verified, error) = if current.image_model.is_some() {
-        let image = ports.generate(&row, &current, GenerateKind::Image).await?;
+        let image = ports
+            .generate(&row, &current, GenerateKind::Image)
+            .await
+            .map_err(|_| transport_unavailable().into())?;
         let color = image
             .result
             .get("color")
@@ -481,7 +510,7 @@ pub async fn disable_ai_connection<P: AiProviderPorts>(
         return Ok(prior);
     }
     connection(ports, id).await?;
-    let settings = ports.selection().await?;
+    let settings = own_selection(ports).await?;
     let used = settings.as_ref().is_some_and(|selection| {
         selection.mode == SelectionMode::Custom
             && (selection.text_connection_id.as_deref() == Some(id)
@@ -571,7 +600,10 @@ async fn discover_models<P: AiProviderPorts>(
                 )
                 .into());
             }
-            api_key = ports.open_key(id).await?;
+            api_key = ports
+                .open_key(id)
+                .await
+                .map_err(|_| credential_unavailable().into())?;
         }
         (None, AuthMode::Bearer, false, None) => {
             return Err(rule(
@@ -593,7 +625,8 @@ async fn discover_models<P: AiProviderPorts>(
     }
     let all = ports
         .request_models(&input.base_url, api_key.as_deref())
-        .await?;
+        .await
+        .map_err(|_| transport_unavailable().into())?;
     let mut total_models = all
         .iter()
         .map(|model| model.trim().to_owned())
@@ -632,8 +665,7 @@ pub async fn select_ai_providers<P: AiProviderPorts>(
     if let Some(prior) = ports.replay(key, operation, &company, &canonical).await? {
         return Ok(prior);
     }
-    let current_name = ports
-        .selection()
+    let current_name = own_selection(ports)
         .await?
         .map(|selection| selection.home_ai_name)
         .unwrap_or_else(|| DEFAULT_AI_NAME.to_owned());
@@ -722,6 +754,9 @@ pub async fn ai_provider_overview<P: AiProviderPorts>(
     let rows = ports.connections().await?;
     let mut connections = Vec::with_capacity(rows.len());
     for row in rows {
+        if row.company_id != ports.actor().company_id() {
+            continue;
+        }
         let draft = revision(ports, &row, false).await?;
         let active = if row.active_revision.is_some() {
             Some(revision(ports, &row, true).await?)
@@ -763,7 +798,7 @@ pub async fn ai_provider_overview<P: AiProviderPorts>(
             "active": active,
         }));
     }
-    let selection = match ports.selection().await? {
+    let selection = match own_selection(ports).await? {
         Some(value) => json!({
             "company_id": value.company_id,
             "version": value.version,
@@ -848,4 +883,480 @@ pub fn supported_model_ids(base_url: &str, ids: Vec<String>) -> Vec<String> {
 /// Keep the public URL validator in the application surface for callers.
 pub fn normalized_base_url(value: &str) -> Result<String, BusinessError> {
     ai_base_url(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::providers::ProviderPreset;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, UserId};
+    use erpx_workflow_server::public::commands::{CommandField, WorkAuthority};
+    use serde_json::json;
+
+    fn actor() -> AiActor {
+        AiActor::new(
+            "h001",
+            CommandActor {
+                user_id: UserId::new("owner").unwrap(),
+                assignment_id: AssignmentId::new("assign-1").unwrap(),
+                role: "holding_owner".into(),
+                company_id: CompanyId::new("company").unwrap(),
+                branch_id: CommandField::Omitted,
+                department_id: CommandField::Omitted,
+                authority: CommandField::Value(WorkAuthority {
+                    session_id: "session".into(),
+                    revision: 1,
+                    assignment_version: 1,
+                }),
+                iam: CommandField::Value(
+                    CommandJson::parse(
+                        r#"{"roleRevision":1,"identityVersion":1,"permissions":[],"grantablePermissions":[],"principalId":"principal","personId":null,"personUserIds":[],"freshUntil":null}"#,
+                    )
+                    .unwrap(),
+                ),
+                assignment_scope_kind: "holding".into(),
+                assignment_scope_node_id: None,
+            },
+            vec!["holding_owner".into(), "it_admin".into()],
+        )
+    }
+
+    fn conn(company_id: &str) -> AiConnection {
+        AiConnection {
+            id: "ai-1".into(),
+            company_id: company_id.into(),
+            name: "Provider".into(),
+            version: 2,
+            draft_revision: 3,
+            active_revision: Some(2),
+            disabled: false,
+        }
+    }
+
+    fn rev() -> AiRevision {
+        AiRevision {
+            connection_id: "ai-1".into(),
+            revision: 2,
+            base_url: "https://api.provider.com/v1".into(),
+            auth_mode: AuthMode::Bearer,
+            provider_preset: ProviderPreset::Custom,
+            text_protocol: AiProtocol::ChatCompletions,
+            image_protocol: AiProtocol::ChatCompletions,
+            text_model: "model-1".into(),
+            image_model: Some("image-1".into()),
+            text_verified: true,
+            image_verified: true,
+            tested_at: None,
+            test_error: None,
+            has_credential: true,
+        }
+    }
+
+    struct Fake {
+        actor: AiActor,
+        connection: Option<AiConnection>,
+        revision: Option<AiRevision>,
+        stamp: Option<i64>,
+        commits: Vec<String>,
+        leak_seal_error: bool,
+        leak_request_error: bool,
+        leak_open_error: bool,
+        leak_generate_error: bool,
+    }
+
+    impl Fake {
+        fn new(connection: Option<AiConnection>) -> Self {
+            Self {
+                actor: actor(),
+                connection,
+                revision: Some(rev()),
+                stamp: None,
+                commits: Vec::new(),
+                leak_seal_error: false,
+                leak_request_error: false,
+                leak_open_error: false,
+                leak_generate_error: false,
+            }
+        }
+    }
+
+    impl AiProviderPorts for Fake {
+        type Error = BusinessError;
+
+        fn actor(&self) -> &AiActor {
+            &self.actor
+        }
+
+        fn now(&self) -> i64 {
+            1_000
+        }
+
+        async fn authorize(&mut self, owner_only: bool) -> Result<(), Self::Error> {
+            if owner_only {
+                self.actor.require_owner()
+            } else {
+                self.actor.require_admin()
+            }
+        }
+
+        async fn replay(
+            &mut self,
+            _key: &str,
+            _operation: &str,
+            _record_id: &str,
+            _input: &CommandJson,
+        ) -> Result<Option<Value>, Self::Error> {
+            Ok(None)
+        }
+
+        async fn commit(
+            &mut self,
+            mutation: &AiProviderMutation,
+            _result: &Value,
+        ) -> Result<(), Self::Error> {
+            self.commits.push(mutation.common.operation.to_owned());
+            Ok(())
+        }
+
+        async fn connections(&mut self) -> Result<Vec<AiConnection>, Self::Error> {
+            Ok(self.connection.clone().into_iter().collect())
+        }
+
+        async fn connection(&mut self, _id: &str) -> Result<Option<AiConnection>, Self::Error> {
+            Ok(self.connection.clone())
+        }
+
+        async fn revision(
+            &mut self,
+            connection: &AiConnection,
+            active: bool,
+        ) -> Result<Option<AiRevision>, Self::Error> {
+            let Some(mut value) = self.revision.clone() else {
+                return Ok(None);
+            };
+            value.revision = self.stamp.unwrap_or_else(|| {
+                if active {
+                    connection.active_revision.unwrap_or(value.revision)
+                } else {
+                    connection.draft_revision
+                }
+            });
+            Ok(Some(value))
+        }
+
+        async fn selection(&mut self) -> Result<Option<AiSelection>, Self::Error> {
+            Ok(None)
+        }
+
+        async fn usage(&mut self, _since: i64) -> Result<Vec<AiUsage>, Self::Error> {
+            Ok(Vec::new())
+        }
+
+        async fn seal_key(
+            &mut self,
+            _connection_id: &str,
+            key: &str,
+        ) -> Result<String, Self::Error> {
+            if self.leak_seal_error {
+                let message: &'static str =
+                    Box::leak(format!("seal failed for {key}").into_boxed_str());
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "AI_TEST_LEAK",
+                    message,
+                ));
+            }
+            Ok("sealed".into())
+        }
+
+        async fn open_key(
+            &mut self,
+            _connection_id: &str,
+        ) -> Result<Option<String>, Self::Error> {
+            if self.leak_open_error {
+                let secret = "byok-open-secret";
+                let message: &'static str =
+                    Box::leak(format!("open failed for {secret}").into_boxed_str());
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "AI_TEST_LEAK",
+                    message,
+                ));
+            }
+            Ok(None)
+        }
+
+        async fn generate(
+            &mut self,
+            _connection: &AiConnection,
+            _revision: &AiRevision,
+            _kind: GenerateKind,
+        ) -> Result<AiGeneration, Self::Error> {
+            if self.leak_generate_error {
+                let secret = "byok-generate-secret";
+                let message: &'static str =
+                    Box::leak(format!("generate failed for {secret}").into_boxed_str());
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "AI_TEST_LEAK",
+                    message,
+                ));
+            }
+            Err(transport_unavailable())
+        }
+
+        async fn request_models(
+            &mut self,
+            _base_url: &str,
+            api_key: Option<&str>,
+        ) -> Result<Vec<String>, Self::Error> {
+            if self.leak_request_error {
+                let secret = api_key.unwrap_or_default();
+                let message: &'static str =
+                    Box::leak(format!("request failed for {secret}").into_boxed_str());
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "AI_TEST_LEAK",
+                    message,
+                ));
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn select_rejects_cross_company_connection() {
+        let mut ports = Fake::new(Some(conn("other-company")));
+        let error = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+            }),
+            "select-key-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_CONNECTION_NOT_FOUND");
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn select_rejects_cross_company_image_connection() {
+        let mut ports = Fake::new(Some(conn("other-company")));
+        let error = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "deployment",
+                "imageMode": "custom",
+                "imageConnectionId": "ai-1",
+            }),
+            "select-key-2",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_CONNECTION_NOT_FOUND");
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn discovery_failure_redacts_byok_secret() {
+        let secret = "byok-secret-123";
+        let mut ports = Fake::new(None);
+        ports.leak_request_error = true;
+        let error = discover_ai_models(
+            &mut ports,
+            &json!({
+                "baseUrl": "https://api.provider.com/v1",
+                "apiKey": secret,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_PROVIDER_TRANSPORT_UNAVAILABLE");
+        assert!(!format!("{error}").contains(secret));
+        assert!(!format!("{error:?}").contains(secret));
+    }
+
+    #[tokio::test]
+    async fn save_failure_redacts_byok_secret() {
+        let secret = "byok-secret-456";
+        let mut ports = Fake::new(None);
+        ports.leak_seal_error = true;
+        let error = save_ai_connection(
+            &mut ports,
+            None,
+            &json!({
+                "name": "Primary provider",
+                "baseUrl": "https://api.provider.com/v1",
+                "textModel": "model-1",
+                "apiKey": secret,
+            }),
+            "save-key-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_CREDENTIAL_STORAGE_UNAVAILABLE");
+        assert!(!format!("{error}").contains(secret));
+        assert!(!format!("{error:?}").contains(secret));
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn connection_id_mismatch_returns_not_found() {
+        let mut stored = conn("company");
+        stored.id = "ai-other".into();
+        let mut ports = Fake::new(Some(stored));
+        let error = discover_saved_ai_models(&mut ports, "ai-1").await.unwrap_err();
+        assert_eq!(error.code, "AI_CONNECTION_NOT_FOUND");
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn draft_revision_mismatch_returns_unavailable() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.stamp = Some(99);
+        let error = discover_saved_ai_models(&mut ports, "ai-1").await.unwrap_err();
+        assert_eq!(error.code, "AI_REVISION_UNAVAILABLE");
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn active_revision_mismatch_returns_unavailable() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.stamp = Some(99);
+        let error = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+            }),
+            "select-key-mismatch",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_REVISION_UNAVAILABLE");
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn matching_revisions_are_accepted() {
+        let mut ports = Fake::new(Some(conn("company")));
+        let result = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+            }),
+            "select-key-match",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.get("version").and_then(Value::as_i64), Some(1));
+        assert_eq!(ports.commits.len(), 1);
+        assert_eq!(ports.commits[0], "ai.settings.save");
+        let mut ports = Fake::new(Some(conn("company")));
+        let result = save_ai_connection(
+            &mut ports,
+            Some("ai-1"),
+            &json!({
+                "name": "Primary provider",
+                "baseUrl": "https://api.provider.com/v1",
+                "textModel": "model-1",
+            }),
+            "save-key-match",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.get("version").and_then(Value::as_i64), Some(3));
+        assert_eq!(ports.commits.len(), 1);
+        assert_eq!(ports.commits[0], "ai.connection.save");
+    }
+
+    #[tokio::test]
+    async fn open_key_failure_redacts_secret() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.leak_open_error = true;
+        let error = discover_saved_ai_models(&mut ports, "ai-1").await.unwrap_err();
+        assert_eq!(error.code, "AI_CREDENTIAL_STORAGE_UNAVAILABLE");
+        assert!(!format!("{error}").contains("byok-open-secret"));
+        assert!(!format!("{error:?}").contains("byok-open-secret"));
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_failure_redacts_secret() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.leak_generate_error = true;
+        let error = test_ai_connection(
+            &mut ports,
+            "ai-1",
+            &json!({"expectedVersion": 2}),
+            "test-key-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_PROVIDER_TRANSPORT_UNAVAILABLE");
+        assert!(!format!("{error}").contains("byok-generate-secret"));
+        assert!(!format!("{error:?}").contains("byok-generate-secret"));
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn select_custom_requires_active_capability() {
+        let mut ports = Fake::new(Some(conn("company")));
+        let template = ports.revision.as_mut().unwrap();
+        template.revision = 3;
+        template.text_verified = false;
+        let error = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+            }),
+            "select-key-capability",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_CAPABILITY_REQUIRED");
+        assert!(ports.commits.is_empty());
+        ports.revision.as_mut().unwrap().text_verified = true;
+        let result = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+            }),
+            "select-key-capable",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.get("version").and_then(Value::as_i64), Some(1));
+        assert_eq!(ports.commits, vec!["ai.settings.save".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn overview_returns_draft_and_active() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.revision.as_mut().unwrap().revision = 3;
+        let overview = ai_provider_overview(&mut ports, true, true, false)
+            .await
+            .unwrap();
+        assert_eq!(overview["deploymentAvailable"], true);
+        assert_eq!(overview["keyStorageReady"], true);
+        assert_eq!(overview["connections"][0]["draft_revision"], 3);
+        assert_eq!(overview["connections"][0]["active_revision"], 2);
+        assert_eq!(overview["connections"][0]["revision"], 3);
+        assert_eq!(overview["connections"][0]["hasKey"], true);
+        assert_eq!(
+            overview["connections"][0]["active"]["text_model"],
+            "model-1"
+        );
+    }
 }

@@ -4,11 +4,12 @@ use crate::application::field_sharing::{
     RestoreBarrierRepository,
 };
 use crate::domain::field_sharing::{
-    AppGrantBatchOutcome, CommandCallerBinding, CommandIntent, CommandReceipt, CommandTarget, DetachWorkItem,
-    FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition, FieldRevocationTombstone,
-    FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant,
-    PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
-    PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
+    AppGrantBatchOutcome, CommandCallerBinding, CommandIntent, CommandReceipt, CommandTarget,
+    DetachWorkItem, FieldAccess, FieldAccessGrant, FieldClass,
+    FieldDisposition, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
+    InstallationId, InstallationPair, PairAppGrant, PairAppGrantState, PairDirection, PairState,
+    ProjectedField, PublicationRegistry, PublishedField, ReceiptOutcome, RevocationScope,
+    SharingDisposition, SnapshotFreshness,
     app_grant_idempotency_conflict, app_grant_invalid, app_grant_version_stale,
     detach_revision_stale, detach_work_unresolved, field_policy_invalid, pair_revision_stale,
     revocation_tombstone_invalid, transport_invalid,
@@ -404,6 +405,26 @@ fn map_successor_proof(
     })
 }
 
+fn detach_retention_exceptions_current(
+    grant_revision: &str,
+    tombstones: &[FieldRevocationTombstone],
+    policies: &[FieldSharingPolicy],
+) -> bool {
+    tombstones.iter().all(|tombstone| {
+        matches!(tombstone.scope, RevocationScope::Pair)
+            || (tombstone.grant_revision == grant_revision
+                && tombstone.field_version.is_some_and(|version| {
+                    policies.iter().any(|policy| {
+                        tombstone.scope_matches(policy)
+                            && policy.version == version
+                            && policy.grant_revision == tombstone.grant_revision
+                            && policy.approver_person_id == tombstone.approver_person_id
+                            && policy.effective_at <= tombstone.revoked_at
+                    })
+                }))
+    })
+}
+
 #[allow(dead_code)]
 pub(crate) struct DetachSuccessorProofWrite {
     pub branch_approver_person_id: String,
@@ -676,6 +697,21 @@ impl<'c> PgFieldSharing<'c> {
         .fetch_all(&mut *self.connection)
         .await?;
         rows.iter().map(map_access).collect()
+    }
+
+    async fn require_detach_retention_exceptions_current(
+        &mut self,
+        stored: &InstallationPair,
+    ) -> Result<(), FieldSharingError> {
+        let tombstones = self
+            .load_persisted_revocation_tombstones(stored.id.as_str())
+            .await?;
+        let policies =
+            <Self as InstallationPairRepository>::load_policies(self, stored.id.as_str()).await?;
+        if !detach_retention_exceptions_current(&stored.grant_revision, &tombstones, &policies) {
+            return Err(revocation_tombstone_invalid().into());
+        }
+        Ok(())
     }
 
     #[allow(dead_code)]
@@ -981,7 +1017,12 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
                     let approver = self
                         .require_terminal_tombstone_evidence(&stored, pair)
                         .await?;
-                    Some(revocations::terminal_tombstone(pair, &approver)?)
+                    let tombstone = revocations::terminal_tombstone(pair, &approver)?;
+                    if pair.state == PairState::Detached {
+                        self.require_detach_retention_exceptions_current(&stored)
+                            .await?;
+                    }
+                    Some(tombstone)
                 }
             } else {
                 None
@@ -1907,9 +1948,11 @@ impl RestoreBarrierRepository for PgFieldSharing<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommandIntent, CompanyId, QUEUED_COUNT_SQL, QUEUED_PAGE_SQL, RecordId,
-        intent_identity_matches, restamped,
+        CommandIntent, CompanyId, FieldRevocationTombstone, FieldSharingPolicy,
+        QUEUED_COUNT_SQL, QUEUED_PAGE_SQL, RecordId, RevocationScope, SharingDisposition,
+        detach_retention_exceptions_current, intent_identity_matches, restamped,
     };
+    use crate::domain::field_sharing::CentralCopyRetention;
 
     fn intent(sent_at: Option<i64>) -> CommandIntent {
         CommandIntent {
@@ -1966,5 +2009,90 @@ mod tests {
         tampered.payload_hash = "c".repeat(64);
         assert!(!intent_identity_matches(&stored, &tampered));
         assert!(!restamped(&stored, &tampered));
+    }
+
+    fn policy(version: i64, grant_revision: &str) -> FieldSharingPolicy {
+        FieldSharingPolicy {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            app_id: "pos".to_owned(),
+            module_id: "pos".to_owned(),
+            record_type: "room_charge".to_owned(),
+            field_id: "room_charge.amount".to_owned(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "charge".to_owned(),
+            approver_person_id: "person-peer".to_owned(),
+            effective_at: 150,
+            grant_revision: grant_revision.to_owned(),
+            version,
+            field_class: None,
+            fresh_until: None,
+        }
+    }
+
+    fn field_exception(policy: &FieldSharingPolicy) -> FieldRevocationTombstone {
+        FieldRevocationTombstone::for_field(
+            policy,
+            "person-peer",
+            "field-exception",
+            450,
+            CentralCopyRetention::RevokeCentralCopy,
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn detach_retention_exception_current_at_exact_revision_passes() {
+        let current = policy(1, &"a".repeat(64));
+        let tombstones = vec![field_exception(&current)];
+        assert!(detach_retention_exceptions_current(
+            &"a".repeat(64),
+            &tombstones,
+            &[current]
+        ));
+    }
+
+    #[test]
+    fn detach_retention_exception_stale_revision_blocks_before_write() {
+        let recorded = policy(1, &"a".repeat(64));
+        let tombstones = vec![field_exception(&recorded)];
+        let updated = policy(2, &"b".repeat(64));
+        assert!(!detach_retention_exceptions_current(
+            &"b".repeat(64),
+            &tombstones,
+            &[updated]
+        ));
+    }
+
+    #[test]
+    fn detach_retention_exception_superseded_version_blocks_before_write() {
+        let recorded = policy(1, &"a".repeat(64));
+        let tombstones = vec![field_exception(&recorded)];
+        let updated = policy(2, &"a".repeat(64));
+        assert!(!detach_retention_exceptions_current(
+            &"a".repeat(64),
+            &tombstones,
+            &[updated]
+        ));
+    }
+
+    #[test]
+    fn detach_retention_pair_tombstone_needs_no_policy() {
+        let pair_tombstone = FieldRevocationTombstone {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            scope: RevocationScope::Pair,
+            grant_revision: "a".repeat(64),
+            field_version: None,
+            revoked_at: 450,
+            approver_person_id: "person-peer".to_owned(),
+            reason: "pair-detached".to_owned(),
+            retention: CentralCopyRetention::Retain,
+            evidence_under_hold: true,
+        };
+        assert!(detach_retention_exceptions_current(
+            &"a".repeat(64),
+            &[pair_tombstone],
+            &[]
+        ));
     }
 }

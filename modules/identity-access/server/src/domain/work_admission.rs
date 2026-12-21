@@ -130,6 +130,7 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
             | "companies/active"
             | "catalog/verify"
             | "workspace/query"
+            | "workspace/submission"
             | "agent/supplementary-menus"
     ) {
         return true;
@@ -290,6 +291,49 @@ mod tests {
             "workspace/query%2F",
             "%77orkspace/query",
             "workspace%252Fquery",
+            "",
+        ] {
+            assert!(!beta_destination_allowed(destination, true), "{destination:?}");
+            assert!(!beta_destination_allowed(destination, false), "{destination:?}");
+        }
+    }
+
+    #[test]
+    fn beta_workspace_submission_api_destination_is_exact_only() {
+        assert!(beta_destination_allowed("workspace/submission", true));
+        assert!(!beta_destination_allowed("workspace/submission", false));
+        for destination in [
+            "workspace/submission/",
+            "workspace/submission/x",
+            "workspace/submissionx",
+            "workspace/submissions",
+            "workspace/submission-submit",
+            "workspace/submissio",
+            "workspace",
+            "workspace/",
+            "workspace//submission",
+            "/workspace/submission",
+            "workspace/submission ",
+            " workspace/submission",
+            "workspace/submission\n",
+            "Workspace/submission",
+            "workspace/Submission",
+            "WORKSPACE/SUBMISSION",
+            "workspace/SUBMISSION",
+            "x/workspace/submission",
+            "workspace/submission/x/y",
+            "workspace.submission.write",
+            "workspace.submission",
+            "workspace_submission",
+            "submission",
+            "workspace%2Fsubmission",
+            "workspace%2fsubmission",
+            "workspace/submission%2F",
+            "%77orkspace/submission",
+            "workspace%252Fsubmission",
+            "workspace/submission%252F",
+            "%2577orkspace/submission",
+            "workspace/submissio%6e",
             "",
         ] {
             assert!(!beta_destination_allowed(destination, true), "{destination:?}");

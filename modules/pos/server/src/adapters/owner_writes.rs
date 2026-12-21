@@ -22,6 +22,14 @@ pub struct PosOwnerStatement {
     pub values: Vec<Value>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosPmsPropertyCompanyFact {
+    pub company_id: String,
+    pub property_id: String,
+}
+
+const PMS_PROPERTIES_PROJECTION: &str = "SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\",\"version\",\"created_by\",\"updated_at\" FROM pms_properties";
+
 pub const CORE_SAVEREVERSALREQUEST_41: &str = "core_savereversalrequest_41";
 pub const CORE_REVIEWREVERSALREQUEST_42: &str = "core_reviewreversalrequest_42";
 pub const CORE_PREPAREACCOUNTING_43: &str = "core_prepareaccounting_43";
@@ -612,6 +620,8 @@ pub const KINDS: &[&str] = &[
     // dev/prod-unbuilt/prod-built/prod-eng shape (see auto_statement).
     crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_BRANCH,
     crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_NONBRANCH,
+    crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,
+    crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,
     crate::adapters::read_tail_r34_reads::PRODUCT_IMAGE_SOURCE_LOCK,
     crate::adapters::read_tail_r34_reads::PMS_ROLLOUT_FACTS,
     crate::adapters::read_tail_r34_reads::EXEC_POS_SALES_STATUS,
@@ -667,6 +677,36 @@ pub fn expected_arity(kind: &str) -> Option<usize> {
 }
 
 fn invalid() -> BusinessError { BusinessError::new(FailureKind::InvalidInput, "POS_OWNER_WRITE_INVALID", "Review the POS owner write request.") }
+
+fn pms_facts_required() -> BusinessError { BusinessError::new(FailureKind::Unavailable, "POS_PMS_PROPERTY_FACTS_REQUIRED", "The PMS property facts need native PMS validation.") }
+
+const MAX_PMS_PROPERTY_FACTS: usize = 500;
+
+fn pms_property_values(company: &str, facts: &[PosPmsPropertyCompanyFact]) -> Result<Vec<Value>, BusinessError> {
+    if company.is_empty() || company == "system" {
+        return Err(invalid());
+    }
+    if facts.is_empty() {
+        return Err(pms_facts_required());
+    }
+    if facts.len() > MAX_PMS_PROPERTY_FACTS {
+        return Err(invalid());
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut values = Vec::new();
+    for fact in facts {
+        if fact.company_id != company
+            || fact.property_id.is_empty()
+            || fact.property_id.chars().count() > 200
+            || seen.contains(&fact.property_id.as_str())
+        {
+            return Err(invalid());
+        }
+        seen.push(&fact.property_id);
+        values.push(Value::String(fact.property_id.clone()));
+    }
+    Ok(values)
+}
 
 /// Authoritative SQL for one owner write kind, plus the retired read-only
 /// approval-queue kinds. Read kinds are `SELECT`-only; the arity check below
@@ -1291,10 +1331,31 @@ pub fn scoped_statement(
     values: Vec<Value>,
     company: &str,
 ) -> Result<(String, Vec<Value>), BusinessError> {
+    scoped_statement_inner(sql, values, company, None)
+}
+
+pub fn scoped_statement_with_pms_property_facts(
+    sql: &str,
+    values: Vec<Value>,
+    company: &str,
+    facts: &[PosPmsPropertyCompanyFact],
+) -> Result<(String, Vec<Value>), BusinessError> {
+    scoped_statement_inner(sql, values, company, Some(facts))
+}
+
+fn scoped_statement_inner(
+    sql: &str,
+    values: Vec<Value>,
+    company: &str,
+    pms_facts: Option<&[PosPmsPropertyCompanyFact]>,
+) -> Result<(String, Vec<Value>), BusinessError> {
     if company.is_empty() {
         return Err(invalid());
     }
     let upper = sql.to_ascii_uppercase();
+    if pms_facts.is_some() && upper.contains("PMS_PROPERTIES") {
+        return Err(pms_facts_required());
+    }
     let (depth, quoted) = scan_top_level(sql);
     let positions = placeholder_positions(sql, &quoted);
     if positions.len() != values.len() {
@@ -1350,6 +1411,9 @@ pub fn scoped_statement(
             if let Some(close) = matching_close(sql, open, &depth) {
                 let (alias, after_alias) = identifier_at(sql, close + 1);
                 if !alias.is_empty() && upper.contains("PMS_SOURCES") {
+                    if company == "system" {
+                        return Err(invalid());
+                    }
                     let where_position = match find_top_level(
                         sql,
                         &upper,
@@ -1388,14 +1452,24 @@ pub fn scoped_statement(
                         }
                     }
                     let bind = ordinal_before(&positions, insert_at);
-                    let predicate = format!(
-                        " AND EXISTS(SELECT 1 FROM pms_properties p WHERE p.id={alias}.property_id AND p.company_id=?)"
-                    );
+                    let (predicate, extra) = match pms_facts {
+                        Some(facts) => {
+                            let extra = pms_property_values(company, facts)?;
+                            let marks = extra.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+                            (format!(" AND {alias}.property_id IN ({marks})"), extra)
+                        }
+                        None => (
+                            format!(
+                                " AND EXISTS(SELECT 1 FROM ({PMS_PROPERTIES_PROJECTION}) p WHERE p.id={alias}.property_id AND p.company_id=?)"
+                            ),
+                            vec![Value::String(company.to_owned())],
+                        ),
+                    };
                     let mut scoped = String::with_capacity(sql.len() + predicate.len());
                     scoped.push_str(&sql[..insert_at]);
                     scoped.push_str(&predicate);
                     scoped.push_str(&sql[insert_at..]);
-                    values.insert(bind, Value::String(company.to_owned()));
+                    values.splice(bind..bind, extra);
                     return Ok((scoped, values));
                 }
             }
@@ -1522,12 +1596,39 @@ pub async fn owner_write_statement(
     Ok(PosOwnerStatement { sql, values })
 }
 
+pub async fn owner_write_statement_with_pms_property_facts(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    kind: &str,
+    values: Vec<Value>,
+    facts: &[PosPmsPropertyCompanyFact],
+) -> Result<PosOwnerStatement, Error> {
+    ready(connection).await?;
+    if !supported(kind) {
+        return Err(invalid().into());
+    }
+    if let Some((sql, values)) =
+        crate::adapters::read_tail_r34_reads::dynamic_statement(kind, &values)
+    {
+        let (sql, values) =
+            scoped_statement_with_pms_property_facts(&sql, values, company.as_str(), facts)?;
+        return Ok(PosOwnerStatement { sql, values });
+    }
+    let statement = sql(kind).ok_or_else(invalid)?;
+    if values.len() != statement.matches('?').count() {
+        return Err(invalid().into());
+    }
+    let (sql, values) =
+        scoped_statement_with_pms_property_facts(statement, values, company.as_str(), facts)?;
+    Ok(PosOwnerStatement { sql, values })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn every_kind_is_allow_listed_with_parameterized_owner_sql() {
-        assert_eq!(KINDS.len(), 278);
+        assert_eq!(KINDS.len(), 280);
         for kind in KINDS {
             assert!(supported(kind), "kind must be allow listed: {kind}");
             // Dynamic startup-entry kinds are planned (release-stamped /
@@ -1541,6 +1642,8 @@ mod tests {
                     | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_PROD_ENG_NONBRANCH
                     | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_BRANCH
                     | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_NONBRANCH
+                    | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_BRANCH
+                    | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH
             ) {
                 continue;
             }
@@ -1946,6 +2049,97 @@ mod tests {
         assert!(values.is_empty());
     }
     #[test]
+    fn scoped_statement_pms_source_legacy_uses_approved_projection() {
+        use serde_json::json;
+        let template =
+            crate::adapters::workspace_reads::sql(crate::adapters::workspace_reads::PMS_SOURCE)
+                .unwrap();
+        let (sql, values) = scoped_statement(template, vec![json!("pos:sale-1:sale-1")], "co-1").unwrap();
+        assert!(sql.contains(&format!("EXISTS(SELECT 1 FROM ({PMS_PROPERTIES_PROJECTION}) p WHERE p.id=pms_sources.property_id AND p.company_id=?)")));
+        assert!(!sql.contains("FROM pms_properties p"));
+        assert_eq!(values, vec![json!("pos:sale-1:sale-1"), json!("co-1")]);
+    }
+    #[test]
+    fn scoped_statement_split_uses_supplied_pms_property_facts() {
+        use serde_json::json;
+        let template =
+            crate::adapters::workspace_reads::sql(crate::adapters::workspace_reads::PMS_SOURCE)
+                .unwrap();
+        let facts = vec![
+            PosPmsPropertyCompanyFact { company_id: "co-1".to_owned(), property_id: "prop-1".to_owned() },
+            PosPmsPropertyCompanyFact { company_id: "co-1".to_owned(), property_id: "prop-2".to_owned() },
+        ];
+        let (sql, values) =
+            scoped_statement_with_pms_property_facts(template, vec![json!("pos:sale-1:sale-1")], "co-1", &facts).unwrap();
+        assert!(sql.contains("AND pms_sources.property_id IN (?,?)"));
+        assert!(!sql.contains("pms_properties"));
+        assert_eq!(values, vec![json!("pos:sale-1:sale-1"), json!("prop-1"), json!("prop-2")]);
+    }
+    #[test]
+    fn scoped_statement_split_rejects_missing_or_foreign_pms_facts() {
+        use serde_json::json;
+        let template =
+            crate::adapters::workspace_reads::sql(crate::adapters::workspace_reads::PMS_SOURCE)
+                .unwrap();
+        let error = scoped_statement_with_pms_property_facts(template, vec![json!("src-1")], "co-1", &[])
+            .unwrap_err();
+        assert_eq!(error.code, "POS_PMS_PROPERTY_FACTS_REQUIRED");
+        let wrong = vec![PosPmsPropertyCompanyFact { company_id: "co-2".to_owned(), property_id: "prop-1".to_owned() }];
+        let error = scoped_statement_with_pms_property_facts(template, vec![json!("src-1")], "co-1", &wrong)
+            .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_INVALID");
+        let dup = vec![
+            PosPmsPropertyCompanyFact { company_id: "co-1".to_owned(), property_id: "prop-1".to_owned() },
+            PosPmsPropertyCompanyFact { company_id: "co-1".to_owned(), property_id: "prop-1".to_owned() },
+        ];
+        let error = scoped_statement_with_pms_property_facts(template, vec![json!("src-1")], "co-1", &dup)
+            .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_INVALID");
+        let foreign =
+            crate::adapters::workspace_reads::sql(crate::adapters::workspace_reads::PMS_PROPERTY)
+                .unwrap();
+        let error = scoped_statement_with_pms_property_facts(foreign, vec![json!("prop-1"), json!("co-1")], "co-1", &dup)
+            .unwrap_err();
+        assert_eq!(error.code, "POS_PMS_PROPERTY_FACTS_REQUIRED");
+    }
+    #[test]
+    fn scoped_statement_pms_source_rejects_sentinel_company() {
+        use serde_json::json;
+        let template =
+            crate::adapters::workspace_reads::sql(crate::adapters::workspace_reads::PMS_SOURCE)
+                .unwrap();
+        for sentinel in ["", "system"] {
+            let error = scoped_statement(template, vec![json!("src-1")], sentinel).unwrap_err();
+            assert_eq!(error.code, "POS_OWNER_WRITE_INVALID", "sentinel {sentinel:?}");
+            let facts = vec![PosPmsPropertyCompanyFact {
+                company_id: sentinel.to_owned(),
+                property_id: "prop-1".to_owned(),
+            }];
+            let error = scoped_statement_with_pms_property_facts(
+                template,
+                vec![json!("src-1")],
+                sentinel,
+                &facts,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "POS_OWNER_WRITE_INVALID", "split sentinel {sentinel:?}");
+        }
+        let oversized: Vec<PosPmsPropertyCompanyFact> = (0..=MAX_PMS_PROPERTY_FACTS)
+            .map(|index| PosPmsPropertyCompanyFact {
+                company_id: "co-1".to_owned(),
+                property_id: format!("prop-{index}"),
+            })
+            .collect();
+        let error = scoped_statement_with_pms_property_facts(
+            template,
+            vec![json!("src-1")],
+            "co-1",
+            &oversized,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_INVALID");
+    }
+    #[test]
     fn scoped_statement_keeps_placeholder_alignment_for_every_kind() {
         use serde_json::json;
         let mut transformed = 0_usize;
@@ -2001,6 +2195,8 @@ mod tests {
                 crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_PROD_ENG_NONBRANCH,
                 crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_BRANCH,
                 crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_NONBRANCH,
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,
             ],
             "dynamic kinds without static SQL must stay explicitly allowlisted"
         );
@@ -2016,6 +2212,7 @@ mod tests {
         use crate::adapters::read_tail_r34_reads::{
             PACKAGE_OBLIGATION_LOCK, PRODUCT_IMAGE_LOCK, PRODUCT_IMAGE_READ,
             STARTUP_ENTRY_AUTO_BRANCH, STARTUP_ENTRY_AUTO_NONBRANCH,
+            STARTUP_ENTRY_ISOLATED_AUTO_BRANCH, STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,
             STARTUP_ENTRY_PROD_BUILT_BRANCH, STARTUP_ENTRY_PROD_ENG_BRANCH,
         };
         // Arity-0 lock kinds carry no values (LOCK TABLE ... IN SHARE MODE).
@@ -2030,6 +2227,8 @@ mod tests {
         // Auto kinds carry planner binds plus the two deployment facts.
         assert_eq!(expected_arity(STARTUP_ENTRY_AUTO_BRANCH), Some(14));
         assert_eq!(expected_arity(STARTUP_ENTRY_AUTO_NONBRANCH), Some(23));
+        assert_eq!(expected_arity(STARTUP_ENTRY_ISOLATED_AUTO_BRANCH), Some(15));
+        assert_eq!(expected_arity(STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH), Some(24));
         assert_eq!(expected_arity("not_a_pos_owner_write"), None);
     }
     /// The retired approval-queue read port is read-only: fixed `SELECT`
@@ -2610,12 +2809,14 @@ mod tests {
                     | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_PROD_ENG_NONBRANCH
                     | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_BRANCH
                     | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_NONBRANCH
+                    | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_BRANCH
+                    | crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH
             ) {
                 continue;
             }
             assert!(sql(kind).is_some(), "r34 kind must carry SQL: {kind}");
         }
-        assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 41);
+        assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 43);
     }
 
     /// The five synchronous POS lock plans are mounted through the same owner

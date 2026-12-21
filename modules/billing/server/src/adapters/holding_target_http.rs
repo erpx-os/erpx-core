@@ -358,25 +358,24 @@ impl BillingHoldingTargetHttpState {
                     .iter()
                     .filter(|((h, s, _), _)| h == host && s == holding_slug);
                 let (_, target) = candidates.next().ok_or_else(missing)?;
+                if requested.is_some() {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_CONTEXT_CHANGED",
+                        "Your work role changed. Reload and review before submitting.",
+                    ));
+                }
                 if candidates.next().is_some() {
-                    return Err(if requested.is_some() {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your work role changed. Reload and review before submitting.",
-                        )
-                    } else {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_COMPANY_REQUIRED",
-                            "Select the Company before reading this Holding workspace.",
-                        )
-                    });
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_COMPANY_REQUIRED",
+                        "Select the Company before reading this Holding workspace.",
+                    ));
                 }
                 target
             }
         };
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -495,7 +494,7 @@ mod tests {
                 base_monthly_satang: 9900,
                 included_original_bytes: 1073741824,
                 storage_satang_per_gb_month: 250,
-                ai_markup_percent: 20,
+                ai_markup_percent: Some(20),
                 seat_terms_status: "defined".into(),
                 included_seats: Some(3),
                 seat_monthly_satang: Some(4900),
@@ -999,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn success_bytes_headers_and_absent_origin_are_exact() {
+    fn success_bytes_headers_and_absent_origin_denied_are_exact() {
         let (state, fake) = make_state(success_context());
         assert_success(block_on(state.holding_target(
             &headers(Some("http://127.0.0.1:3102")),
@@ -1010,13 +1009,51 @@ mod tests {
             fake.seen.lock().unwrap().as_slice(),
             ["holding.erpxbrowser.test:3102:acme:2026-11"]
         );
-        // An absent Origin is served; a present Origin must be exact.
-        let (state, _fake) = make_state(success_context());
-        assert_success(block_on(state.holding_target(
-            &headers(None),
-            "acme",
-            Some("month=2026-11"),
-        )));
+        let (state, fake) = make_state(success_context());
+        assert_error(
+            block_on(state.holding_target(&headers(None), "acme", Some("month=2026-11"))),
+            StatusCode::FORBIDDEN,
+            ORIGIN_FORBIDDEN,
+        );
+        assert!(fake.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn replayed_requests_keep_origin_and_company_denials() {
+        let (state, fake) = make_state(success_context());
+        let valid = || headers(Some("http://127.0.0.1:3102"));
+        assert_success(block_on(
+            state.holding_target(&valid(), "acme", Some("month=2026-11")),
+        ));
+        assert_success(block_on(
+            state.holding_target(&valid(), "acme", Some("month=2026-11")),
+        ));
+        let mut stale_company = valid();
+        stale_company.insert("x-erpx-context-company", "other-co".parse().unwrap());
+        assert_error(
+            block_on(state.holding_target(&stale_company, "acme", Some("month=2026-11"))),
+            StatusCode::CONFLICT,
+            (
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            ),
+        );
+        assert_error(
+            block_on(state.holding_target(&headers(None), "acme", Some("month=2026-11"))),
+            StatusCode::FORBIDDEN,
+            ORIGIN_FORBIDDEN,
+        );
+        assert_success(block_on(
+            state.holding_target(&valid(), "acme", Some("month=2026-11")),
+        ));
+        assert_eq!(
+            fake.seen.lock().unwrap().as_slice(),
+            [
+                "holding.erpxbrowser.test:3102:acme:2026-11",
+                "holding.erpxbrowser.test:3102:acme:2026-11",
+                "holding.erpxbrowser.test:3102:acme:2026-11",
+            ]
+        );
     }
 
     #[test]

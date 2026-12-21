@@ -636,4 +636,147 @@ mod tests {
         assert!(valid_hash(&"f".repeat(64)));
         assert!(!valid_hash(&"é".repeat(64)));
     }
+
+    fn oversight_actor() -> ApprovalOversightActor {
+        ApprovalOversightActor {
+            user_id: UserId::new("oversight-admin").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company-a").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-oversight").unwrap(),
+            scope_kind: "holding".into(),
+            permissions: vec!["organization.manage".into()],
+        }
+    }
+
+    fn actor_bearing_evidence(company_id: &str) -> ApprovalEvidence {
+        ApprovalEvidence {
+            instance: ApprovalEvidenceInstance {
+                id: "approval-1".into(),
+                company_id: company_id.into(),
+                branch_id: None,
+                department_id: None,
+                record_type: "expense".into(),
+                record_id: "expense-1".into(),
+                phase: "request".into(),
+                cycle: 1,
+                requester_user_id: "requester-a".into(),
+                assignee_user_id: Some("assignee-a".into()),
+                state: "pending".into(),
+                current_step: 0,
+                blocked_reason: None,
+                version: 2,
+                created_at: 100,
+                updated_at: 200,
+            },
+            steps: vec![ApprovalEvidenceStep {
+                id: "step-0".into(),
+                instance_id: "approval-1".into(),
+                ordinal: 0,
+                approver_user_id: "approver-a".into(),
+                authority: "named".into(),
+                state: "pending".into(),
+                approver_pool_json: Some("[\"approver-a\",\"approver-b\"]".into()),
+                required_role: None,
+                stage: None,
+                route_snapshot_json: None,
+            }],
+            history: vec![ApprovalEvidenceDecision {
+                id: "decision-1".into(),
+                instance_id: "approval-1".into(),
+                step_id: None,
+                action: "initialize".into(),
+                actor_user_id: "actor-a".into(),
+                previous_approver_user_id: Some("previous-a".into()),
+                approver_user_id: Some("approver-a".into()),
+                reason: "Initialize route".into(),
+                reviewed_version: 1,
+                command_id: "approval:initialize:1".into(),
+                created_at: 110,
+            }],
+            receipts: vec![ApprovalCommandReceipt {
+                command_id: "approval:initialize:1".into(),
+                operation: "approval.initialize".into(),
+                actor_id: "actor-a".into(),
+                record_id: "expense-1".into(),
+                request_hash: "a".repeat(64),
+                result_json: Some("{\"state\":\"pending\"}".into()),
+                created_at: 110,
+            }],
+            audit: vec![ApprovalAuditEvent {
+                id: "audit-1".into(),
+                command_id: "approval:initialize:1".into(),
+                actor_id: "actor-a".into(),
+                assignment_id: "assignment-a".into(),
+                action: "approval.initialize".into(),
+                record_type: "expense_approval".into(),
+                record_id: "expense-1".into(),
+                record_version: 1,
+                purpose: "approval.initialize".into(),
+                created_at: 110,
+            }],
+            outbox: vec![ApprovalOutboxEvent {
+                id: "outbox-1".into(),
+                command_id: "approval:initialize:1".into(),
+                event_type: "approval.initialize".into(),
+                aggregate_type: "expense_approval".into(),
+                aggregate_id: "expense-1".into(),
+                aggregate_version: 1,
+                created_at: 110,
+            }],
+        }
+    }
+
+    #[test]
+    fn cross_company_evidence_with_actor_details_is_rejected() {
+        let oversight = oversight_actor();
+        let query = ApprovalEvidenceQuery::new("expense", "expense-1").unwrap();
+        let own = validate_evidence(actor_bearing_evidence("company-a"), &oversight, &query)
+            .unwrap();
+        assert_eq!(own.instance.requester_user_id, "requester-a");
+        assert_eq!(own.history[0].actor_user_id, "actor-a");
+        let error = validate_evidence(actor_bearing_evidence("company-b"), &oversight, &query)
+            .unwrap_err();
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn cross_company_queue_row_is_rejected() {
+        let oversight = oversight_actor();
+        let own = validate_queue(
+            vec![ApprovalQueueRow {
+                id: "approval-1".into(),
+                company_id: "company-a".into(),
+                branch_id: None,
+                department_id: None,
+                record_type: "expense".into(),
+                record_id: "expense-1".into(),
+                state: "pending".into(),
+                blocked_reason: None,
+                version: 1,
+                created_at: 100,
+            }],
+            &oversight,
+        )
+        .unwrap();
+        assert_eq!(own.approvals.len(), 1);
+        let error = validate_queue(
+            vec![ApprovalQueueRow {
+                id: "approval-1".into(),
+                company_id: "company-b".into(),
+                branch_id: None,
+                department_id: None,
+                record_type: "expense".into(),
+                record_id: "expense-1".into(),
+                state: "pending".into(),
+                blocked_reason: None,
+                version: 1,
+                created_at: 100,
+            }],
+            &oversight,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SOURCE_INVALID");
+    }
 }

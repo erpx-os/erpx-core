@@ -311,6 +311,9 @@ mod tests {
     const TF: &str = "9999999999999999999999999999999999999999999999999999999999999999";
     const BROWSER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const COOKIE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const T4: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const BROWSER2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    const COOKIE2: &str = "3333333333333333333333333333333333333333333333333333333333333333";
     const AUDIENCE: &str = "holding:development:h001:acme.example.test";
 
     struct StubInvalidation {
@@ -538,6 +541,72 @@ mod tests {
             )
             .await
             .unwrap();
+            assert!(session_exists(&pool, "foreign-1").await);
+
+            seed_session(&pool, "parent-other", T4, "user-1", NOW + 5_000_000).await;
+            seed_binding(&pool, "parent-other", "account", None, AUTH + 43_200_000).await;
+            sqlx::query(
+                "INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES($1,'parent-other',1,$2)",
+            )
+            .bind(BROWSER2)
+            .bind(NOW)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES('parent-other',$1,'worker-other')",
+            )
+            .bind(BROWSER2)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO native_account_device_group_keys(cookie_digest,browser_id,created_at) VALUES($1,$2,$3)",
+            )
+            .bind(COOKIE2)
+            .bind(BROWSER2)
+            .bind(NOW)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+
+            ops.revoke_session(
+                DeviceProof {
+                    browser: None,
+                    active: Some(SecretDigest::new(TC.into()).unwrap()),
+                    saved: Vec::new(),
+                },
+                RequestAudience::Holding {
+                    audience: AUDIENCE.into(),
+                },
+                Some(SecretDigest::new(T4.into()).unwrap()),
+                NOW,
+            )
+            .await
+            .unwrap();
+            assert!(!session_exists(&pool, "parent-other").await);
+            assert!(session_exists(&pool, "parent-1").await);
+            assert!(session_exists(&pool, "child-1").await);
+            assert!(session_exists(&pool, "parent-3").await);
+            assert!(session_exists(&pool, "foreign-1").await);
+
+            let error = ops
+                .revoke_session(
+                    DeviceProof {
+                        browser: Some(SecretDigest::new(COOKIE.into()).unwrap()),
+                        active: Some(SecretDigest::new(TF.into()).unwrap()),
+                        saved: Vec::new(),
+                    },
+                    audience.clone(),
+                    Some(SecretDigest::new(T3.into()).unwrap()),
+                    NOW,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "UNAUTHORIZED");
+            assert!(session_exists(&pool, "parent-1").await);
+            assert!(session_exists(&pool, "child-1").await);
+            assert!(session_exists(&pool, "parent-3").await);
             assert!(session_exists(&pool, "foreign-1").await);
 
             ops.revoke_other_sessions(proof(), audience.clone(), NOW)

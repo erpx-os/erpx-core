@@ -133,9 +133,13 @@ pub fn flow_command_target(
             action: "post".into(),
         });
     }
-    let (prefix, kind) = RULES
-        .iter()
-        .find(|(prefix, _)| operation.starts_with(prefix))?;
+    let (prefix, kind) = RULES.iter().find(|(prefix, _)| {
+        if prefix.ends_with('.') {
+            operation.starts_with(prefix)
+        } else {
+            operation == *prefix
+        }
+    })?;
     let mut action = if prefix.ends_with('.') {
         operation[prefix.len()..].to_owned()
     } else {
@@ -313,6 +317,12 @@ mod tests {
                 Some(json!({"action": "submit"})),
                 target("record", "rec1", "submit"),
             ),
+            ("finance.invoice.post.post", "i1", None, None),
+            ("finance.invoice.postXYZ", "i1", None, None),
+            ("commerce.invoice.settle.post", "i1", None, None),
+            ("commerce.invoice.settleXYZ", "i1", None, None),
+            ("finance.journal.post.evil", "j1", None, None),
+            ("finance.journal.postXYZ", "j1", None, None),
             ("record.reference", "rec1", None, None),
             ("record.suggestion.decide", "rec1", None, None),
             ("commerce.order.create", "o1", None, None),

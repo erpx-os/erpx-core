@@ -3,8 +3,8 @@ use crate::application::supplementary_menu::{
     submit_menu_submission,
 };
 use crate::domain::supplementary_menu::{
-    ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuField,
-    MenuFieldKind, ValidatedMenuSubmission, core_reference,
+    ApprovedFields, MAX_APPROVED_FIELDS, MAX_FIELDS, MenuDefinition, MenuDefinitionState,
+    MenuField, MenuFieldKind, ValidatedMenuSubmission, core_reference, identifier,
 };
 use crate::domain::workspace_document::{DocumentNode, NodePropValue, WorkspaceDocument};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 pub struct WorkspaceFormInput {
     pub company_id: String,
     pub actor_id: String,
+    pub form_id: Option<String>,
     pub expected_menu_version: i64,
     pub expected_document_version: i64,
     pub approved_extension_fields: BTreeSet<String>,
@@ -99,6 +100,14 @@ fn core_denied() -> BusinessError {
     )
 }
 
+fn ambiguous_form() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORKSPACE_FORM_AMBIGUOUS",
+        "Select an explicit supplementary workspace form by form id when the document contains multiple forms.",
+    )
+}
+
 fn record_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -107,8 +116,82 @@ fn record_not_found() -> BusinessError {
     )
 }
 
+const MAX_FORM_FIELDS: usize = 32;
+const MAX_VALUE_DEPTH: usize = 32;
+const MAX_VALUE_COUNT: usize = 8192;
+const MAX_CONTAINER_LEN: usize = 256;
+const MAX_VALUE_TEXT: usize = 8192;
+const MAX_VALUE_CHARS: usize = 1_048_576;
+
 fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn check_value(
+    value: &Value,
+    authorized_fields: &BTreeSet<String>,
+    depth: usize,
+    values: &mut usize,
+    chars: &mut usize,
+) -> Result<(), BusinessError> {
+    if depth > MAX_VALUE_DEPTH || *values == 0 {
+        return Err(invalid(
+            "Provide bounded supplementary workspace form submission values.",
+        ));
+    }
+    *values -= 1;
+    match value {
+        Value::Object(object) => {
+            if object.len() > MAX_CONTAINER_LEN {
+                return Err(invalid(
+                    "Provide bounded supplementary workspace form submission values.",
+                ));
+            }
+            for (key, item) in object {
+                if core_reference(key) {
+                    return Err(core_denied());
+                }
+                if identifier(key) && !authorized_fields.contains(key) {
+                    return Err(field_not_permitted());
+                }
+                let key_len = key.chars().count();
+                if key_len > MAX_VALUE_TEXT || *chars <= key_len {
+                    return Err(invalid(
+                        "Provide bounded supplementary workspace form submission values.",
+                    ));
+                }
+                *chars -= key_len;
+                check_value(item, authorized_fields, depth + 1, values, chars)?;
+            }
+            Err(invalid(
+                "Provide scalar supplementary workspace form submission values.",
+            ))
+        }
+        Value::Array(items) => {
+            if items.len() > MAX_CONTAINER_LEN {
+                return Err(invalid(
+                    "Provide bounded supplementary workspace form submission values.",
+                ));
+            }
+            for item in items {
+                check_value(item, authorized_fields, depth + 1, values, chars)?;
+            }
+            Err(invalid(
+                "Provide scalar supplementary workspace form submission values.",
+            ))
+        }
+        Value::String(text) => {
+            let len = text.chars().count();
+            if len > MAX_VALUE_TEXT || *chars <= len {
+                return Err(invalid(
+                    "Provide bounded supplementary workspace form submission values.",
+                ));
+            }
+            *chars -= len;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 struct FormScope {
@@ -140,6 +223,35 @@ fn collect_bound(
             }
         }
         collect_bound(&node.children, bound)?;
+    }
+    Ok(())
+}
+
+fn collect_forms(
+    nodes: &[DocumentNode],
+    forms: &mut Vec<(String, BTreeSet<String>)>,
+) -> Result<(), BusinessError> {
+    for node in nodes {
+        if let Some(field) = effective_field(node) {
+            if core_reference(&field) {
+                return Err(core_denied());
+            }
+        }
+        if node.component == "menu_form" {
+            let mut fields = BTreeSet::new();
+            for child in &node.children {
+                if let Some(field) = effective_field(child) {
+                    if core_reference(&field) {
+                        return Err(core_denied());
+                    }
+                    if child.component == "menu_field_value" && child.children.is_empty() {
+                        fields.insert(field);
+                    }
+                }
+            }
+            forms.push((node.id.clone(), fields));
+        }
+        collect_forms(&node.children, forms)?;
     }
     Ok(())
 }
@@ -187,23 +299,62 @@ fn scope(
     if input.expected_document_version != document.version {
         return Err(document_version_mismatch());
     }
+    if let Some(form_id) = &input.form_id {
+        if !bounded(form_id, 180) {
+            return Err(invalid(
+                "Provide a bounded supplementary workspace form id.",
+            ));
+        }
+    }
     let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
     menu.validate_approved(&approved)?;
     document.validate_for_version(menu, &approved, document.version)?;
-    let mut bound = BTreeSet::new();
-    for page in &document.pages {
-        collect_bound(&page.children, &mut bound)?;
-    }
     let permitted: BTreeSet<String> = menu
         .fields
         .iter()
         .filter(|field| field.write_permitted(&input.actor_roles))
         .map(|field| field.name.clone())
         .collect();
+    let mut forms: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for page in &document.pages {
+        collect_forms(&page.children, &mut forms)?;
+    }
+    let authorized_fields = if forms.is_empty() {
+        if input.form_id.is_some() {
+            return Err(invalid(
+                "Provide a supplementary workspace form id only for a document with an explicit form.",
+            ));
+        }
+        let mut bound = BTreeSet::new();
+        for page in &document.pages {
+            collect_bound(&page.children, &mut bound)?;
+        }
+        bound.intersection(&permitted).cloned().collect()
+    } else {
+        let selected = match &input.form_id {
+            Some(form_id) => forms
+                .iter()
+                .find(|(id, _)| id == form_id)
+                .map(|(_, fields)| fields)
+                .ok_or_else(not_found)?,
+            None if forms.len() == 1 => &forms[0].1,
+            None => return Err(ambiguous_form()),
+        };
+        let menu_fields: BTreeSet<String> =
+            menu.fields.iter().map(|field| field.name.clone()).collect();
+        let approved_form: BTreeSet<String> =
+            selected.intersection(&menu_fields).cloned().collect();
+        if approved_form.is_empty() || approved_form.len() > MAX_FORM_FIELDS {
+            return Err(invalid(
+                "Provide between 1 and 32 distinct approved fields for an explicit supplementary workspace form.",
+            ));
+        }
+        approved_form.intersection(&permitted).cloned().collect()
+    };
     Ok(FormScope {
         menu_id: document.menu_id.clone(),
         company_id: input.company_id.clone(),
-        authorized_fields: bound.intersection(&permitted).cloned().collect(),
+        authorized_fields,
     })
 }
 
@@ -216,6 +367,11 @@ fn check_submission(
             "Provide a supplementary workspace form submission object.",
         ));
     };
+    if object.len() > MAX_FIELDS {
+        return Err(invalid(
+            "Provide bounded supplementary workspace form submission fields.",
+        ));
+    }
     for key in object.keys() {
         if core_reference(key) {
             return Err(core_denied());
@@ -223,6 +379,11 @@ fn check_submission(
         if !authorized_fields.contains(key) {
             return Err(field_not_permitted());
         }
+    }
+    let mut values = MAX_VALUE_COUNT;
+    let mut chars = MAX_VALUE_CHARS;
+    for value in object.values() {
+        check_value(value, authorized_fields, 1, &mut values, &mut chars)?;
     }
     Ok(())
 }
@@ -253,6 +414,13 @@ pub async fn submit_workspace_form<P: SupplementaryMenuPorts>(
 ) -> Result<ValidatedMenuSubmission, P::Error> {
     let idempotency_key = CommandKey::new(input.idempotency_key.clone())?;
     let scope = scope(document, menu, &input.form)?;
+    let published = ports
+        .published(&scope.menu_id, &scope.company_id)
+        .await?
+        .ok_or_else(|| not_found().into())?;
+    if &published != menu {
+        return Err(menu_version_mismatch().into());
+    }
     check_submission(&scope.authorized_fields, &input.submission)?;
     submit_menu_submission(
         ports,
@@ -281,6 +449,13 @@ pub async fn edit_workspace_form<P: SupplementaryMenuPorts>(
     input: &WorkspaceFormEditInput,
 ) -> Result<ValidatedMenuSubmission, P::Error> {
     let scope = scope(document, menu, &input.form)?;
+    let published = ports
+        .published(&scope.menu_id, &scope.company_id)
+        .await?
+        .ok_or_else(|| not_found().into())?;
+    if &published != menu {
+        return Err(menu_version_mismatch().into());
+    }
     check_submission(&scope.authorized_fields, &input.submission)?;
     let actor_id = input.form.actor_id.trim().to_owned();
     let stored = ports
@@ -315,6 +490,15 @@ pub async fn edit_workspace_form<P: SupplementaryMenuPorts>(
             merged.insert(name.clone(), value.clone());
         }
     }
+    let mut edit_authorized: BTreeSet<String> = merged.keys().cloned().collect();
+    if !input.form.money_write {
+        edit_authorized.extend(
+            money_fields
+                .iter()
+                .filter(|name| scope.authorized_fields.contains(**name))
+                .map(|name| (*name).to_owned()),
+        );
+    }
     edit_menu_submission(
         ports,
         &MenuSubmissionEditInput {
@@ -324,7 +508,7 @@ pub async fn edit_workspace_form<P: SupplementaryMenuPorts>(
             expected_version: input.form.expected_menu_version,
             approved_extension_fields: input.form.approved_extension_fields.clone(),
             actor_roles: input.form.actor_roles.clone(),
-            authorized_fields: scope.authorized_fields,
+            authorized_fields: edit_authorized,
             money_write: input.form.money_write,
             submission: Value::Object(merged),
             write_all_records: input.write_all_records,
@@ -459,10 +643,17 @@ mod tests {
         }
     }
 
+    fn form_node(id: &str, children: Vec<DocumentNode>) -> DocumentNode {
+        let mut node = node(id, "menu_form");
+        node.children = children;
+        node
+    }
+
     fn form_input() -> WorkspaceFormInput {
         WorkspaceFormInput {
             company_id: "company".to_owned(),
             actor_id: "editor-1".to_owned(),
+            form_id: None,
             expected_menu_version: 1,
             expected_document_version: 1,
             approved_extension_fields: approved(),
@@ -755,6 +946,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn submit_and_edit_reject_nested_smuggling_and_excessive_values() {
+        let mut ports = store();
+        let forged = [
+            (
+                json!({"note": {"secret": "forged"}}),
+                "WORKSPACE_FORM_FIELD_NOT_PERMITTED",
+            ),
+            (
+                json!({"note": [{"extra": "forged"}]}),
+                "WORKSPACE_FORM_FIELD_NOT_PERMITTED",
+            ),
+            (
+                json!({"note": {"core_note": "forged"}}),
+                "WORKSPACE_FORM_CORE_DENIED",
+            ),
+            (
+                json!({"hours": [[[{"core_hours": 1}]]]}),
+                "WORKSPACE_FORM_CORE_DENIED",
+            ),
+            (json!({"note": ["Evening", "shift"]}), "WORKSPACE_FORM_INVALID"),
+            (json!({"note": {"note": "forged"}}), "WORKSPACE_FORM_INVALID"),
+            (json!({"note": {}}), "WORKSPACE_FORM_INVALID"),
+        ];
+        for (submission, code) in forged {
+            let err =
+                submit_workspace_form(&mut ports, &document(), &menu(), &submit_input(submission))
+                    .await
+                    .unwrap_err();
+            assert_eq!(err.code, code);
+        }
+        let mut deep = json!("x");
+        for _ in 0..MAX_VALUE_DEPTH + 1 {
+            deep = json!([deep]);
+        }
+        let err = submit_workspace_form(
+            &mut ports,
+            &document(),
+            &menu(),
+            &submit_input(json!({"note": deep})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_INVALID");
+        let wide: Vec<Value> = (0..MAX_CONTAINER_LEN + 1).map(|_| json!("x")).collect();
+        let err = submit_workspace_form(
+            &mut ports,
+            &document(),
+            &menu(),
+            &submit_input(json!({"note": wide})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_INVALID");
+        let err = submit_workspace_form(
+            &mut ports,
+            &document(),
+            &menu(),
+            &submit_input(json!({"note": "x".repeat(MAX_VALUE_TEXT + 1)})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_INVALID");
+        let many: BTreeMap<String, Value> = (0..MAX_FIELDS + 1)
+            .map(|index| (format!("field{index}"), json!(1)))
+            .collect();
+        let err = submit_workspace_form(
+            &mut ports,
+            &document(),
+            &menu(),
+            &submit_input(json!(many)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_INVALID");
+        let err = edit_workspace_form(
+            &mut ports,
+            &document(),
+            &menu(),
+            &edit_input(json!({"note": {"secret": "forged"}})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert!(ports.saved.is_empty());
+        assert!(ports.edits.is_empty());
+        assert_eq!(ports.stored[0].values["note"], json!("Morning shift"));
+    }
+
+    #[tokio::test]
     async fn submit_rejects_stale_revisions_and_bad_idempotency_without_persisting() {
         let mut ports = store();
         let mut stale_menu = submit_input(json!({"note": "x"}));
@@ -786,6 +1066,126 @@ mod tests {
             assert_eq!(err.code, "WORKSPACE_FORM_INVALID");
         }
         assert!(ports.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submit_retry_rejects_republished_menu_before_write() {
+        let mut ports = store();
+        let mut first = submit_input(json!({"secret": "shift note"}));
+        first.form.actor_roles.insert("managers".to_owned());
+        submit_workspace_form(&mut ports, &document(), &menu(), &first)
+            .await
+            .unwrap();
+        assert_eq!(ports.saved.len(), 1);
+        let mut republished = menu();
+        republished.version = 2;
+        republished.fields[3].audience = vec!["admins".to_owned()];
+        ports.published = Some(republished);
+        let err =
+            submit_workspace_form(&mut ports, &document(), &menu(), &first)
+                .await
+                .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert_eq!(ports.saved.len(), 1);
+        let mut narrowed = menu();
+        narrowed.fields[3].audience = vec!["admins".to_owned()];
+        ports.published = Some(narrowed);
+        let err =
+            submit_workspace_form(&mut ports, &document(), &menu(), &first)
+                .await
+                .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        assert_eq!(ports.saved.len(), 1);
+    }
+
+    #[test]
+    fn explicit_form_binds_only_direct_leaf_children() {
+        let mut amount = bound("node-amount", "amount", "Amount");
+        amount.children = vec![node("node-caption", "text")];
+        let mut doc = document();
+        doc.pages[0].children = vec![
+            form_node("form-main", vec![bound("node-note", "note", "Note")]),
+            bound("node-hours", "hours", "Hours"),
+            bound("node-secret", "secret", "Secret"),
+            amount,
+        ];
+        let mut manager = form_input();
+        manager.actor_roles.insert("managers".to_owned());
+        let fields = workspace_form_fields(&doc, &menu(), &manager).unwrap();
+        let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, ["note"]);
+    }
+
+    #[tokio::test]
+    async fn explicit_form_excludes_nested_nonleaf_and_outside_fields_from_writes() {
+        let mut amount = bound("node-amount", "amount", "Amount");
+        amount.children = vec![node("node-caption", "text")];
+        let mut doc = document();
+        doc.pages[0].children = vec![
+            form_node("form-main", vec![bound("node-note", "note", "Note")]),
+            bound("node-hours", "hours", "Hours"),
+            amount,
+            bound("node-secret", "secret", "Secret"),
+        ];
+        let mut ports = store();
+        let mut input = submit_input(json!({"note": "x", "hours": 8}));
+        input.form.actor_roles.insert("managers".to_owned());
+        let err = submit_workspace_form(&mut ports, &doc, &menu(), &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        let mut input = submit_input(json!({"note": "x", "amount": 500}));
+        let err = submit_workspace_form(&mut ports, &doc, &menu(), &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        let mut input = submit_input(json!({"note": "x", "secret": "forged"}));
+        input.form.actor_roles.insert("managers".to_owned());
+        let err = submit_workspace_form(&mut ports, &doc, &menu(), &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert!(ports.saved.is_empty());
+    }
+
+    #[test]
+    fn explicit_forms_reject_ambiguity_without_form_id_and_select_by_id() {
+        let mut doc = document();
+        doc.pages[0].children = vec![
+            form_node("form-a", vec![bound("node-note", "note", "Note")]),
+            form_node("form-b", vec![bound("node-hours", "hours", "Hours")]),
+        ];
+        let err = workspace_form_fields(&doc, &menu(), &form_input()).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_AMBIGUOUS");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        let mut selected = form_input();
+        selected.form_id = Some("form-b".to_owned());
+        let fields = workspace_form_fields(&doc, &menu(), &selected).unwrap();
+        let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, ["hours"]);
+        let mut missing = form_input();
+        missing.form_id = Some("form-missing".to_owned());
+        let err = workspace_form_fields(&doc, &menu(), &missing).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_NOT_FOUND");
+        let mut legacy = form_input();
+        legacy.form_id = Some("form-a".to_owned());
+        let err = workspace_form_fields(&document(), &menu(), &legacy).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_INVALID");
+    }
+
+    #[test]
+    fn explicit_form_rejects_zero_approved_direct_leaf_fields() {
+        let mut section = node("node-section", "section");
+        section.children = vec![bound("node-hours", "hours", "Hours")];
+        let mut doc = document();
+        doc.pages[0].children = vec![form_node("form-main", vec![section])];
+        let err = workspace_form_fields(&doc, &menu(), &form_input()).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_DOCUMENT_INVALID");
+        let mut doc = document();
+        doc.pages[0].children = vec![form_node("form-main", vec![])];
+        let err = workspace_form_fields(&doc, &menu(), &form_input()).unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_DOCUMENT_INVALID");
     }
 
     #[tokio::test]
@@ -840,6 +1240,161 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+        assert_eq!(ports.stored[0].values["note"], json!("Morning shift"));
+        assert!(ports.edits.is_empty());
+        assert!(ports.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submit_and_edit_reject_injected_fields_after_revocation_without_persisting() {
+        let mut ports = store();
+        let mut manager = submit_input(json!({"note": "x", "secret": "shift note"}));
+        manager.form.actor_roles.insert("managers".to_owned());
+        submit_workspace_form(&mut ports, &document(), &menu(), &manager)
+            .await
+            .unwrap();
+        assert_eq!(ports.saved.len(), 1);
+        let err = submit_workspace_form(
+            &mut ports,
+            &document(),
+            &menu(),
+            &submit_input(json!({"note": "x", "secret": "forged"})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        for submission in [
+            json!({"note": "x", "extra": "forged"}),
+            json!({"note": "x", "reviewed": true}),
+        ] {
+            let err =
+                submit_workspace_form(&mut ports, &document(), &menu(), &submit_input(submission))
+                    .await
+                    .unwrap_err();
+            assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        }
+        let mut no_money = submit_input(json!({"note": "x", "amount": 500}));
+        no_money.form.money_write = false;
+        let err = submit_workspace_form(&mut ports, &document(), &menu(), &no_money)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_MONEY_WRITE_DENIED");
+        assert_eq!(ports.saved.len(), 1);
+        let err = edit_workspace_form(
+            &mut ports,
+            &document(),
+            &menu(),
+            &edit_input(json!({"note": "x", "secret": "forged"})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        let mut edit_no_money = edit_input(json!({"note": "x", "amount": 500}));
+        edit_no_money.form.money_write = false;
+        let err = edit_workspace_form(&mut ports, &document(), &menu(), &edit_no_money)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_MONEY_WRITE_DENIED");
+        assert_eq!(ports.stored[0].values["note"], json!("Morning shift"));
+        assert!(ports.edits.is_empty());
+        assert_eq!(ports.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_republished_menu_before_write() {
+        let mut ports = store();
+        let mut narrowed = menu();
+        narrowed.fields[3].audience = vec!["admins".to_owned()];
+        ports.published = Some(narrowed);
+        let mut input = edit_input(json!({"note": "x", "secret": "forged"}));
+        input.form.actor_roles.insert("managers".to_owned());
+        let err = edit_workspace_form(&mut ports, &document(), &menu(), &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        let mut republished = menu();
+        republished.version = 2;
+        ports.published = Some(republished);
+        let err = edit_workspace_form(&mut ports, &document(), &menu(), &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert_eq!(ports.stored[0].values["note"], json!("Morning shift"));
+        assert!(ports.edits.is_empty());
+        assert!(ports.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submit_applies_defaults_only_to_authorized_bound_fields() {
+        let mut definition = menu();
+        definition.fields[1].default = Some(json!(8));
+        definition.fields[4].default = Some(json!("fallback"));
+        let mut ports = store();
+        ports.published = Some(definition.clone());
+        let validated = submit_workspace_form(
+            &mut ports,
+            &document(),
+            &definition,
+            &submit_input(json!({"note": "Evening shift"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.values.get("hours"),
+            Some(&MenuSubmissionValue::Number(8))
+        );
+        assert_eq!(
+            validated.extension_values.get("shift.hours"),
+            Some(&MenuSubmissionValue::Number(8))
+        );
+        assert!(!validated.values.contains_key("extra"));
+        assert!(!validated.extension_values.contains_key("shift.extra"));
+        assert_eq!(ports.saved.len(), 1);
+        assert_eq!(ports.saved[0].submission, validated);
+    }
+
+    #[tokio::test]
+    async fn edit_does_not_resurrect_defaults_absent_from_stored_record() {
+        let mut definition = menu();
+        definition.fields[1].default = Some(json!(8));
+        let mut ports = store();
+        ports.published = Some(definition.clone());
+        ports.stored[0].values.remove("hours");
+        let validated = edit_workspace_form(
+            &mut ports,
+            &document(),
+            &definition,
+            &edit_input(json!({"note": "Evening shift"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.values.get("note"),
+            Some(&MenuSubmissionValue::Text("Evening shift".to_owned()))
+        );
+        assert!(!validated.values.contains_key("hours"));
+        assert!(!validated.extension_values.contains_key("shift.hours"));
+        assert!(!ports.stored[0].values.contains_key("hours"));
+        assert_eq!(ports.edits.len(), 1);
+        assert!(ports.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_without_money_write_still_denies_absent_money_default() {
+        let mut definition = menu();
+        definition.fields[2].default = Some(json!(500));
+        let mut ports = store();
+        ports.published = Some(definition.clone());
+        let mut input = edit_input(json!({"note": "Evening shift"}));
+        input.form.money_write = false;
+        let err = edit_workspace_form(&mut ports, &document(), &definition, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_MONEY_WRITE_DENIED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
         assert_eq!(ports.stored[0].values["note"], json!("Morning shift"));
         assert!(ports.edits.is_empty());
         assert!(ports.saved.is_empty());
