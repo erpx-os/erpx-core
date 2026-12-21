@@ -16,6 +16,8 @@ use erpx_platform_shared_server::public::Clock;
 #[cfg(feature = "existing-business")]
 use std::sync::Arc;
 #[cfg(feature = "existing-business")]
+mod product_service;
+#[cfg(feature = "existing-business")]
 mod restore_revocations;
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -43,6 +45,20 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
         .is_some_and(|argument| argument == "restore-revocations")
     {
         return restore_revocations::run(&arguments).await;
+    }
+    #[cfg(feature = "existing-business")]
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "product-api")
+    {
+        return product_service::run(&arguments).await;
+    }
+    #[cfg(feature = "existing-business")]
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "product-install")
+    {
+        return product_service::run_install(&arguments).await;
     }
     match arguments.as_slice() {
         #[cfg(feature = "legal-document-worker")]
@@ -606,6 +622,11 @@ fn cli_usage() -> String {
             " | erpx-server production-api --production-config /absolute/private.json | erpx-server production-worker --production-config /absolute/private.json",
         );
     }
+    if cfg!(feature = "existing-business") {
+        usage.push_str(
+            " | erpx-server product-api --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --listen 127.0.0.1:<disposable-port> | erpx-server product-install --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --database-manifest /absolute/databases.json --holding <slot> --company <company> --registry /absolute/registry.json --command-id <command-id> [--host-major <n>]",
+        );
+    }
     usage
 }
 
@@ -798,8 +819,7 @@ async fn run_first_admin_file(
         "development" => {
             let token =
                 lease_token.ok_or_else(|| "EXACT_LEASED_API_DATABASE_REQUIRED".to_owned())?;
-            LeasedDevelopmentDatabase::parse(url, token)
-                .map_err(|_| "EXACT_LEASED_API_DATABASE_REQUIRED".to_owned())?
+            first_admin_leased(url, token)?
                 .connect(limits)
                 .await
                 .map_err(|_| "PRIVATE_API_DATABASE_UNAVAILABLE".to_owned())?
@@ -833,6 +853,11 @@ async fn run_first_admin_file(
     );
     pool.close().await;
     Ok(())
+}
+#[cfg(feature = "existing-business")]
+fn first_admin_leased(url: &str, token: &str) -> Result<LeasedDevelopmentDatabase, String> {
+    LeasedDevelopmentDatabase::parse_scoped(url, token, "control_db")
+        .map_err(|_| "EXACT_LEASED_API_DATABASE_REQUIRED".to_owned())
 }
 #[cfg(feature = "existing-business")]
 fn first_admin_config_text(path: &std::path::Path) -> Result<String, String> {
@@ -1139,5 +1164,565 @@ mod tests {
     #[test]
     fn usage_lists_local_first_admin() {
         assert!(cli_usage().contains("first-admin --local-config"));
+    }
+
+    #[test]
+    fn leased_first_admin_binds_control_slot() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let url = format!("postgres://erpx_test_admin:fixture@127.0.0.1:5432/erpx_dev_rust_{token}");
+        let leased = first_admin_leased(&url, token).expect("scoped control lease");
+        assert_eq!(leased.lease_slot(), Some("control_db"));
+        assert_eq!(leased.lease_token(), token);
+        assert_eq!(
+            first_admin_leased(&url, "bbbb0000000000000000000000000000").expect_err("token mismatch"),
+            "EXACT_LEASED_API_DATABASE_REQUIRED"
+        );
+    }
+
+    const PKG: &[u8] = b"example-kitchen-package-v1";
+    const SAMPLE: &str = include_str!("../../catalog/tests/fixtures/external-product.json");
+
+    fn pdir(tag: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "erpx-main-product-api-{tag}-{}-{next}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn key() -> (erpx_catalog::SealKey, String) {
+        use erpx_catalog::SealPort as _;
+        let key = erpx_catalog::RingSeal.generate().unwrap();
+        let hex = hex::encode(key.public_key());
+        (key, hex)
+    }
+
+    fn ext() -> erpx_catalog::Manifest {
+        let mut manifest = erpx_catalog::Manifest::from_json(SAMPLE).unwrap();
+        manifest.digest = erpx_catalog::package_digest(PKG);
+        manifest.signature = None;
+        manifest
+    }
+
+    fn signed(
+        key: &erpx_catalog::SealKey,
+        manifest: &erpx_catalog::Manifest,
+    ) -> erpx_catalog::Manifest {
+        let mut out = manifest.clone();
+        out.signature = Some(erpx_catalog::sign(key.pkcs8(), &out).unwrap());
+        out
+    }
+
+    fn en(hex: &str, roots: Option<&[&str]>) -> serde_json::Value {
+        let mut entry = serde_json::json!({
+            "publisher": "Example Kitchen Ltd",
+            "owner": "kitchen-team",
+            "product_id": "external.example.kitchen",
+            "public_key_hex": hex,
+        });
+        if let Some(roots) = roots {
+            entry["approved_module_roots"] = serde_json::json!(roots);
+        }
+        entry
+    }
+
+    fn setup(
+        dir: &std::path::Path,
+        manifest: &erpx_catalog::Manifest,
+        package: &[u8],
+        entries: serde_json::Value,
+        issued: u64,
+    ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let mp = dir.join("manifest.json");
+        let pp = dir.join("package.bin");
+        let tp = dir.join("trust.json");
+        std::fs::write(&mp, manifest.to_json().unwrap()).unwrap();
+        std::fs::write(&pp, package).unwrap();
+        std::fs::write(
+            &tp,
+            serde_json::json!({"issued_at_unix": issued, "max_age_secs": 3600, "entries": entries})
+                .to_string(),
+        )
+        .unwrap();
+        (mp, pp, tp)
+    }
+
+    fn verify(
+        requested: &str,
+        mp: &std::path::Path,
+        pp: &std::path::Path,
+        tp: &std::path::Path,
+    ) -> Result<
+        (
+            erpx_catalog::Manifest,
+            erpx_platform_composition::catalog_verify::TrustedPolicy,
+        ),
+        String,
+    > {
+        erpx_platform_composition::catalog_verify::verify_product_files_with_policy(
+            requested, mp, pp, tp,
+        )
+    }
+
+    fn select(
+        manifest: &erpx_catalog::Manifest,
+        policy: &erpx_platform_composition::catalog_verify::TrustedPolicy,
+    ) -> Result<Vec<String>, String> {
+        use erpx_platform_composition::module_assembly::{
+            ApprovedBinding, resolve_bound_product_modules, resolve_product_modules,
+        };
+        let declared: Vec<&str> = manifest
+            .depends_on
+            .iter()
+            .map(|dependency| dependency.module.as_str())
+            .collect();
+        let resolved = match policy.approved_roots(
+            &manifest.publisher,
+            &manifest.owner,
+            &manifest.product_id,
+        ) {
+            Some(roots) => resolve_bound_product_modules(
+                manifest.product_id.as_str(),
+                &declared,
+                &ApprovedBinding {
+                    product_id: manifest.product_id.as_str().to_owned(),
+                    modules: roots.iter().cloned().collect(),
+                },
+            ),
+            None => resolve_product_modules(manifest.product_id.as_str(), &declared),
+        };
+        resolved.map_err(str::to_owned)
+    }
+
+    #[test]
+    fn signed_external_restarts_offline_with_same_selection() {
+        use erpx_platform_composition::module_assembly::{
+            ApprovedBinding, assemble_bound_for_product,
+        };
+        let dir = pdir("external-restart");
+        let (key, hex) = key();
+        let issued = now();
+        let manifest = signed(&key, &ext());
+        let (mp, pp, tp) = setup(
+            &dir,
+            &manifest,
+            PKG,
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued,
+        );
+        let (first_manifest, policy) =
+            verify("external.example.kitchen", &mp, &pp, &tp).expect("first startup");
+        let first = select(&first_manifest, &policy).expect("first selection");
+        assert!(first.contains(&"erpx-server-pos".to_string()));
+        assert!(first.contains(&"erpx-server-runtime".to_string()));
+        assert!(!first.contains(&"erpx-server-finance".to_string()));
+        let roots = policy
+            .approved_roots(
+                &first_manifest.publisher,
+                &first_manifest.owner,
+                &first_manifest.product_id,
+            )
+            .expect("approved roots");
+        let declared: Vec<&str> = first_manifest
+            .depends_on
+            .iter()
+            .map(|dependency| dependency.module.as_str())
+            .collect();
+        let _ = assemble_bound_for_product(
+            first_manifest.product_id.as_str(),
+            &declared,
+            &ApprovedBinding {
+                product_id: first_manifest.product_id.as_str().to_owned(),
+                modules: roots.iter().cloned().collect(),
+            },
+        )
+        .expect("assemble bound");
+        let (second_manifest, restarted) =
+            verify("external.example.kitchen", &mp, &pp, &tp).expect("restart");
+        assert_eq!(second_manifest, first_manifest);
+        assert_eq!(
+            select(&second_manifest, &restarted).expect("restart selection"),
+            first
+        );
+        std::fs::write(&pp, b"tampered-package").unwrap();
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("tampered restart"),
+            "PRODUCT_DIGEST_MISMATCH"
+        );
+        std::fs::write(&pp, PKG).unwrap();
+        assert!(verify("external.example.kitchen", &mp, &pp, &tp).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signed_canonical_restarts_offline_with_same_selection() {
+        let dir = pdir("canonical-restart");
+        let (key, hex) = key();
+        let issued = now();
+        let unsigned = erpx_catalog::Manifest {
+            schema: 1,
+            product_id: erpx_catalog::ProductId::new("finance").unwrap(),
+            owner: "finance-team".to_string(),
+            publisher: "ERPX".to_string(),
+            version: erpx_catalog::Version::new(1, 0, 0),
+            digest: erpx_catalog::package_digest(PKG),
+            signature: None,
+            provides_api_major: 3,
+            requires_api_major_min: 2,
+            surfaces: vec![erpx_catalog::Surface::Standalone],
+            permissions: Vec::new(),
+            routes: vec!["/finance".to_string()],
+            entrypoint: "/finance".to_string(),
+            depends_on: vec![erpx_catalog::Dependency {
+                module: "finance".to_string(),
+                min_version: erpx_catalog::Version::new(1, 0, 0),
+            }],
+            companies: vec!["company-1".to_string()],
+            migration: erpx_catalog::Migration {
+                id: "m1".to_string(),
+                reversible: true,
+            },
+            default_workflow: Some(erpx_catalog::WorkflowRef::new("approve", 3).unwrap()),
+        };
+        let manifest = signed(&key, &unsigned);
+        let entry = serde_json::json!({
+            "publisher": "ERPX",
+            "owner": "finance-team",
+            "product_id": "finance",
+            "public_key_hex": hex,
+        });
+        let (mp, pp, tp) = setup(&dir, &manifest, PKG, serde_json::json!([entry]), issued);
+        let (first_manifest, policy) = verify("finance", &mp, &pp, &tp).expect("first startup");
+        assert!(
+            policy
+                .approved_roots(
+                    &first_manifest.publisher,
+                    &first_manifest.owner,
+                    &first_manifest.product_id,
+                )
+                .is_none()
+        );
+        let first = select(&first_manifest, &policy).expect("first selection");
+        assert!(first.contains(&"erpx-server-finance".to_string()));
+        assert!(!first.contains(&"erpx-server-legal".to_string()));
+        let _ = erpx_platform_composition::module_assembly::assemble_for_product(
+            "finance",
+            &["finance"],
+        )
+        .expect("assemble canonical");
+        let (second_manifest, restarted) = verify("finance", &mp, &pp, &tp).expect("restart");
+        assert_eq!(second_manifest, first_manifest);
+        assert_eq!(
+            select(&second_manifest, &restarted).expect("restart selection"),
+            first
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_rejects_unsigned_tampered_and_foreign_signatures() {
+        let (key, hex) = self::key();
+        let issued = now();
+        let dir = pdir("reject-unsigned");
+        let (mp, pp, tp) = setup(
+            &dir,
+            &ext(),
+            PKG,
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued,
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("unsigned"),
+            "PRODUCT_UNSIGNED"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("reject-tampered");
+        let mut tampered = signed(&key, &ext());
+        tampered.entrypoint = "/kitchen/orders".to_string();
+        let (mp, pp, tp) = setup(
+            &dir,
+            &tampered,
+            PKG,
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued,
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("tampered"),
+            "PRODUCT_BAD_SIGNATURE"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("reject-foreign");
+        let (other, _) = self::key();
+        let foreign = signed(&other, &ext());
+        let (mp, pp, tp) = setup(
+            &dir,
+            &foreign,
+            PKG,
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued,
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("foreign signature"),
+            "PRODUCT_BAD_SIGNATURE"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_rejects_digest_revoked_expired_unknown_and_unapproved() {
+        let (key, hex) = key();
+        let issued = now();
+        let manifest = signed(&key, &ext());
+        let dir = pdir("reject-digest");
+        let (mp, pp, tp) = setup(
+            &dir,
+            &manifest,
+            b"example-kitchen-package-v2",
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued,
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("digest mismatch"),
+            "PRODUCT_DIGEST_MISMATCH"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("reject-revoked");
+        let mut revoked = en(&hex, Some(&["pos"]));
+        revoked["revoked"] = serde_json::json!(true);
+        let (mp, pp, tp) = setup(&dir, &manifest, PKG, serde_json::json!([revoked]), issued);
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("revoked signer"),
+            "PRODUCT_REVOKED"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("reject-expired");
+        let mut expired = en(&hex, Some(&["pos"]));
+        expired["expires_at_unix"] = serde_json::json!(issued - 1);
+        let (mp, pp, tp) = setup(&dir, &manifest, PKG, serde_json::json!([expired]), issued);
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("expired signer"),
+            "PRODUCT_EXPIRED"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("reject-unknown");
+        let unknown = serde_json::json!({
+            "publisher": "Other Kitchen",
+            "owner": "kitchen-team",
+            "product_id": "external.example.kitchen",
+            "public_key_hex": hex.clone(),
+        });
+        let (mp, pp, tp) = setup(&dir, &manifest, PKG, serde_json::json!([unknown]), issued);
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("unknown signer"),
+            "PRODUCT_UNKNOWN"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("reject-unapproved");
+        let (mp, pp, tp) = setup(
+            &dir,
+            &manifest,
+            PKG,
+            serde_json::json!([en(&hex, Some(&["finance"]))]),
+            issued,
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("unapproved roots"),
+            "PRODUCT_UNAPPROVED_MODULE"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_rejects_stale_invalid_and_missing_files() {
+        let (key, hex) = key();
+        let issued = now();
+        let manifest = signed(&key, &ext());
+        let dir = pdir("reject-stale");
+        let (mp, pp, tp) = setup(
+            &dir,
+            &manifest,
+            PKG,
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued - 7200,
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("stale snapshot"),
+            "TRUST_SNAPSHOT_STALE"
+        );
+        assert_eq!(
+            verify("Finance", &mp, &pp, &tp).err().expect("invalid product id"),
+            "PRODUCT_INVALID_ID"
+        );
+        assert_eq!(
+            verify("finance", &mp, &pp, &tp).err().expect("product mismatch"),
+            "PRODUCT_MISMATCH"
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &dir.join("absent.json"), &pp, &tp)
+                .err()
+                .expect("missing manifest"),
+            "PRODUCT_MANIFEST_UNAVAILABLE"
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &dir.join("absent.bin"), &tp)
+                .err()
+                .expect("missing package"),
+            "PRODUCT_PACKAGE_UNAVAILABLE"
+        );
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &dir.join("absent.json"))
+                .err()
+                .expect("missing trust"),
+            "TRUST_CONFIG_UNAVAILABLE"
+        );
+        std::fs::write(&tp, "not json").unwrap();
+        assert_eq!(
+            verify("external.example.kitchen", &mp, &pp, &tp).err().expect("corrupt trust"),
+            "TRUST_CONFIG_INVALID"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn selection_rejects_unbound_external_and_unknown_roots() {
+        let (key, hex) = key();
+        let issued = now();
+        let dir = pdir("select-unbound");
+        let manifest = signed(&key, &ext());
+        let (mp, pp, tp) = setup(
+            &dir,
+            &manifest,
+            PKG,
+            serde_json::json!([en(&hex, None)]),
+            issued,
+        );
+        let (m, policy) =
+            verify("external.example.kitchen", &mp, &pp, &tp).expect("verify unbound");
+        assert_eq!(
+            select(&m, &policy).expect_err("unbound external"),
+            "PRODUCT_EXTERNAL_BINDING_REQUIRED"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("select-unknown");
+        let mut unknown_base = ext();
+        unknown_base.depends_on = vec![erpx_catalog::Dependency {
+            module: "bogus".to_string(),
+            min_version: erpx_catalog::Version::new(1, 0, 0),
+        }];
+        let unknown = signed(&key, &unknown_base);
+        let (mp, pp, tp) = setup(
+            &dir,
+            &unknown,
+            PKG,
+            serde_json::json!([en(&hex, Some(&["bogus"]))]),
+            issued,
+        );
+        let (m, policy) =
+            verify("external.example.kitchen", &mp, &pp, &tp).expect("verify unknown root");
+        assert_eq!(
+            select(&m, &policy).expect_err("unknown root"),
+            "PRODUCT_MODULE_UNKNOWN"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = pdir("select-empty");
+        let mut empty_base = ext();
+        empty_base.depends_on = Vec::new();
+        let empty = signed(&key, &empty_base);
+        let (mp, pp, tp) = setup(
+            &dir,
+            &empty,
+            PKG,
+            serde_json::json!([en(&hex, Some(&[] as &[&str]))]),
+            issued,
+        );
+        let (m, policy) =
+            verify("external.example.kitchen", &mp, &pp, &tp).expect("verify empty roots");
+        assert_eq!(
+            select(&m, &policy).expect_err("empty roots"),
+            "PRODUCT_EXTERNAL_BINDING_REQUIRED"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cli_rejects_signed_product_startup_failures() {
+        let (key, hex) = key();
+        let issued = now();
+        let dir = pdir("cli-reject");
+        let (mp, pp, tp) = setup(
+            &dir,
+            &ext(),
+            PKG,
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued,
+        );
+        let base = args(&[
+            "product-api",
+            "--product",
+            "external.example.kitchen",
+            "--manifest",
+            mp.to_str().unwrap(),
+            "--package",
+            pp.to_str().unwrap(),
+            "--trust",
+            tp.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:43117",
+        ]);
+        assert_eq!(
+            run_cli(base.clone()).await.expect_err("unsigned cli"),
+            "PRODUCT_UNSIGNED"
+        );
+        let mut invocation = base.clone();
+        invocation[4] = "relative/manifest.json".to_string();
+        assert_eq!(
+            run_cli(invocation).await.expect_err("relative cli"),
+            "PRODUCT_PATH_NOT_ABSOLUTE"
+        );
+        let mut invocation = base.clone();
+        invocation[10] = "127.0.0.1:3100".to_string();
+        assert_eq!(
+            run_cli(invocation).await.expect_err("reserved cli"),
+            "DISPOSABLE_FOUNDATION_PORT_REQUIRED"
+        );
+        let signed_dir = pdir("cli-reject-digest");
+        let manifest = signed(&key, &ext());
+        let (mp, pp, tp) = setup(
+            &signed_dir,
+            &manifest,
+            b"example-kitchen-package-v2",
+            serde_json::json!([en(&hex, Some(&["pos"]))]),
+            issued,
+        );
+        let invocation = args(&[
+            "product-api",
+            "--product",
+            "external.example.kitchen",
+            "--manifest",
+            mp.to_str().unwrap(),
+            "--package",
+            pp.to_str().unwrap(),
+            "--trust",
+            tp.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:43117",
+        ]);
+        assert_eq!(
+            run_cli(invocation).await.expect_err("digest cli"),
+            "PRODUCT_DIGEST_MISMATCH"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&signed_dir);
     }
 }

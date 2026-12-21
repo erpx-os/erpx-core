@@ -317,6 +317,8 @@ pub mod manufacturing;
 #[cfg(feature = "existing-business")]
 pub mod manufacturing_read;
 pub mod workflow_wave3;
+#[cfg(feature = "existing-business")]
+pub mod workflow_install;
 pub mod manufacturing_wave3;
 #[cfg(feature = "existing-business")]
 pub mod marketing;

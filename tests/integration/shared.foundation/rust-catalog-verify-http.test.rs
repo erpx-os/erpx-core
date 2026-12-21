@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,7 +14,10 @@ use erpx_catalog::{
     Dependency, Ed25519Trust, FileStore, Manifest, Migration, ProductId, Registry, RegistryStore,
     Surface, TrustError, TrustPort, TrustSnapshot, TrustedEntry, Version, package_digest, sign,
 };
-use erpx_platform_composition::catalog_verify::{MAX_BODY, PATH, router, router_with_path};
+use erpx_platform_composition::catalog_verify::{
+    Fail, MAX_BODY, PATH, Verdict, load_trusted_policy, router, router_with_path,
+    verify_product_files,
+};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
@@ -81,6 +84,32 @@ fn entry(pair: &Ed25519KeyPair, revoked: bool, expires_at_unix: Option<u64>) -> 
         "revoked": revoked,
         "expires_at_unix": expires_at_unix,
     })
+}
+
+fn entry_roots(pair: &Ed25519KeyPair, roots: &[&str]) -> Value {
+    let mut value = entry(pair, false, None);
+    value["approved_module_roots"] = json!(roots);
+    value
+}
+
+fn signed_roots(pkcs8: &[u8], manifest: &Manifest, roots: &[&str]) -> Manifest {
+    let mut manifest = manifest.clone();
+    manifest.depends_on = roots
+        .iter()
+        .map(|module| Dependency {
+            module: module.to_string(),
+            min_version: Version::new(1, 0, 0),
+        })
+        .collect();
+    manifest.signature = None;
+    manifest.signature = Some(sign(pkcs8, &manifest).unwrap());
+    manifest
+}
+
+fn check(manifest: &Manifest, trust_path: &Path) -> Result<Manifest, String> {
+    let (manifest_path, _manifest) = manifest_file(manifest);
+    let (package_path, _package) = package_file(PACKAGE);
+    verify_product_files(PRODUCT, &manifest_path, &package_path, trust_path)
 }
 
 fn trusted(pair: &Ed25519KeyPair, revoked: bool, expires_at_unix: Option<u64>) -> TrustedEntry {
@@ -261,6 +290,224 @@ async fn legacy_router_denies_oversize_body() {
     let (path, _file) = fresh(json!([entry(&pair, false, None)]));
     let package = vec![b'x'; MAX_BODY];
     let (status, value) = send(router_with_path(path), body(&manifest, &package)).await;
+    denied(status, &value);
+}
+
+fn manifest_file(manifest: &Manifest) -> (PathBuf, tempfile::NamedTempFile) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), serde_json::to_string(manifest).unwrap()).unwrap();
+    (file.path().to_path_buf(), file)
+}
+
+fn package_file(package: &[u8]) -> (PathBuf, tempfile::NamedTempFile) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), package).unwrap();
+    (file.path().to_path_buf(), file)
+}
+
+#[test]
+fn verify_product_files_accepts_signed_package() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([entry(&pair, false, None)]));
+    let (manifest_path, _manifest) = manifest_file(&manifest);
+    let (package_path, _package) = package_file(PACKAGE);
+    let verified = verify_product_files(PRODUCT, &manifest_path, &package_path, &trust_path)
+        .expect("signed package");
+    assert_eq!(verified.product_id.to_string(), PRODUCT);
+    assert_eq!(verified.publisher, PUBLISHER);
+    assert_eq!(verified.version.to_string(), "1.4.0");
+}
+
+#[test]
+fn verify_product_files_rejects_digest_mismatch() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([entry(&pair, false, None)]));
+    let (manifest_path, _manifest) = manifest_file(&manifest);
+    let (package_path, _package) = package_file(b"example-kitchen-package-v2");
+    assert_eq!(
+        verify_product_files(PRODUCT, &manifest_path, &package_path, &trust_path)
+            .expect_err("digest mismatch"),
+        "PRODUCT_DIGEST_MISMATCH"
+    );
+}
+
+#[test]
+fn verify_product_files_rejects_product_mismatch() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([entry(&pair, false, None)]));
+    let (manifest_path, _manifest) = manifest_file(&manifest);
+    let (package_path, _package) = package_file(PACKAGE);
+    assert_eq!(
+        verify_product_files(
+            "external.example.other",
+            &manifest_path,
+            &package_path,
+            &trust_path
+        )
+        .expect_err("product mismatch"),
+        "PRODUCT_MISMATCH"
+    );
+}
+
+#[test]
+fn verify_product_files_rejects_revoked_signer() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([entry(&pair, true, None)]));
+    let (manifest_path, _manifest) = manifest_file(&manifest);
+    let (package_path, _package) = package_file(PACKAGE);
+    assert_eq!(
+        verify_product_files(PRODUCT, &manifest_path, &package_path, &trust_path)
+            .expect_err("revoked signer"),
+        "PRODUCT_REVOKED"
+    );
+}
+
+#[test]
+fn verify_product_files_rejects_unknown_signer() {
+    let (_pair, _pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([]));
+    let (manifest_path, _manifest) = manifest_file(&manifest);
+    let (package_path, _package) = package_file(PACKAGE);
+    assert_eq!(
+        verify_product_files(PRODUCT, &manifest_path, &package_path, &trust_path)
+            .expect_err("unknown signer"),
+        "PRODUCT_UNKNOWN"
+    );
+}
+
+#[test]
+fn verify_product_files_rejects_tampered_manifest() {
+    let (pair, _pkcs8, mut manifest) = fixture();
+    manifest.entrypoint = "/kitchen/orders".to_string();
+    let (trust_path, _trust) = fresh(json!([entry(&pair, false, None)]));
+    let (manifest_path, _manifest) = manifest_file(&manifest);
+    let (package_path, _package) = package_file(PACKAGE);
+    assert_eq!(
+        verify_product_files(PRODUCT, &manifest_path, &package_path, &trust_path)
+            .expect_err("tampered manifest"),
+        "PRODUCT_BAD_SIGNATURE"
+    );
+}
+
+#[test]
+fn verify_product_files_rejects_unsigned_manifest() {
+    let (pair, _pkcs8, mut manifest) = fixture();
+    manifest.signature = None;
+    let (trust_path, _trust) = fresh(json!([entry(&pair, false, None)]));
+    let (manifest_path, _manifest) = manifest_file(&manifest);
+    let (package_path, _package) = package_file(PACKAGE);
+    assert_eq!(
+        verify_product_files(PRODUCT, &manifest_path, &package_path, &trust_path)
+            .expect_err("unsigned manifest"),
+        "PRODUCT_UNSIGNED"
+    );
+}
+
+#[test]
+fn verify_product_files_accepts_exact_approved_roots() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([
+        entry_roots(&pair, &["pos"]),
+        entry_roots(&pair, &["pos"]),
+    ]));
+    assert!(check(&manifest, &trust_path).is_ok());
+}
+
+#[test]
+fn verify_product_files_accepts_approved_roots_in_any_order() {
+    let (pair, pkcs8, manifest) = fixture();
+    let signed = signed_roots(&pkcs8, &manifest, &["pos", "finance"]);
+    let (trust_path, _trust) = fresh(json!([entry_roots(&pair, &["finance", "pos"])]));
+    assert!(check(&signed, &trust_path).is_ok());
+}
+
+#[test]
+fn verify_product_files_rejects_signed_unapproved_root() {
+    let (pair, pkcs8, manifest) = fixture();
+    let signed = signed_roots(&pkcs8, &manifest, &["finance"]);
+    let (trust_path, _trust) = fresh(json!([entry_roots(&pair, &["pos"])]));
+    assert_eq!(
+        check(&signed, &trust_path).expect_err("unapproved root"),
+        "PRODUCT_UNAPPROVED_MODULE"
+    );
+}
+
+#[test]
+fn verify_product_files_rejects_extra_root_beyond_approved_set() {
+    let (pair, pkcs8, manifest) = fixture();
+    let signed = signed_roots(&pkcs8, &manifest, &["pos", "finance"]);
+    let (trust_path, _trust) = fresh(json!([entry_roots(&pair, &["pos"])]));
+    assert_eq!(
+        check(&signed, &trust_path).expect_err("extra root"),
+        "PRODUCT_UNAPPROVED_MODULE"
+    );
+}
+
+#[test]
+fn verify_product_files_rejects_missing_approved_root() {
+    let (pair, pkcs8, manifest) = fixture();
+    let signed = signed_roots(&pkcs8, &manifest, &[]);
+    let (trust_path, _trust) = fresh(json!([entry_roots(&pair, &["pos"])]));
+    assert_eq!(
+        check(&signed, &trust_path).expect_err("missing root"),
+        "PRODUCT_UNAPPROVED_MODULE"
+    );
+}
+
+#[test]
+fn verify_product_files_empty_approved_roots_requires_no_dependencies() {
+    let (pair, pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([entry_roots(&pair, &[])]));
+    let signed = signed_roots(&pkcs8, &manifest, &[]);
+    assert!(check(&signed, &trust_path).is_ok());
+    assert_eq!(
+        check(&manifest, &trust_path).expect_err("declared root"),
+        "PRODUCT_UNAPPROVED_MODULE"
+    );
+}
+
+#[test]
+fn trusted_policy_enforces_allowlist_without_rereading_config() {
+    let (pair, pkcs8, manifest) = fixture();
+    let (trust_path, _trust) = fresh(json!([entry_roots(&pair, &["pos"])]));
+    let policy = load_trusted_policy(&trust_path).unwrap_or_else(|_| panic!("policy"));
+    assert!(matches!(
+        policy.verify(&manifest, PACKAGE),
+        Ok(Verdict::Valid)
+    ));
+    assert!(matches!(
+        policy.verify(&manifest, b"example-kitchen-package-v2"),
+        Ok(Verdict::DigestMismatch)
+    ));
+    let unapproved = signed_roots(&pkcs8, &manifest, &["finance"]);
+    assert!(matches!(
+        policy.verify(&unapproved, PACKAGE),
+        Ok(Verdict::UnapprovedModule)
+    ));
+    let product = ProductId::new(PRODUCT).unwrap();
+    let expected: BTreeSet<String> = ["pos".to_string()].into_iter().collect();
+    assert_eq!(
+        policy.approved_roots(PUBLISHER, OWNER, &product),
+        Some(&expected)
+    );
+    assert!(policy.trust().package(PACKAGE).verify(&manifest).is_ok());
+}
+
+#[test]
+fn trusted_policy_loader_rejects_conflicting_approved_roots() {
+    let (pair, _pkcs8, _manifest) = fixture();
+    let (path, _file) = fresh(json!([
+        entry_roots(&pair, &["pos"]),
+        entry_roots(&pair, &["finance"]),
+    ]));
+    assert!(matches!(load_trusted_policy(&path), Err(Fail::Invalid)));
+}
+
+#[tokio::test]
+async fn legacy_router_denies_even_with_approved_roots() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (path, _file) = fresh(json!([entry_roots(&pair, &["pos"])]));
+    let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
     denied(status, &value);
 }
 

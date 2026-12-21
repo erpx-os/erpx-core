@@ -1,7 +1,8 @@
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -20,6 +21,7 @@ pub const PATH: &str = "/api/v1/catalog/verify";
 pub const TRUST_ENV: &str = "ERPX_CATALOG_TRUST_CONFIG";
 pub const MAX_BODY: usize = 1_048_576;
 const MAX_CONFIG: usize = 1_048_576;
+const MAX_PACKAGE: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +40,7 @@ pub enum Verdict {
     BadSignature,
     UnknownSigner,
     InvalidManifest,
+    UnapprovedModule,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,9 +77,109 @@ struct Entry {
     revoked: bool,
     #[serde(default)]
     expires_at_unix: Option<u64>,
+    #[serde(default)]
+    approved_module_roots: Option<Vec<String>>,
 }
 
-enum Fail {
+struct Pin {
+    entry: TrustedEntry,
+    roots: Option<BTreeSet<String>>,
+}
+
+pub struct TrustedPolicy {
+    pins: Vec<Pin>,
+    trust: Ed25519Trust,
+    now: u64,
+}
+
+impl TrustedPolicy {
+    pub fn verify(&self, manifest: &Manifest, package: &[u8]) -> Result<Verdict, Fail> {
+        let pinned: Vec<&Pin> = self
+            .pins
+            .iter()
+            .filter(|pin| {
+                pin.entry.publisher == manifest.publisher
+                    && pin.entry.owner == manifest.owner
+                    && pin.entry.product_id == manifest.product_id
+            })
+            .collect();
+        if pinned.is_empty() {
+            return Ok(Verdict::UnknownSigner);
+        }
+        if pinned.iter().any(|pin| pin.entry.revoked) {
+            return Ok(Verdict::Revoked);
+        }
+        if pinned.iter().all(|pin| {
+            pin.entry
+                .expires_at
+                .is_some_and(|expires_at| self.now >= expires_at)
+        }) {
+            return Ok(Verdict::Expired);
+        }
+        let specified: Vec<&BTreeSet<String>> =
+            pinned.iter().filter_map(|pin| pin.roots.as_ref()).collect();
+        if !specified.is_empty() {
+            let declared: BTreeSet<&str> = manifest
+                .depends_on
+                .iter()
+                .map(|dependency| dependency.module.as_str())
+                .collect();
+            let approved: BTreeSet<BTreeSet<&str>> = specified
+                .iter()
+                .map(|set| set.iter().map(String::as_str).collect())
+                .collect();
+            if approved.len() != 1
+                || declared.len() != manifest.depends_on.len()
+                || !approved.contains(&declared)
+            {
+                return Ok(Verdict::UnapprovedModule);
+            }
+        }
+        let verdict = match self.trust.package(package).verify(manifest) {
+            Ok(_) => Verdict::Valid,
+            Err(TrustError::DigestMismatch) => Verdict::DigestMismatch,
+            Err(TrustError::Revoked) => Verdict::Revoked,
+            Err(TrustError::Expired) => Verdict::Expired,
+            Err(TrustError::Unsigned | TrustError::UnknownSigner(_)) => Verdict::BadSignature,
+        };
+        Ok(verdict)
+    }
+
+    pub fn approved_roots(
+        &self,
+        publisher: &str,
+        owner: &str,
+        product_id: &ProductId,
+    ) -> Option<&BTreeSet<String>> {
+        let mut found: Option<&BTreeSet<String>> = None;
+        for pin in &self.pins {
+            if pin.entry.publisher != publisher
+                || pin.entry.owner != owner
+                || &pin.entry.product_id != product_id
+            {
+                continue;
+            }
+            if let Some(roots) = &pin.roots {
+                match found {
+                    None => found = Some(roots),
+                    Some(current) if current == roots => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        found
+    }
+
+    pub fn trust(&self) -> &Ed25519Trust {
+        &self.trust
+    }
+
+    pub fn into_trust(self) -> Ed25519Trust {
+        self.trust
+    }
+}
+
+pub enum Fail {
     Unavailable,
     Invalid,
     Stale,
@@ -103,41 +206,82 @@ async fn legacy_denied() -> Response {
 }
 
 fn core(cfg: &Cfg, manifest: &Manifest, package: &[u8]) -> Response {
-    let (entries, trust, now) = match load(cfg) {
-        Ok(loaded) => loaded,
-        Err(error) => return error.response(),
-    };
-    let pinned: Vec<&TrustedEntry> = entries
-        .iter()
-        .filter(|entry| {
-            entry.publisher == manifest.publisher
-                && entry.owner == manifest.owner
-                && entry.product_id == manifest.product_id
-        })
-        .collect();
-    if pinned.is_empty() {
-        return out(Verdict::UnknownSigner, Some(manifest));
+    match evaluate(cfg, manifest, package) {
+        Ok(verdict) => out(verdict, Some(manifest)),
+        Err(error) => error.response(),
     }
-    if pinned.iter().any(|entry| entry.revoked) {
-        return out(Verdict::Revoked, Some(manifest));
-    }
-    if pinned
-        .iter()
-        .all(|entry| entry.expires_at.is_some_and(|expires_at| now >= expires_at))
-    {
-        return out(Verdict::Expired, Some(manifest));
-    }
-    let verdict = match trust.package(package).verify(manifest) {
-        Ok(_) => Verdict::Valid,
-        Err(TrustError::DigestMismatch) => Verdict::DigestMismatch,
-        Err(TrustError::Revoked) => Verdict::Revoked,
-        Err(TrustError::Expired) => Verdict::Expired,
-        Err(TrustError::Unsigned | TrustError::UnknownSigner(_)) => Verdict::BadSignature,
-    };
-    out(verdict, Some(manifest))
 }
 
-fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust, u64), Fail> {
+fn evaluate(cfg: &Cfg, manifest: &Manifest, package: &[u8]) -> Result<Verdict, Fail> {
+    load(cfg)?.verify(manifest, package)
+}
+
+pub fn verify_product_files(
+    requested: &str,
+    manifest_path: &Path,
+    package_path: &Path,
+    trust_path: &Path,
+) -> Result<Manifest, String> {
+    verify_product_files_with_policy(requested, manifest_path, package_path, trust_path)
+        .map(|(manifest, _policy)| manifest)
+}
+
+pub fn verify_product_files_with_policy(
+    requested: &str,
+    manifest_path: &Path,
+    package_path: &Path,
+    trust_path: &Path,
+) -> Result<(Manifest, TrustedPolicy), String> {
+    let requested = ProductId::new(requested).map_err(|_| "PRODUCT_INVALID_ID".to_owned())?;
+    let raw = read_bounded(manifest_path, MAX_CONFIG, "PRODUCT_MANIFEST_UNAVAILABLE")?;
+    let text = String::from_utf8(raw).map_err(|_| "PRODUCT_INVALID_MANIFEST".to_owned())?;
+    let manifest = Manifest::from_json(&text).map_err(|_| "PRODUCT_INVALID_MANIFEST".to_owned())?;
+    if manifest.product_id != requested {
+        return Err("PRODUCT_MISMATCH".to_owned());
+    }
+    if manifest.signature.as_deref().is_none_or(str::is_empty) {
+        return Err("PRODUCT_UNSIGNED".to_owned());
+    }
+    let package = read_bounded(package_path, MAX_PACKAGE, "PRODUCT_PACKAGE_UNAVAILABLE")?;
+    let policy = load(&Cfg {
+        path: Some(trust_path.to_path_buf()),
+    })
+    .map_err(|error| match error {
+        Fail::Unavailable => "TRUST_CONFIG_UNAVAILABLE",
+        Fail::Invalid => "TRUST_CONFIG_INVALID",
+        Fail::Stale => "TRUST_SNAPSHOT_STALE",
+    })?;
+    let verdict = policy.verify(&manifest, &package).map_err(|error| match error {
+        Fail::Unavailable => "TRUST_CONFIG_UNAVAILABLE",
+        Fail::Invalid => "TRUST_CONFIG_INVALID",
+        Fail::Stale => "TRUST_SNAPSHOT_STALE",
+    })?;
+    match verdict {
+        Verdict::Valid => Ok((manifest, policy)),
+        Verdict::UnknownSigner => Err("PRODUCT_UNKNOWN".to_owned()),
+        Verdict::Revoked => Err("PRODUCT_REVOKED".to_owned()),
+        Verdict::Expired => Err("PRODUCT_EXPIRED".to_owned()),
+        Verdict::DigestMismatch => Err("PRODUCT_DIGEST_MISMATCH".to_owned()),
+        Verdict::BadSignature => Err("PRODUCT_BAD_SIGNATURE".to_owned()),
+        Verdict::InvalidManifest => Err("PRODUCT_INVALID_MANIFEST".to_owned()),
+        Verdict::UnapprovedModule => Err("PRODUCT_UNAPPROVED_MODULE".to_owned()),
+    }
+}
+
+fn read_bounded(path: &Path, max: usize, code: &'static str) -> Result<Vec<u8>, String> {
+    let mut file = File::open(path).map_err(|_| code.to_owned())?;
+    let mut raw = Vec::new();
+    file.by_ref()
+        .take(max as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| code.to_owned())?;
+    if raw.len() > max {
+        return Err(code.to_owned());
+    }
+    Ok(raw)
+}
+
+fn load(cfg: &Cfg) -> Result<TrustedPolicy, Fail> {
     let path = match &cfg.path {
         Some(path) => path.clone(),
         None => match std::env::var(TRUST_ENV) {
@@ -155,7 +299,7 @@ fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust, u64), Fail> {
         return Err(Fail::Invalid);
     }
     let snapshot: Snapshot = serde_json::from_slice(&raw).map_err(|_| Fail::Invalid)?;
-    let mut entries = Vec::with_capacity(snapshot.entries.len());
+    let mut pins: Vec<Pin> = Vec::with_capacity(snapshot.entries.len());
     for entry in snapshot.entries {
         let valid_text = |value: &str| {
             !value.is_empty()
@@ -179,22 +323,58 @@ fn load(cfg: &Cfg) -> Result<(Vec<TrustedEntry>, Ed25519Trust, u64), Fail> {
         if let Some(expires_at) = entry.expires_at_unix {
             trusted = trusted.expires_at(expires_at);
         }
-        entries.push(trusted);
+        let roots = match entry.approved_module_roots {
+            None => None,
+            Some(list) => {
+                let mut set = BTreeSet::new();
+                for name in list {
+                    if !valid_text(&name) || !set.insert(name) {
+                        return Err(Fail::Invalid);
+                    }
+                }
+                Some(set)
+            }
+        };
+        if let Some(roots) = &roots {
+            let conflict = pins.iter().any(|pin| {
+                pin.entry.publisher == trusted.publisher
+                    && pin.entry.owner == trusted.owner
+                    && pin.entry.product_id == trusted.product_id
+                    && pin.roots.as_ref().is_some_and(|existing| existing != roots)
+            });
+            if conflict {
+                return Err(Fail::Invalid);
+            }
+        }
+        pins.push(Pin {
+            entry: trusted,
+            roots,
+        });
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .map_err(|_| Fail::Stale)?;
+    let entries: Vec<TrustedEntry> = pins.iter().map(|pin| pin.entry.clone()).collect();
     let trust = Ed25519Trust::from_snapshot(
-        TrustSnapshot::new(
-            entries.clone(),
-            snapshot.issued_at_unix,
-            snapshot.max_age_secs,
-        ),
+        TrustSnapshot::new(entries, snapshot.issued_at_unix, snapshot.max_age_secs),
         now,
     )
     .map_err(|_| Fail::Stale)?;
-    Ok((entries, trust, now))
+    Ok(TrustedPolicy { pins, trust, now })
+}
+
+pub fn load_trusted_policy(path: &Path) -> Result<TrustedPolicy, Fail> {
+    load(&Cfg {
+        path: Some(path.to_path_buf()),
+    })
+}
+
+pub(crate) fn load_trust_snapshot(path: &Path) -> Result<Ed25519Trust, Fail> {
+    let cfg = Cfg {
+        path: Some(path.to_path_buf()),
+    };
+    load(&cfg).map(|policy| policy.trust)
 }
 
 fn out(verdict: Verdict, manifest: Option<&Manifest>) -> Response {
@@ -546,3 +726,147 @@ mod bound {
 
 #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
 pub use bound::{CatalogVerifyTarget, router_for_holdings};
+
+#[cfg(test)]
+mod tests {
+    use super::{Fail, load_trust_snapshot, load_trusted_policy};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn write(name: &str, body: String) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn shared_loader_accepts_fresh_snapshot() {
+        let path = write(
+            "erpx-catalog-verify-trust-fresh.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[]}}",
+                now()
+            ),
+        );
+        let loaded = load_trust_snapshot(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.is_ok());
+    }
+
+    #[test]
+    fn shared_loader_rejects_stale_snapshot() {
+        let path = write(
+            "erpx-catalog-verify-trust-stale.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":60,\"entries\":[]}}",
+                now() - 3600
+            ),
+        );
+        let rejected = load_trust_snapshot(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(rejected, Err(Fail::Stale)));
+    }
+
+    #[test]
+    fn shared_loader_rejects_invalid_and_missing_snapshots() {
+        let missing = std::env::temp_dir().join("erpx-catalog-verify-trust-missing.json");
+        let _ = std::fs::remove_file(&missing);
+        assert!(matches!(
+            load_trust_snapshot(&missing),
+            Err(Fail::Unavailable)
+        ));
+        let invalid = write(
+            "erpx-catalog-verify-trust-invalid.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[],\"extra\":1}}",
+                now()
+            ),
+        );
+        let rejected = load_trust_snapshot(&invalid);
+        let _ = std::fs::remove_file(&invalid);
+        assert!(matches!(rejected, Err(Fail::Invalid)));
+        let bad_entry = write(
+            "erpx-catalog-verify-trust-bad-entry.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[{{\"publisher\":\"\",\"owner\":\"o\",\"product_id\":\"finance\",\"public_key_hex\":\"00\"}}]}}",
+                now()
+            ),
+        );
+        let rejected = load_trust_snapshot(&bad_entry);
+        let _ = std::fs::remove_file(&bad_entry);
+        assert!(matches!(rejected, Err(Fail::Invalid)));
+    }
+
+    fn rooted_entry(roots: &str) -> String {
+        format!(
+            "{{\"publisher\":\"p\",\"owner\":\"o\",\"product_id\":\"finance\",\"public_key_hex\":\"{}\",\"approved_module_roots\":{}}}",
+            "ab".repeat(32),
+            roots
+        )
+    }
+
+    #[test]
+    fn shared_loader_rejects_duplicate_root_names() {
+        let path = write(
+            "erpx-catalog-verify-trust-duplicate-roots.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[{}]}}",
+                now(),
+                rooted_entry("[\"pos\",\"pos\"]")
+            ),
+        );
+        let rejected = load_trusted_policy(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(rejected, Err(Fail::Invalid)));
+    }
+
+    #[test]
+    fn shared_loader_rejects_conflicting_roots_for_same_pin() {
+        let path = write(
+            "erpx-catalog-verify-trust-conflicting-roots.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[{},{}]}}",
+                now(),
+                rooted_entry("[\"pos\"]"),
+                rooted_entry("[\"finance\"]")
+            ),
+        );
+        let rejected = load_trusted_policy(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(rejected, Err(Fail::Invalid)));
+    }
+
+    #[test]
+    fn shared_policy_reports_explicit_empty_roots() {
+        use std::collections::BTreeSet;
+        let path = write(
+            "erpx-catalog-verify-trust-empty-roots.json",
+            format!(
+                "{{\"issued_at_unix\":{},\"max_age_secs\":3600,\"entries\":[{}]}}",
+                now(),
+                rooted_entry("[]")
+            ),
+        );
+        let loaded = load_trusted_policy(&path);
+        let _ = std::fs::remove_file(&path);
+        let policy = match loaded {
+            Ok(policy) => policy,
+            Err(Fail::Unavailable) => panic!("explicit empty roots load: unavailable"),
+            Err(Fail::Invalid) => panic!("explicit empty roots load: invalid"),
+            Err(Fail::Stale) => panic!("explicit empty roots load: stale"),
+        };
+        let product = super::ProductId::new("finance").unwrap();
+        let empty: BTreeSet<String> = BTreeSet::new();
+        assert_eq!(policy.approved_roots("p", "o", &product), Some(&empty));
+        assert_eq!(
+            policy.approved_roots("p", "o", &super::ProductId::new("other.product").unwrap()),
+            None
+        );
+    }
+}
