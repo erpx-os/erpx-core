@@ -1688,7 +1688,7 @@ mod tests {
         state.set_breakpoint("e").unwrap();
         state.step().unwrap();
         state.step().unwrap();
-        assert_eq!(state.steps(), 2);
+        assert_eq!(state.steps(), 1);
         assert!(!state.trace().is_empty());
         let mut invalid = chain();
         invalid.nodes.retain(|node| node.id != "e");

@@ -3682,7 +3682,10 @@ mod tests {
         assert_eq!(escaped_key.validate(), Ok(()));
         let mut duplicate_key = split_joined();
         duplicate_key.nodes[1].config = cfg("{\"join\":\"ghost\",\"join\":\"j\"}");
-        assert_eq!(duplicate_key.validate(), Ok(()));
+        assert_eq!(
+            duplicate_key.validate(),
+            Err(GraphValidationError::InvalidConfig("sp".to_owned()))
+        );
         let mut quoted_fork = n("sp", GraphNodeKind::Split, 1);
         quoted_fork.config = cfg("{\"join\":\"j\\\"1\"}");
         let quoted_join = GraphDocumentView::new(
