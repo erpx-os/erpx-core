@@ -522,13 +522,7 @@ fn error_text(error: &PublicFormError) -> String {
 
 #[allow(non_snake_case)]
 pub fn PublicCustomerForm(port: Arc<dyn PublicFormPort>, config: PublicFormConfig) -> Element {
-    let load_port = port.clone();
-    let load_config = config.clone();
-    let loaded = use_resource(move || {
-        let p = load_port.clone();
-        let c = load_config.clone();
-        async move { p.load(&c) }
-    });
+    let scope = use_signal(|| (port.clone(), config.clone()));
     let mut attempt = use_signal(|| None::<PublicFormAttempt>);
     let mut local_error = use_signal(|| None::<PublicFormError>);
     let contact_name = use_signal(String::new);
@@ -536,16 +530,41 @@ pub fn PublicCustomerForm(port: Arc<dyn PublicFormPort>, config: PublicFormConfi
     let brief = use_signal(String::new);
     let consent = use_signal(|| false);
     let edits = use_signal(|| 0u64);
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match attempt.read().clone() {
-                Some(want) => p
+    let current_scope = { scope.read().clone() };
+    if !Arc::ptr_eq(&current_scope.0, &port) || current_scope.1 != config {
+        let mut next_scope = scope;
+        next_scope.set((port.clone(), config.clone()));
+        let mut next_attempt = attempt;
+        next_attempt.set(None);
+        let mut next_error = local_error;
+        next_error.set(None);
+        let mut next_name = contact_name;
+        next_name.set(String::new());
+        let mut next_detail = contact_detail;
+        next_detail.set(String::new());
+        let mut next_brief = brief;
+        next_brief.set(String::new());
+        let mut next_consent = consent;
+        next_consent.set(false);
+        let mut next_edits = edits;
+        next_edits.set(0);
+    }
+    let loaded = use_resource(move || async move {
+        let (p, c) = scope.read().clone();
+        let outcome = p.load(&c);
+        (p, c, outcome)
+    });
+    let submit = use_resource(move || async move {
+        let (p, c) = scope.read().clone();
+        match attempt.read().clone() {
+            Some(want) if want.config == c => {
+                let key = want.key.clone();
+                let outcome = p
                     .submit(&want.config, want.form_version, &want.submission, &want.key)
-                    .map(Some),
-                None => Ok(None),
+                    .map(Some);
+                (p, c, key, outcome)
             }
+            _ => (p, c, String::new(), Ok(None)),
         }
     });
     let reload = Callback::new(move |_: ()| {
@@ -555,16 +574,31 @@ pub fn PublicCustomerForm(port: Arc<dyn PublicFormPort>, config: PublicFormConfi
         r.restart();
     });
     let got = loaded.read();
-    match (*got).as_ref() {
-        None => rsx! {
+    let stale_load = matches!((*got).as_ref(), Some((seen_port, seen_config, _)) if !Arc::ptr_eq(seen_port, &port) || *seen_config != config);
+    if stale_load {
+        let loading = "Loading form…".to_owned();
+        return rsx! {
             div { class: "cus-root",
                 style { "{CSS}" }
                 section { class: "cus-card", aria_label: "Public form",
-                    p { class: "cus-muted", role: "status", "Loading form…" }
+                    p { class: "cus-muted", role: "status", "{loading}" }
                 }
             }
-        },
-        Some(Err(error)) => {
+        };
+    }
+    match (*got).as_ref() {
+        None => {
+            let loading = "Loading form…".to_owned();
+            rsx! {
+                div { class: "cus-root",
+                    style { "{CSS}" }
+                    section { class: "cus-card", aria_label: "Public form",
+                        p { class: "cus-muted", role: "status", "{loading}" }
+                    }
+                }
+            }
+        }
+        Some((_, _, Err(error))) => {
             let text = error_text(error);
             let can_retry = error.retryable();
             rsx! {
@@ -588,13 +622,29 @@ pub fn PublicCustomerForm(port: Arc<dyn PublicFormPort>, config: PublicFormConfi
                 }
             }
         }
-        Some(Ok(presentation)) => {
+        Some((_, _, Ok(presentation))) => {
             let presentation = presentation.clone();
             let got_submit = submit.read();
             let attempt_now = attempt.read().clone();
             let edits_now = *edits.read();
-            let view_now = form_view_for(attempt_now.as_ref(), (*got_submit).as_ref(), edits_now);
+            let fresh_submit = match ((*got_submit).as_ref(), attempt_now.as_ref()) {
+                (Some((seen_port, seen_config, seen_key, outcome)), Some(want))
+                    if Arc::ptr_eq(seen_port, &port)
+                        && *seen_config == config
+                        && *seen_key == want.key =>
+                {
+                    Some(outcome)
+                }
+                _ => None,
+            };
+            let view_now = form_view_for(attempt_now.as_ref(), fresh_submit, edits_now);
+            let retry_port = port.clone();
+            let retry_config = config.clone();
             let retry_attempt = Callback::new(move |_: ()| {
+                let (seen_port, seen_config) = scope.read().clone();
+                if !Arc::ptr_eq(&seen_port, &retry_port) || seen_config != retry_config {
+                    return;
+                }
                 if attempt.read().is_some() {
                     let mut s = submit;
                     s.restart();
@@ -603,8 +653,13 @@ pub fn PublicCustomerForm(port: Arc<dyn PublicFormPort>, config: PublicFormConfi
             let form_config = config.clone();
             let version_now = presentation.version;
             let view_for_submit = view_now.clone();
+            let submit_port = port.clone();
             let on_submit = Callback::new(move |_: ()| {
                 if matches!(view_for_submit, PublicFormView::Sending) {
+                    return;
+                }
+                let (seen_port, seen_config) = scope.read().clone();
+                if !Arc::ptr_eq(&seen_port, &submit_port) || seen_config != form_config {
                     return;
                 }
                 let draft = PublicFormSubmission {

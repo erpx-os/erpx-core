@@ -565,48 +565,64 @@ fn TicketPortal(
     holding_slug: String,
     initial: Option<String>,
 ) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let stamp = p.scope_stamp();
-            let outcome = p.list_tickets().await;
-            if stamp != p.scope_stamp() {
-                Err(crate::port::stale_org_error())
-            } else {
-                outcome
-            }
-        }
+    let scope = use_signal(|| (port.clone(), port.scope_stamp()));
+    let list = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let outcome = p.list_tickets().await;
+        let outcome = if stamp != p.scope_stamp() {
+            Err(crate::port::stale_org_error())
+        } else {
+            outcome
+        };
+        (p, stamp, outcome)
     });
-    let mut picked = use_signal(|| initial);
+    let mut picked = use_signal(|| initial.clone());
     let mut note = use_signal(String::new);
     let mut ack_intent = use_signal(|| None::<AckIntent>);
     let mut ack_local = use_signal(|| None::<CustomerError>);
-    let ack_port = port.clone();
-    let ack_submit = use_resource(move || {
-        let p = ack_port.clone();
-        async move {
-            match ack_intent.read().clone() {
-                Some(intent) => {
-                    let stamp = p.scope_stamp();
-                    let outcome = p
-                        .acknowledge(&intent.ticket, &intent.note, &intent.key)
-                        .await;
-                    if stamp != intent.stamp || stamp != p.scope_stamp() {
-                        Err(crate::port::stale_org_error())
-                    } else {
-                        outcome.map(Some)
-                    }
+    let current_scope = { scope.read().clone() };
+    let current_stamp = port.scope_stamp();
+    if !Arc::ptr_eq(&current_scope.0, &port) || current_scope.1 != current_stamp {
+        let mut next_scope = scope;
+        next_scope.set((port.clone(), current_stamp));
+        let mut next_picked = picked;
+        next_picked.set(initial.clone());
+        let mut next_note = note;
+        next_note.set(String::new());
+        let mut next_intent = ack_intent;
+        next_intent.set(None);
+        let mut next_local = ack_local;
+        next_local.set(None);
+    }
+    let ack_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match ack_intent.read().clone() {
+            Some(intent) => {
+                let outcome = p
+                    .acknowledge(&intent.ticket, &intent.note, &intent.key)
+                    .await;
+                if stamp != intent.stamp || stamp != p.scope_stamp() {
+                    Err(crate::port::stale_org_error())
+                } else {
+                    outcome.map(Some)
                 }
-                None => Ok(None),
             }
+            None => Ok(None),
         }
     });
     let got = list.read();
+    let fresh_list = match (*got).as_ref() {
+        Some((seen_port, seen_stamp, outcome))
+            if Arc::ptr_eq(seen_port, &port) && *seen_stamp == port.scope_stamp() =>
+        {
+            Some(outcome)
+        }
+        _ => None,
+    };
     let projection: Option<TicketProjection> =
-        (*got).as_ref().and_then(|r| r.as_ref().ok()).cloned();
-    let list_error = (*got).as_ref().and_then(|r| r.as_ref().err().cloned());
-    let waiting = (*got).is_none();
+        fresh_list.and_then(|r| r.as_ref().ok()).cloned();
+    let list_error = fresh_list.and_then(|r| r.as_ref().err().cloned());
+    let waiting = fresh_list.is_none();
     let want = picked.read().clone();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -630,7 +646,13 @@ fn TicketPortal(
         let source = list;
         Callback::new(move |_: ()| {
             let snapshot = source.read();
-            let Some(current) = (*snapshot).as_ref().and_then(|r| r.as_ref().ok()).cloned() else {
+            let Some((seen_port, seen_stamp, current)) = (*snapshot).as_ref() else {
+                return;
+            };
+            if !Arc::ptr_eq(seen_port, &port) || *seen_stamp != port.scope_stamp() {
+                return;
+            }
+            let Some(current) = current.as_ref().ok().cloned() else {
                 return;
             };
             let Some(id) = picked.read().clone() else {
@@ -655,7 +677,7 @@ fn TicketPortal(
             ack_intent.set(Some(AckIntent {
                 ticket,
                 context_key: current.context_key.clone(),
-                stamp: port.scope_stamp(),
+                stamp: seen_stamp.clone(),
                 note: note_value,
                 key,
             }));
@@ -688,6 +710,7 @@ fn TicketPortal(
         }
         _ => false,
     };
+    let loading = "Loading…".to_owned();
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
@@ -703,7 +726,7 @@ fn TicketPortal(
                     }
                 }
                 if waiting {
-                    p { class: "cus-muted", "Loading…" }
+                    p { class: "cus-muted", "{loading}" }
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
