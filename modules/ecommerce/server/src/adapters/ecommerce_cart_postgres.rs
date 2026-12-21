@@ -10,17 +10,20 @@
 //! (`x-erpx-context-*`), exactly as the wave2 composition backend reads
 //! them; this backend never mints a session or authority.
 use super::ecommerce_cart_http::{
-    EcommerceCartAbandonHttpRequest, EcommerceCartCreateHttpRequest, EcommerceCartHttpBackend,
-    EcommerceCartLineHttpRequest, EcommerceCheckoutActionHttpRequest,
+    EcommerceCartAbandonHttpRequest, EcommerceCartCreateHttpRequest, EcommerceCartDetailHttpRequest,
+    EcommerceCartHttpBackend, EcommerceCartLineHttpRequest, EcommerceCheckoutActionHttpRequest,
     EcommerceCheckoutCreateHttpRequest,
 };
 use super::ecommerce_http::{EcommerceHttpFuture, EcommerceHttpResponse};
 use super::wave2_postgres::PgOwnerWrite;
 use crate::application::wave2::{MoneySnapshotWriter, execute_owner_write};
 use crate::domain::cart::{
-    AbandonCart, CreateCart, ValidatedCartLine, ValidatedCheckoutAction, added_subtotal_units,
+    AbandonCart, CART_DETAIL_MAX_LINES, CartDetail, CartDetailLine, CartLineRecord, CartRecord,
+    CreateCart, ValidatedCartLine, ValidatedCheckoutAction, added_subtotal_units,
     cart_abandon_values, cart_add_line_values, cart_create_values, checkout_create_values,
+    valid_cart_identifier,
 };
+use crate::domain::command::valid_currency;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, serde_json};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -57,6 +60,89 @@ pub trait CartQuotePort: Send + Sync {
     ) -> CartQuoteFuture<'a>;
 }
 
+pub const CART_DETAIL_SQL: &str = "SELECT c.id,c.company_id,c.branch_id,c.department_id,c.channel_id,c.party_id,c.warehouse_id,c.currency,c.status,c.created_by,c.version,c.created_at,c.updated_at \
+     FROM ecommerce_carts c \
+     WHERE c.id=$1 AND c.company_id=$2 AND ($3::text IS NULL OR c.branch_id=$3) AND ($4::text IS NULL OR c.department_id=$4)";
+
+pub const CART_LINES_SQL: &str = "SELECT id,cart_id,listing_id,listing_version,product_id,quantity_milli,price_minor,ordinal FROM ecommerce_cart_lines WHERE cart_id=$1 ORDER BY ordinal LIMIT 10001";
+
+const MAX_MILLI: i64 = 9_007_199_254_740_991;
+
+fn valid_cart_detail(cart: &CartRecord, lines: &[CartLineRecord]) -> bool {
+    if !valid_cart_identifier(&cart.id)
+        || !valid_cart_identifier(&cart.company_id)
+        || !valid_cart_identifier(&cart.branch_id)
+        || cart
+            .department_id
+            .as_deref()
+            .is_some_and(|value| !valid_cart_identifier(value))
+        || !valid_cart_identifier(&cart.channel_id)
+        || !valid_cart_identifier(&cart.party_id)
+        || !valid_cart_identifier(&cart.warehouse_id)
+        || !valid_currency(&cart.currency)
+        || !matches!(cart.status.as_str(), "open" | "checked_out" | "abandoned")
+        || !(1..=MAX_MILLI).contains(&cart.version)
+        || !valid_cart_identifier(&cart.created_by)
+        || cart.created_at < 0
+        || cart.updated_at < cart.created_at
+        || lines.len() > CART_DETAIL_MAX_LINES
+    {
+        return false;
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let mut listings = std::collections::BTreeSet::new();
+    let mut ordinals = std::collections::BTreeSet::new();
+    for line in lines {
+        if line.cart_id != cart.id
+            || !valid_cart_identifier(&line.id)
+            || !valid_cart_identifier(&line.listing_id)
+            || !valid_cart_identifier(&line.product_id)
+            || !(1..=MAX_MILLI).contains(&line.listing_version)
+            || !(1..=MAX_MILLI).contains(&line.quantity_milli)
+            || !(0..=MAX_MILLI).contains(&line.price_minor)
+            || !(0..=MAX_MILLI).contains(&line.ordinal)
+            || !ids.insert(line.id.as_str())
+            || !listings.insert(line.listing_id.as_str())
+            || !ordinals.insert(line.ordinal)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn cart_detail_value(cart: CartRecord, mut lines: Vec<CartLineRecord>) -> Result<Value, BusinessError> {
+    if !valid_cart_detail(&cart, &lines) {
+        return Err(unavailable());
+    }
+    lines.sort_by_key(|line| line.ordinal);
+    Ok(CartDetail {
+        id: cart.id,
+        company_id: cart.company_id,
+        branch_id: cart.branch_id,
+        department_id: cart.department_id,
+        channel_id: cart.channel_id,
+        party_id: cart.party_id,
+        warehouse_id: cart.warehouse_id,
+        currency: cart.currency,
+        status: cart.status,
+        version: cart.version,
+        lines: lines
+            .into_iter()
+            .map(|line| CartDetailLine {
+                id: line.id,
+                listing_id: line.listing_id,
+                listing_version: line.listing_version,
+                product_id: line.product_id,
+                quantity_milli: line.quantity_milli,
+                price_minor: line.price_minor,
+                ordinal: line.ordinal,
+            })
+            .collect(),
+    }
+    .to_wire())
+}
+
 type Error = PgTransactionError<BusinessError>;
 
 fn unavailable() -> BusinessError {
@@ -78,6 +164,9 @@ const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
 const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department");
+const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
+const CONTEXT_MODULES: HeaderName = HeaderName::from_static("x-erpx-context-modules");
+const CONTEXT_EXPIRES_AT: HeaderName = HeaderName::from_static("x-erpx-context-expires-at");
 
 #[derive(Clone, Debug)]
 struct Caller {
@@ -93,10 +182,11 @@ fn context_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
     if values.next().is_some() {
         return None;
     }
-    first
-        .to_str()
+    std::str::from_utf8(first.as_bytes())
         .ok()
-        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+        .filter(|value| {
+            !value.is_empty() && value.chars().count() <= 200 && valid_cart_identifier(value)
+        })
         .map(str::to_owned)
 }
 
@@ -108,10 +198,11 @@ fn scope_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>,
     }
     match first {
         None => Ok(None),
-        Some(value) => match value
-            .to_str()
+        Some(value) => match std::str::from_utf8(value.as_bytes())
             .ok()
-            .filter(|text| !text.is_empty() && text.chars().count() <= 200)
+            .filter(|text| {
+                !text.is_empty() && text.chars().count() <= 200 && valid_cart_identifier(text)
+            })
         {
             Some(text) => Ok(Some(text.to_owned())),
             None => Err(unavailable()),
@@ -134,6 +225,75 @@ fn caller(headers: &HeaderMap) -> Result<Caller, BusinessError> {
         branch_id: scope_header(headers, CONTEXT_BRANCH)?,
         department_id: scope_header(headers, CONTEXT_DEPARTMENT)?,
     })
+}
+
+fn stamp_list(headers: &HeaderMap, name: HeaderName) -> Result<Option<Vec<String>>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(unavailable());
+    }
+    match first {
+        None => Ok(None),
+        Some(value) => match value
+            .to_str()
+            .ok()
+            .filter(|text| !text.is_empty() && text.chars().count() <= 8192)
+        {
+            Some(text) => Ok(Some(text.split(',').map(str::to_owned).collect())),
+            None => Err(unavailable()),
+        },
+    }
+}
+
+fn require_read_stamp(headers: &HeaderMap, now: i64) -> Result<(), BusinessError> {
+    let permissions = stamp_list(headers, CONTEXT_PERMISSIONS)?.ok_or_else(|| {
+        BusinessError::new(
+            FailureKind::Forbidden,
+            "ECOMMERCE_PERMISSION_REQUIRED",
+            "Your selected role does not grant E-commerce read access.",
+        )
+    })?;
+    if !permissions.iter().any(|value| value == "commerce.read") {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ECOMMERCE_PERMISSION_REQUIRED",
+            "Your selected role does not grant E-commerce read access.",
+        ));
+    }
+    let modules = stamp_list(headers, CONTEXT_MODULES)?.ok_or_else(|| {
+        BusinessError::new(
+            FailureKind::Forbidden,
+            "ECOMMERCE_MODULE_FORBIDDEN",
+            "Your current role cannot access E-commerce.",
+        )
+    })?;
+    if !modules.iter().any(|value| value == "ecommerce") {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ECOMMERCE_MODULE_FORBIDDEN",
+            "Your current role cannot access E-commerce.",
+        ));
+    }
+    let mut values = headers.get_all(CONTEXT_EXPIRES_AT).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(unavailable());
+    }
+    let value = first.ok_or_else(unavailable)?;
+    let expires_at = value
+        .to_str()
+        .ok()
+        .and_then(|text| text.parse::<i64>().ok())
+        .ok_or_else(unavailable)?;
+    if now >= expires_at {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your selected work context changed. Review the current workspace and role.",
+        ));
+    }
+    Ok(())
 }
 
 /// UTC `YYYY-MM-DD` for a millisecond timestamp (TS `toISOString().slice(0,10)`).
@@ -230,6 +390,81 @@ impl<C: Clock + Send + Sync + 'static> EcommerceCartPostgresBackend<C> {
 impl<C: Clock + Send + Sync + 'static> EcommerceCartHttpBackend
     for EcommerceCartPostgresBackend<C>
 {
+    fn cart_detail<'a>(
+        &'a self,
+        request: EcommerceCartDetailHttpRequest<'a>,
+    ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+        Box::pin(async move {
+            let caller = caller(request.headers)?;
+            require_read_stamp(request.headers, self.clock.now().get())?;
+            if !valid_cart_identifier(request.cart_id) {
+                return Err(BusinessError::invalid(
+                    "ECOMMERCE_REQUEST_INVALID",
+                    "Use one bounded Ecommerce request.",
+                ));
+            }
+            let cart_id = RecordId::new(request.cart_id)?;
+            let pool = self.holding.clone();
+            let row = sqlx::query(CART_DETAIL_SQL)
+                .bind(cart_id.as_str())
+                .bind(caller.company_id.as_str())
+                .bind(caller.branch_id.as_deref())
+                .bind(caller.department_id.as_deref())
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            let row = row.ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "CART_NOT_FOUND",
+                    "Cart not found.",
+                )
+            })?;
+            let cart = CartRecord {
+                id: row.try_get("id").map_err(|_| unavailable())?,
+                company_id: row.try_get("company_id").map_err(|_| unavailable())?,
+                branch_id: row.try_get("branch_id").map_err(|_| unavailable())?,
+                department_id: row
+                    .try_get("department_id")
+                    .map_err(|_| unavailable())?,
+                channel_id: row.try_get("channel_id").map_err(|_| unavailable())?,
+                party_id: row.try_get("party_id").map_err(|_| unavailable())?,
+                warehouse_id: row
+                    .try_get("warehouse_id")
+                    .map_err(|_| unavailable())?,
+                currency: row.try_get("currency").map_err(|_| unavailable())?,
+                status: row.try_get("status").map_err(|_| unavailable())?,
+                created_by: row.try_get("created_by").map_err(|_| unavailable())?,
+                version: row.try_get("version").map_err(|_| unavailable())?,
+                created_at: row.try_get("created_at").map_err(|_| unavailable())?,
+                updated_at: row.try_get("updated_at").map_err(|_| unavailable())?,
+            };
+            let rows = sqlx::query(CART_LINES_SQL)
+                .bind(cart_id.as_str())
+                .fetch_all(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            let mut lines = Vec::with_capacity(rows.len());
+            for row in &rows {
+                lines.push(CartLineRecord {
+                    id: row.try_get("id").map_err(|_| unavailable())?,
+                    cart_id: row.try_get("cart_id").map_err(|_| unavailable())?,
+                    listing_id: row.try_get("listing_id").map_err(|_| unavailable())?,
+                    listing_version: row
+                        .try_get("listing_version")
+                        .map_err(|_| unavailable())?,
+                    product_id: row.try_get("product_id").map_err(|_| unavailable())?,
+                    quantity_milli: row
+                        .try_get("quantity_milli")
+                        .map_err(|_| unavailable())?,
+                    price_minor: row.try_get("price_minor").map_err(|_| unavailable())?,
+                    ordinal: row.try_get("ordinal").map_err(|_| unavailable())?,
+                });
+            }
+            Ok(Self::receipt(&caller, cart_detail_value(cart, lines)?))
+        })
+    }
+
     fn create_cart<'a>(
         &'a self,
         request: EcommerceCartCreateHttpRequest<'a>,
@@ -237,6 +472,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceCartHttpBackend
         Box::pin(async move {
             let caller = caller(request.headers)?;
             let key = CommandKey::new(request.key)?;
+            if !valid_cart_identifier(request.channel_id)
+                || !valid_cart_identifier(request.party_id)
+                || !valid_cart_identifier(request.warehouse_id)
+            {
+                return Err(BusinessError::invalid(
+                    "ECOMMERCE_REQUEST_INVALID",
+                    "Use one bounded Ecommerce request.",
+                ));
+            }
             let cart = CreateCart {
                 key: key.clone(),
                 channel_id: RecordId::new(request.channel_id)?,
@@ -245,6 +489,12 @@ impl<C: Clock + Send + Sync + 'static> EcommerceCartHttpBackend
                 currency: request.currency.to_owned(),
             }
             .validate()?;
+            if !valid_cart_identifier(&cart.id) {
+                return Err(BusinessError::invalid(
+                    "ECOMMERCE_REQUEST_INVALID",
+                    "Use one bounded Ecommerce request.",
+                ));
+            }
             let now = self.clock.now().get();
             let values = cart_create_values(
                 &cart,
@@ -567,6 +817,347 @@ mod tests {
                 "ECOMMERCE_WAVE2_UNAVAILABLE",
                 "{value:?}"
             );
+        }
+    }
+
+    #[test]
+    fn cart_detail_sql_is_the_scoped_read_only_statement() {
+        let normalized = CART_DETAIL_SQL.replace("\\\n     ", " ");
+        assert_eq!(
+            normalized,
+            "SELECT c.id,c.company_id,c.branch_id,c.department_id,c.channel_id,c.party_id,c.warehouse_id,c.currency,c.status,c.created_by,c.version,c.created_at,c.updated_at FROM ecommerce_carts c WHERE c.id=$1 AND c.company_id=$2 AND ($3::text IS NULL OR c.branch_id=$3) AND ($4::text IS NULL OR c.department_id=$4)"
+        );
+        let upper = normalized.to_uppercase();
+        assert!(!normalized.contains(';'));
+        assert!(
+            !upper.contains("INSERT")
+                && !upper.contains("UPDATE ")
+                && !upper.contains("DELETE")
+                && !upper.contains("FOR UPDATE")
+                && !upper.contains("FOR SHARE")
+                && !upper.contains("LOCK TABLE")
+        );
+        assert_eq!(
+            CART_LINES_SQL,
+            "SELECT id,cart_id,listing_id,listing_version,product_id,quantity_milli,price_minor,ordinal FROM ecommerce_cart_lines WHERE cart_id=$1 ORDER BY ordinal LIMIT 10001"
+        );
+    }
+
+    fn sample_record() -> CartRecord {
+        CartRecord {
+            id: "cart-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            department_id: Some("dept-1".to_owned()),
+            channel_id: "channel-1".to_owned(),
+            party_id: "party-1".to_owned(),
+            warehouse_id: "warehouse-1".to_owned(),
+            currency: "THB".to_owned(),
+            status: "open".to_owned(),
+            created_by: "user-9".to_owned(),
+            version: 3,
+            created_at: 1,
+            updated_at: 2,
+        }
+    }
+
+    fn sample_line(ordinal: i64) -> CartLineRecord {
+        CartLineRecord {
+            id: format!("line-{ordinal}"),
+            cart_id: "cart-1".to_owned(),
+            listing_id: format!("listing-{ordinal}"),
+            listing_version: 2,
+            product_id: "product-1".to_owned(),
+            quantity_milli: 2500,
+            price_minor: 1000,
+            ordinal,
+        }
+    }
+
+    #[test]
+    fn cart_detail_validation_refuses_drift() {
+        let cart = sample_record();
+        let lines = vec![sample_line(0)];
+        assert!(valid_cart_detail(&cart, &lines));
+        let mut bad = cart.clone();
+        bad.status = "unknown".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.version = 0;
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.version = MAX_MILLI + 1;
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.branch_id = String::new();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.channel_id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.company_id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.party_id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.warehouse_id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.department_id = Some(String::new());
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.currency = "thb".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.currency = "TH".to_owned();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.created_by = String::new();
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.created_at = -1;
+        assert!(!valid_cart_detail(&bad, &lines));
+        bad = cart.clone();
+        bad.updated_at = 0;
+        assert!(!valid_cart_detail(&bad, &lines));
+        let mut bad_line = sample_line(0);
+        bad_line.cart_id = "cart-2".to_owned();
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+        let mut bad_line = sample_line(0);
+        bad_line.quantity_milli = 0;
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+        let mut bad_line = sample_line(0);
+        bad_line.price_minor = -1;
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+        let mut bad_line = sample_line(0);
+        bad_line.listing_version = 0;
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+        let mut bad_line = sample_line(0);
+        bad_line.id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+        let mut bad_line = sample_line(0);
+        bad_line.listing_id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+        let mut bad_line = sample_line(0);
+        bad_line.product_id = "bad id".to_owned();
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+        let dup = vec![sample_line(0), sample_line(0)];
+        assert!(!valid_cart_detail(&cart, &dup));
+        let mut same_listing = sample_line(1);
+        same_listing.listing_id = "listing-0".to_owned();
+        assert!(!valid_cart_detail(&cart, &[sample_line(0), same_listing]));
+        let mut same_id = sample_line(1);
+        same_id.id = "line-0".to_owned();
+        assert!(!valid_cart_detail(&cart, &[sample_line(0), same_id]));
+    }
+
+    #[test]
+    fn cart_detail_wire_has_eleven_camel_case_keys_and_sorted_lines() {
+        let wire = cart_detail_value(sample_record(), vec![sample_line(1), sample_line(0)])
+            .unwrap();
+        let object = wire.as_object().unwrap();
+        assert_eq!(object.len(), 11);
+        let mut keys = object.keys().map(String::as_str).collect::<Vec<&str>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "branchId",
+                "channelId",
+                "companyId",
+                "currency",
+                "departmentId",
+                "id",
+                "lines",
+                "partyId",
+                "status",
+                "version",
+                "warehouseId"
+            ]
+        );
+        assert_eq!(wire["companyId"].as_str(), Some("company-1"));
+        let lines = wire["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["ordinal"].as_i64(), Some(0));
+        assert_eq!(lines[1]["ordinal"].as_i64(), Some(1));
+        assert_eq!(lines[0].as_object().unwrap().len(), 7);
+        let text = wire.to_string();
+        for protected in ["createdBy", "createdAt", "updatedAt", "user-9", "cartId"] {
+            assert!(!text.contains(protected), "must not leak {protected}");
+        }
+        let bad = { let mut c = sample_record(); c.currency = "thb".to_owned(); c };
+        assert_eq!(
+            cart_detail_value(bad, vec![sample_line(0)]).unwrap_err().code,
+            "ECOMMERCE_WAVE2_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn require_read_stamp_enforces_present_gateway_stamps() {
+        use erpx_platform_runtime_server::public::http_support::HeaderValue;
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "ECOMMERCE_PERMISSION_REQUIRED"
+        );
+        headers.insert(
+            CONTEXT_PERMISSIONS,
+            HeaderValue::from_static("finance.read"),
+        );
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "ECOMMERCE_PERMISSION_REQUIRED"
+        );
+        headers.insert(
+            CONTEXT_PERMISSIONS,
+            HeaderValue::from_static("finance.read,commerce.read"),
+        );
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "ECOMMERCE_MODULE_FORBIDDEN"
+        );
+        headers.insert(CONTEXT_MODULES, HeaderValue::from_static("inventory"));
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "ECOMMERCE_MODULE_FORBIDDEN"
+        );
+        headers.insert(CONTEXT_MODULES, HeaderValue::from_static("ecommerce"));
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "ECOMMERCE_WAVE2_UNAVAILABLE"
+        );
+        headers.insert(CONTEXT_EXPIRES_AT, HeaderValue::from_static("100"));
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "WORK_CONTEXT_CHANGED"
+        );
+        headers.insert(CONTEXT_EXPIRES_AT, HeaderValue::from_static("101"));
+        assert!(require_read_stamp(&headers, 100).is_ok());
+        headers.insert(CONTEXT_EXPIRES_AT, HeaderValue::from_static("soon"));
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "ECOMMERCE_WAVE2_UNAVAILABLE"
+        );
+        headers.insert(CONTEXT_EXPIRES_AT, HeaderValue::from_static("101"));
+        headers.append(
+            CONTEXT_PERMISSIONS,
+            HeaderValue::from_static("commerce.read"),
+        );
+        assert_eq!(
+            require_read_stamp(&headers, 100).unwrap_err().code,
+            "ECOMMERCE_WAVE2_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn cart_detail_validation_preserves_unicode_and_refuses_traversal_scope_ids() {
+        let cart = sample_record();
+        let lines = vec![sample_line(0)];
+        let mut unicode = cart.clone();
+        unicode.id = "かご-ü-1".to_owned();
+        unicode.branch_id = "支店-東京-1".to_owned();
+        unicode.department_id = Some("café-dépt-1".to_owned());
+        unicode.company_id = "公司-ü-1".to_owned();
+        unicode.created_by = "用户-9".to_owned();
+        let mut unicode_line = sample_line(0);
+        unicode_line.cart_id = unicode.id.clone();
+        unicode_line.product_id = "商品-ü-1".to_owned();
+        unicode_line.listing_id = "目録-0".to_owned();
+        assert!(valid_cart_detail(&unicode, &[unicode_line]));
+        for value in [
+            "bad id",
+            "bad\tid",
+            " branch-1",
+            "branch-1 ",
+            "..",
+            "../branch-1",
+            "a/b",
+            "a\\b",
+        ] {
+            let mut bad = cart.clone();
+            bad.branch_id = value.to_owned();
+            assert!(!valid_cart_detail(&bad, &lines), "branch {value:?}");
+            bad = cart.clone();
+            bad.department_id = Some(value.to_owned());
+            assert!(!valid_cart_detail(&bad, &lines), "department {value:?}");
+            bad = cart.clone();
+            bad.created_by = value.to_owned();
+            assert!(!valid_cart_detail(&bad, &lines), "created_by {value:?}");
+            bad = cart.clone();
+            bad.company_id = value.to_owned();
+            assert!(!valid_cart_detail(&bad, &lines), "company {value:?}");
+        }
+        let mut bad_line = sample_line(0);
+        bad_line.product_id = "../product-1".to_owned();
+        assert!(!valid_cart_detail(&cart, &[bad_line]));
+    }
+
+    #[test]
+    fn caller_refuses_traversal_and_whitespace_scope_identifiers() {
+        use erpx_platform_runtime_server::public::http_support::HeaderValue;
+        let scoped = |branch: &str, department: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTEXT_USER, HeaderValue::from_static("user-1"));
+            headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("company-1"));
+            headers.insert(CONTEXT_BRANCH, HeaderValue::from_str(branch).unwrap());
+            headers.insert(
+                CONTEXT_DEPARTMENT,
+                HeaderValue::from_str(department).unwrap(),
+            );
+            caller(&headers)
+        };
+        let resolved = scoped("支店-東京-1", "café-dépt-1").unwrap();
+        assert_eq!(resolved.branch_id.as_deref(), Some("支店-東京-1"));
+        assert_eq!(resolved.department_id.as_deref(), Some("café-dépt-1"));
+        for value in ["bad id", "..", "../branch-1", "a/b", "a\\b"] {
+            assert_eq!(
+                scoped(value, "dept-1").unwrap_err().code,
+                "ECOMMERCE_WAVE2_UNAVAILABLE",
+                "branch {value:?}"
+            );
+            assert_eq!(
+                scoped("branch-1", value).unwrap_err().code,
+                "ECOMMERCE_WAVE2_UNAVAILABLE",
+                "department {value:?}"
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_USER, HeaderValue::from_static("user-1"));
+        headers.insert(
+            CONTEXT_COMPANY,
+            HeaderValue::from_static("../company-1"),
+        );
+        assert_eq!(
+            caller(&headers).unwrap_err().code,
+            "ECOMMERCE_WAVE2_UNAVAILABLE"
+        );
+        headers.insert(CONTEXT_USER, HeaderValue::from_static("bad id"));
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("company-1"));
+        assert_eq!(caller(&headers).unwrap_err().code, "SIGN_IN_REQUIRED");
+    }
+
+    #[test]
+    fn caller_accepts_unicode_context_and_refuses_invalid_utf8_headers() {
+        use erpx_platform_runtime_server::public::http_support::HeaderValue;
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_USER, HeaderValue::from_str("用户-ü-1").unwrap());
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_str("公司-東京-1").unwrap());
+        let resolved = caller(&headers).unwrap();
+        assert_eq!(resolved.user_id, "用户-ü-1");
+        assert_eq!(resolved.company_id, "公司-東京-1");
+        for name in [CONTEXT_USER, CONTEXT_COMPANY, CONTEXT_BRANCH, CONTEXT_DEPARTMENT] {
+            let mut bad = headers.clone();
+            bad.insert(name.clone(), HeaderValue::from_bytes(&[0xFF, 0xFE]).unwrap());
+            let code = caller(&bad).unwrap_err().code;
+            if name == CONTEXT_USER {
+                assert_eq!(code, "SIGN_IN_REQUIRED", "{name:?}");
+            } else {
+                assert_eq!(code, "ECOMMERCE_WAVE2_UNAVAILABLE", "{name:?}");
+            }
         }
     }
 }
