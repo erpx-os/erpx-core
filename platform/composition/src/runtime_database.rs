@@ -604,4 +604,188 @@ mod tests {
             "ISOLATED_DATABASE_NOT_DISTINCT"
         );
     }
+
+    #[tokio::test]
+    #[ignore = "requires ERPX_TEST_ADMIN_URL with erpx_test_restore_src and erpx_test_restore_dst fixture roles"]
+    async fn arch03_restore_fixture_principals_reciprocal_access() {
+        use sqlx::{Connection, Row};
+        use std::str::FromStr as _;
+        let admin_url =
+            std::env::var("ERPX_TEST_ADMIN_URL").expect("ERPX_TEST_ADMIN_URL required");
+        let admin_options =
+            sqlx::postgres::PgConnectOptions::from_str(&admin_url).expect("invalid admin URL");
+        assert_eq!(admin_options.get_host(), "127.0.0.1");
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
+        assert_eq!(admin_options.get_database(), Some("postgres"));
+        assert_eq!(admin_options.get_username(), "erpx_test_admin");
+        let mut admin = sqlx::postgres::PgConnection::connect_with(&admin_options)
+            .await
+            .expect("test administrator unavailable");
+        let flags = sqlx::query("SELECT rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user")
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
+        assert!(!flags.try_get::<bool, _>("rolsuper").unwrap());
+        assert!(flags.try_get::<bool, _>("rolcreatedb").unwrap());
+        assert!(!flags.try_get::<bool, _>("rolcreaterole").unwrap());
+        let pair = [
+            (uuid::Uuid::new_v4().simple().to_string(), "arch03_a"),
+            (uuid::Uuid::new_v4().simple().to_string(), "arch03_b"),
+        ];
+        let names: Vec<String> = pair
+            .iter()
+            .map(|(token, _)| format!("erpx_dev_rust_{token}"))
+            .collect();
+        let mut created: Vec<String> = Vec::new();
+        let mut setup_error: Option<sqlx::Error> = None;
+        for ((token, slot), name) in pair.iter().zip(&names) {
+            match sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE DATABASE \"{name}\" TEMPLATE template0"
+            )))
+            .execute(&mut admin)
+            .await
+            {
+                Ok(_) => created.push(name.clone()),
+                Err(error) => {
+                    setup_error = Some(error);
+                    break;
+                }
+            }
+            if let Err(error) = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; COMMENT ON DATABASE \"{name}\" IS 'erpx-rust-test:{token}:{slot}'"
+            )))
+            .execute(&mut admin)
+            .await
+            {
+                setup_error = Some(error);
+                break;
+            }
+        }
+        if let Some(error) = setup_error {
+            for name in &created {
+                let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "DROP DATABASE \"{name}\""
+                )))
+                .execute(&mut admin)
+                .await;
+            }
+            panic!("fixture setup failed: {error:?}");
+        }
+        let name_a = names[0].clone();
+        let name_b = names[1].clone();
+        let opts = admin_options.clone();
+        let run = tokio::spawn(async move {
+            let pool_a = connect_pool(
+                &DatabaseConfig::from_options(opts.clone().database(&name_a)).unwrap(),
+                PoolLimits {
+                    max_connections: 2,
+                    acquire_timeout: std::time::Duration::from_secs(5),
+                },
+            )
+            .await
+            .unwrap();
+            let pool_b = connect_pool(
+                &DatabaseConfig::from_options(opts.clone().database(&name_b)).unwrap(),
+                PoolLimits {
+                    max_connections: 2,
+                    acquire_timeout: std::time::Duration::from_secs(5),
+                },
+            )
+            .await
+            .unwrap();
+            for pool in [&pool_a, &pool_b] {
+                sqlx::query("CREATE TABLE arch03_probe(value text NOT NULL)")
+                    .execute(pool.raw())
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO arch03_probe VALUES('sentinel')")
+                    .execute(pool.raw())
+                    .await
+                    .unwrap();
+                sqlx::query("REVOKE ALL ON TABLE arch03_probe FROM PUBLIC")
+                    .execute(pool.raw())
+                    .await
+                    .unwrap();
+            }
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "GRANT CONNECT ON DATABASE \"{name_a}\" TO erpx_test_restore_src; GRANT USAGE ON SCHEMA public TO erpx_test_restore_src; GRANT SELECT ON TABLE arch03_probe TO erpx_test_restore_src"
+            )))
+            .execute(pool_a.raw())
+            .await
+            .unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "GRANT CONNECT ON DATABASE \"{name_b}\" TO erpx_test_restore_dst; GRANT USAGE ON SCHEMA public TO erpx_test_restore_dst; GRANT SELECT ON TABLE arch03_probe TO erpx_test_restore_dst"
+            )))
+            .execute(pool_b.raw())
+            .await
+            .unwrap();
+            const ACCESS_SQL: &str = "SELECT has_database_privilege('erpx_test_restore_src', $1, 'CONNECT') AS src_a_connect, has_database_privilege('erpx_test_restore_dst', $1, 'CONNECT') AS dst_a_connect, has_database_privilege('erpx_test_restore_src', $2, 'CONNECT') AS src_b_connect, has_database_privilege('erpx_test_restore_dst', $2, 'CONNECT') AS dst_b_connect, has_table_privilege('erpx_test_restore_src', 'arch03_probe', 'SELECT') AS src_probe_select, has_table_privilege('erpx_test_restore_dst', 'arch03_probe', 'SELECT') AS dst_probe_select";
+            let access_a = sqlx::query(ACCESS_SQL)
+                .bind(&name_a)
+                .bind(&name_b)
+                .fetch_one(pool_a.raw())
+                .await
+                .unwrap();
+            assert!(access_a.try_get::<bool, _>("src_a_connect").unwrap());
+            assert!(!access_a.try_get::<bool, _>("dst_a_connect").unwrap());
+            assert!(!access_a.try_get::<bool, _>("src_b_connect").unwrap());
+            assert!(access_a.try_get::<bool, _>("dst_b_connect").unwrap());
+            assert!(access_a.try_get::<bool, _>("src_probe_select").unwrap());
+            assert!(!access_a.try_get::<bool, _>("dst_probe_select").unwrap());
+            let access_b = sqlx::query(ACCESS_SQL)
+                .bind(&name_a)
+                .bind(&name_b)
+                .fetch_one(pool_b.raw())
+                .await
+                .unwrap();
+            assert!(access_b.try_get::<bool, _>("dst_b_connect").unwrap());
+            assert!(!access_b.try_get::<bool, _>("src_b_connect").unwrap());
+            assert!(!access_b.try_get::<bool, _>("dst_a_connect").unwrap());
+            assert!(access_b.try_get::<bool, _>("src_a_connect").unwrap());
+            assert!(access_b.try_get::<bool, _>("dst_probe_select").unwrap());
+            assert!(!access_b.try_get::<bool, _>("src_probe_select").unwrap());
+            pool_a.close().await;
+            pool_b.close().await;
+        })
+        .await;
+        for ((token, slot), name) in pair.iter().zip(&names) {
+            let own = sqlx::query("SELECT pg_get_userbyid(datdba)::text AS owner,shobj_description(oid,'pg_database') AS lease FROM pg_database WHERE datname=$1")
+                .bind(name)
+                .fetch_one(&mut admin)
+                .await
+                .unwrap();
+            assert_eq!(own.try_get::<String, _>("owner").unwrap(), "erpx_test_admin");
+            assert_eq!(
+                own.try_get::<String, _>("lease").unwrap(),
+                format!("erpx-rust-test:{token}:{slot}")
+            );
+            for attempt in 0..30 {
+                match sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "DROP DATABASE \"{name}\""
+                )))
+                .execute(&mut admin)
+                .await
+                {
+                    Ok(_) => break,
+                    Err(e)
+                        if e.as_database_error().and_then(|d| d.code()).as_deref()
+                            == Some("55006")
+                            && attempt < 29 =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await
+                    }
+                    Err(e) => panic!(
+                        "cleanup failed: {:?}",
+                        e.as_database_error().and_then(|d| d.code())
+                    ),
+                }
+            }
+        }
+        if let Err(e) = run {
+            if e.is_panic() {
+                std::panic::resume_unwind(e.into_panic());
+            }
+            panic!("restore principals test cancelled");
+        }
+    }
 }
