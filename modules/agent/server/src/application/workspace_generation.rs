@@ -1,9 +1,11 @@
 use crate::application::supplementary_menu::{MenuGenerationFunding, MenuGenerationPorts};
-use crate::domain::quota::FundingSource;
+use crate::domain::quota::{AiRatedCostPlusCharge, FundingSource, QuotaOutcome};
 use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
-use crate::domain::supplementary_menu::{ApprovedFields, MenuDefinition, MenuDefinitionState};
+use crate::domain::supplementary_menu::{
+    ApprovedFields, MenuDefinition, MenuDefinitionState, MenuFieldKind,
+};
 use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
-use crate::domain::transport::{AiGatewayScope, AiMessage, loopback_base_url};
+use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage, loopback_base_url};
 use crate::domain::workspace_document::{DocumentNode, NodePropValue, WorkspaceDocument};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -58,6 +60,62 @@ pub struct WorkspaceGenerationRecord {
     pub model: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cost_attribution: WorkspaceCostAttribution,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceCostAttribution {
+    PendingEvidence {
+        funding_source: FundingSource,
+        request_id: String,
+    },
+    NotChargeable {
+        funding_source: Option<FundingSource>,
+    },
+}
+
+impl WorkspaceCostAttribution {
+    pub fn rate_cost_plus(
+        &self,
+        reconciled: bool,
+        provider_statement_id: &str,
+        verified_provider_cost_satang: i64,
+        markup_percent: Option<i64>,
+        price_revision_id: Option<&str>,
+    ) -> Result<AiRatedCostPlusCharge, BusinessError> {
+        match self {
+            Self::PendingEvidence {
+                funding_source,
+                request_id,
+            } => funding_source.rate_cost_plus(
+                QuotaOutcome::Succeeded,
+                reconciled,
+                request_id,
+                provider_statement_id,
+                verified_provider_cost_satang,
+                markup_percent,
+                price_revision_id,
+            ),
+            Self::NotChargeable {
+                funding_source: Some(source),
+            } => source.rate_cost_plus(
+                QuotaOutcome::Succeeded,
+                reconciled,
+                "",
+                provider_statement_id,
+                verified_provider_cost_satang,
+                markup_percent,
+                price_revision_id,
+            ),
+            Self::NotChargeable {
+                funding_source: None,
+            } => Err(BusinessError::new(
+                FailureKind::Conflict,
+                "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE",
+                "Only ERPX-funded AI provider cost can be rated as an ERPX AI charge.",
+            )),
+        }
+    }
 }
 
 pub trait WorkspaceGenerationStore: Send {
@@ -112,12 +170,760 @@ fn unprojected_field() -> BusinessError {
     )
 }
 
+fn outbound_rejected() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_GENERATION_OUTBOUND_REJECTED",
+        "The generation request contains data outside the approved projected schema or synthetic fixtures and was not sent to the AI provider.",
+    )
+}
+
+const OUTBOUND_KEYS: [&str; 8] = [
+    "instruction",
+    "workspaceId",
+    "companyId",
+    "menuId",
+    "sourceVersion",
+    "menuVersion",
+    "projectedSchema",
+    "syntheticRows",
+];
+
+fn hex_at(chars: &[char], start: usize, len: usize) -> Option<u32> {
+    if start + len > chars.len() {
+        return None;
+    }
+    let mut value = 0u32;
+    for &c in &chars[start..start + len] {
+        value = value.checked_mul(16)?.checked_add(c.to_digit(16)?)?;
+    }
+    Some(value)
+}
+
+fn unescape_once(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            let n = chars[i + 1];
+            if (n == 'u' || n == 'U') && i + 5 < chars.len() {
+                if let Some(code) = hex_at(&chars, i + 2, 4) {
+                    if (0xD800..0xDC00).contains(&code)
+                        && i + 11 < chars.len()
+                        && chars[i + 6] == '\\'
+                        && (chars[i + 7] == 'u' || chars[i + 7] == 'U')
+                    {
+                        if let Some(low) = hex_at(&chars, i + 8, 4)
+                            .filter(|l| (0xDC00..0xE000).contains(l))
+                        {
+                            let cp =
+                                0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                            if let Some(ch) = char::from_u32(cp) {
+                                out.push(ch);
+                            }
+                            i += 12;
+                            continue;
+                        }
+                    }
+                    if let Some(ch) = char::from_u32(code) {
+                        out.push(ch);
+                    }
+                    i += 6;
+                    continue;
+                }
+            }
+            if n == 'x' {
+                if let Some(code) =
+                    hex_at(&chars, i + 2, 2).and_then(char::from_u32)
+                {
+                    out.push(code);
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push(match n {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                other => other,
+            });
+            i += 2;
+            continue;
+        }
+        if c == '%' && i + 2 < chars.len() {
+            if let Some(code) = hex_at(&chars, i + 1, 2)
+                .and_then(char::from_u32)
+                .filter(|ch| ch.is_ascii_graphic() || *ch == ' ')
+            {
+                out.push(code);
+                i += 3;
+                continue;
+            }
+        }
+        if c == '&' {
+            let span = 11.min(chars.len() - i);
+            if let Some(end) =
+                chars[i..i + span].iter().position(|&ch| ch == ';')
+            {
+                let body: String = if end >= 2 {
+                    chars[i + 1..i + end].iter().collect()
+                } else {
+                    String::new()
+                };
+                let parsed = body
+                    .strip_prefix("#x")
+                    .or_else(|| body.strip_prefix("#X"))
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .or_else(|| {
+                        body.strip_prefix('#')
+                            .and_then(|d| d.parse::<u32>().ok())
+                    });
+                if let Some(ch) = parsed.and_then(char::from_u32) {
+                    out.push(ch);
+                    i += end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn canonical(text: &str) -> String {
+    let mut cur = text.to_owned();
+    for _ in 0..4 {
+        let next = unescape_once(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur.chars()
+        .filter(|c| !matches!(*c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn token_span(hay: &str, needle: &str) -> Option<(usize, usize)> {
+    let h: Vec<char> = hay.chars().collect();
+    let n: Vec<char> = needle.chars().collect();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    for i in 0..=h.len() - n.len() {
+        if h[i..i + n.len()] != n[..] {
+            continue;
+        }
+        let lok = if i == 0 || !word(n[0]) {
+            true
+        } else {
+            let p = h[i - 1];
+            if word(p) {
+                false
+            } else if p == '.' || p == '-' {
+                i < 2 || !word(h[i - 2])
+            } else {
+                true
+            }
+        };
+        let j = i + n.len();
+        let rok = if j == h.len() || !word(n[n.len() - 1]) {
+            true
+        } else {
+            let q = h[j];
+            if word(q) {
+                false
+            } else if q == '.' || q == '-' {
+                j + 1 >= h.len() || !word(h[j + 1])
+            } else {
+                true
+            }
+        };
+        if lok && rok {
+            return Some((i, n.len()));
+        }
+    }
+    None
+}
+
+fn token_hit(hay: &str, needle: &str) -> bool {
+    token_span(hay, needle).is_some()
+}
+
+fn distinctive(text: &str) -> bool {
+    text.chars().any(|c| !c.is_lowercase())
+}
+
+fn normalize_plain(mantissa: &str) -> String {
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f.trim_end_matches('0')),
+        None => (mantissa, ""),
+    };
+    let int = int.trim_start_matches('0');
+    let int = if int.is_empty() { "0" } else { int };
+    if frac.is_empty() {
+        int.to_owned()
+    } else {
+        format!("{int}.{frac}")
+    }
+}
+
+fn shift_decimal(mantissa: &str, exp: i32) -> String {
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    let digits = format!("{int}{frac}");
+    let point = int.len() as i32 + exp;
+    let shifted = if point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
+    } else if (point as usize) >= digits.len() {
+        format!("{digits}{}", "0".repeat(point as usize - digits.len()))
+    } else {
+        format!(
+            "{}.{}",
+            &digits[..point as usize],
+            &digits[point as usize..]
+        )
+    };
+    normalize_plain(&shifted)
+}
+
+fn normalize_decimal(raw: &str) -> String {
+    let stripped: String = raw.chars().filter(|c| *c != ',').collect();
+    let cleaned = stripped.strip_prefix('-').unwrap_or(&stripped);
+    if let Some(at) = cleaned.find(['e', 'E']) {
+        let (mantissa, exp_part) = cleaned.split_at(at);
+        if mantissa.chars().any(|c| c.is_ascii_digit()) {
+            if let Ok(exp) = exp_part[1..].parse::<i32>() {
+                return shift_decimal(mantissa, exp);
+            }
+        }
+    }
+    normalize_plain(cleaned)
+}
+
+fn decimal_of_number(number: &serde_json::Number) -> Option<String> {
+    let dec = normalize_decimal(&number.to_string());
+    (!dec.is_empty()).then_some(dec)
+}
+
+fn parse_decimal_str(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    if body.is_empty() {
+        return None;
+    }
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for c in body.chars() {
+        match c {
+            '0'..='9' | ',' => {
+                seen_digit = seen_digit || c.is_ascii_digit();
+            }
+            '.' if !seen_dot => {
+                seen_dot = true;
+            }
+            _ => return None,
+        }
+    }
+    seen_digit.then(|| normalize_decimal(body))
+}
+
+fn significant_digits(dec: &str) -> usize {
+    dec.chars()
+        .filter(|c| c.is_ascii_digit())
+        .skip_while(|c| *c == '0')
+        .count()
+}
+
+fn scan_decimals(text: &str) -> Vec<(String, usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == ',') {
+            i += 1;
+        }
+        if i < chars.len()
+            && chars[i] == '.'
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_digit()
+        {
+            i += 1;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+            let mut j = i + 1;
+            if j < chars.len() && (chars[j] == '+' || chars[j] == '-') {
+                j += 1;
+            }
+            if j < chars.len() && chars[j].is_ascii_digit() {
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    j += 1;
+                }
+                i = j;
+            }
+        }
+        let prev_ok = start == 0 || {
+            let p = chars[start - 1];
+            !(p.is_alphanumeric() || p == '_' || p == '.' || p == ',')
+        };
+        if prev_ok {
+            let raw: String = chars[start..i].iter().collect();
+            out.push((normalize_decimal(&raw), start, i - start));
+        }
+    }
+    out
+}
+
+fn decimal_span(text: &str, target: &str) -> Option<(usize, usize)> {
+    scan_decimals(text)
+        .into_iter()
+        .find(|(dec, _, _)| dec == target)
+        .map(|(_, start, len)| (start, len))
+}
+
+fn numeric_tokens(text: &str, set: &mut BTreeSet<String>) {
+    for (dec, _, _) in scan_decimals(text) {
+        if let Some(int) = dec.split('.').next() {
+            set.insert(int.to_owned());
+        }
+        set.insert(dec);
+    }
+}
+
+fn words_with_spans(text: &str) -> Vec<(String, usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_alphanumeric() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push((chars[start..i].iter().collect(), start, i - start));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn copy_context(words: &[(String, usize, usize)], span: (usize, usize)) -> bool {
+    let end = span.0 + span.1;
+    let before: Vec<&str> = words
+        .iter()
+        .filter(|w| w.1 + w.2 <= span.0)
+        .map(|w| w.0.as_str())
+        .collect();
+    let after: Vec<&str> = words
+        .iter()
+        .filter(|w| w.1 >= end)
+        .map(|w| w.0.as_str())
+        .collect();
+    const STRONG: [&str; 27] = [
+        "use",
+        "using",
+        "used",
+        "set",
+        "sets",
+        "setting",
+        "assign",
+        "assigned",
+        "default",
+        "defaults",
+        "defaulted",
+        "initial",
+        "initialize",
+        "fill",
+        "filled",
+        "prefill",
+        "populate",
+        "insert",
+        "copy",
+        "copied",
+        "paste",
+        "enter",
+        "write",
+        "cap",
+        "capped",
+        "limit",
+        "limited",
+    ];
+    if before.iter().rev().take(4).any(|w| STRONG.contains(w)) {
+        return true;
+    }
+    if let Some(last) = before.last() {
+        if ["to", "at", "with", "into", "as", "is", "be", "equals", "equal", "for", "from"]
+            .contains(last)
+        {
+            return true;
+        }
+    }
+    after
+        .iter()
+        .take(2)
+        .any(|w| ["as", "is", "equals", "equal", "default", "defaults"].contains(w))
+}
+
+fn near_context(
+    words: &[(String, usize, usize)],
+    span: (usize, usize),
+    ctx: &[String],
+) -> bool {
+    if ctx.is_empty() {
+        return false;
+    }
+    let end = span.0 + span.1;
+    let mut window: Vec<&str> = words
+        .iter()
+        .filter(|w| w.1 + w.2 <= span.0)
+        .map(|w| w.0.as_str())
+        .collect();
+    let before_len = window.len();
+    for w in words.iter().filter(|w| w.1 >= end) {
+        window.push(w.0.as_str());
+    }
+    let count = window.len();
+    let lo = before_len.saturating_sub(4);
+    let hi = (before_len + 4).min(count);
+    ctx.iter()
+        .any(|c| window[lo..hi].iter().any(|w| *w == c.as_str()))
+}
+
+fn sensitive_alias(text: &str) -> bool {
+    let compact: String = canonical(text)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    compact == "auth"
+        || compact == "pin"
+        || compact == "otp"
+        || compact == "cvv"
+        || [
+            "password",
+            "passwd",
+            "secret",
+            "token",
+            "apikey",
+            "accesskey",
+            "privatekey",
+            "credential",
+            "credentials",
+            "authorization",
+            "bankaccount",
+            "iban",
+            "salary",
+            "wage",
+            "payroll",
+        ]
+        .iter()
+        .any(|a| compact.contains(*a))
+}
+
+fn validate_outbound(
+    input: &WorkspaceGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+    endpoint: &AiEndpoint,
+) -> Result<(), BusinessError> {
+    let request = workspace_generation_request(input, projected, rows);
+    let object = request.as_object().ok_or_else(outbound_rejected)?;
+    if object.len() != OUTBOUND_KEYS.len()
+        || OUTBOUND_KEYS.iter().any(|key| !object.contains_key(*key))
+    {
+        return Err(outbound_rejected());
+    }
+    let approved =
+        ApprovedFields::new(input.approved_extension_fields.iter().cloned());
+    let expected = project_schema(
+        &input.source_menu,
+        &approved,
+        &input.field_access,
+        input.money_read,
+    )
+    .map_err(|_| outbound_rejected())?;
+    if *projected != expected {
+        return Err(outbound_rejected());
+    }
+    let expected_rows =
+        synthetic_rows(&projected.fields, rows.len()).map_err(|_| outbound_rejected())?;
+    if rows != expected_rows.as_slice() {
+        return Err(outbound_rejected());
+    }
+    let projected_names: BTreeSet<&str> = projected
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    let mut trusted: BTreeSet<String> = BTreeSet::new();
+    for field in &projected.fields {
+        trusted.insert(canonical(&field.name));
+        trusted.insert(canonical(&field.label));
+        trusted.insert(canonical(&field.extension_field));
+    }
+    for row in rows {
+        trusted.insert(canonical(&row.id));
+        for value in row.values.values() {
+            if let Some(text) = value.as_str() {
+                trusted.insert(canonical(text));
+            }
+        }
+    }
+    trusted.insert(canonical(&input.source_document.id));
+    trusted.insert(canonical(&input.company_id));
+    trusted.insert(canonical(&input.source_menu.id));
+    let mut trusted_nums: BTreeSet<String> = BTreeSet::new();
+    numeric_tokens(
+        &serde_json::to_string(projected).unwrap_or_default(),
+        &mut trusted_nums,
+    );
+    numeric_tokens(
+        &serde_json::to_string(rows).unwrap_or_default(),
+        &mut trusted_nums,
+    );
+    numeric_tokens(
+        &input.source_document.version.to_string(),
+        &mut trusted_nums,
+    );
+    numeric_tokens(&input.source_menu.version.to_string(), &mut trusted_nums);
+    let hay = canonical(&input.instruction);
+    if let Some(key) = endpoint.api_key.as_deref().filter(|k| !k.is_empty()) {
+        if token_hit(&hay, &canonical(key)) {
+            return Err(outbound_rejected());
+        }
+    }
+    fn collect(
+        value: &Value,
+        force_hard: bool,
+        ctx: &[String],
+        texts: &mut Vec<String>,
+        hard_nums: &mut Vec<String>,
+        soft_texts: &mut Vec<(String, Vec<String>)>,
+        soft_nums: &mut Vec<(String, Vec<String>)>,
+    ) {
+        match value {
+            Value::String(s) => {
+                let c = canonical(s);
+                if !c.is_empty() {
+                    if force_hard || distinctive(s) {
+                        texts.push(c);
+                    } else if c.chars().count() >= 2 {
+                        soft_texts.push((c, ctx.to_vec()));
+                    }
+                }
+                if let Some(dec) = parse_decimal_str(s) {
+                    if force_hard || significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    } else {
+                        soft_nums.push((dec, ctx.to_vec()));
+                    }
+                }
+            }
+            Value::Number(n) => {
+                if let Some(dec) = decimal_of_number(n) {
+                    if force_hard || significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    } else {
+                        soft_nums.push((dec, ctx.to_vec()));
+                    }
+                }
+            }
+            Value::Bool(b) => {
+                let t = if *b { "true" } else { "false" }.to_owned();
+                if force_hard {
+                    texts.push(t);
+                } else {
+                    soft_texts.push((t, ctx.to_vec()));
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect(item, force_hard, ctx, texts, hard_nums, soft_texts, soft_nums);
+                }
+            }
+            Value::Object(entries) => {
+                for (key, entry) in entries {
+                    let alias = sensitive_alias(key);
+                    let kc = canonical(key);
+                    if !alias && distinctive(key) && kc.chars().count() >= 4 {
+                        texts.push(kc.clone());
+                    }
+                    let mut child_ctx = ctx.to_vec();
+                    child_ctx.push(kc);
+                    collect(
+                        entry,
+                        force_hard || alias,
+                        &child_ctx,
+                        texts,
+                        hard_nums,
+                        soft_texts,
+                        soft_nums,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut hard: Vec<String> = Vec::new();
+    let mut defaults: Vec<String> = Vec::new();
+    let mut hard_nums: Vec<String> = Vec::new();
+    let mut soft_texts: Vec<(String, Vec<String>)> = Vec::new();
+    let mut soft_nums: Vec<(String, Vec<String>)> = Vec::new();
+    for field in &input.source_menu.fields {
+        for tag in field
+            .audience
+            .iter()
+            .chain(field.read_audience.iter())
+            .chain(field.export_audience.iter())
+        {
+            let t = canonical(tag);
+            if t.chars().count() >= 4 {
+                hard.push(t);
+            }
+        }
+        if let Some(default) = field.default.as_ref() {
+            let mut ctx: Vec<String> = Vec::new();
+            let sensitive_field = !projected_names.contains(field.name.as_str())
+                || field.kind == MenuFieldKind::Money
+                || sensitive_alias(&field.name)
+                || sensitive_alias(&field.label)
+                || sensitive_alias(&field.extension_field);
+            if sensitive_field {
+                for part in [&field.name, &field.label, &field.extension_field] {
+                    ctx.extend(
+                        words_with_spans(&canonical(part))
+                            .into_iter()
+                            .map(|(w, _, _)| w),
+                    );
+                }
+                ctx.extend(
+                    [
+                        "amount",
+                        "money",
+                        "salary",
+                        "wage",
+                        "pay",
+                        "payroll",
+                        "charge",
+                        "price",
+                        "cost",
+                        "secret",
+                        "token",
+                        "password",
+                        "credential",
+                        "bank",
+                        "account",
+                        "private",
+                        "key",
+                    ]
+                    .iter()
+                    .map(|w| w.to_string()),
+                );
+            }
+            collect(
+                default,
+                false,
+                &ctx,
+                &mut defaults,
+                &mut hard_nums,
+                &mut soft_texts,
+                &mut soft_nums,
+            );
+        }
+        if !projected_names.contains(field.name.as_str()) {
+            for cand in [field.label.as_str(), field.extension_field.as_str()] {
+                let t = canonical(cand);
+                if t.chars().count() >= 4 {
+                    hard.push(t);
+                }
+            }
+            if input
+                .field_access
+                .get(&field.name)
+                .is_some_and(|grant| grant.locked)
+            {
+                let t = canonical(&field.name);
+                if t.chars().count() >= 4 {
+                    hard.push(t);
+                }
+            }
+        }
+    }
+    if hard
+        .iter()
+        .chain(defaults.iter())
+        .any(|n| !trusted.contains(n) && token_hit(&hay, n))
+    {
+        return Err(outbound_rejected());
+    }
+    if hard_nums
+        .iter()
+        .any(|d| !trusted_nums.contains(d) && decimal_span(&hay, d).is_some())
+    {
+        return Err(outbound_rejected());
+    }
+    let words = words_with_spans(&hay);
+    for (text, ctx) in &soft_texts {
+        if trusted.contains(text) {
+            continue;
+        }
+        if let Some(span) = token_span(&hay, text) {
+            if copy_context(&words, span) || near_context(&words, span, ctx) {
+                return Err(outbound_rejected());
+            }
+        }
+    }
+    for (dec, ctx) in &soft_nums {
+        if trusted_nums.contains(dec) {
+            continue;
+        }
+        if let Some(span) = decimal_span(&hay, dec) {
+            if copy_context(&words, span) || near_context(&words, span, ctx) {
+                return Err(outbound_rejected());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn funding_source(funding: MenuGenerationFunding) -> Option<FundingSource> {
     match funding {
         MenuGenerationFunding::Erpx => Some(FundingSource::Erpx),
         MenuGenerationFunding::Byok => Some(FundingSource::Byok),
         MenuGenerationFunding::Local => Some(FundingSource::Local),
         MenuGenerationFunding::Simulation => None,
+    }
+}
+
+fn cost_attribution(
+    funding: MenuGenerationFunding,
+    request_id: &str,
+) -> WorkspaceCostAttribution {
+    match funding_source(funding) {
+        Some(FundingSource::Erpx) => WorkspaceCostAttribution::PendingEvidence {
+            funding_source: FundingSource::Erpx,
+            request_id: request_id.to_owned(),
+        },
+        other => WorkspaceCostAttribution::NotChargeable {
+            funding_source: other,
+        },
     }
 }
 
@@ -128,6 +934,13 @@ pub fn workspace_generation_request(
     projected: &ProjectedSchema,
     rows: &[SyntheticRow],
 ) -> Value {
+    let mut projected = projected.clone();
+    for field in &mut projected.fields {
+        field.default = None;
+        field.audience.clear();
+        field.read_audience.clear();
+        field.export_audience.clear();
+    }
     json!({
         "instruction": input.instruction,
         "workspaceId": input.source_document.id,
@@ -285,6 +1098,7 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
             usage_id: None,
         });
     }
+    validate_outbound(input, &projected, &rows, &endpoint)?;
     let messages = workspace_generation_messages(input, &projected, &rows);
     let generated = generation.generate(&endpoint, &messages).await?;
     if !generation.snapshot_holds(&resolved.snapshot).await? {
@@ -321,6 +1135,7 @@ pub async fn generate_workspace_draft<G: MenuGenerationPorts, S: WorkspaceGenera
         model: record.provenance.model.clone(),
         input_tokens: generated.input_tokens,
         output_tokens: generated.output_tokens,
+        cost_attribution: cost_attribution(record.provenance.funding, &input.request_id),
         draft: record,
     })
 }
@@ -571,6 +1386,13 @@ mod tests {
         assert_eq!(record.input_tokens, 11);
         assert_eq!(record.output_tokens, 7);
         assert_eq!(
+            record.cost_attribution,
+            WorkspaceCostAttribution::PendingEvidence {
+                funding_source: FundingSource::Erpx,
+                request_id: "req-1".to_owned(),
+            }
+        );
+        assert_eq!(
             record.draft.provenance.feature,
             WORKSPACE_GENERATION_FEATURE
         );
@@ -660,6 +1482,20 @@ mod tests {
             .expect("byok draft");
         assert_eq!(record.funding, MenuGenerationFunding::Byok);
         assert_eq!(
+            record.cost_attribution,
+            WorkspaceCostAttribution::NotChargeable {
+                funding_source: Some(FundingSource::Byok),
+            }
+        );
+        assert_eq!(
+            record
+                .cost_attribution
+                .rate_cost_plus(true, "statement-1", 1_000, Some(10), Some("price-revision-1"))
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE"
+        );
+        assert_eq!(
             byok.endpoints[0].gateway.as_ref().unwrap().funding_source,
             FundingSource::Byok
         );
@@ -673,6 +1509,20 @@ mod tests {
             .await
             .expect("local draft");
         assert_eq!(record.funding, MenuGenerationFunding::Local);
+        assert_eq!(
+            record.cost_attribution,
+            WorkspaceCostAttribution::NotChargeable {
+                funding_source: Some(FundingSource::Local),
+            }
+        );
+        assert_eq!(
+            record
+                .cost_attribution
+                .rate_cost_plus(true, "statement-1", 1_000, Some(10), Some("price-revision-1"))
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE"
+        );
         assert_eq!(record.draft.provenance.connection_id, None);
         let scope = local.endpoints[0].gateway.as_ref().unwrap();
         assert_eq!(scope.funding_source, FundingSource::Local);
@@ -691,8 +1541,63 @@ mod tests {
             .await
             .expect("simulation draft");
         assert_eq!(record.funding, MenuGenerationFunding::Simulation);
+        assert_eq!(
+            record.cost_attribution,
+            WorkspaceCostAttribution::NotChargeable {
+                funding_source: None,
+            }
+        );
+        assert_eq!(
+            record
+                .cost_attribution
+                .rate_cost_plus(true, "statement-1", 1_000, Some(10), Some("price-revision-1"))
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE"
+        );
         assert!(generation.endpoints[0].gateway.is_none());
         assert_eq!(store.saved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn erpx_cost_attribution_requires_reconciled_evidence_and_approved_price() {
+        let mut generation = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("note", "Note"),
+        );
+        let mut store = MockStore::default();
+        let record = generate_workspace_draft(&mut generation, &mut store, &input())
+            .await
+            .expect("erpx draft");
+        let attribution = record.cost_attribution.clone();
+        assert_eq!(
+            attribution
+                .rate_cost_plus(false, "statement-1", 1_000, Some(10), Some("price-revision-1"))
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_COST_NOT_RECONCILED"
+        );
+        assert_eq!(
+            attribution
+                .rate_cost_plus(true, "statement-1", 1_000, None, Some("price-revision-1"))
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_PRICE_UNAVAILABLE"
+        );
+        assert_eq!(
+            attribution
+                .rate_cost_plus(true, "statement-1", 1_000, Some(10), None)
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_PRICE_REVISION_REQUIRED"
+        );
+        let charge = attribution
+            .rate_cost_plus(true, "statement-1", 1_000, Some(10), Some("price-revision-1"))
+            .unwrap();
+        assert_eq!(charge.request_id, "req-1");
+        assert_eq!(charge.verified_provider_cost_satang, 1_000);
+        assert_eq!(charge.rated_charge_satang, 1_100);
     }
 
     #[tokio::test]
@@ -821,5 +1726,400 @@ mod tests {
         assert_eq!(error.code, "WORKSPACE_GENERATION_INVALID");
         assert_eq!(mock.resolve_calls, 0);
         assert!(store.saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn instruction_carrying_raw_secrets_is_rejected_before_the_provider() {
+        for instruction in [
+            "Use PRODUCTION-SECRET-918273 as the note text.".to_owned(),
+            "Show Locked Secret Label in a section.".to_owned(),
+            "Bind shift.secret and secret_note here.".to_owned(),
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.instruction = instruction;
+            let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
+        let mut mock = generation(
+            MenuGenerationFunding::Byok,
+            "https://byok.example.com/v1",
+            draft_value("note", "Note"),
+        );
+        mock.resolved.endpoint.api_key = Some("sk-outbound-fixture-key".to_owned());
+        let mut store = MockStore::default();
+        let mut crafted = input();
+        crafted.instruction = "Call the provider with sk-outbound-fixture-key.".to_owned();
+        let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+        assert!(mock.messages.is_empty());
+        assert!(store.saved.is_empty());
+    }
+
+    #[test]
+    fn outbound_guard_rejects_free_properties_and_non_synthetic_rows() {
+        let crafted = input();
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        assert!(validate_outbound(&crafted, &projected, &rows, &endpoint).is_ok());
+        let mut with_default = projected.clone();
+        with_default.fields[0].default = Some(json!("PRODUCTION-SECRET-918273"));
+        assert_eq!(
+            validate_outbound(&crafted, &with_default, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut free_row = rows.clone();
+        free_row[0]
+            .values
+            .insert("live_record".to_owned(), json!("production-value"));
+        assert_eq!(
+            validate_outbound(&crafted, &projected, &free_row, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut untagged = rows.clone();
+        untagged[0].synthetic = false;
+        assert_eq!(
+            validate_outbound(&crafted, &projected, &untagged, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut nested = rows.clone();
+        nested[0].values.insert("note".to_owned(), json!({"free": "data"}));
+        assert_eq!(
+            validate_outbound(&crafted, &projected, &nested, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+    }
+
+    #[test]
+    fn outbound_guard_rejects_nested_sensitive_defaults() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let crafted = input();
+        let approved = ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        let mut nested_projected = projected.clone();
+        nested_projected.fields[0].default =
+            Some(json!({"nested": ["PRODUCTION-SECRET-918273"]}));
+        assert_eq!(
+            validate_outbound(&crafted, &nested_projected, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+        for default in [
+            json!({"nested": {"deep": "PRODUCTION-SECRET-918273"}}),
+            json!(["placeholder", {"nested": "PRODUCTION-SECRET-918273"}]),
+        ] {
+            let mut smuggled = input();
+            smuggled.source_menu.fields[0].default = Some(default);
+            smuggled.instruction =
+                "Use PRODUCTION-SECRET-918273 as the note text.".to_owned();
+            assert_eq!(
+                validate_outbound(&smuggled, &projected, &rows, &endpoint)
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn audience_tags_in_instruction_are_rejected_before_the_provider() {
+        for instruction in [
+            "Route managers into this section.".to_owned(),
+            r"Route \u006danagers into this section.".to_owned(),
+            "Show payroll-auditors only.".to_owned(),
+            "Export for external-directors.".to_owned(),
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.source_menu.fields[0].read_audience =
+                vec!["payroll-auditors".to_owned()];
+            crafted.source_menu.fields[0].export_audience =
+                vec!["external-directors".to_owned()];
+            crafted.instruction = instruction;
+            let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn escaped_default_values_in_instruction_are_rejected_before_the_provider() {
+        for instruction in [
+            r"Use PRODUCTION\u002dSECRET\u002d918273 as the note text.".to_owned(),
+            r"Use \u0050RODUCTION-SECRET-918273 as the note text.".to_owned(),
+            r"Use PRODUCTION\\u002dSECRET\\u002d918273 as the note text.".to_owned(),
+            "Use PRODUCTION%2dSECRET%2d918273 as the note text.".to_owned(),
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("note", "Note"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.instruction = instruction;
+            let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn numeric_defaults_are_rejected_only_when_distinctive() {
+        for instruction in [
+            "Cap each row at 918273 units.".to_owned(),
+            "Cap each row at 918,273 units.".to_owned(),
+        ] {
+            let mut mock = generation(
+                MenuGenerationFunding::Erpx,
+                "https://api.example.com/v1",
+                draft_value("hours", "Hours"),
+            );
+            let mut store = MockStore::default();
+            let mut crafted = input();
+            crafted.source_menu.fields[2].default = Some(json!(918273));
+            crafted.instruction = instruction;
+            let error = generate_workspace_draft(&mut mock, &mut store, &crafted)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_GENERATION_OUTBOUND_REJECTED");
+            assert!(mock.messages.is_empty());
+            assert!(store.saved.is_empty());
+        }
+        let mut mock = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("hours", "Hours"),
+        );
+        let mut store = MockStore::default();
+        let mut ordinary = input();
+        ordinary.source_menu.fields[2].default = Some(json!(918273));
+        ordinary.instruction = "Summarize 8 hours in 2 sections.".to_owned();
+        let record = generate_workspace_draft(&mut mock, &mut store, &ordinary)
+            .await
+            .expect("ordinary numbers");
+        assert_eq!(record.draft.definition.id, "workspace-shift");
+        assert_eq!(mock.messages.len(), 1);
+        assert_eq!(store.saved.len(), 1);
+        let mut small = input();
+        small.source_menu.fields[2].default = Some(json!(8));
+        small.instruction = "Summarize 8 hours in 2 sections.".to_owned();
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let approved =
+            ApprovedFields::new(small.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &small.source_menu,
+            &approved,
+            &small.field_access,
+            small.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        assert!(validate_outbound(&small, &projected, &rows, &endpoint).is_ok());
+    }
+
+    #[test]
+    fn outbound_guard_allows_ordinary_words_and_rejects_forged_projections() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let mut crafted = input();
+        crafted.source_menu.fields[0].default = Some(json!("summary"));
+        crafted.instruction =
+            "Add a summary of hours, note the version 2 layout.".to_owned();
+        let approved =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let projected = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let rows = synthetic_rows(&projected.fields, 1).unwrap();
+        assert!(validate_outbound(&crafted, &projected, &rows, &endpoint).is_ok());
+        let mut forged_label = projected.clone();
+        forged_label.fields[0].label = "PRODUCTION-SECRET-918273".to_owned();
+        assert_eq!(
+            validate_outbound(&crafted, &forged_label, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut forged_read = projected.clone();
+        forged_read.fields[0].read_audience = vec!["payroll-auditors".to_owned()];
+        assert_eq!(
+            validate_outbound(&crafted, &forged_read, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+        let mut forged_export = projected.clone();
+        forged_export.fields[0].export_audience =
+            vec!["external-directors".to_owned()];
+        assert_eq!(
+            validate_outbound(&crafted, &forged_export, &rows, &endpoint)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_GENERATION_OUTBOUND_REJECTED"
+        );
+    }
+
+    #[test]
+    fn request_serialization_strips_private_defaults_from_metadata() {
+        let mut crafted = input();
+        crafted.instruction = "Add a compact hours section.".to_owned();
+        let approved =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let mut dirty = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        dirty.fields[0].default = Some(json!({
+            "api_token": "abc",
+            "ratio": 12.34,
+            "count": 8,
+            "enabled": true,
+            "nested": ["summary"]
+        }));
+        dirty.fields[0].read_audience = vec!["managers".to_owned()];
+        dirty.fields[1].default = Some(json!(918273.5));
+        let request = workspace_generation_request(&crafted, &dirty, &[]);
+        let text = request.to_string();
+        for forbidden in ["abc", "12.34", "918273.5", "api_token", "managers"] {
+            assert!(!text.contains(forbidden), "{forbidden} in {text}");
+        }
+        assert!(dirty.fields[0].default.is_some());
+        let messages = workspace_generation_messages(&crafted, &dirty, &[]);
+        let payload = user_payload(&messages);
+        for field in payload["projectedSchema"]["fields"].as_array().unwrap() {
+            assert!(field.get("default").is_none(), "{field}");
+            assert!(field.get("audience").is_none(), "{field}");
+            assert!(field.get("readAudience").is_none(), "{field}");
+            assert!(field.get("exportAudience").is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn float_and_small_defaults_block_only_in_copy_or_sensitive_context() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        let mut float_default = input();
+        float_default.source_menu.fields[2].default = Some(json!(918273));
+        float_default.instruction = "Cap each row at 918273.0 units.".to_owned();
+        assert_eq!(check(&float_default).unwrap_err().code, rejected);
+        let mut grouped_float = input();
+        grouped_float.source_menu.fields[2].default = Some(json!(918273));
+        grouped_float.instruction = "Cap each row at 918,273.00 units.".to_owned();
+        assert_eq!(check(&grouped_float).unwrap_err().code, rejected);
+        let mut small_cap = input();
+        small_cap.source_menu.fields[2].default = Some(json!(8));
+        small_cap.instruction = "Cap each row at 8 units.".to_owned();
+        assert_eq!(check(&small_cap).unwrap_err().code, rejected);
+        let mut small_ordinary = input();
+        small_ordinary.source_menu.fields[2].default = Some(json!(8));
+        small_ordinary.instruction = "Summarize 8 hours in 2 sections.".to_owned();
+        assert!(check(&small_ordinary).is_ok());
+        let mut word_copy = input();
+        word_copy.source_menu.fields[0].default = Some(json!("summary"));
+        word_copy.instruction = "Use summary as the note text.".to_owned();
+        assert_eq!(check(&word_copy).unwrap_err().code, rejected);
+        let mut sensitive_charge = input();
+        sensitive_charge.source_menu.fields[3].default = Some(json!(500));
+        sensitive_charge.instruction = "Show the charge of 500 satang.".to_owned();
+        assert_eq!(check(&sensitive_charge).unwrap_err().code, rejected);
+        let mut unrelated_count = input();
+        unrelated_count.source_menu.fields[3].default = Some(json!(500));
+        unrelated_count.instruction = "Summarize 500 hours in 2 sections.".to_owned();
+        assert!(check(&unrelated_count).is_ok());
+    }
+
+    #[tokio::test]
+    async fn real_outbound_payload_never_contains_private_defaults() {
+        let mut generation = generation(
+            MenuGenerationFunding::Erpx,
+            "https://api.example.com/v1",
+            draft_value("hours", "Hours"),
+        );
+        let mut store = MockStore::default();
+        let mut crafted = input();
+        crafted.source_menu.fields[0].default = Some(json!("summary"));
+        crafted.source_menu.fields[2].default = Some(json!(918273));
+        crafted.instruction = "Add a compact hours section.".to_owned();
+        generate_workspace_draft(&mut generation, &mut store, &crafted)
+            .await
+            .expect("workspace draft");
+        let payload = user_payload(&generation.messages[0]);
+        let text = payload.to_string();
+        for forbidden in ["918273", "summary", "\"default\""] {
+            assert!(!text.contains(forbidden), "{forbidden} in {text}");
+        }
+        for field in payload["projectedSchema"]["fields"].as_array().unwrap() {
+            assert!(field.get("default").is_none(), "{field}");
+        }
+        for row in payload["syntheticRows"].as_array().unwrap() {
+            assert_eq!(row["synthetic"], json!(true));
+        }
+        assert_eq!(store.saved.len(), 1);
     }
 }
