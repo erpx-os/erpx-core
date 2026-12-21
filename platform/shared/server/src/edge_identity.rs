@@ -75,11 +75,7 @@ impl EdgeKey {
         if ts_str != ts.to_string() {
             return false;
         }
-        let skew = if ts >= now_secs {
-            ts - now_secs
-        } else {
-            now_secs - ts
-        };
+        let skew = ts.abs_diff(now_secs);
         if skew > MAX_SKEW_SECS {
             return false;
         }

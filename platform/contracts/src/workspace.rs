@@ -916,7 +916,7 @@ fn scan_value_start(
     }
 }
 
-fn set_wire_expect(stack: &mut Vec<WireFrame>, expect: WireExpect) {
+fn set_wire_expect(stack: &mut [WireFrame], expect: WireExpect) {
     match stack.last_mut() {
         Some(WireFrame::Object { expect: slot, .. }) => *slot = expect,
         Some(WireFrame::Array { expect: slot }) => *slot = expect,
@@ -924,7 +924,7 @@ fn set_wire_expect(stack: &mut Vec<WireFrame>, expect: WireExpect) {
     }
 }
 
-fn complete_wire_value(stack: &mut Vec<WireFrame>, root_done: &mut bool) {
+fn complete_wire_value(stack: &mut [WireFrame], root_done: &mut bool) {
     match stack.last_mut() {
         Some(WireFrame::Object { expect, .. }) => *expect = WireExpect::CommaOrEnd,
         Some(WireFrame::Array { expect }) => *expect = WireExpect::CommaOrEnd,
@@ -1723,7 +1723,7 @@ mod tests {
         let old = r#"{"id":"workspace-old","title":"Old","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[{"kind":"fieldValue","id":"node-hours","label":null,"value":987,"showEmpty":false},{"kind":"status","id":"node-reviewed","label":null,"trueLabel":null,"falseLabel":null,"value":true}]}]}"#;
         let parsed = parse_projected_document(old).unwrap();
         assert_eq!(parsed.pages[0].nodes.len(), 2);
-        assert_eq!(wire(&parsed).contains("\"form\""), false);
+        assert!(!wire(&parsed).contains("\"form\""));
     }
 
     #[test]
