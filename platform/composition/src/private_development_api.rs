@@ -5109,6 +5109,7 @@ pub async fn run_first_admin_local_file(
 struct CheckedAssembly {
     router: Router,
     pair_worker: Option<PairReplayWorkerHandle>,
+    pms_night_worker: Option<pms_night_jobs::Handle>,
     #[cfg(feature = "files-scan-worker")]
     files_workers:
         Arc<tokio::sync::Mutex<Vec<crate::files_scan_native::NativeFilesScanWorker<SharedClock>>>>,
@@ -5119,6 +5120,7 @@ pub struct DevelopmentApiRuntime {
     router: Router,
     listen: SocketAddr,
     pair_worker: Option<PairReplayWorkerHandle>,
+    pms_night_worker: Option<pms_night_jobs::Handle>,
     pools: Vec<DatabasePool>,
     #[cfg(feature = "files-scan-worker")]
     files_workers:
@@ -5134,6 +5136,10 @@ impl DevelopmentApiRuntime {
     pub async fn close(self) {
         let mut pair_worker = self.pair_worker;
         if let Some(worker) = pair_worker.as_mut() {
+            worker.stop().await;
+        }
+        let mut pms_night_worker = self.pms_night_worker;
+        if let Some(worker) = pms_night_worker.as_mut() {
             worker.stop().await;
         }
         #[cfg(feature = "files-scan-worker")]
@@ -6140,6 +6146,7 @@ pub async fn assemble_development_api(
             Ok(DevelopmentApiRuntime {
                 router: assembly.router,
                 pair_worker: assembly.pair_worker,
+                pms_night_worker: assembly.pms_night_worker,
                 #[cfg(feature = "files-scan-worker")]
                 files_workers: assembly.files_workers,
                 listen: config.listen,
@@ -12359,6 +12366,7 @@ async fn assemble_checked(
             );
         }
     }
+    let mut pms_night_targets = Vec::new();
     if let Some(catalogue) = business_catalogue {
         let finance_package_mode =
             crate::finance_journal_detail::finance_purchase_mode(config.environment())
@@ -14857,10 +14865,18 @@ async fn assemble_checked(
                     pms_service = pms_service.with_booking_mail_config(booking_mail);
                 }
                 pms_service = pms_service.with_pool(pools[i + 1].clone());
+                let pms_service = Arc::new(pms_service);
+                if let Some(target) = pms_night_jobs::Target::installed(
+                    Arc::clone(&pms_service),
+                    holding.registration.holding_id.clone(),
+                    company.clone(),
+                ) {
+                    pms_night_targets.push(target);
+                }
                 let pms_backend = Arc::new(crate::pms::PmsBackend::new(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
-                    Arc::new(pms_service),
+                    pms_service,
                 ));
                 pms_targets.push(erpx_pms_server::public::pms_http::PmsHttpTarget {
                     host: holding.host.clone(),
@@ -28396,9 +28412,11 @@ if !finance_payment_export_stub_targets.is_empty() {
         )),
     );
     let router = crate::native_lane_mounts::mount(router, config, pools)?;
+    let pms_night_worker = pms_night_jobs::register(pms_night_targets);
     Ok(CheckedAssembly {
         router: router.layer(middleware::from_fn_with_state(state, boundary)),
         pair_worker,
+        pms_night_worker,
         #[cfg(feature = "files-scan-worker")]
         files_workers,
     })
@@ -35102,6 +35120,7 @@ fn group_finance_withdrawal_bindings(
 
 mod detach_proof;
 mod edge_identity;
+mod pms_night_jobs;
 
 #[cfg(feature = "files-scan-worker")]
 mod field_files;

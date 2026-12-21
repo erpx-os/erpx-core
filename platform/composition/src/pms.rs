@@ -3,6 +3,12 @@
 //! workspace, staff and package entitlement facts.
 use crate::business_http::BusinessScopeSlugs;
 use crate::pms_night_audit_guard::precompute_night_guard;
+
+mod night_authority;
+mod night_worker;
+
+pub use night_authority::InstalledNightAuditAuthority;
+pub use night_worker::{NightAuditAuthorityPort, NightDrainReport};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use erpx_finance_server::public::money_snapshot::{
     MoneySnapshotInput, lock_money_snapshot_sources,
@@ -3729,6 +3735,32 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         .map_err(business)?;
         unit.commit().await.map_err(|_| unavailable())?;
         Ok(report)
+    }
+
+    pub async fn drain_night_audit_pooled<A>(
+        &self,
+        authority: &A,
+    ) -> Result<NightDrainReport, BusinessError>
+    where
+        A: NightAuditAuthorityPort,
+    {
+        let Some(pool) = self.pool.clone() else {
+            return Err(unavailable());
+        };
+        let now = self.clock.now().get();
+        night_worker::drain_night_audit_jobs(pool, &self.configuration.company, now, authority)
+            .await
+    }
+
+    pub async fn drain_night_audit_installed(&self) -> Result<NightDrainReport, BusinessError> {
+        let Some(pool) = self.pool.clone() else {
+            return Err(unavailable());
+        };
+        let authority =
+            InstalledNightAuditAuthority::new(pool.clone(), self.configuration.company.clone());
+        let now = self.clock.now().get();
+        night_worker::drain_night_audit_jobs(pool, &self.configuration.company, now, &authority)
+            .await
     }
 
     /// Pool-bound public reservation creation (anonymous, like the

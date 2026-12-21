@@ -39,6 +39,7 @@ pub mod native_read_sql;
 pub mod night_audit_http;
 pub mod night_audit_postgres;
 pub mod night_audit_worker;
+pub mod night_posting;
 pub mod package_obligation_fragments;
 pub mod payment_status_http;
 pub mod payment_status_postgres;

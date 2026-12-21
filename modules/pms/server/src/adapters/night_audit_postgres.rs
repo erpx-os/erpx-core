@@ -5,14 +5,15 @@
 //! `outbox_events` records. Finance balances, folio postings, People/Commercial
 //! projections and HTTP clients never enter this unit. The caller owns the
 //! serializable transaction; this adapter never commits or retries on its own.
+use crate::adapters::night_posting::PgPmsNightPostingAdapter;
 use crate::adapters::room_board::record_row;
-use crate::application::night_audit::PmsNightAuditRepository;
+use crate::application::night_audit::{PmsNightAuditRepository, PmsNightPostingScope};
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::night_audit::{
     MAX_BLOCKS, MAX_NIGHT_ENTRIES, MAX_NIGHTS, MAX_RATES, MAX_ROOM_TYPES, MAX_ROOMS, MAX_SHIFTS,
     MAX_STAYS, MAX_TASKS, PmsNightAuditActor, PmsNightAuditCommand, PmsNightAuditFacts,
-    PmsNightAuditOperation, PmsNightAuditPlan, PmsNightAuditResult, PmsNightJobPlan, read_limit,
-    record_invalid,
+    PmsNightAuditOperation, PmsNightAuditPlan, PmsNightAuditResult, PmsNightCharge,
+    PmsNightJobPlan, night_source_key, read_limit, record_invalid,
 };
 use crate::domain::room_board::{PmsPropertyRow, PmsRecord, not_found, record_not_found};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -315,27 +316,77 @@ async fn stayover_tasks(
     .await
 }
 
-/// The night charges the retained `postNights` would create, limited to the
-/// in-house stays of this business date. Reading only these keys keeps the
-/// check bounded and index-backed (`pms_entry_source_key_reader`).
+fn night_entry_keys(stays: &[PmsRecord], business_date: &str) -> Result<Vec<String>, Error> {
+    let mut keys = std::collections::BTreeSet::new();
+    for stay in stays {
+        if stay.kind != "stay" {
+            continue;
+        }
+        let text = |key: &str| stay.data.get(key).and_then(Value::as_str);
+        let Some(state) = text("state") else {
+            continue;
+        };
+        if state != "in_house" {
+            continue;
+        }
+        let Some(arrival) = text("arrival") else {
+            continue;
+        };
+        let Some(departure) = text("departure") else {
+            continue;
+        };
+        if arrival > business_date || business_date >= departure {
+            continue;
+        }
+        let Some(prices) = stay.data.get("prices").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut applicable = false;
+        for price in prices {
+            let Some(date) = price.get("date").and_then(Value::as_str) else {
+                continue;
+            };
+            if date > business_date {
+                continue;
+            }
+            applicable = true;
+            keys.insert(night_source_key(&stay.id, date));
+            if keys.len() > MAX_NIGHT_ENTRIES {
+                return Err(Error::from(read_limit(
+                    "The hotel has more night charges than this command can read.",
+                )));
+            }
+        }
+        if !applicable {
+            keys.insert(night_source_key(&stay.id, business_date));
+            if keys.len() > MAX_NIGHT_ENTRIES {
+                return Err(Error::from(read_limit(
+                    "The hotel has more night charges than this command can read.",
+                )));
+            }
+        }
+    }
+    Ok(keys.into_iter().collect())
+}
+
 async fn night_entries(
     c: &mut PgConnection,
     property_id: &str,
     business_date: &str,
+    stays: &[PmsRecord],
 ) -> Result<Vec<PmsRecord>, Error> {
+    let keys = night_entry_keys(stays, business_date)?;
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = sqlx::query(
-        "SELECT r.id,r.kind,r.version,r.updated_at,r.data_json FROM pms_records r \
-         WHERE r.property_id=$1 AND r.kind='entry' \
-         AND r.data_json::jsonb->>'sourceKey' IN ( \
-           SELECT 'night:'||s.id||':'||$2 FROM pms_records s \
-           WHERE s.property_id=$1 AND s.kind='stay' \
-           AND s.data_json::jsonb->>'state'='in_house' \
-           AND s.data_json::jsonb->>'arrival' <= $2 \
-           AND s.data_json::jsonb->>'departure' > $2) \
-         ORDER BY r.id LIMIT $3",
+        "SELECT id,kind,version,updated_at,data_json FROM pms_records \
+         WHERE property_id=$1 AND kind='entry' \
+         AND data_json::jsonb->>'sourceKey' = ANY($2::text[]) \
+         ORDER BY id LIMIT $3",
     )
     .bind(property_id)
-    .bind(business_date)
+    .bind(keys)
     .bind(MAX_NIGHT_ENTRIES as i64 + 1)
     .fetch_all(&mut *c)
     .await?;
@@ -748,7 +799,8 @@ impl PmsNightAuditRepository for PgPmsNightAuditRepository<'_> {
                 let next = crate::domain::night_audit::next_business_date(&business_date)?;
                 facts.stayover_tasks = stayover_tasks(self.connection, &property.id, &next).await?;
                 facts.night_entries =
-                    night_entries(self.connection, &property.id, &business_date).await?;
+                    night_entries(self.connection, &property.id, &business_date, &facts.stays)
+                        .await?;
             }
             self.loaded = Some(LoadedCommand {
                 operation,
@@ -847,5 +899,157 @@ impl PmsNightAuditRepository for PgPmsNightAuditRepository<'_> {
             insert_outbox(self.connection, actor, key, loaded.operation, &plan, now).await?;
             Ok(plan.result)
         })
+    }
+
+    fn post_room_nights<'a>(
+        &'a mut self,
+        scope: &'a PmsNightPostingScope,
+        key: &'a CommandKey,
+        charges: &'a [PmsNightCharge],
+        now: i64,
+    ) -> PmsBoardFuture<'a, Vec<PmsRecord>, Self::Error> {
+        Box::pin(async move {
+            PgPmsNightPostingAdapter::post_room_nights_on(
+                &mut *self.connection,
+                scope,
+                key,
+                charges,
+                now,
+            )
+            .await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stay(id: &str, state: &str, arrival: &str, departure: &str, dates: &[&str]) -> PmsRecord {
+        PmsRecord {
+            id: id.into(),
+            kind: "stay".into(),
+            version: 1,
+            updated_at: 1,
+            data: json!({
+                "state": state,
+                "arrival": arrival,
+                "departure": departure,
+                "prices": dates.iter().map(|date| json!({"date": date})).collect::<Vec<_>>(),
+            }),
+        }
+    }
+
+    #[test]
+    fn repository_posting_uses_the_same_connection() {
+        let source = include_str!("night_audit_postgres.rs");
+        assert!(source.contains("PgPmsNightPostingAdapter::post_room_nights_on("));
+        assert!(source.contains("&mut *self.connection"));
+    }
+
+    #[test]
+    fn night_entry_keys_cover_prior_and_current_price_dates() {
+        let stays = vec![stay(
+            "stay-1",
+            "in_house",
+            "2026-11-03",
+            "2026-11-06",
+            &["2026-11-03", "2026-11-04", "2026-11-05"],
+        )];
+        assert_eq!(
+            night_entry_keys(&stays, "2026-11-04").unwrap(),
+            vec![
+                "night:stay-1:2026-11-03".to_owned(),
+                "night:stay-1:2026-11-04".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn night_entry_keys_skip_stays_outside_the_close() {
+        let stays = vec![
+            stay(
+                "stay-1",
+                "reserved",
+                "2026-11-03",
+                "2026-11-06",
+                &["2026-11-04"],
+            ),
+            stay(
+                "stay-2",
+                "in_house",
+                "2026-11-01",
+                "2026-11-04",
+                &["2026-11-04"],
+            ),
+            stay(
+                "stay-3",
+                "in_house",
+                "2026-11-05",
+                "2026-11-07",
+                &["2026-11-04"],
+            ),
+        ];
+        assert_eq!(
+            night_entry_keys(&stays, "2026-11-04").unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn night_entry_keys_dedupe_repeated_price_dates() {
+        let stays = vec![stay(
+            "stay-1",
+            "in_house",
+            "2026-11-03",
+            "2026-11-06",
+            &["2026-11-04", "2026-11-04"],
+        )];
+        assert_eq!(
+            night_entry_keys(&stays, "2026-11-04").unwrap(),
+            vec!["night:stay-1:2026-11-04".to_owned()]
+        );
+    }
+
+    #[test]
+    fn night_entry_keys_cover_current_date_without_applicable_prices() {
+        let stays = vec![stay(
+            "stay-1",
+            "in_house",
+            "2026-11-03",
+            "2026-11-06",
+            &[],
+        )];
+        assert_eq!(
+            night_entry_keys(&stays, "2026-11-04").unwrap(),
+            vec!["night:stay-1:2026-11-04".to_owned()]
+        );
+        let stays = vec![stay(
+            "stay-2",
+            "in_house",
+            "2026-11-03",
+            "2026-11-06",
+            &["2026-11-05"],
+        )];
+        assert_eq!(
+            night_entry_keys(&stays, "2026-11-04").unwrap(),
+            vec!["night:stay-2:2026-11-04".to_owned()]
+        );
+    }
+
+    #[test]
+    fn night_entry_keys_fail_closed_over_the_bound() {
+        let stays: Vec<PmsRecord> = (0..MAX_NIGHT_ENTRIES + 1)
+            .map(|index| {
+                stay(
+                    &format!("stay-{index}"),
+                    "in_house",
+                    "2026-11-03",
+                    "2026-11-06",
+                    &["2026-11-04"],
+                )
+            })
+            .collect();
+        assert!(night_entry_keys(&stays, "2026-11-04").is_err());
     }
 }
