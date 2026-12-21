@@ -24,7 +24,7 @@ use erpx_platform_composition::pair_command_transport::{
     DeniedPairCommandOwner, HttpPairCommandTransport, PairCommandBackend, PairCommandDestination,
     PairEnvelopeSealant, PairInstallationIdentity, PairPeerDestination, pair_command_router,
 };
-use erpx_platform_composition::pair_pms_owner::{PmsPairChargeTarget, PmsPairCommandOwner};
+use erpx_platform_composition::pair_pms_owner::{PmsPairCommandOwner, PmsPairTenant};
 use erpx_platform_composition::pair_pos_submit::{
     PosPairSubmitAuthority, PosRoomChargeSubmitRequest, submit_pos_room_charge,
     submit_pos_room_charge_first_send,
@@ -295,7 +295,11 @@ fn actor() -> PmsGuestAccountActor {
             company_id: "company-1".into(),
             branch_id: Some("north".into()),
             department_id: None,
-            permissions: vec!["pms.read".into(), "pms.cashier".into()],
+            permissions: vec![
+                "pms.read".into(),
+                "pms.cashier".into(),
+                "pms.charge.import_pos".into(),
+            ],
             modules: vec!["pms".into()],
             expires_at: 9_007_199_254_740_991,
         },
@@ -307,17 +311,13 @@ fn actor() -> PmsGuestAccountActor {
 }
 
 fn owner(pool: &DatabasePool) -> Arc<PmsPairCommandOwner> {
-    Arc::new(PmsPairCommandOwner::new(
-        pool.clone(),
-        CompanyId::new("company-1").unwrap(),
-        actor(),
-        PmsPairChargeTarget {
-            property_id: "property-1".into(),
-            account_id: "account-1".into(),
-            stay_id: "stay-1".into(),
-            description: "POS room charge".into(),
-        },
-    ))
+    Arc::new(
+        PmsPairCommandOwner::try_new(BTreeMap::from([(
+            CompanyId::new("company-1").unwrap(),
+            PmsPairTenant::new(pool.clone(), actor(), "POS room charge".into()),
+        )]))
+        .unwrap(),
+    )
 }
 
 fn cmd_input(command_id: &str, amount: i64) -> CommandInput {

@@ -217,16 +217,17 @@ async fn close(
 ) -> Result<PeriodCloseResult, PgTransactionError<BusinessError>> {
     let mut tx = pool.raw().begin().await.unwrap();
     let mut evidence = CloseWorkpapers::new(actor);
-    let result = close_period_with_evidence(
-        &mut tx,
+    let command = CommandKey::new(key).unwrap();
+    let result = close_period_with_evidence(ClosePeriodWithEvidenceParams {
+        c: &mut tx,
         actor,
-        &CommandKey::new(key).unwrap(),
-        "period",
+        command: &command,
+        period_id: "period",
         input,
         can_approve,
-        NOW,
-        &mut evidence,
-    )
+        now: NOW,
+        evidence: &mut evidence,
+    })
     .await;
     match result {
         Ok(value) => {
@@ -651,16 +652,18 @@ async fn period_close_rejects_invalid_workpapers_without_effects_and_rolls_back(
         {
             let mut tx = pool.raw().begin().await.unwrap();
             let mut evidence = CloseWorkpapers::new(&reviewer);
-            let closed = close_period_with_evidence(
-                &mut tx,
-                &reviewer,
-                &CommandKey::new("close-workpapers-rollback").unwrap(),
-                "period",
-                &workpapers(&["close-set"], 1),
-                true,
-                NOW,
-                &mut evidence,
-            )
+            let command = CommandKey::new("close-workpapers-rollback").unwrap();
+            let input = workpapers(&["close-set"], 1);
+            let closed = close_period_with_evidence(ClosePeriodWithEvidenceParams {
+                c: &mut tx,
+                actor: &reviewer,
+                command: &command,
+                period_id: "period",
+                input: &input,
+                can_approve: true,
+                now: NOW,
+                evidence: &mut evidence,
+            })
             .await
             .unwrap();
             assert_eq!(closed.version, 2);
