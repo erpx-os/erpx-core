@@ -270,7 +270,7 @@ pub struct SaveSupplierBillPolicyCommand {
 
 fn valid_reason(value: &str) -> bool {
     let trimmed = value.trim();
-    trimmed.chars().count() >= 3 && trimmed.chars().count() <= 2000
+    trimmed.encode_utf16().count() >= 3 && trimmed.encode_utf16().count() <= 2000
 }
 
 fn valid_quantity(value: &str) -> bool {
@@ -370,7 +370,7 @@ impl CaptureSupplierBillCommand {
                 "The supplier invoice change is invalid. Review the receipts, lines and dates.",
             ));
         }
-        if self.reference.trim().chars().count() < 2 || self.reference.trim().chars().count() > 160 {
+        if self.reference.trim().encode_utf16().count() < 2 || self.reference.trim().encode_utf16().count() > 160 {
             return Err(invalid(
                 "SUPPLIER_BILL_INPUT_INVALID",
                 "The supplier invoice change is invalid. Review the receipts, lines and dates.",
@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn reason_and_reference_bounds_count_unicode_scalars() {
+    fn reason_and_reference_bounds_count_utf16_code_units() {
         let decide = |reason: String| DecideSupplierBillCommand {
             action: "approve".into(),
             expected_version: 1,
@@ -654,6 +654,9 @@ mod tests {
         };
         assert!(decide("é".repeat(2000)).validate().is_ok());
         assert!(decide("é".repeat(2001)).validate().is_err());
+        assert!(decide("😀a".to_owned()).validate().is_ok());
+        assert!(decide("😀".repeat(1000)).validate().is_ok());
+        assert!(decide("😀".repeat(1001)).validate().is_err());
         let capture = |reference: String| CaptureSupplierBillCommand {
             fulfillment_id: Some("f-1".into()),
             expected_version: Some(1),
@@ -671,6 +674,9 @@ mod tests {
         };
         assert!(capture("é".repeat(160)).validate().is_ok());
         assert!(capture("é".repeat(161)).validate().is_err());
+        assert!(capture("😀".into()).validate().is_ok());
+        assert!(capture("😀".repeat(80)).validate().is_ok());
+        assert!(capture("😀".repeat(81)).validate().is_err());
     }
 
     #[test]
