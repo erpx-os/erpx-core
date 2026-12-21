@@ -44,17 +44,28 @@ pub fn text_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
 }
 
+pub fn json_value(body: &str) -> Result<serde_json::Value, String> {
+    serde_json::from_str(body).map_err(|error| error.to_string())
+}
+
 pub fn data_envelope(body: &str) -> Result<Value, String> {
-    let root: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    let root = json_value(body)?;
     root.get("data")
         .cloned()
         .ok_or_else(|| "missing data envelope".to_owned())
 }
 
+pub(crate) fn stale_record_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("x-erpx-context-record")
+}
+
 pub fn public_headers(headers: &[(String, String)], blocked: &[&str]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = headers
         .iter()
-        .filter(|(name, _)| !blocked.iter().any(|seen| seen.eq_ignore_ascii_case(name)))
+        .filter(|(name, _)| {
+            !stale_record_header(name)
+                && !blocked.iter().any(|seen| seen.eq_ignore_ascii_case(name))
+        })
         .cloned()
         .collect();
     if !out
@@ -82,7 +93,7 @@ pub fn error_message(body: &str) -> Option<String> {
 }
 
 pub fn error_fields(body: &str) -> (Option<String>, Option<String>) {
-    let Ok(root) = serde_json::from_str::<Value>(body) else {
+    let Ok(root) = json_value(body) else {
         return (None, None);
     };
     (
@@ -99,7 +110,7 @@ pub fn error_fields(body: &str) -> (Option<String>, Option<String>) {
 mod tests {
     use super::{
         command_key, cursor_suffix, data_envelope, error_code, error_fields, error_message, escape,
-        public_headers, text_of, valid_command_key,
+        json_value, public_headers, stale_record_header, text_of, valid_command_key,
     };
     use serde_json::json;
 
@@ -262,6 +273,62 @@ mod tests {
     }
 
     #[test]
+    fn json_value_parses_single_value() {
+        assert_eq!(json_value(r#"{"a":1}"#), Ok(json!({"a": 1})));
+        assert_eq!(json_value(r#"[1,2]"#), Ok(json!([1, 2])));
+        assert_eq!(json_value(r#""x""#), Ok(json!("x")));
+        assert_eq!(json_value("null"), Ok(json!(null)));
+    }
+
+    #[test]
+    fn json_value_rejects_trailing_sibling_values_and_keys() {
+        for body in [
+            r#"{"a":1} {"b":2}"#,
+            r#"{"a":1} 2"#,
+            r#"{"a":1} "b""#,
+            r#"{"a":1},"b":2"#,
+            r#"{"a":1} trailing"#,
+            r#"1 2"#,
+            r#""a" "b""#,
+            r#"[1] [2]"#,
+        ] {
+            let error = json_value(body).expect_err(body);
+            assert!(!error.is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn json_value_accepts_escaped_keys() {
+        assert_eq!(json_value(r#"{"\u0061bc":1}"#), Ok(json!({"abc": 1})));
+        assert_eq!(json_value(r#"{"a\"b":1}"#), Ok(json!({"a\"b": 1})));
+        assert_eq!(json_value(r#"{"a\\b":1}"#), Ok(json!({"a\\b": 1})));
+    }
+
+    #[test]
+    fn data_envelope_rejects_trailing_sibling_values_and_keys() {
+        for body in [
+            r#"{"data":1} {"data":2}"#,
+            r#"{"data":1} {"other":2}"#,
+            r#"{"data":1} 2"#,
+            r#"{"data":1},"other":2"#,
+            r#"{"data":1} trailing"#,
+        ] {
+            let error = data_envelope(body).expect_err(body);
+            assert_ne!(error, "missing data envelope", "{body}");
+            assert!(!error.is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn data_envelope_accepts_escaped_data_keys() {
+        assert_eq!(
+            data_envelope(r#"{"\u0064ata":{"id":1}}"#),
+            Ok(json!({"id": 1}))
+        );
+        assert_eq!(data_envelope(r#"{"dat\u0061":1}"#), Ok(json!(1)));
+    }
+
+    #[test]
     fn data_envelope_distinguishes_missing_from_invalid_json() {
         assert_eq!(data_envelope("{}"), Err("missing data envelope".to_owned()));
         assert_eq!(
@@ -301,6 +368,75 @@ mod tests {
         assert_eq!(
             public_headers(&[("ACCEPT".to_owned(), "text/html".to_owned())], &[]),
             vec![("ACCEPT".to_owned(), "text/html".to_owned())]
+        );
+    }
+
+    #[test]
+    fn stale_record_header_matches_only_record_case_insensitively() {
+        for name in [
+            "x-erpx-context-record",
+            "X-ERPX-CONTEXT-RECORD",
+            "X-ErPx-CoNtExT-ReCoRd",
+        ] {
+            assert!(stale_record_header(name), "{name}");
+        }
+        for name in [
+            "",
+            "accept",
+            "authorization",
+            "x-erpx-context-recor",
+            "x-erpx-context-record-extra",
+            "x-erpx-context-records",
+            "x-erpx-context-company",
+        ] {
+            assert!(!stale_record_header(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn public_headers_strips_duplicate_stale_record_headers_always() {
+        let headers = vec![
+            ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-1".to_owned()),
+            ("Authorization".to_owned(), "Bearer intentional".to_owned()),
+            ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+            ("Accept".to_owned(), "text/plain".to_owned()),
+            ("X-ErPx-Context-Record".to_owned(), "stale-3".to_owned()),
+            ("x-custom".to_owned(), "keep".to_owned()),
+        ];
+        assert_eq!(
+            public_headers(&headers, &[]),
+            vec![
+                ("Authorization".to_owned(), "Bearer intentional".to_owned()),
+                ("Accept".to_owned(), "text/plain".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+            ]
+        );
+        assert_eq!(
+            public_headers(&headers, &["authorization"]),
+            vec![
+                ("Accept".to_owned(), "text/plain".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn public_headers_retains_fresh_record_and_credential_appends() {
+        let headers = vec![
+            ("x-erpx-context-record".to_owned(), "stale".to_owned()),
+            ("Authorization".to_owned(), "Bearer stale".to_owned()),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ];
+        let mut out = public_headers(&headers, &["authorization"]);
+        out.push(("x-erpx-context-record".to_owned(), "fresh".to_owned()));
+        out.push(("Authorization".to_owned(), "Bearer fresh".to_owned()));
+        assert_eq!(
+            out,
+            vec![
+                ("Accept".to_owned(), "application/json".to_owned()),
+                ("x-erpx-context-record".to_owned(), "fresh".to_owned()),
+                ("Authorization".to_owned(), "Bearer fresh".to_owned()),
+            ]
         );
     }
 }

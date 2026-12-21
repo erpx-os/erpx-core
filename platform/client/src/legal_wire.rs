@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::Context;
-use crate::wire::escape;
+use crate::wire::{escape, stale_record_header};
 
 pub const SAFE_INT: i64 = 9_007_199_254_740_991;
 
@@ -45,9 +45,11 @@ pub fn scoped_headers(
     let mut out: Vec<(String, String)> = headers
         .iter()
         .filter(|(name, _)| {
-            !CTX_HEADERS
-                .iter()
-                .any(|seen| seen.eq_ignore_ascii_case(name))
+            !stale_record_header(name)
+                && !name.eq_ignore_ascii_case("x-erpx-context-user")
+                && !CTX_HEADERS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
         })
         .cloned()
         .collect();
@@ -67,7 +69,6 @@ pub fn scoped_headers(
         }
     }
     if let Some(user_id) = user_id {
-        out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
         out.push(("x-erpx-context-user".to_owned(), user_id.to_owned()));
     }
     if !out
@@ -255,6 +256,13 @@ mod tests {
     };
     use crate::Context;
     use serde_json::json;
+
+    fn values<'a>(out: &'a [(String, String)], want: &str) -> Vec<&'a str> {
+        out.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(want))
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>()
+    }
 
     fn share_row() -> serde_json::Value {
         json!({
@@ -478,5 +486,65 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn scoped_headers_rejects_stale_user() {
+        let context =
+            Context::new("c1", "a1", 3, 2, Some("main".to_owned()), None).unwrap();
+        let headers = vec![
+            ("X-ERPX-CONTEXT-USER".to_owned(), "stale-1".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-2".to_owned()),
+            ("x-custom".to_owned(), "kept".to_owned()),
+        ];
+        assert_eq!(
+            values(&scoped_headers(&headers, Some(&context), None), "x-erpx-context-user"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            values(&scoped_headers(&headers, None, None), "x-erpx-context-user"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            values(&scoped_headers(&headers, Some(&context), Some("user-9")), "x-erpx-context-user"),
+            vec!["user-9"]
+        );
+        assert!(
+            scoped_headers(&headers, None, None)
+                .iter()
+                .any(|(name, value)| name == "x-custom" && value == "kept")
+        );
+    }
+
+    #[test]
+    fn scoped_headers_strips_stale_record_on_context_switch() {
+        let first =
+            Context::new("c1", "a1", 3, 2, Some("main".to_owned()), None).unwrap();
+        let second = Context::new("c2", "a2", 4, 1, None, None).unwrap();
+        let headers = vec![
+            ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-1".to_owned()),
+            ("Authorization".to_owned(), "Bearer intentional".to_owned()),
+            ("Cookie".to_owned(), "session=kept".to_owned()),
+            ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+            ("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-3".to_owned()),
+            ("x-custom".to_owned(), "kept".to_owned()),
+        ];
+        let held = scoped_headers(&headers, Some(&first), Some("user-1"));
+        assert_eq!(values(&held, "x-erpx-context-record"), Vec::<&str>::new());
+        assert_eq!(values(&held, "Authorization"), vec!["Bearer intentional"]);
+        assert_eq!(values(&held, "Cookie"), vec!["session=kept"]);
+        assert_eq!(values(&held, "x-erpx-context-company"), vec!["c1"]);
+        assert_eq!(values(&held, "x-custom"), vec!["kept"]);
+        assert_eq!(
+            values(&scoped_headers(&headers, None, None), "x-erpx-context-record"),
+            Vec::<&str>::new()
+        );
+        let switched = scoped_headers(&held, Some(&second), Some("user-2"));
+        assert_eq!(values(&switched, "x-erpx-context-record"), Vec::<&str>::new());
+        assert_eq!(values(&switched, "x-erpx-context-company"), vec!["c2"]);
+        assert_eq!(values(&switched, "x-erpx-context-user"), vec!["user-2"]);
+        assert_eq!(values(&switched, "x-erpx-workspace-branch"), Vec::<&str>::new());
+        assert_eq!(values(&switched, "Authorization"), vec!["Bearer intentional"]);
+        assert_eq!(values(&switched, "Cookie"), vec!["session=kept"]);
     }
 }
