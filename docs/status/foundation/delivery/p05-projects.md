@@ -373,3 +373,7 @@ Grounds, strictly from the records above: `-02` gate execution is green and comm
 #### Rebuilt-bundle browser drive (lane 537, 2026-12-21)
 
 Lane 537 drove Projects on the lane 524 bundles: Shell + standalone home/list/detail PASS (`GET /projects` + detail `200`, 6 rows), handoffs PASS via gateway (lane 512 registration live in-browser), signed-out denied, 0 pageerrors. One defect D1: `GET /projects/{id}/members` `404` (absent gateway entry; PDA owner + port caller exist) — lane 552 registering. `-04` witnessed: live allowed reads (home/list/detail/handoffs) + signed-out denied. Writes/replay, J12–J17, denied matrix, Blitz/widths remain owed. Evidence: `.scratch/dev/ember-native/lane537/REPORT.md`.
+
+#### Write round-trips (lane 584, 2026-12-21)
+
+Lane 584 proved first live Projects writes: browser work-log create + same-key replay PASS (no duplicate), milestone transition PASS, members roster PASS; PDA-direct project create/edit/replay/stale and milestone create PASS on identical bodies. Browser project create/save and milestone create FAIL typed `404` — gateway lacks `POST projects`, `POST projects/{id}`, `POST projects/{id}/milestones` (and cost GETs; lane 587 registering). Handoff prepare blocked-by-data (owner-only roster). Evidence: `.scratch/dev/ember-native/lane584/REPORT.md`.
