@@ -212,11 +212,23 @@
       "path": "projects"
     },
     {
+      "method": "POST",
+      "path": "projects"
+    },
+    {
       "method": "GET",
       "path": "projects/{id}"
     },
     {
+      "method": "POST",
+      "path": "projects/{id}"
+    },
+    {
       "method": "GET",
+      "path": "projects/{id}/milestones"
+    },
+    {
+      "method": "POST",
       "path": "projects/{id}/milestones"
     },
     {
@@ -226,6 +238,14 @@
     {
       "method": "GET",
       "path": "projects/{id}/handoffs"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/cost-allocations"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/cost-sources"
     },
     {
       "method": "GET",

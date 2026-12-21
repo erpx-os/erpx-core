@@ -1974,6 +1974,70 @@ it('dispatches registered talent workspace, hire-handoffs, and project members r
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
+it('dispatches registered projects write and cost reads to the native owner', async () => {
+  await free(3104);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-projects-dispatch-')));
+  const calls: Array<{ host?: string; method?: string; transport?: string; url?: string }> = [];
+  const owner = createServer((req, res) => {
+    if (!req.url?.startsWith('/internal/session-context'))
+      calls.push({ host: req.headers.host, method: req.method, transport: req.headers['x-erpx-api-transport'] as string | undefined, url: req.url });
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: true, data: { companyId: 'acme-co', userId: 'native-user' } }));
+  });
+  await new Promise<void>((resolve, reject) => { owner.once('error', reject); owner.listen(0, '127.0.0.1', resolve); });
+  const ownerAddress = owner.address();
+  if (!ownerAddress || typeof ownerAddress === 'string') throw new Error('EXPECTED_OWNER_LISTENER');
+  let gateway: Awaited<ReturnType<typeof startWorkspaceGateway>> | undefined;
+  try {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+    gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
+      appPorts: new Map([['account', 3296]]),
+      environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${ownerAddress.port}`, ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|POST|/api/v1/holdings/acme/projects,acme.jesadakorn.com|POST|/api/v1/holdings/acme/projects/{id},acme.jesadakorn.com|POST|/api/v1/holdings/acme/projects/{id}/milestones,acme.jesadakorn.com|GET|/api/v1/holdings/acme/projects/{id}/cost-allocations,acme.jesadakorn.com|GET|/api/v1/holdings/acme/projects/{id}/cost-sources' },
+      settings: () => ({ version: 1, activeApps: ['account'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
+    const send = (host: string, path: string, method: string, origin: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const payload = method === 'POST' ? '{}' : undefined;
+      const req = request({ host: '127.0.0.1', port: 3104, path, method, agent: false, headers: { Host: host, Origin: origin, Cookie: 'session=synthetic', ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) }) } }, res => {
+        let text = '';
+        res.on('data', chunk => { text += chunk; });
+        res.once('end', () => resolve({ status: res.statusCode!, body: text }));
+      });
+      req.once('error', reject);
+      req.end(payload);
+    });
+    const acme = 'acme.jesadakorn.com', northstar = 'northstar.jesadakorn.com';
+    const create = '/api/v1/holdings/acme/projects';
+    const edit = '/api/v1/holdings/acme/projects/project-1';
+    const milestone = '/api/v1/holdings/acme/projects/project-1/milestones';
+    const allocations = '/api/v1/holdings/acme/projects/project-1/cost-allocations';
+    const sources = '/api/v1/holdings/acme/projects/project-1/cost-sources';
+    expect((await send(acme, create, 'POST', `https://${acme}`)).status).toBe(200);
+    expect((await send(acme, edit, 'POST', `https://${acme}`)).status).toBe(200);
+    expect((await send(acme, milestone, 'POST', `https://${acme}`)).status).toBe(200);
+    expect((await send(acme, allocations, 'GET', `https://${acme}`)).status).toBe(200);
+    expect((await send(acme, allocations + '?view=all', 'GET', `https://${acme}`)).status).toBe(200);
+    expect((await send(acme, sources, 'GET', `https://${acme}`)).status).toBe(200);
+    expect(calls).toEqual([
+      { host: acme, method: 'POST', transport: 'public', url: create },
+      { host: acme, method: 'POST', transport: 'public', url: edit },
+      { host: acme, method: 'POST', transport: 'public', url: milestone },
+      { host: acme, method: 'GET', transport: 'public', url: allocations },
+      { host: acme, method: 'GET', transport: 'public', url: allocations + '?view=all' },
+      { host: acme, method: 'GET', transport: 'public', url: sources },
+    ]);
+    expect((await send(acme, allocations, 'POST', `https://${acme}`)).status).toBe(404);
+    expect((await send(acme, sources, 'POST', `https://${acme}`)).status).toBe(404);
+    expect((await send(acme, milestone + '/m1/transition', 'GET', `https://${acme}`)).status).toBe(404);
+    expect((await send(northstar, '/api/v1/holdings/northstar/projects', 'POST', `https://${northstar}`)).status).toBe(404);
+    expect((await send(northstar, '/api/v1/holdings/northstar/projects/project-1/cost-sources', 'GET', `https://${northstar}`)).status).toBe(404);
+    expect(calls).toHaveLength(6);
+  } finally {
+    await gateway?.close();
+    owner.closeAllConnections();
+    await new Promise<void>((resolve, reject) => owner.close(error => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
 it('dispatches registered workflow approvals reads to the native owner', async () => {
   await free(3104);
   const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-workflow-approvals-dispatch-')));
