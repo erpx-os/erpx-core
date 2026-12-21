@@ -3098,6 +3098,12 @@ pub fn po_transition_problems(
     }
     let trimmed = reason.trim();
     let chars = trimmed.chars().count();
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        problems.push("Reason must not contain control characters.".to_owned());
+    }
     if action == "approve" && detail.discount_approval_required {
         if !(5..=1000).contains(&chars) {
             problems.push("Approval with a discount needs a reason between 5 and 1000 characters.".to_owned());
@@ -3123,6 +3129,10 @@ pub fn po_transition_input(
             Some(trimmed.to_owned())
         },
     }
+}
+
+pub fn po_transition_stale(error: &SupplyError) -> bool {
+    matches!(error, SupplyError::Conflict { .. })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11234,6 +11244,7 @@ pub fn PurchaseOrderTransitionJourney(
     let mut attempts = use_signal(|| 0_u64);
     let mut problems = use_signal(|| Vec::<String>::new());
     let mut announced = use_signal(|| None::<String>);
+    let mut refreshed = use_signal(|| None::<String>);
     let mut action = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let order_id_now = detail.id.clone();
@@ -11270,12 +11281,27 @@ pub fn PurchaseOrderTransitionJourney(
     let replay_held = held_for_order && act_error.as_ref().is_some_and(retryable);
     use_effect(move || {
         let got = made.read();
-        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
-            let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.state);
-            if announced.read().as_deref() != Some(tag.as_str()) {
-                announced.set(Some(tag));
-                on_transitioned.call(receipt.id.clone());
+        match view((*got).as_ref()) {
+            View::Ready(Some(receipt)) => {
+                let tag = format!("{}:{}:{}", receipt.id, receipt.version, receipt.state);
+                if announced.read().as_deref() != Some(tag.as_str()) {
+                    announced.set(Some(tag));
+                    on_transitioned.call(receipt.id.clone());
+                }
             }
+            View::Fail(error) if po_transition_stale(error) => {
+                let held = draft.read().clone();
+                if let Some((id, _, key)) = held {
+                    let tag = format!("{id}:{key}");
+                    if refreshed.read().as_deref() != Some(tag.as_str()) {
+                        refreshed.set(Some(tag));
+                        draft.set(None);
+                        problems.set(Vec::new());
+                        on_transitioned.call(id);
+                    }
+                }
+            }
+            _ => {}
         }
     });
     let retry_made = Callback::new(move |_: ()| {
@@ -19926,6 +19952,9 @@ mod tests {
         assert!(po_transition_problems("approve", &submitted, "").iter().any(|p| p.contains("discount")));
         assert!(po_transition_problems("approve", &submitted, "ok").iter().any(|p| p.contains("discount")));
         assert!(po_transition_problems("approve", &submitted, "Discount reviewed").is_empty());
+        assert!(po_transition_problems("approve", &submitted, "Discount\u{7}reviewed").iter().any(|p| p.contains("control")));
+        assert!(po_transition_problems("return", &submitted, "Retur\u{1b}n to draft").iter().any(|p| p.contains("control")));
+        assert!(po_transition_problems("return", &submitted, "Line one\nLine two").is_empty());
         assert!(po_transition_problems("return", &submitted, "").is_empty());
         assert!(po_transition_problems("submit", &submitted, "").iter().any(|p| p.contains("cannot take")));
         let plain = po_detail("submitted", false);
@@ -19936,6 +19965,27 @@ mod tests {
         let input = po_transition_input("approve", 2, "  Discount reviewed  ");
         assert_eq!(input.reason.as_deref(), Some("Discount reviewed"));
         assert!(po_ready(&submitted));
+    }
+
+    #[test]
+    fn po_transition_stale_matches_conflict_only() {
+        assert!(po_transition_stale(&SupplyError::Conflict {
+            code: Some("CONFLICT".to_owned()),
+            message: "The record changed.".to_owned(),
+        }));
+        assert!(po_transition_stale(&SupplyError::Conflict {
+            code: Some("ORDER_REVERSAL_REQUIRED".to_owned()),
+            message: "Use the return workflow.".to_owned(),
+        }));
+        assert!(po_transition_stale(&SupplyError::Conflict {
+            code: None,
+            message: "http 409".to_owned(),
+        }));
+        assert!(!po_transition_stale(&SupplyError::Invalid("no".to_owned())));
+        assert!(!po_transition_stale(&SupplyError::Forbidden));
+        assert!(!po_transition_stale(&SupplyError::Unauthorized));
+        assert!(!po_transition_stale(&SupplyError::NotFound));
+        assert!(!po_transition_stale(&SupplyError::Unavailable("down".to_owned())));
     }
 
     fn reorder_policy(

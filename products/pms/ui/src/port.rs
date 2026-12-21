@@ -7409,6 +7409,41 @@ fn transfer_receipt(
     Ok(())
 }
 
+fn charge_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    account_id: &str,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed charge receipt in PMS response"))?;
+    let _ = id;
+    let receipt_account = data
+        .get("accountId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed charge receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed charge receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed charge receipt in PMS response"))?;
+    if receipt_account != account_id
+        || receipt_property != property_id
+        || version != property_version + 1
+    {
+        return Err(bad("malformed charge receipt in PMS response"));
+    }
+    Ok(())
+}
+
 fn req_bool_of(data: &Value, key: &str, what: &str) -> Result<bool, PmsError> {
     data.get(key)
         .and_then(Value::as_bool)
@@ -8293,6 +8328,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 }
                 SectionAction::RateCalendar { id, .. } => {
                     setup_receipt(&data, &property_id, property_version, Some(id))?;
+                }
+                SectionAction::ChargeAdd { account_id, .. } => {
+                    charge_receipt(&data, &property_id, property_version, account_id)?;
                 }
                 SectionAction::ChargeCorrectionRequest { .. } => {
                     correction_request_receipt(&data, &property_id, property_version)?;

@@ -5816,7 +5816,18 @@ fn opt_text_of(row: &Value, key: &str) -> Option<Option<String>> {
 fn items_of(data: &Value, key: &str) -> Option<Vec<LeaveItem>> {
     match data.get(key) {
         None | Some(Value::Null) => Some(Vec::new()),
-        Some(Value::Array(rows)) => rows.iter().map(leave_item_of).collect(),
+        Some(Value::Array(rows)) => {
+            let items: Vec<LeaveItem> =
+                rows.iter().map(leave_item_of).collect::<Option<Vec<_>>>()?;
+            if items
+                .iter()
+                .enumerate()
+                .any(|(index, item)| items[..index].iter().any(|seen| seen.id == item.id))
+            {
+                return None;
+            }
+            Some(items)
+        }
         _ => None,
     }
 }
@@ -5826,26 +5837,46 @@ fn leave_item_of(row: &Value) -> Option<LeaveItem> {
     if !valid_date(&start) {
         return None;
     }
+    let end_date = opt_text_of(row, "end_date")?;
+    if let Some(end) = &end_date {
+        if !valid_date(end) || end < &start {
+            return None;
+        }
+    }
     let state = req_str(row, "state")?;
     if id_of(row).is_none() || state.trim().is_empty() {
+        return None;
+    }
+    let days = row.get("days")?.as_i64()?;
+    if !(0..=366).contains(&days) {
+        return None;
+    }
+    let units = opt_num(row, "calculated_units")?;
+    if let Some(units) = units {
+        if !units.is_finite() || units <= 0.0 || units > 366.0 {
+            return None;
+        }
+    }
+    let version = row.get("version")?.as_i64()?;
+    if version < 1 {
         return None;
     }
     Some(LeaveItem {
         id: id_of(row)?,
         number: req_str(row, "number").unwrap_or_default(),
         start_date: start,
-        end_date: opt_text_of(row, "end_date")?,
-        units: opt_num(row, "calculated_units")?,
-        days: row.get("days")?.as_i64()?,
+        end_date,
+        units,
+        days,
         state,
         leave_type_name: opt_text_of(row, "leave_type_name")?,
-        version: row.get("version").and_then(Value::as_i64).unwrap_or(0),
+        version,
     })
 }
 
 fn leave_summary_of(data: &Value) -> Option<LeaveSummary> {
     let balances_value = data.get("balances")?.as_array()?;
-    let mut balances = Vec::new();
+    let mut balances: Vec<LeaveBalance> = Vec::new();
     for row in balances_value {
         let kind = row.get("type")?;
         let id = id_of(kind)?;
@@ -5853,15 +5884,26 @@ fn leave_summary_of(data: &Value) -> Option<LeaveSummary> {
         if name.trim().is_empty() {
             return None;
         }
+        let available = num_of(row, "available")?;
+        let reserved = num_of(row, "reserved")?;
+        let used = num_of(row, "used")?;
+        let accrued = num_of(row, "accrued")?;
+        if ![available, reserved, used, accrued]
+            .iter()
+            .all(|value| value.is_finite())
+            || balances.iter().any(|seen| seen.id == id)
+        {
+            return None;
+        }
         balances.push(LeaveBalance {
             id,
             code: req_str(kind, "code")?,
             name,
             tracked: kind.get("tracked")?.as_bool()?,
-            available: num_of(row, "available")?,
-            reserved: num_of(row, "reserved")?,
-            used: num_of(row, "used")?,
-            accrued: num_of(row, "accrued")?,
+            available,
+            reserved,
+            used,
+            accrued,
         });
     }
     let (policy_id, policy_name, policy_version) = match data.get("policy") {
@@ -6084,6 +6126,16 @@ fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
     if version < 1 {
         return None;
     }
+    let days = data.get("days")?.as_i64()?;
+    if !(0..=366).contains(&days) {
+        return None;
+    }
+    let units = opt_num(data, "calculated_units")?;
+    if let Some(units) = units {
+        if !units.is_finite() || units <= 0.0 || units > 366.0 {
+            return None;
+        }
+    }
     let mut permitted_actions = Vec::new();
     let rows = data.get("permittedActions")?.as_array()?;
     if rows.len() > 16 {
@@ -6112,8 +6164,8 @@ fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
         number: req_str(data, "number").unwrap_or_default(),
         start_date: start,
         end_date,
-        units: opt_num(data, "calculated_units")?,
-        days: data.get("days")?.as_i64()?,
+        units,
+        days,
         state,
         cancellation_state: opt_text_of(data, "cancellation_state")?,
         decision_note: opt_text_of(data, "decision_note")?,
@@ -6296,7 +6348,7 @@ fn overtime_item_of(row: &Value) -> Option<OvertimeItem> {
     if own != details {
         return None;
     }
-    let mut permitted_actions = Vec::new();
+    let mut permitted_actions: Vec<String> = Vec::new();
     let actions = row.get("permittedActions")?.as_array()?;
     if actions.len() > OVERTIME_ACTIONS.len() {
         return None;

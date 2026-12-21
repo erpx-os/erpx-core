@@ -2182,6 +2182,22 @@ fn viewer_journal_post_shows_form_for_writer() {
 }
 
 #[test]
+fn writer_journal_post_blocked_when_period_closed() {
+    let mut writer = Fake::sample();
+    if let Some(detail) = &mut writer.journal_detail {
+        detail.journal.state = "draft".to_owned();
+    }
+    if let Some(page) = &mut writer.period_page {
+        for period in &mut page.items {
+            period.state = "closed".to_owned();
+        }
+    }
+    let rendered = render(journal_record_root, props(writer, "j1"));
+    assert_has(&rendered, "covered by a closed or closing period");
+    assert_has(&rendered, "Post journal");
+}
+
+#[test]
 fn viewer_books_hides_prepare_and_dimension() {
     let rendered = render(books_root, props(viewer_fake(), ""));
     assert_has(&rendered, "cannot create a book rule");

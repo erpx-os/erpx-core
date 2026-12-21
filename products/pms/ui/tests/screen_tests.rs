@@ -4544,7 +4544,10 @@ fn http_section_action_charge_add_uses_account_detail_facts() {
     );
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":2,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let want = section_intent(
@@ -4556,7 +4559,11 @@ fn http_section_action_charge_add_uses_account_detail_facts() {
         },
     );
     let data = run(port.section_action(&want)).expect("charge add");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(
+        data.get("id").and_then(|value| value.as_str()),
+        Some("pms-entry-1")
+    );
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(
@@ -4572,6 +4579,43 @@ fn http_section_action_charge_add_uses_account_detail_facts() {
     assert!(calls[1].0.contains(r#""price":25050"#), "{}", calls[1].0);
     assert!(calls[1].0.contains(r#""description":"Minibar""#), "{}", calls[1].0);
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+}
+
+#[test]
+fn http_section_action_charge_add_rejects_bad_receipts() {
+    let detail = detail_body(
+        &format!("[{}]", account_row("ga1", r#"{"state":"open"}"#)),
+        "[]",
+    );
+    let bad_replies = [
+        r#"{"data":{"ok":true},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop2","version":2,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":1,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga1","propertyId":"prop1","version":3,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
+        r#"{"data":{"id":"pms-entry-1","accountId":"ga2","propertyId":"prop1","version":2,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
+        r#"{"data":{"accountId":"ga1","propertyId":"prop1","version":2,"state":"open","due":25050,"advance":0,"deposit":0},"context":{}}"#,
+    ];
+    for reply in bad_replies {
+        let rec = RouteRec::new(
+            vec![("view=detail".to_owned(), ok(200, &detail))],
+            ok(200, reply),
+        );
+        let port = route_http(rec.clone());
+        let want = section_intent(
+            "ga1",
+            SectionAction::ChargeAdd {
+                account_id: "ga1".to_owned(),
+                price_minor: 25_050,
+                description: "Minibar".to_owned(),
+            },
+        );
+        let err = run(port.section_action(&want)).expect_err("bad charge receipt must fail");
+        assert!(
+            matches!(err, PmsError::Unavailable(_)),
+            "must be unavailable: {reply}"
+        );
+        assert_eq!(rec.calls().len(), 2, "{reply}");
+    }
 }
 
 #[test]

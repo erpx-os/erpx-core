@@ -5707,6 +5707,12 @@ fn po_transition_body(input: &PurchaseOrderTransitionInput, key: &str) -> Result
         .map(str::trim)
         .filter(|value| !value.is_empty());
     if let Some(value) = reason {
+        if value
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        {
+            return Err(invalid("Reason must not contain control characters."));
+        }
         if value.chars().count() > 1000 {
             return Err(invalid("Reason needs at most 1000 characters."));
         }
@@ -10325,6 +10331,15 @@ mod tests {
         let mut long = bare.clone();
         long.reason = Some("x".repeat(1001));
         assert!(po_transition_body(&long, key).is_err());
+        let mut ctrl = bare.clone();
+        ctrl.reason = Some("Bad\u{7}reason".to_owned());
+        assert!(matches!(
+            po_transition_body(&ctrl, key),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut lines_ok = bare.clone();
+        lines_ok.reason = Some("Line one\nLine two".to_owned());
+        assert!(po_transition_body(&lines_ok, key).is_ok());
         let good = serde_json::json!({ "id": "order-1", "state": "confirmed", "version": 3, "salesId": null });
         let receipt = po_transition_receipt_of(&good, "order-1", &approve).expect("approve receipt");
         assert_eq!(receipt.state, "confirmed");

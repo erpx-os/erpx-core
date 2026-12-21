@@ -1238,6 +1238,16 @@ pub fn build_close_change(
         if value < 1 {
             return Err("Enter the current version of that sales order.".to_owned());
         }
+        let known = match linked {
+            Some(sale) => Some(sale.version),
+            None if opp.sales_id.as_deref() == Some(reference) => opp.sales_version,
+            None => None,
+        };
+        if let (Some(entered), Some(known)) = (sales_version, known) {
+            if entered != known {
+                return Err("Enter the current version of that sales order.".to_owned());
+            }
+        }
         sales_id = Some(reference.to_owned());
         version = Some(value);
         trimmed.to_owned()
@@ -9982,7 +9992,7 @@ mod tests {
         Identities,
         IdentityAccount,
         IdentityContact, IdentityGuestLink, Lead, LeadGuestCandidate, LeadGuestContext, LeadPage,
-        Opportunity, OpportunityChange,
+        LinkedSales, Opportunity, OpportunityChange,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
         AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
@@ -10548,6 +10558,60 @@ mod tests {
         let negotiate = find(&actions, "negotiate");
         assert!(!negotiate.ready);
         assert!(negotiate.blocked.contains("Link an approved quote first"));
+    }
+
+    #[test]
+    fn close_win_rejects_version_contradicting_known_sale() {
+        let mut linked_opp = sample_opp(Some(true), None, "discovery");
+        linked_opp.linked_sales = vec![LinkedSales {
+            id: "s1".to_owned(),
+            number: "SO-9".to_owned(),
+            version: 5,
+            state: "confirmed".to_owned(),
+        }];
+        let win = |opp: &Opportunity, reference: &str, version: Option<i64>| {
+            build_close_change(
+                opp,
+                "win",
+                reference,
+                version,
+                "",
+                true,
+                "Confirmed with customer",
+                None,
+            )
+        };
+        assert_eq!(
+            win(&linked_opp, "s1", Some(4)).expect_err("stale entered version"),
+            "Enter the current version of that sales order."
+        );
+        let current = win(&linked_opp, "s1", Some(5)).expect("current entered version");
+        assert_eq!(current.sales_id.as_deref(), Some("s1"));
+        assert_eq!(current.sales_version, Some(5));
+        let resolved = win(&linked_opp, "s1", None).expect("resolved linked version");
+        assert_eq!(resolved.sales_version, Some(5));
+        let mut versionless = linked_opp.clone();
+        versionless.linked_sales[0].version = 0;
+        assert_eq!(
+            win(&versionless, "s1", Some(1)).expect_err("versionless linked sale"),
+            "Enter the current version of that sales order."
+        );
+        let mut attached = sample_opp(Some(true), None, "discovery");
+        attached.sales_id = Some("s9".to_owned());
+        attached.sales_version = Some(3);
+        assert_eq!(
+            win(&attached, "", Some(9)).expect_err("contradicting attached version"),
+            "Enter the current version of that sales order."
+        );
+        let attached_current = win(&attached, "", Some(3)).expect("current attached version");
+        assert_eq!(attached_current.sales_id.as_deref(), Some("s9"));
+        assert_eq!(attached_current.sales_version, Some(3));
+        let mut manual = sample_opp(Some(true), None, "discovery");
+        manual.sales_id = None;
+        manual.sales_version = None;
+        let entered = win(&manual, "s7", Some(7)).expect("manual reference entry");
+        assert_eq!(entered.sales_id.as_deref(), Some("s7"));
+        assert_eq!(entered.sales_version, Some(7));
     }
 
     #[test]

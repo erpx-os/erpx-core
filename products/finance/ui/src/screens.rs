@@ -1094,6 +1094,64 @@ pub fn post_note(detail: &JournalDetail) -> Option<String> {
     }
 }
 
+pub fn post_period_block(detail: &JournalDetail, periods: &[PeriodRef]) -> Option<String> {
+    let entry = detail.entry_date.as_deref().map(str::trim).unwrap_or("");
+    if !valid_date(entry) {
+        return None;
+    }
+    for period in periods {
+        if matches!(period.state.trim(), "closed" | "closing")
+            && valid_date(period.start_date.trim())
+            && valid_date(period.end_date.trim())
+            && entry >= period.start_date.trim()
+            && entry <= period.end_date.trim()
+        {
+            let label = if period.name.trim().is_empty() {
+                period.id.clone()
+            } else {
+                period.name.trim().to_owned()
+            };
+            return Some(format!(
+                "This journal's entry date ({entry}) is covered by a closed or closing period ({label}). The server will refuse to post it there, so posting is blocked here. Use a journal in an open period, or reopen that period first."
+            ));
+        }
+    }
+    let period_id = detail.period_id.as_deref().map(str::trim).unwrap_or("");
+    if period_id.is_empty() {
+        return None;
+    }
+    let Some(period) = periods.iter().find(|item| item.id == period_id) else {
+        return Some(format!(
+            "This journal's accounting period ({period_id}) was not found among the loaded periods. The server will refuse to post it there (accounting period not found), so posting is blocked here. Refresh the periods, then check this journal again."
+        ));
+    };
+    if period.state.trim() != "open" {
+        let label = if period.name.trim().is_empty() {
+            period.id.clone()
+        } else {
+            period.name.trim().to_owned()
+        };
+        return Some(format!(
+            "This journal's accounting period ({label} · {} to {}) is {}. The server will refuse to post it there, so posting is blocked here. Use a journal in an open period, or reopen that period first.",
+            period.start_date.trim(),
+            period.end_date.trim(),
+            period.state.trim()
+        ));
+    }
+    if !valid_date(period.start_date.trim())
+        || !valid_date(period.end_date.trim())
+        || entry < period.start_date.trim()
+        || entry > period.end_date.trim()
+    {
+        return Some(format!(
+            "This journal's entry date ({entry}) is outside its open period ({} to {}). The server will refuse to post it there, so posting is blocked here.",
+            period.start_date.trim(),
+            period.end_date.trim()
+        ));
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostDraft {
     pub journal_id: String,
@@ -11648,6 +11706,11 @@ fn JournalPostForm(
     let mut failed = use_signal(|| None::<(String, FinanceError)>);
     let mut latched_uncertain = use_signal(|| false);
     let mut receipt = use_signal(|| None::<PostReceipt>);
+    let periods_port = port.clone();
+    let periods_res = use_resource(move || {
+        let p = periods_port.clone();
+        async move { p.list_periods_all().await.map(|page| page.items) }
+    });
     let post_port = port.clone();
     let post_res = use_resource(move || {
         let p = post_port.clone();
@@ -11716,6 +11779,35 @@ fn JournalPostForm(
         if attempt.read().is_some() {
             return;
         }
+        let periods_got = periods_res.read();
+        let (periods_now, periods_error, periods_waiting): (
+            Vec<PeriodRef>,
+            Option<FinanceError>,
+            bool,
+        ) = match view((*periods_got).as_ref()) {
+            View::Ready(list) => (list.clone(), None, false),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), None, true),
+        };
+        drop(periods_got);
+        if periods_waiting {
+            prep_error.set(Some(
+                "The accounting period is still being checked, so posting is blocked here. Wait for the check, then try again."
+                    .to_owned(),
+            ));
+            return;
+        }
+        if periods_error.is_some() {
+            prep_error.set(Some(
+                "The accounting periods could not be checked, so posting is blocked here. Refresh the periods, then try again."
+                    .to_owned(),
+            ));
+            return;
+        }
+        if let Some(message) = post_period_block(&detail_submit, &periods_now) {
+            prep_error.set(Some(message));
+            return;
+        }
         match build_post(&detail_submit) {
             Err(message) => {
                 prep_error.set(Some(message));
@@ -11745,6 +11837,26 @@ fn JournalPostForm(
     let busy = attempt.read().is_some();
     let uncertain =
         *latched_uncertain.read() || held_post_uncertain(&posting_key, failed_now.as_ref());
+    let retry_periods = Callback::new(move |_: ()| {
+        let mut r = periods_res;
+        r.restart();
+    });
+    let periods_got = periods_res.read();
+    let (periods_now, periods_error, periods_waiting): (
+        Vec<PeriodRef>,
+        Option<FinanceError>,
+        bool,
+    ) = match view((*periods_got).as_ref()) {
+        View::Ready(list) => (list.clone(), None, false),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+        View::Wait => (Vec::new(), None, true),
+    };
+    let period_block = if periods_error.is_none() && !periods_waiting {
+        post_period_block(&detail, &periods_now)
+    } else {
+        None
+    };
+    let post_blocked = periods_waiting || periods_error.is_some() || period_block.is_some();
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Post this journal" }
@@ -11755,11 +11867,20 @@ fn JournalPostForm(
             if let Some(message) = &prep_error_now {
                 p { class: "fin-error", role: "alert", "{message}" }
             }
+            if periods_waiting {
+                p { class: "fin-muted", "Checking the accounting period…" }
+            }
+            if let Some(error) = &periods_error {
+                {fail_block(error, retry_periods)}
+            }
+            if let Some(message) = &period_block {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
             if !asking_now && receipt_now.is_none() {
                 div { class: "fin-void-actions",
                     button {
                         class: "fin-btn",
-                        disabled: busy,
+                        disabled: busy || post_blocked,
                         onclick: move |_| asking.set(true),
                         "Post journal"
                     }
@@ -11783,7 +11904,7 @@ fn JournalPostForm(
                     div { class: "fin-void-actions",
                         button {
                             class: "fin-btn",
-                            disabled: busy,
+                            disabled: busy || post_blocked,
                             onclick: move |_| submit_cb.call(()),
                             if busy { "Posting…" } else { "Post journal" }
                         }
@@ -11808,7 +11929,7 @@ fn JournalPostForm(
                                 div { class: "fin-void-actions",
                                     button {
                                         class: "fin-btn fin-btn-ghost",
-                                        disabled: busy,
+                                        disabled: busy || post_blocked,
                                         onclick: move |_| submit_cb.call(()),
                                         "Try again"
                                     }

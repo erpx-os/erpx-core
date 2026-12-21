@@ -43,6 +43,7 @@ use erpx_sales_product_ui::screens::{
     rep_filters_input, rep_outcome_row, rep_rows, rep_value_text, retryable,
     svc_can_create, svc_form_input, svc_notice, svc_row, svc_rows, svc_status_text,
     cx_can_cancel, cx_key, next_actions, td_can_create, td_filters_input, td_overdue, td_row,
+    transition_key,
     td_rows, td_type_text,
 };
 
@@ -3525,7 +3526,7 @@ fn http_transition_shape_and_receipts() {
     assert!(!body.contains("\"reason\""));
     let rec = PostRec::new(
         200,
-        r##"{"data":{"id":"q1","state":"converted","version":4,"salesId":"o9"},"context":{}}"##,
+        r##"{"data":{"id":"q1","state":"converted","version":4,"salesId":"order-sales-transition-convert-1"},"context":{}}"##,
     );
     let port = http_post(rec.clone());
     let receipt = run(port.transition(
@@ -3538,11 +3539,103 @@ fn http_transition_shape_and_receipts() {
     .expect("convert");
     assert_eq!(receipt.state, "converted");
     assert_eq!(receipt.version, 4);
-    assert_eq!(receipt.sales_id.as_deref(), Some("o9"));
+    assert_eq!(
+        receipt.sales_id.as_deref(),
+        Some("order-sales-transition-convert-1")
+    );
     let calls = rec.calls();
     let body = calls[0].0.strip_prefix("POST ").expect("post body");
     assert!(body.contains("\"action\":\"convert\""));
     assert!(body.contains("\"reason\":\"Customer accepted\""));
+}
+
+#[test]
+fn http_transition_convert_replay_binds_sales_id_to_key() {
+    let foreign = http_post(PostRec::new(
+        200,
+        r##"{"data":{"id":"q1","state":"converted","version":4,"salesId":"order-sales-transition-convert-2"},"context":{}}"##,
+    ));
+    let err = run(foreign.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        "sales-transition-convert-1",
+    ))
+    .expect_err("foreign sales id");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("transition receipt sales id mismatch".to_owned())
+    );
+    assert!(held_retry(&err));
+    let rec = PostRec::new(
+        200,
+        r##"{"data":{"id":"q1","state":"converted","version":4,"salesId":"order-sales-transition-convert-1"},"context":{}}"##,
+    );
+    let port = http_post(rec.clone());
+    let first = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        "sales-transition-convert-1",
+    ))
+    .expect("first convert");
+    let second = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        "sales-transition-convert-1",
+    ))
+    .expect("replayed convert");
+    assert_eq!(first, second);
+    assert_eq!(
+        first.sales_id.as_deref(),
+        Some("order-sales-transition-convert-1")
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sales-transition-convert-1")
+    );
+}
+
+#[test]
+fn transition_key_is_nonce_scoped_and_deterministic() {
+    let nonce = "abcdef0123456789abcdef0123456789";
+    let key = transition_key("q1", Action::Convert, 3, nonce);
+    assert_eq!(key, transition_key("q1", Action::Convert, 3, nonce));
+    assert!(key.contains("convert"), "key: {key}");
+    assert!(key.contains("v3-"), "key: {key}");
+    assert!(key.ends_with(nonce), "key: {key}");
+    assert!(erpx_client::wire::valid_command_key(&key), "key: {key}");
+    let other = transition_key(
+        "q1",
+        Action::Convert,
+        3,
+        "0123456789abcdef0123456789abcdef",
+    );
+    assert_ne!(key, other);
+    assert_ne!(
+        key,
+        transition_key("q1", Action::Cancel, 3, nonce)
+    );
+    let long_id = "q".repeat(300);
+    let long_key = transition_key(&long_id, Action::Convert, 3, nonce);
+    assert!(long_key.len() <= 180, "key: {long_key}");
+    assert!(long_key.ends_with(nonce), "key: {long_key}");
+    assert!(erpx_client::wire::valid_command_key(&long_key));
+    assert!(!next_actions("quote", "converted").contains(&Action::Convert));
+    assert!(next_actions("quote", "confirmed").contains(&Action::Convert));
+    assert!(!next_actions("sales", "confirmed").contains(&Action::Convert));
 }
 
 #[test]

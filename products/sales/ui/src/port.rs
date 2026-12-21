@@ -2487,6 +2487,7 @@ fn receipt_of(
     id: &str,
     action: Action,
     expected_version: i64,
+    key: &str,
 ) -> Result<Receipt, SalesError> {
     let bad = || SalesError::Unavailable("malformed transition receipt".into());
     let row = data.as_object().ok_or_else(bad)?;
@@ -2518,8 +2519,11 @@ fn receipt_of(
         _ => return Err(bad()),
     };
     if action == Action::Convert {
-        if sales_id.is_none() || sales_id.as_deref() == Some(rid.as_str()) {
-            return Err(bad());
+        let want = format!("order-{key}");
+        if sales_id.as_deref() != Some(want.as_str()) {
+            return Err(SalesError::Unavailable(
+                "transition receipt sales id mismatch".into(),
+            ));
         }
     } else if sales_id.is_some() {
         return Err(bad());
@@ -8176,7 +8180,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            receipt_of(&data_of(&reply.body)?, id, action, expected_version)
+            receipt_of(&data_of(&reply.body)?, id, action, expected_version, key)
         })
     }
 
@@ -10537,7 +10541,8 @@ mod cn_tests {
             let data = serde_json::json!({
                 "id": "q1", "state": state, "version": 3, "salesId": sales_id,
             });
-            let got = receipt_of(&data, "q1", action, 2).expect("bound receipt");
+            let got = receipt_of(&data, "q1", action, 2, "sales-transition-convert-1")
+                .expect("bound receipt");
             assert_eq!(got.state, state);
             assert_eq!(got.version, 3);
             got
@@ -10547,10 +10552,14 @@ mod cn_tests {
         assert_eq!(ok(Action::Return, "draft", Value::Null).sales_id, None);
         assert_eq!(ok(Action::Cancel, "cancelled", Value::Null).sales_id, None);
         assert_eq!(
-            ok(Action::Convert, "converted", Value::String("o9".to_owned()))
-                .sales_id
-                .as_deref(),
-            Some("o9")
+            ok(
+                Action::Convert,
+                "converted",
+                Value::String("order-sales-transition-convert-1".to_owned())
+            )
+            .sales_id
+            .as_deref(),
+            Some("order-sales-transition-convert-1")
         );
         let bad_cases: Vec<(Value, Action)> = vec![
             (
@@ -10586,12 +10595,21 @@ mod cn_tests {
                 Action::Convert,
             ),
             (
+                serde_json::json!({"id":"q1","state":"converted","version":3,"salesId":"order-sales-transition-convert-2"}),
+                Action::Convert,
+            ),
+            (
+                serde_json::json!({"id":"q1","state":"converted","version":3,"salesId":"o9"}),
+                Action::Convert,
+            ),
+            (
                 serde_json::json!({"id":"q1","state":"submitted","version":3,"salesId":"o9"}),
                 Action::Submit,
             ),
         ];
         for (data, action) in bad_cases {
-            let err = receipt_of(&data, "q1", action, 2).expect_err("unbound receipt");
+            let err = receipt_of(&data, "q1", action, 2, "sales-transition-convert-1")
+                .expect_err("unbound receipt");
             assert!(
                 matches!(err, SalesError::Unavailable(_)),
                 "expected unavailable for {data} {action:?}, got {err:?}"
@@ -10599,12 +10617,14 @@ mod cn_tests {
         }
         let data = serde_json::json!({"id":"q9","state":"submitted","version":3,"salesId":null});
         assert_eq!(
-            receipt_of(&data, "q1", Action::Submit, 2).expect_err("id mismatch"),
+            receipt_of(&data, "q1", Action::Submit, 2, "sales-transition-submit-1")
+                .expect_err("id mismatch"),
             SalesError::Unavailable("transition receipt id mismatch".to_owned())
         );
         let data = serde_json::json!({"id":"q1","state":"submitted","version":3,"salesId":null});
         assert!(matches!(
-            receipt_of(&data, "q1", Action::Submit, i64::MAX).expect_err("overflow"),
+            receipt_of(&data, "q1", Action::Submit, i64::MAX, "sales-transition-submit-1")
+                .expect_err("overflow"),
             SalesError::Unavailable(_)
         ));
     }

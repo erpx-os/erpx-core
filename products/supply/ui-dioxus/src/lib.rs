@@ -54,7 +54,7 @@ pub use screens::{
     ReorderJourney, ReorderPolicyList, ReorderPolicyRecord, ReorderSaveJourney,
     ReorderTransitionJourney,
     PurchaseOrderCreateJourney, PurchaseOrderRecord, PurchaseOrderReviseJourney,
-    PurchaseOrderSaveLineDraft, PurchaseOrderTransitionJourney,
+    PurchaseOrderSaveLineDraft, PurchaseOrderTransitionJourney, po_transition_stale,
     GoodsReceiptJourney, QualityCancelJourney, QualityHoldCreateJourney, QualityHoldList,
     QualityHoldRecord, ReceiptAllocationDraft, ReceiptLineDraft,
     QualityAlertAckJourney, QualityAlertsJourney, QualityCancellationHistoryJourney,

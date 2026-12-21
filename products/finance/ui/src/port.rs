@@ -20526,6 +20526,28 @@ mod detail_tests {
     }
 
     #[test]
+    fn post_closed_period_surfaces_as_conflict_with_server_message() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 409,
+                body: r#"{"error":{"code":"PERIOD_CLOSED","message":"The accounting period does not accept postings."},"context":{}}"#
+                    .to_owned(),
+                seen,
+            },
+        );
+        let error =
+            run(port.post_journal("j1", 3, &post_command_key("j1", 3))).expect_err("closed");
+        assert_eq!(
+            error,
+            FinanceError::Conflict("The accounting period does not accept postings.".to_owned())
+        );
+    }
+
+    #[test]
     fn post_unauthenticated_surfaces_as_unauthorized() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let port = HttpFinancePort::new(

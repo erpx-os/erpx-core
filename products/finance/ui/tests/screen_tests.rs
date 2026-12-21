@@ -36,7 +36,8 @@ use erpx_finance_product_ui::screens::{
     form_totals, invoice_rows, journal_rows, line_account_label, line_desc, mapping_count,
     mappings_for, merge_invoices, merge_journals, money, pay_approve_basis, pay_approve_note,
     pay_decision_notice, pay_release_basis, pay_release_note, payment_row, payment_rows,
-    period_date_block, post_basis, post_note, post_notice, reconcile_notice, reconcile_perm_note,
+    period_date_block, post_basis, post_note, post_notice, post_period_block, reconcile_notice,
+    reconcile_perm_note,
     refund_row, refund_rows, retryable, reverse_basis, reverse_note, reverse_notice, review_line,
     txn_note, void_note, void_notice,
 };
@@ -2477,6 +2478,51 @@ fn post_gating_basis_notes_build_and_confirm() {
     wrong.lines[0].description = "Changed".to_owned();
     let err = confirm_post(&posted, &draft, &wrong).expect_err("line mismatch must fail");
     assert!(err.contains("lines do not match"), "{err}");
+}
+
+#[test]
+fn post_period_block_mirrors_owner_closed_period_refusal() {
+    fn period(id: &str, state: &str, start: &str, end: &str) -> PeriodRef {
+        PeriodRef {
+            id: id.to_owned(),
+            name: format!("Period {id}"),
+            start_date: start.to_owned(),
+            end_date: end.to_owned(),
+            state: state.to_owned(),
+        }
+    }
+    let detail = journal_detail("draft");
+    let open = vec![period("period-1", "open", "2026-01-01", "2026-01-31")];
+    assert_eq!(post_period_block(&detail, &open), None);
+    let closed_own = vec![period("period-1", "closed", "2026-01-01", "2026-01-31")];
+    let blocked = post_period_block(&detail, &closed_own).expect("own closed period must block");
+    assert!(blocked.contains("closed"), "{blocked}");
+    assert!(blocked.contains("reopen"), "{blocked}");
+    let closing_own = vec![period("period-1", "closing", "2026-01-01", "2026-01-31")];
+    let blocked = post_period_block(&detail, &closing_own).expect("own closing period must block");
+    assert!(blocked.contains("closing"), "{blocked}");
+    let covered = vec![
+        period("period-1", "open", "2026-01-01", "2026-01-31"),
+        period("period-9", "closed", "2026-01-10", "2026-01-20"),
+    ];
+    let blocked = post_period_block(&detail, &covered).expect("closed cover must block");
+    assert!(blocked.contains("covered by a closed"), "{blocked}");
+    let outside = vec![period("period-1", "open", "2026-02-01", "2026-02-28")];
+    let blocked = post_period_block(&detail, &outside).expect("outside bounds must block");
+    assert!(blocked.contains("outside its open period"), "{blocked}");
+    let missing = vec![period("period-2", "open", "2026-01-01", "2026-01-31")];
+    let blocked = post_period_block(&detail, &missing).expect("unlisted period must block");
+    assert!(blocked.contains("not found"), "{blocked}");
+    assert!(!blocked.contains("reopen the period"), "{blocked}");
+    assert!(!blocked.contains("is not open"), "{blocked}");
+    let mut unknown_period = journal_detail("draft");
+    unknown_period.period_id = None;
+    let blocked = post_period_block(&unknown_period, &closed_own).expect("closed cover must block");
+    assert!(blocked.contains("covered by a closed"), "{blocked}");
+    assert_eq!(post_period_block(&unknown_period, &open), None);
+    let mut unknown_date = journal_detail("draft");
+    unknown_date.entry_date = None;
+    assert_eq!(post_period_block(&unknown_date, &closed_own), None);
 }
 
 fn bank_txn() -> BankTransaction {

@@ -1572,6 +1572,67 @@ fn http_get_leave_errors() {
     assert!(rec.calls().is_empty());
 }
 
+#[test]
+fn http_get_leave_summary_rejects_malformed_items() {
+    let wrap = |item: &str, balances: &str| {
+        format!(
+            r#"{{"data":{{"setupRequired":false,"setupMessage":null,"policy":null,"balances":[{balances}],"upcoming":[{item}],"pending":[],"history":[],"holidays":[]}}}}"#
+        )
+    };
+    let balance = r#"{"type":{"id":"type-1","code":"ANNUAL","name":"Annual leave","tracked":true},"available":10.0,"reserved":2.0,"used":3.0,"accrued":15.0}"#;
+    for item in [
+        LEAVE_ITEM.replace(r#""end_date":"2026-12-22""#, r#""end_date":"2026-12-19""#),
+        LEAVE_ITEM.replace(r#""end_date":"2026-12-22""#, r#""end_date":"2026-13-40""#),
+        LEAVE_ITEM.replace(r#""version":2,"#, ""),
+        LEAVE_ITEM.replace(r#""version":2"#, r#""version":0"#),
+        LEAVE_ITEM.replace(r#""days":3"#, r#""days":-1"#),
+        LEAVE_ITEM.replace(r#""days":3"#, r#""days":367"#),
+        LEAVE_ITEM.replace(r#""calculated_units":3.0"#, r#""calculated_units":0.0"#),
+        LEAVE_ITEM.replace(r#""calculated_units":3.0"#, r#""calculated_units":-2.0"#),
+        LEAVE_ITEM.replace(r#""calculated_units":3.0"#, r#""calculated_units":400.0"#),
+    ] {
+        let port = http(Rec::new(200, &wrap(&item, balance)));
+        let err = run(port.get_leave_summary()).expect_err("malformed item");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "item {item} gave {err:?}"
+        );
+    }
+    let dup_item = format!("{LEAVE_ITEM},{LEAVE_ITEM}");
+    let body = format!(
+        r#"{{"data":{{"setupRequired":false,"setupMessage":null,"policy":null,"balances":[],"upcoming":[{dup_item}],"pending":[],"history":[],"holidays":[]}}}}"#
+    );
+    let port = http(Rec::new(200, &body));
+    assert!(matches!(
+        run(port.get_leave_summary()).expect_err("dup item"),
+        PeopleError::Unavailable(_)
+    ));
+    let dup_balance = format!("{balance},{balance}");
+    let port = http(Rec::new(200, &wrap(LEAVE_ITEM, &dup_balance)));
+    assert!(matches!(
+        run(port.get_leave_summary()).expect_err("dup balance"),
+        PeopleError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_get_leave_rejects_malformed_days_units() {
+    for body in [
+        LEAVE_DETAIL.replace(r#""days":3"#, r#""days":-1"#),
+        LEAVE_DETAIL.replace(r#""days":3"#, r#""days":367"#),
+        LEAVE_DETAIL.replace(r#""calculated_units":3.0"#, r#""calculated_units":0.0"#),
+        LEAVE_DETAIL.replace(r#""calculated_units":3.0"#, r#""calculated_units":400.0"#),
+    ] {
+        let wrapped = format!(r#"{{"data":{body}}}"#);
+        let port = http(Rec::new(200, &wrapped));
+        let err = run(port.get_leave("leave-1")).expect_err("malformed detail");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+}
+
 fn preview_request() -> LeavePreviewRequest {
     LeavePreviewRequest {
         leave_type_id: "type-1".to_owned(),
