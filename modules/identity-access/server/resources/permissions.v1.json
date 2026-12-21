@@ -3586,5 +3586,20 @@
     "permittedScopes": [
       "holding"
     ]
+  },
+  {
+    "id": "workspace.submission.write",
+    "label": "Submit workspace forms",
+    "module": "collaboration",
+    "roles": [],
+    "conditions": [
+      "Company scope"
+    ],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer",
+    "permittedScopes": [
+      "holding"
+    ]
   }
 ]
