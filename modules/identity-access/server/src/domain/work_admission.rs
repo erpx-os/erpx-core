@@ -129,6 +129,7 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
             | "assignments/active"
             | "companies/active"
             | "catalog/verify"
+            | "workspace/query"
             | "agent/supplementary-menus"
     ) {
         return true;
@@ -258,6 +259,37 @@ mod tests {
             "agent",
             "x/agent/supplementary-menus",
             "Agent/supplementary-menus",
+            "",
+        ] {
+            assert!(!beta_destination_allowed(destination, true), "{destination:?}");
+            assert!(!beta_destination_allowed(destination, false), "{destination:?}");
+        }
+    }
+
+    #[test]
+    fn beta_workspace_query_api_destination_is_exact_only() {
+        assert!(beta_destination_allowed("workspace/query", true));
+        assert!(!beta_destination_allowed("workspace/query", false));
+        for destination in [
+            "workspace/query/",
+            "workspace/query/x",
+            "workspace/queryx",
+            "workspace",
+            "workspace/",
+            "workspace//query",
+            "/workspace/query",
+            "workspace/query ",
+            "Workspace/query",
+            "workspace/Query",
+            "x/workspace/query",
+            "workspace.query.read",
+            "workspace.query",
+            "workspace_query",
+            "query",
+            "workspace%2Fquery",
+            "workspace/query%2F",
+            "%77orkspace/query",
+            "workspace%252Fquery",
             "",
         ] {
             assert!(!beta_destination_allowed(destination, true), "{destination:?}");
