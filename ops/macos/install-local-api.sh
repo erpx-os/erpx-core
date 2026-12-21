@@ -194,6 +194,44 @@ busy() {
   fi
 }
 
+agent_loaded() {
+  command -v launchctl >/dev/null 2>&1 || return 1
+  launchctl print "gui/$U_ID/$LABEL" >/dev/null 2>&1
+}
+pex() {
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -extract "$2" raw "$1" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import plistlib,sys
+v=plistlib.load(open(sys.argv[1],"rb"))
+for k in sys.argv[2].split("."):
+    v=v[int(k)] if k.isdigit() else v[k]
+print(v)' "$1" "$2" 2>/dev/null
+  else
+    return 1
+  fi
+}
+pown() {
+  [ -f "$PST" ] && [ ! -L "$PST" ] || return 1
+  lintp "$PST" >/dev/null 2>&1 || return 1
+  [ "$(pex "$PST" Label || true)" = "$LABEL" ] || return 1
+  [ "$(pex "$PST" ProgramArguments.0 || true)" = "$BIN" ] || return 1
+  [ "$(pex "$PST" ProgramArguments.1 || true)" = "local-api" ] || return 1
+  [ "$(pex "$PST" ProgramArguments.2 || true)" = "--local-config" ] || return 1
+  [ "$(pex "$PST" ProgramArguments.3 || true)" = "$CFG" ] || return 1
+  [ "$(pex "$PST" WorkingDirectory || true)" = "$DH" ] || return 1
+}
+lown() {
+  command -v launchctl >/dev/null 2>&1 || return 1
+  lout="$(launchctl print "gui/$U_ID/$LABEL" 2>/dev/null)" || return 1
+  lpath="$(printf '%s\n' "$lout" | sed -n 's/^[[:space:]]*path = //p' | head -n 1)" || true
+  [ "$lpath" = "$PST" ] || return 1
+  lprog="$(printf '%s\n' "$lout" | sed -n 's/^[[:space:]]*program = //p' | head -n 1)" || true
+  [ "$lprog" = "$BIN" ] || return 1
+  printf '%s\n' "$lout" | sed 's/^[[:space:]]*//' | grep -Fxq -- "--local-config" || return 1
+  printf '%s\n' "$lout" | sed 's/^[[:space:]]*//' | grep -Fxq -- "$CFG" || return 1
+}
+
 render() {
   out="$(sed -e "s|__LABEL__|$(xe "$LABEL")|g" \
       -e "s|/Users/fluke|$(xe "$HOME")|g" \
@@ -669,6 +707,10 @@ fi
 if [ -n "$WEB" ] && [ "$have_cfg" = 1 ] && [ "$cfg_web" != "$(je "$WEB")" ]; then
   web_mismatch=1
 fi
+web_orphan=0
+if [ "$have_cfg" = 1 ] && [ -z "$cfg_web" ] && [ -z "$WEB" ] && [ -d "$DH/web-bundle" ] && [ ! -L "$DH/web-bundle" ]; then
+  web_orphan=1
+fi
 dbport_collision=0
 if [ "$DBPORT" = "$PORT" ]; then
   dbport_collision=1
@@ -901,6 +943,13 @@ if [ "$VER" = 1 ]; then
     elif [ -n "$cfg_web" ]; then
       vwarn "config sets webBundleDir but no --web-bundle-dir was given to compare"
     fi
+    if [ -n "$cfg_web" ]; then
+      if [ -d "$cfg_web" ] && [ ! -L "$cfg_web" ]; then
+        vok "config webBundleDir is an existing non-symlink directory: $cfg_web"
+      else
+        vbad "config webBundleDir is not an existing non-symlink directory: $cfg_web"
+      fi
+    fi
     if grep -q '"lanSharing": *true' "$CFG"; then
       vok "config enables LAN sharing"
       if [ -n "$LAN" ]; then
@@ -992,6 +1041,31 @@ d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exi
     else
       vbad "api plist label is not $LABEL: $PST"
     fi
+    if [ "$(pex "$PST" ProgramArguments.0 || true)" = "$BIN" ]; then
+      vok "api plist binary matches requested: $BIN"
+    else
+      vbad "api plist binary does not match requested $BIN: $PST (installer would refuse to replace it)"
+    fi
+    if [ "$(pex "$PST" ProgramArguments.3 || true)" = "$CFG" ]; then
+      vok "api plist config path matches data home: $CFG"
+    else
+      vbad "api plist config path does not match $CFG: $PST (installer would refuse to replace it)"
+    fi
+    if [ "$(pex "$PST" WorkingDirectory || true)" = "$DH" ]; then
+      vok "api plist working directory matches data home: $DH"
+    else
+      vbad "api plist working directory does not match $DH: $PST (installer would refuse to replace it)"
+    fi
+    if [ -L "$PST" ]; then
+      vbad "api plist is a symlink: $PST (installer would refuse to replace it)"
+    fi
+  fi
+  if agent_loaded; then
+    if lown; then
+      vok "loaded agent gui/$U_ID/$LABEL matches this install (plist $PST, binary $BIN, data home $DH)"
+    else
+      vbad "loaded agent gui/$U_ID/$LABEL does not match this install (plist $PST, binary $BIN, data home $DH); installer would refuse to bootout it"
+    fi
   fi
   if [ -f "$PGD/postmaster.pid" ]; then
     if command -v psql >/dev/null 2>&1; then
@@ -1009,6 +1083,9 @@ d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exi
   if [ -e "$DH/web-bundle" ] || [ -L "$DH/web-bundle" ]; then
     if [ -d "$DH/web-bundle" ] && [ ! -L "$DH/web-bundle" ]; then
       vok "pre-placed web bundle is a non-symlink directory: $DH/web-bundle"
+      if [ "$web_orphan" = 1 ]; then
+        vwarn "pre-placed web bundle $DH/web-bundle is not referenced by config webBundleDir; the installer preserves config unchanged (serve it needs a new data home or a manual config edit)"
+      fi
     else
       vbad "pre-placed web bundle is not a non-symlink directory: $DH/web-bundle; the installer would refuse it"
     fi
@@ -1183,6 +1260,20 @@ if [ "$web_bad" = 1 ]; then
     die "pre-placed web bundle $DH/web-bundle is not a non-symlink directory; refusing (remove it or replace it with a real directory, or pass --web-bundle-dir PATH)"
   fi
 fi
+if { [ -e "$PST" ] || [ -L "$PST" ]; } && ! pown; then
+  if [ "$DRY" = 1 ]; then
+    printf 'DRY-RUN: WARN planned plist check would fail, existing plist %s does not belong to this install (label %s, binary %s, data home %s); a real install would refuse to replace it or bootout gui/%s/%s\n' "$PST" "$LABEL" "$BIN" "$DH" "$U_ID" "$LABEL"
+  else
+    die "existing plist $PST does not belong to this install (label $LABEL, binary $BIN, data home $DH); refusing to replace it or bootout gui/$U_ID/$LABEL (pick a different --label/--plist-dir/--data-home/--binary, or remove or fix the foreign plist manually)"
+  fi
+fi
+if [ "$LOAD" = 1 ] && agent_loaded && ! lown; then
+  if [ "$DRY" = 1 ]; then
+    printf 'DRY-RUN: WARN planned launch check would fail, loaded agent gui/%s/%s does not match this install (plist %s, binary %s, data home %s); a real install would refuse to bootout it\n' "$U_ID" "$LABEL" "$PST" "$BIN" "$DH"
+  else
+    die "loaded agent gui/$U_ID/$LABEL does not match this install (plist $PST, binary $BIN, data home $DH); refusing to bootout it (pick a different --label/--plist-dir/--data-home/--binary, or bootout and remove the foreign agent manually after confirming ownership)"
+  fi
+fi
 
 if [ "$DRY" = 1 ]; then
   printf 'DRY-RUN: plan for data home %s (nothing will be executed)\n' "$DH"
@@ -1309,6 +1400,9 @@ if [ "$DRY" = 1 ]; then
     if [ "$web_mismatch" = 1 ]; then
       printf 'DRY-RUN: WARN existing config webBundleDir (%s) differs from requested (%s); preserved unchanged\n' "${cfg_web:-missing}" "$WEB"
     fi
+    if [ "$web_orphan" = 1 ]; then
+      printf 'DRY-RUN: WARN pre-placed web bundle %s is not referenced by config webBundleDir; preserved unchanged (serve it needs a new data home or a manual config edit)\n' "$DH/web-bundle"
+    fi
     if [ "$have_cli" = 1 ]; then
       printf 'DRY-RUN: SKIPPED client config write; %s exists and is never overwritten\n' "$CLI"
       dry_cli_base="$(sed -n 's/.*"baseUrl": *"\([^"]*\)".*/\1/p' "$CLI" 2>/dev/null | head -n 1)"
@@ -1368,7 +1462,15 @@ if [ "$DRY" = 1 ]; then
   fi
   printf 'PLIST_BEGIN\n%s\nPLIST_END\n' "$pout"
   if [ "$LOAD" = 1 ]; then
-    printf 'DRY-RUN: would run: launchctl bootstrap gui/%s "%s"\n' "$U_ID" "$PST"
+    if { [ -e "$PST" ] || [ -L "$PST" ]; } && ! pown; then
+      printf 'DRY-RUN: would REFUSE to replace plist %s or bootout gui/%s/%s (existing plist does not belong to this install: label %s, binary %s, data home %s)\n' "$PST" "$U_ID" "$LABEL" "$LABEL" "$BIN" "$DH"
+    elif agent_loaded && ! lown; then
+      printf 'DRY-RUN: would REFUSE to bootout gui/%s/%s (loaded agent does not match this install: plist %s, binary %s, data home %s)\n' "$U_ID" "$LABEL" "$PST" "$BIN" "$DH"
+    else
+      printf 'DRY-RUN: would run: launchctl bootout gui/%s/%s (only if the agent is already loaded and its plist path, binary and --local-config data home match this install exactly, so a relaunch reloads the freshly written plist; skipped on a clean install where it is absent)\n' "$U_ID" "$LABEL"
+      printf 'DRY-RUN: would run: launchctl bootstrap gui/%s "%s"\n' "$U_ID" "$PST"
+      printf 'DRY-RUN: would wait up to 30s for holding_bindings, then seed and grant jobs; if the table never appears it warns with the log paths instead of reporting a silent success\n'
+    fi
   else
     printf 'DRY-RUN: would NOT load the LaunchAgent (no --load given)\n'
   fi
@@ -1723,6 +1825,9 @@ if [ "$have_cfg" = 1 ]; then
   if [ "$web_mismatch" = 1 ]; then
     warn "existing $CFG webBundleDir (${cfg_web:-missing}) differs from requested $WEB; preserved unchanged (a new --web-bundle-dir needs a new data home or a manual config edit)"
   fi
+  if [ "$web_orphan" = 1 ]; then
+    warn "pre-placed web bundle $DH/web-bundle is not referenced by $CFG webBundleDir; preserved unchanged (serve it needs a new data home or a manual config edit)"
+  fi
 else
   ctmp="$CFG.tmp.$$"
   rm -f "$ctmp"
@@ -1830,10 +1935,21 @@ fi
 if [ "$lrc" = 2 ]; then
   warn "no plist validator (plutil/python3) on PATH; api plist written unvalidated"
 fi
+if { [ -e "$PST" ] || [ -L "$PST" ]; } && ! pown; then
+  rm -f "$ptmp"
+  die "existing plist $PST does not belong to this install (label $LABEL, binary $BIN, data home $DH); refusing to replace it"
+fi
 mv "$ptmp" "$PST"
 printf 'WROTE: %s\n' "$PST"
 
 if [ "$LOAD" = 1 ]; then
+  if agent_loaded; then
+    if ! lown; then
+      die "loaded agent gui/$U_ID/$LABEL does not match this install (plist $PST, binary $BIN, data home $DH); refusing to bootout it"
+    fi
+    printf 'RELOADING: %s is already loaded in gui/%s; booting out so the freshly written plist takes effect\n' "$LABEL" "$U_ID"
+    launchctl bootout "gui/$U_ID/$LABEL" || warn "launchctl bootout gui/$U_ID/$LABEL failed; the bootstrap below may fail while the old agent remains loaded"
+  fi
   if launchctl bootstrap "gui/$U_ID" "$PST"; then
     printf 'LOADED: %s via launchctl bootstrap\n' "$LABEL"
     n=0
@@ -1844,6 +1960,9 @@ if [ "$LOAD" = 1 ]; then
       n=$((n + 1))
       sleep 1
     done
+    if ! has_table; then
+      warn "holding_bindings did not appear within 30s of (re)load; the server may still be migrating or may have exited -- check $LOGD/local-api.error.log and $LOGD/local-api.log, then re-run the installer to seed and grant jobs"
+    fi
     seed
     grant_jobs_all
   else
@@ -1851,14 +1970,30 @@ if [ "$LOAD" = 1 ]; then
     warn "to (re)load run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\""
   fi
 else
-  printf 'NOT LOADED: install only. To start later run:\n'
-  printf '  launchctl bootstrap gui/%s "%s"\n' "$U_ID" "$PST"
+  if agent_loaded; then
+    if lown; then
+      printf 'NOT RELOADED: %s is already loaded, so the running agent still uses the previous plist. To apply the new plist run:\n' "$LABEL"
+      printf '  launchctl bootout gui/%s/%s; launchctl bootstrap gui/%s "%s"\n' "$U_ID" "$LABEL" "$U_ID" "$PST"
+    else
+      warn "loaded agent gui/$U_ID/$LABEL does not match this install (plist $PST, binary $BIN, data home $DH); leaving it running (bootout refused: pick a different --label/--plist-dir/--data-home/--binary, or fix the foreign agent manually)"
+    fi
+  else
+    printf 'NOT LOADED: install only. To start later run:\n'
+    printf '  launchctl bootstrap gui/%s "%s"\n' "$U_ID" "$PST"
+  fi
 fi
 
 printf 'DONE: ERPX Local installed under %s\n' "$DH"
 printf '  config:  %s\n' "$CFG"
 printf '  client config: %s\n' "$CLI"
 printf '  listen:  %s\n' "$LISTEN"
+sum_web="$WEB"
+if [ "$have_cfg" = 1 ]; then
+  sum_web="$cfg_web"
+fi
+if [ -n "$sum_web" ]; then
+  printf '  web bundle: %s\n' "$sum_web"
+fi
 if [ "$emit_dbport" = 1 ]; then
   printf '  database port: %s\n' "$DBPORT"
 fi
