@@ -1657,9 +1657,6 @@ async fn editor_options_handler(
         Ok(target) => target,
         Err(error) => return error_response(error),
     };
-    if target.host != "oasisdreamhouse-demo.jesadakorn.com" || slug != "oasis-demo" {
-        return error_response(missing());
-    }
     match target
         .target
         .backend
@@ -2240,9 +2237,12 @@ mod tests {
         .await;
         assert_eq!((status, body.as_str()), (422, REQUEST_INVALID));
 
-        // Editor options are gated to the oasis demo holding.
         let (status, body, _) = http(addr, get(&format!("{base}/editor-options"), "acme.example.test")).await;
-        assert_eq!((status, body.as_str()), (404, NOT_FOUND));
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            exact(serde_json::json!({"context":{"userId":"user"},"data":{"options":{"salespersons":[]}}}))
+        );
 
         assert!(seen.lock().unwrap().is_empty());
     }
