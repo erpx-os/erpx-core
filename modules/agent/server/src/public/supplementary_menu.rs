@@ -37,3 +37,9 @@ pub use crate::application::workspace_form::{
     submit_workspace_form, workspace_form_fields,
 };
 pub use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
+pub use crate::domain::workspace_collection::CollectionRecord;
+pub use crate::domain::workspace_relation::{
+    CollectionRelation, RelationCardinality, RelationDeletionPlan, RelationOnDelete,
+    ResolvedRelation, check_relation_set, check_relation_write, plan_relation_delete,
+    resolve_relation,
+};

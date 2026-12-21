@@ -4,6 +4,7 @@ mod foundation;
 mod front_access;
 mod tokens;
 mod workspace_editor;
+mod workspace_form;
 mod workspace_grid;
 mod workspace_renderer;
 
@@ -14,27 +15,31 @@ pub use account_recovery::{
     scrubbed_search, token_from_search, valid_account_origin,
 };
 pub use aurora::{EmptyState, LoadingState, RetryState};
-pub use front_access::{
-    AccessError, FrontAccessPort, FrontPort, HttpFrontAccess, Login, SEND_VERIFICATION_PATH,
-    SIGN_IN_PATH, VERIFY_EMAIL_PATH, VerifyEmail, access_error_copy, front_port,
-    live_front_access, valid_return_path,
-};
 pub use foundation::{
     CompanySelector, FoundationScreen, Live, company_selector, live_transport,
     provide_company_selector, standalone_finance_port,
 };
+pub use front_access::{
+    AccessError, FrontAccessPort, FrontPort, HttpFrontAccess, Login, SEND_VERIFICATION_PATH,
+    SIGN_IN_PATH, VERIFY_EMAIL_PATH, VerifyEmail, access_error_copy, front_port, live_front_access,
+    valid_return_path,
+};
 pub use tokens::TOKENS_CSS;
+pub use workspace_editor::{
+    EditorError, EditorState, MAX_HISTORY, WorkspaceBreakpoint, WorkspaceEditor,
+    breakpoint_for_width, key_dir,
+};
+pub use workspace_form::{
+    FormError, FormField, FormFieldKind, FormPort, FormPortHandle, FormPresentation, FormState,
+    FormStatus, FormSubmission, WorkspaceForm, dom_id_ok, form_error_copy,
+};
 pub use workspace_grid::{
     COMPACT_COLS, GridError, Layout, MEDIUM_COLS, MEDIUM_MIN_WIDTH, MoveDir, Placed, WIDE_COLS,
     WIDE_MIN_WIDTH, Widget, WorkspaceGrid, columns_for_width, compact_layout, keyboard_order,
     keyboard_reachable, move_widget, rects_overlap, validate,
 };
-pub use workspace_editor::{
-    EditorError, EditorState, MAX_HISTORY, WorkspaceBreakpoint, WorkspaceEditor,
-    breakpoint_for_width, key_dir,
-};
 pub use workspace_renderer::{
-    FieldValueView, ProjectedParseError, WorkspaceDocumentView, WorkspaceNode,
-    WorkspaceNodeView, WorkspacePageRenderer, WorkspacePageView, WorkspaceRenderer, node_widget,
-    page_widgets, parse_projected_document, safe_href, status_text,
+    FieldValueView, ProjectedParseError, WorkspaceDocumentView, WorkspaceNode, WorkspaceNodeView,
+    WorkspacePageRenderer, WorkspacePageView, WorkspaceRenderer, node_widget, page_widgets,
+    parse_projected_document, safe_href, status_text,
 };

@@ -14,3 +14,4 @@ pub mod workspace_collection;
 pub mod workspace_components;
 pub mod workspace_document;
 pub mod workspace_impact;
+pub mod workspace_relation;
