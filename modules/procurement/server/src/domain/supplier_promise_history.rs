@@ -120,7 +120,7 @@ fn valid_currency(value: &str) -> bool {
 }
 
 fn valid_text(value: &str, minimum: usize, limit: usize) -> bool {
-    let length = value.chars().count();
+    let length = value.encode_utf16().count();
     let trimmed = value.trim_matches(|c: char| {
         matches!(
             c,
@@ -141,7 +141,7 @@ fn valid_text(value: &str, minimum: usize, limit: usize) -> bool {
 }
 
 fn valid_supplier_text(value: &str, minimum: usize, limit: usize) -> bool {
-    let length = value.chars().count();
+    let length = value.encode_utf16().count();
     // Retained Zod uses JavaScript String.trim: U+FEFF is whitespace, while
     // U+0085 is not. Rust's Unicode whitespace set differs on both points.
     let trimmed = value.trim_matches(|c: char| matches!(c,
@@ -169,7 +169,7 @@ fn valid_order_state(value: &str) -> bool {
 }
 
 fn bounded_text(value: &str, minimum: usize, limit: usize) -> bool {
-    (minimum..=limit).contains(&value.chars().count())
+    (minimum..=limit).contains(&value.encode_utf16().count())
 }
 
 fn optional_identifier(value: Option<&str>) -> bool {
