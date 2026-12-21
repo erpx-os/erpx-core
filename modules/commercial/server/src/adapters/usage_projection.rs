@@ -952,6 +952,43 @@ mod tests {
         assert_eq!(parsed.byte_milliseconds.as_deref(), Some("42"));
         assert!(parse_item(&json!({"id": "x"})).is_err());
     }
+
+    #[test]
+    fn parse_item_reads_the_local_ai_holding_report_shape() {
+        let local = json!({
+            "id": "r-local", "holdingId": "h1", "companyId": "c1", "companyName": "Acme",
+            "branchId": null, "branchName": null, "type": "ai", "quantity": 18,
+            "period": "2026-09", "pricingStatus": "local", "fundingSource": "local",
+            "inputTokens": 11, "outputTokens": 7, "gatewayStatus": "succeeded",
+            "requestStatus": "succeeded", "provider": null, "costStatus": "not_applicable",
+            "verifiedCostSatang": null
+        });
+        let parsed = parse_item(&local).expect("local ai item");
+        assert_eq!(parsed.meter_kind, "ai");
+        assert_eq!(parsed.funding_source.as_deref(), Some("local"));
+        assert_eq!(parsed.pricing_status, "local");
+        assert_eq!(parsed.request_status.as_deref(), Some("succeeded"));
+        assert_eq!(parsed.gateway_status.as_deref(), Some("succeeded"));
+        assert_eq!(parsed.provider, None);
+        assert_eq!(parsed.cost_status.as_deref(), Some("not_applicable"));
+        assert_eq!(parsed.verified_cost_satang, None);
+        let erpx = json!({
+            "id": "r-erpx", "holdingId": "h1", "companyId": "c1", "companyName": "Acme",
+            "branchId": null, "branchName": null, "type": "ai", "quantity": 18,
+            "period": "2026-09", "pricingStatus": "unpriced", "fundingSource": "erpx",
+            "inputTokens": 11, "outputTokens": 7, "gatewayStatus": "succeeded",
+            "requestStatus": "succeeded", "provider": "p1", "costStatus": "reconciled",
+            "verifiedCostSatang": 1000, "costEvidenceKey": "ev-1", "costReconciledAt": 50
+        });
+        let parsed = parse_item(&erpx).expect("erpx ai item");
+        assert_eq!(parsed.funding_source.as_deref(), Some("erpx"));
+        assert_eq!(parsed.pricing_status, "unpriced");
+        assert_eq!(parsed.provider.as_deref(), Some("p1"));
+        assert_eq!(parsed.cost_status.as_deref(), Some("reconciled"));
+        assert_eq!(parsed.verified_cost_satang, Some(1000));
+        assert_eq!(parsed.cost_evidence_key.as_deref(), Some("ev-1"));
+        assert_eq!(parsed.cost_reconciled_at, Some(50));
+    }
 }
 
 

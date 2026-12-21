@@ -742,6 +742,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_ai_items_preserve_each_funding_leg_into_meters() {
+        let (_, hash) = recording_hash();
+        let mut erpx = item("h1", "ai-erpx");
+        erpx.meter_kind = "ai".to_owned();
+        erpx.funding_source = Some("erpx".to_owned());
+        erpx.pricing_status = "unpriced".to_owned();
+        erpx.quantity = Some(18);
+        erpx.input_tokens = Some(11);
+        erpx.output_tokens = Some(7);
+        erpx.request_status = Some("succeeded".to_owned());
+        erpx.gateway_status = Some("succeeded".to_owned());
+        erpx.provider = Some("p1".to_owned());
+        erpx.units_json = Some("{}".to_owned());
+        erpx.cost_status = Some("reconciled".to_owned());
+        erpx.verified_cost_satang = Some(1000);
+        erpx.cost_evidence_key = Some("ev-1".to_owned());
+        erpx.cost_reconciled_at = Some(50);
+        let mut byok = item("h1", "ai-byok");
+        byok.meter_kind = "ai".to_owned();
+        byok.funding_source = Some("byok".to_owned());
+        byok.pricing_status = "byok".to_owned();
+        byok.request_status = Some("succeeded".to_owned());
+        byok.gateway_status = Some("succeeded".to_owned());
+        byok.provider = Some("p2".to_owned());
+        byok.cost_status = Some("not_applicable".to_owned());
+        let mut local = item("h1", "ai-local");
+        local.meter_kind = "ai".to_owned();
+        local.funding_source = Some("local".to_owned());
+        local.pricing_status = "local".to_owned();
+        local.request_status = Some("succeeded".to_owned());
+        local.gateway_status = Some("succeeded".to_owned());
+        local.cost_status = Some("not_applicable".to_owned());
+        let mut tx = FakeTx {
+            locked_refreshed_at: Some(1),
+            ..FakeTx::default()
+        };
+        sync_holding_usage_projection(
+            &mut tx,
+            &binding("h1"),
+            "2026-09",
+            &snapshot(vec![erpx, byok, local]),
+            100,
+            "snap-1",
+            &hash,
+        )
+        .await
+        .expect("sync");
+        assert_eq!(
+            tx.calls,
+            vec![
+                "ensure", "lock", "meter", "meter", "meter", "prune_meters",
+                "prune_seats", "finish"
+            ]
+        );
+        assert_eq!(tx.meters.len(), 3);
+        let erpx_row = &tx.meters[0];
+        assert_eq!(erpx_row.meter_kind, "ai");
+        assert_eq!(erpx_row.funding_source, "erpx");
+        assert_eq!(erpx_row.pricing_status, "unpriced");
+        assert_eq!(erpx_row.source_key, "key:h1\0" .to_owned() + "2026-09\0ai\0ai-erpx");
+        assert_eq!(erpx_row.request_status.as_deref(), Some("succeeded"));
+        assert_eq!(erpx_row.gateway_status.as_deref(), Some("succeeded"));
+        assert_eq!(erpx_row.provider.as_deref(), Some("p1"));
+        assert_eq!(erpx_row.input_tokens, 11);
+        assert_eq!(erpx_row.output_tokens, 7);
+        assert_eq!(erpx_row.cost_status, "reconciled");
+        assert_eq!(erpx_row.verified_cost_satang, Some(1000));
+        assert_eq!(erpx_row.cost_evidence_key.as_deref(), Some("ev-1"));
+        assert_eq!(erpx_row.cost_reconciled_at, Some(50));
+        let byok_row = &tx.meters[1];
+        assert_eq!(byok_row.funding_source, "byok");
+        assert_eq!(byok_row.pricing_status, "byok");
+        assert_eq!(byok_row.source_key, "key:h1\0" .to_owned() + "2026-09\0ai\0ai-byok");
+        assert_eq!(byok_row.request_status.as_deref(), Some("succeeded"));
+        assert_eq!(byok_row.gateway_status.as_deref(), Some("succeeded"));
+        assert_eq!(byok_row.cost_status, "not_applicable");
+        assert_eq!(byok_row.verified_cost_satang, None);
+        let local_row = &tx.meters[2];
+        assert_eq!(local_row.funding_source, "local");
+        assert_eq!(local_row.pricing_status, "local");
+        assert_eq!(local_row.source_key, "key:h1\0" .to_owned() + "2026-09\0ai\0ai-local");
+        assert_eq!(local_row.request_status.as_deref(), Some("succeeded"));
+        assert_eq!(local_row.gateway_status.as_deref(), Some("succeeded"));
+        assert_eq!(local_row.cost_status, "not_applicable");
+        assert_eq!(local_row.verified_cost_satang, None);
+        assert_eq!(tx.finish_count, Some(3));
+    }
+
+    #[tokio::test]
     async fn sync_rejects_foreign_scope_item_status_and_conflicts() {
         let (_, hash) = recording_hash();
         let mut tx = FakeTx::default();
