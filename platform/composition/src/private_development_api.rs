@@ -5193,20 +5193,26 @@ impl HealthSource for LocalHealthSource {
     }
     fn billing_evidence(
         &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<BillingEvidence, ()>> + Send + '_>>
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>,
+    >
     {
         let control = self.control.clone();
         Box::pin(async move { pool_billing_evidence(&control).await })
     }
     fn pending_holdings(
         &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<i64, ()>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<i64, PersistenceError>> + Send + '_>,
+    > {
         let writes = self.holding_writes.clone();
         Box::pin(async move { pool_pending_holdings(&writes).await })
     }
     fn jobs_heartbeat(
         &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>>
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>,
+    >
     {
         let control = self.control.clone();
         Box::pin(async move { pool_jobs_heartbeat(&control).await })
