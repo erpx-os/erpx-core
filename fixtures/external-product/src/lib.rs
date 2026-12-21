@@ -26,6 +26,7 @@ pub fn manifest() -> Manifest {
             id: "kitchen-0001".to_string(),
             reversible: true,
         },
+        default_workflow: None,
     }
 }
 

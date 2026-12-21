@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, TrustError};
 use crate::manifest::{
-    ChangeDecision, ChangeRejection, Manifest, ProductId, Surface, Version, check_name,
+    ChangeDecision, ChangeRejection, Manifest, ProductId, Surface, Version, WorkflowRef,
+    check_name,
 };
 
 pub trait TrustPort {
@@ -39,6 +40,8 @@ struct Seal {
     version: Version,
     digest: String,
     signer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_workflow: Option<WorkflowRef>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -668,11 +671,15 @@ fn seal_for(manifest: &Manifest, signer: String) -> Seal {
         version: manifest.version,
         digest: manifest.digest.clone(),
         signer,
+        default_workflow: manifest.default_workflow.clone(),
     }
 }
 
 fn seal_matches(seal: &Seal, manifest: &Manifest) -> bool {
-    !seal.signer.is_empty() && seal.version == manifest.version && seal.digest == manifest.digest
+    !seal.signer.is_empty()
+        && seal.version == manifest.version
+        && seal.digest == manifest.digest
+        && seal.default_workflow == manifest.default_workflow
 }
 
 fn check_seal(seal: &Seal, manifest: &Manifest) -> Result<(), Error> {
@@ -753,6 +760,7 @@ mod tests {
                 id: "m1".to_string(),
                 reversible,
             },
+            default_workflow: None,
         }
     }
 
@@ -1348,6 +1356,47 @@ mod tests {
         assert_eq!(
             registry.enable(&Revoke15, &product()),
             Err(Error::Trust(TrustError::Revoked))
+        );
+    }
+
+    #[test]
+    fn stored_workflow_ref_change_is_unsealed_until_revalidated() {
+        let mut registry = Registry::new(3);
+        let mut with_ref = manifest(Version::new(1, 4, 0), 3, true, 'a');
+        with_ref.default_workflow = Some(WorkflowRef::new("kitchen-flow", 2).unwrap());
+        enabled(&mut registry, "install-1", with_ref);
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        let record = registry.products.get_mut(&product()).unwrap();
+        record
+            .active
+            .as_mut()
+            .unwrap()
+            .default_workflow
+            .as_mut()
+            .unwrap()
+            .version = 3;
+        assert_eq!(registry.active_version(&product()), None);
+        assert!(!registry.visible(&product(), &BTreeSet::new(), None));
+        assert!(
+            registry
+                .open(&product(), Surface::Standalone, &BTreeSet::new(), None)
+                .is_err()
+        );
+        registry.revalidate(&AnyTrust, &product()).unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        let record = registry.products.get_mut(&product()).unwrap();
+        record.active.as_mut().unwrap().default_workflow = None;
+        assert_eq!(registry.active_version(&product()), None);
+        registry.revalidate(&AnyTrust, &product()).unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
         );
     }
 }

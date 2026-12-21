@@ -292,7 +292,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 mod tests {
     use super::*;
     use crate::error::TrustError;
-    use crate::manifest::{Manifest, Migration, ProductId, Surface, Version};
+    use crate::manifest::{Manifest, Migration, ProductId, Surface, Version, WorkflowRef};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -365,6 +365,7 @@ mod tests {
                 id: "m1".to_string(),
                 reversible: true,
             },
+            default_workflow: None,
         }
     }
 
@@ -413,5 +414,46 @@ mod tests {
         reader.save(&current).unwrap();
         let reloaded = reader.load().unwrap().unwrap();
         assert_eq!(reloaded.active_version(&product()), None);
+    }
+
+    #[test]
+    fn stored_workflow_ref_change_fails_closed_on_load() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        let mut with_ref = manifest();
+        with_ref.default_workflow = Some(WorkflowRef::new("kitchen-flow", 2).unwrap());
+        let mut registry = Registry::new(3);
+        registry.install(&trust, "install-1", with_ref).unwrap();
+        registry.enable(&trust, &product()).unwrap();
+        store.save(&registry).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(store.load().unwrap().is_some());
+
+        let mut tampered: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        tampered["registry"]["products"]["external.example.kitchen"]["active"]
+            ["default_workflow"]["version"] = serde_json::json!(3);
+        std::fs::write(&path, tampered.to_string()).unwrap();
+        assert!(matches!(store.load(), Err(StoreError::Corrupt(_))));
+
+        let mut legacy: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let record = &mut legacy["registry"]["products"]["external.example.kitchen"];
+        record["staged_seal"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default_workflow");
+        record["active_seal"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default_workflow");
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        assert!(matches!(store.load(), Err(StoreError::Corrupt(_))));
+
+        std::fs::write(&path, &saved).unwrap();
+        assert_eq!(
+            store.load().unwrap().unwrap().active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
     }
 }

@@ -136,6 +136,36 @@ pub struct Migration {
     pub reversible: bool,
 }
 
+pub const MAX_VERSION: i64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRef {
+    pub id: String,
+    pub version: i64,
+}
+
+impl WorkflowRef {
+    pub fn new(id: impl Into<String>, version: i64) -> Result<Self, Error> {
+        let workflow = Self {
+            id: id.into(),
+            version,
+        };
+        workflow.validate()?;
+        Ok(workflow)
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        check_name(&self.id, "default workflow")?;
+        if !(1..=MAX_VERSION).contains(&self.version) {
+            return Err(Error::InvalidManifest(
+                "default workflow version out of range".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -156,6 +186,8 @@ pub struct Manifest {
     pub depends_on: Vec<Dependency>,
     pub companies: Vec<String>,
     pub migration: Migration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workflow: Option<WorkflowRef>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -377,7 +409,11 @@ impl Manifest {
             }
         }
         check_names(&self.companies, "company")?;
-        check_name(&self.migration.id, "migration id")
+        check_name(&self.migration.id, "migration id")?;
+        if let Some(workflow) = &self.default_workflow {
+            workflow.validate()?;
+        }
+        Ok(())
     }
 
     pub fn decide_install(&self, host_api_major: u32) -> ChangeDecision {
@@ -586,6 +622,7 @@ mod tests {
                 id: "m1".to_string(),
                 reversible,
             },
+            default_workflow: None,
         }
     }
 

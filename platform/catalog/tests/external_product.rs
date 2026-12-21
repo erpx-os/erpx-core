@@ -70,6 +70,7 @@ fn external_manifest() -> Manifest {
             id: "kitchen-0001".to_string(),
             reversible: true,
         },
+        default_workflow: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn core_manifest() -> Manifest {
             id: "pos-0001".to_string(),
             reversible: true,
         },
+        default_workflow: None,
     }
 }
 

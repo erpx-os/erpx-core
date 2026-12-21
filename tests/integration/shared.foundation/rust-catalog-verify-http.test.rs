@@ -66,6 +66,7 @@ fn fixture() -> (Ed25519KeyPair, Vec<u8>, Manifest) {
             id: "kitchen-0001".to_string(),
             reversible: true,
         },
+        default_workflow: None,
     };
     manifest.signature = Some(sign(&bytes, &manifest).unwrap());
     (pair, bytes, manifest)

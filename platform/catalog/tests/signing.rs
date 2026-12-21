@@ -1,7 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use erpx_catalog::{
-    Ed25519Trust, Manifest, ProductId, TrustError, TrustPort, TrustedEntry, package_digest, sign,
+    Ed25519Trust, Manifest, ProductId, TrustError, TrustPort, TrustedEntry, WorkflowRef,
+    package_digest, sign, signing_payload,
 };
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -95,6 +96,60 @@ fn tampered_manifest_field_is_rejected() {
     let mut digest = signed(&pkcs8, &unsigned());
     digest.digest = "0".repeat(64);
     assert_eq!(trust.verify(&digest), unknown);
+}
+
+#[test]
+fn default_workflow_reference_is_covered_by_signature() {
+    let (pair, pkcs8) = key_pair();
+    let trust = trust(&pair);
+    let unknown = Err(TrustError::UnknownSigner(PUBLISHER.to_string()));
+
+    assert!(
+        !signing_payload(&unsigned())
+            .unwrap()
+            .windows(b"default_workflow".len())
+            .any(|window| window == b"default_workflow")
+    );
+    let mut with_ref = unsigned();
+    with_ref.default_workflow = Some(WorkflowRef::new("approve", 3).unwrap());
+    assert!(
+        signing_payload(&with_ref)
+            .unwrap()
+            .windows(b"default_workflow".len())
+            .any(|window| window == b"default_workflow")
+    );
+
+    let manifest = signed(&pkcs8, &with_ref);
+    assert_eq!(trust.verify(&manifest), Ok(PUBLISHER.to_string()));
+
+    let mut tampered_id = manifest.clone();
+    tampered_id.default_workflow.as_mut().unwrap().id = "review".to_string();
+    assert_eq!(trust.verify(&tampered_id), unknown);
+
+    let mut tampered_version = manifest.clone();
+    tampered_version.default_workflow.as_mut().unwrap().version = 4;
+    assert_eq!(trust.verify(&tampered_version), unknown);
+
+    let mut removed = manifest.clone();
+    removed.default_workflow = None;
+    assert_eq!(trust.verify(&removed), unknown);
+
+    let mut added = signed(&pkcs8, &unsigned());
+    added.default_workflow = Some(WorkflowRef::new("approve", 3).unwrap());
+    assert_eq!(trust.verify(&added), unknown);
+}
+
+#[test]
+fn sign_rejects_invalid_default_workflow_reference() {
+    let (_pair, pkcs8) = key_pair();
+    for version in [0, 9_007_199_254_740_992] {
+        let mut manifest = unsigned();
+        manifest.default_workflow = Some(WorkflowRef {
+            id: "approve".to_string(),
+            version,
+        });
+        assert!(sign(&pkcs8, &manifest).is_err());
+    }
 }
 
 #[test]

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use erpx_catalog::{
-    Error, Manifest, ProductId, Registry, Surface, TrustError, TrustPort, Version, compatible,
+    Error, Manifest, ProductId, Registry, Surface, TrustError, TrustPort, Version, WorkflowRef,
+    compatible,
 };
 
 const SAMPLE: &str = include_str!("fixtures/external-product.json");
@@ -118,6 +119,66 @@ fn sample_external_manifest_has_explicit_validated_fields() {
     let mut schema_two = sample();
     schema_two.schema = 2;
     assert_eq!(schema_two.validate(), Err(Error::UnsupportedSchema(2)));
+}
+
+#[test]
+fn default_workflow_reference_is_optional_validated_and_omitted_when_absent() {
+    let mut manifest = sample();
+    assert_eq!(manifest.default_workflow, None);
+    assert!(!manifest.to_json().unwrap().contains("default_workflow"));
+
+    manifest.default_workflow = Some(WorkflowRef::new("kitchen-flow", 2).unwrap());
+    let json = manifest.to_json().unwrap();
+    assert!(json.contains("\"default_workflow\":{\"id\":\"kitchen-flow\",\"version\":2}"));
+    let round_tripped = Manifest::from_json(&json).unwrap();
+    assert_eq!(round_tripped.default_workflow, manifest.default_workflow);
+
+    for invalid in [
+        WorkflowRef {
+            id: String::new(),
+            version: 1,
+        },
+        WorkflowRef {
+            id: "bad id".to_string(),
+            version: 1,
+        },
+        WorkflowRef {
+            id: "kitchen-flow".to_string(),
+            version: 0,
+        },
+        WorkflowRef {
+            id: "kitchen-flow".to_string(),
+            version: -1,
+        },
+        WorkflowRef {
+            id: "kitchen-flow".to_string(),
+            version: 9_007_199_254_740_992,
+        },
+    ] {
+        let mut candidate = sample();
+        candidate.default_workflow = Some(invalid);
+        assert!(matches!(
+            candidate.validate(),
+            Err(Error::InvalidManifest(_))
+        ));
+        assert!(matches!(
+            Manifest::from_json(&candidate.to_json().unwrap()),
+            Err(Error::InvalidManifest(_))
+        ));
+    }
+    assert!(WorkflowRef::new("", 1).is_err());
+    assert!(WorkflowRef::new("kitchen-flow", 0).is_err());
+    assert!(WorkflowRef::new("kitchen-flow", 9_007_199_254_740_991).is_ok());
+    assert!(WorkflowRef::new("kitchen-flow", 9_007_199_254_740_992).is_err());
+
+    let unknown_field = SAMPLE.replace(
+        "\"migration\":",
+        "\"default_workflow\": {\"id\": \"x\", \"version\": 1, \"bogus\": true}, \"migration\":",
+    );
+    assert!(matches!(
+        Manifest::from_json(&unknown_field),
+        Err(Error::InvalidManifest(_))
+    ));
 }
 
 #[test]

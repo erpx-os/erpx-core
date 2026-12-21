@@ -6,7 +6,7 @@ mod store;
 pub use error::{Error, TrustError};
 pub use manifest::{
     ChangeDecision, ChangeRejection, Dependency, Manifest, Migration, ProductId, Surface, Version,
-    VersionRelation,
+    VersionRelation, WorkflowRef,
 };
 pub use registry::{OpenGrant, Receipt, Registry, TrustPort, UninstallReceipt, compatible};
 pub use store::{RegistryStore, StoreError};
