@@ -553,6 +553,29 @@ pub fn place_intent_error(
     }
 }
 
+pub fn place_stale_blocker(
+    view: &AssetDetailView,
+    held: Option<&PlaceRequest>,
+    done_version: Option<i64>,
+) -> Option<String> {
+    let held = held?;
+    if let Some(done) = done_version {
+        if view.version > done {
+            return Some(format!(
+                "This record changed since this custody assignment was recorded (version {done}). Reload the record to review the current detail."
+            ));
+        }
+        return None;
+    }
+    if held.expected_version != view.version {
+        return Some(format!(
+            "This record changed since you prepared this custody assignment (version {}). Refresh the record to start again.",
+            held.expected_version
+        ));
+    }
+    None
+}
+
 pub fn retire_renewable(view: &AssetDetailView) -> bool {
     view.asset.state == "retirement_pending"
         && !view.actor_id.trim().is_empty()
@@ -2219,6 +2242,40 @@ fn AssignCustody(
         s.restart();
         on_saved.call(());
     });
+    let held_intent = intent.read().clone();
+    let stale_blocker = if (*got_submit).is_some() {
+        place_stale_blocker(
+            &view,
+            held_intent.as_ref(),
+            receipt.as_ref().map(|done| done.version),
+        )
+    } else {
+        None
+    };
+    if let Some(message) = &stale_blocker {
+        let reload_receipt = receipt.is_some();
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Assign custody",
+                h3 { class: "ast-h3", "Assign custody" }
+                p { class: "ast-muted", role: "status", "{message}" }
+                if reload_receipt {
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                } else {
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh record"
+                    }
+                }
+            }
+        };
+    }
     if let Some(blocker) = place_blocker(&view) {
         return rsx! {
             div { class: "ast-assign", aria_label: "Assign custody",

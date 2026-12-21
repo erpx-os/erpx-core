@@ -404,6 +404,10 @@ pub fn work_log_key(nonce: &str) -> String {
     format!("proj-time-{nonce}")
 }
 
+fn scope_ok(project_id: &str, record_project: &str) -> bool {
+    !project_id.is_empty() && record_project == project_id
+}
+
 pub fn save_work_log_draft(
     project_id: &str,
     work_date: &str,
@@ -441,7 +445,7 @@ pub fn revise_work_log_draft(
     minutes_text: &str,
     key: &str,
 ) -> Result<SaveWorkLog, String> {
-    if project_id.is_empty() || !log_revisable(log) {
+    if !scope_ok(project_id, &log.project_id) || !log_revisable(log) {
         return Err("Reload the time entry and try again.".to_owned());
     }
     let minutes = minutes_of(minutes_text)?;
@@ -482,7 +486,7 @@ pub fn decide_draft(
     reason: &str,
     key: &str,
 ) -> Result<DecideWorkLog, String> {
-    if project_id.is_empty() || log.version < 1 {
+    if !scope_ok(project_id, &log.project_id) || log.version < 1 {
         return Err("Reload the time entry and try again.".to_owned());
     }
     if !log_actions(log).iter().any(|seen| *seen == action) {
@@ -529,7 +533,7 @@ pub fn cost_decide_draft(
     reason: &str,
     key: &str,
 ) -> Result<DecideCost, String> {
-    if project_id.is_empty() || alloc.version < 1 {
+    if !scope_ok(project_id, &alloc.project_id) || alloc.version < 1 {
         return Err("Reload the cost allocation and try again.".to_owned());
     }
     if !cost_actions(alloc).iter().any(|seen| *seen == action) {
@@ -663,7 +667,7 @@ pub fn revise_cost_draft(
     amount_text: &str,
     key: &str,
 ) -> Result<CreateCost, String> {
-    if project_id.is_empty() || !cost_revisable(alloc) {
+    if !scope_ok(project_id, &alloc.project_id) || !cost_revisable(alloc) {
         return Err("Reload the cost allocation and try again.".to_owned());
     }
     cost_amount_minor(amount_text)?;
@@ -806,7 +810,7 @@ pub fn decide_handoff_draft(
     reason: &str,
     key: &str,
 ) -> Result<DecideHandoff, String> {
-    if project_id.is_empty() || expected_version < 1 || handoff.version < 1 {
+    if !scope_ok(project_id, &handoff.project_id) || expected_version < 1 || handoff.version < 1 {
         return Err("Reload the handoffs and try again.".to_owned());
     }
     if !handoff_actions(handoff).iter().any(|seen| *seen == action) {
@@ -2271,7 +2275,7 @@ pub fn assign_task_draft(
     reason: &str,
     key: &str,
 ) -> Result<AssignTask, String> {
-    if project_id.is_empty() || expected_version < 1 || milestone.version < 1 {
+    if !scope_ok(project_id, &milestone.project_id) || expected_version < 1 || milestone.version < 1 {
         return Err("Reload the work breakdown and try again.".to_owned());
     }
     structure_task_id(task_id)?;
@@ -2328,7 +2332,7 @@ pub fn link_actual_draft(
     reason: &str,
     key: &str,
 ) -> Result<LinkActual, String> {
-    if project_id.is_empty() || expected_version < 1 || milestone.version < 1 {
+    if !scope_ok(project_id, &milestone.project_id) || expected_version < 1 || milestone.version < 1 {
         return Err("Reload the work breakdown and try again.".to_owned());
     }
     if !matches!(source.kind, "work_log" | "cost_allocation")
@@ -2523,7 +2527,7 @@ pub fn transition_draft(
     reason: &str,
     key: &str,
 ) -> Result<TransitionMilestone, String> {
-    if project_id.is_empty() || milestone.version < 1 {
+    if !scope_ok(project_id, &milestone.project_id) || milestone.version < 1 {
         return Err("Reload the milestone and try again.".to_owned());
     }
     if !milestone_actions(&milestone.state)
@@ -2711,7 +2715,7 @@ pub fn revise_draft(
     reason: &str,
     key: &str,
 ) -> Result<ReviseMilestone, String> {
-    if project_id.is_empty() || milestone.version < 1 {
+    if !scope_ok(project_id, &milestone.project_id) || milestone.version < 1 {
         return Err("Reload the milestone and try again.".to_owned());
     }
     if matches!(milestone.state.as_str(), "completed" | "cancelled") {
@@ -13488,6 +13492,209 @@ mod tests {
             revise_cost_draft("", &own, "1", &key).expect_err("missing project"),
             "Reload the cost allocation and try again."
         );
+    }
+
+    #[test]
+    fn actual_drafts_reject_records_from_another_project() {
+        let log_key = work_log_key("0123456789abcdef0123456789abcdef");
+        let decide_log_key = decide_key("0123456789abcdef0123456789abcdef", 1);
+        let mut rejected_log = log("rejected", 2, true, false);
+        rejected_log.project_id = "project-2".to_owned();
+        assert!(log_revisable(&rejected_log));
+        assert_eq!(
+            revise_work_log_draft("project-1", &rejected_log, "360", &log_key)
+                .expect_err("cross-project revise log"),
+            "Reload the time entry and try again."
+        );
+        let mut submitted_log = log("submitted", 1, false, true);
+        submitted_log.project_id = "project-2".to_owned();
+        assert_eq!(
+            decide_draft(
+                "project-1",
+                &submitted_log,
+                "approve",
+                "Checked diary",
+                &decide_log_key,
+            )
+            .expect_err("cross-project decide log"),
+            "Reload the time entry and try again."
+        );
+        let cost_key = cost_decide_key("0123456789abcdef0123456789abcdef", 1);
+        let mut draft_alloc = alloc("150.00");
+        draft_alloc.project_id = "project-2".to_owned();
+        assert_eq!(
+            cost_decide_draft(
+                "project-1",
+                &draft_alloc,
+                "approve",
+                "Checked against posted journal",
+                &cost_key,
+            )
+            .expect_err("cross-project decide cost"),
+            "Reload the cost allocation and try again."
+        );
+        let revise_key = revise_cost_key("0123456789abcdef0123456789abcdef", 2);
+        let mut rejected_alloc = alloc("150.00");
+        rejected_alloc.project_id = "project-2".to_owned();
+        rejected_alloc.state = "rejected".to_owned();
+        rejected_alloc.is_creator = true;
+        rejected_alloc.can_review = false;
+        rejected_alloc.version = 2;
+        assert!(cost_revisable(&rejected_alloc));
+        assert_eq!(
+            revise_cost_draft("project-1", &rejected_alloc, "45.50", &revise_key)
+                .expect_err("cross-project revise cost"),
+            "Reload the cost allocation and try again."
+        );
+        rejected_log.project_id = "project-1".to_owned();
+        assert!(revise_work_log_draft("project-1", &rejected_log, "360", &log_key).is_ok());
+        submitted_log.project_id = "project-1".to_owned();
+        assert!(decide_draft(
+            "project-1",
+            &submitted_log,
+            "approve",
+            "Checked diary",
+            &decide_log_key,
+        )
+        .is_ok());
+        draft_alloc.project_id = "project-1".to_owned();
+        assert!(cost_decide_draft(
+            "project-1",
+            &draft_alloc,
+            "approve",
+            "Checked against posted journal",
+            &cost_key,
+        )
+        .is_ok());
+        rejected_alloc.project_id = "project-1".to_owned();
+        assert!(revise_cost_draft("project-1", &rejected_alloc, "45.50", &revise_key).is_ok());
+    }
+
+    #[test]
+    fn scoped_drafts_reject_records_from_another_project() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let handoff_key = decide_handoff_key(nonce, 1);
+        let mut foreign_handoff = hoff("pending", false);
+        foreign_handoff.project_id = "project-2".to_owned();
+        assert_eq!(
+            decide_handoff_draft(
+                "project-1",
+                5,
+                &foreign_handoff,
+                "accept-handoff",
+                "Checked snapshot",
+                &handoff_key,
+            )
+            .expect_err("cross-project handoff"),
+            "Reload the handoffs and try again."
+        );
+        let mut foreign_mile = mile("in_progress", 2);
+        foreign_mile.project_id = "project-2".to_owned();
+        foreign_mile.due_at = 1_772_343_000_500;
+        let assign_key = assign_task_key(nonce);
+        assert_eq!(
+            assign_task_draft(
+                "project-1",
+                5,
+                &foreign_mile,
+                "task-1",
+                "1",
+                "0",
+                "Bind task to milestone",
+                &assign_key,
+            )
+            .expect_err("cross-project assign"),
+            "Reload the work breakdown and try again."
+        );
+        let link_key = link_actual_key(nonce);
+        let source = ActualOption {
+            kind: "work_log",
+            id: "log-1".to_owned(),
+            version: 1,
+        };
+        assert_eq!(
+            link_actual_draft(
+                "project-1",
+                5,
+                &foreign_mile,
+                &source,
+                "Link approved time",
+                &link_key,
+            )
+            .expect_err("cross-project link"),
+            "Reload the work breakdown and try again."
+        );
+        let trans_key = transition_key(nonce, 2);
+        assert_eq!(
+            transition_draft("project-1", &foreign_mile, "complete", "Work finished", &trans_key)
+                .expect_err("cross-project transition"),
+            "Reload the milestone and try again."
+        );
+        let rev_key = revise_key(nonce, 2);
+        assert_eq!(
+            revise_draft(
+                "project-1",
+                &foreign_mile,
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                "Scope confirmed",
+                &rev_key,
+            )
+            .expect_err("cross-project revise"),
+            "Reload the milestone and try again."
+        );
+        foreign_handoff.project_id = "project-1".to_owned();
+        assert!(decide_handoff_draft(
+            "project-1",
+            5,
+            &foreign_handoff,
+            "accept-handoff",
+            "Checked snapshot",
+            &handoff_key,
+        )
+        .is_ok());
+        foreign_mile.project_id = "project-1".to_owned();
+        assert!(assign_task_draft(
+            "project-1",
+            5,
+            &foreign_mile,
+            "task-1",
+            "1",
+            "0",
+            "Bind task to milestone",
+            &assign_key,
+        )
+        .is_ok());
+        assert!(link_actual_draft(
+            "project-1",
+            5,
+            &foreign_mile,
+            &source,
+            "Link approved time",
+            &link_key,
+        )
+        .is_ok());
+        assert!(transition_draft(
+            "project-1",
+            &foreign_mile,
+            "complete",
+            "Work finished",
+            &trans_key
+        )
+        .is_ok());
+        assert!(revise_draft(
+            "project-1",
+            &foreign_mile,
+            "Pour slab",
+            "",
+            "2026-03-01",
+            "user-2",
+            "Scope confirmed",
+            &rev_key,
+        )
+        .is_ok());
     }
 
     fn worker_view() -> WorkerStartupView {

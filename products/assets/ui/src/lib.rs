@@ -58,7 +58,7 @@ pub use screens::{
     matching_plans, matching_work, milli_text, minor_decimal, named, named_detail, next_shown,
     occurrence_row, openable_downtime, openable_maintenance, period_row, place_blocker,
     place_input_error,
-    place_intent_error, place_key,
+    place_intent_error, place_key, place_stale_blocker,
     plan_action_blocker, plan_action_label, plan_after_status, plan_allowed_actions,
     plan_blocker, plan_is_owner, plan_key, plan_matches, plan_page_rows, plan_page_rows_filtered,
     plan_priorities, plan_row, plan_rows, plan_save_input_error, plan_states,

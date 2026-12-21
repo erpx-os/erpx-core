@@ -12681,6 +12681,14 @@ pub fn approval_document_choices(
         .unwrap_or_default()
 }
 
+fn document_pick(choices: &[RecordDocument], picked: &str) -> Option<String> {
+    if !picked.is_empty() && choices.iter().any(|choice| choice.id == picked) {
+        Some(picked.to_owned())
+    } else {
+        None
+    }
+}
+
 pub fn approval_step_line(step: &ApprovalStep, current_step: i64) -> String {
     if step.ordinal == current_step && step.state == "pending" {
         format!("Current reviewer: {} · {}", step.approver_id, step.state)
@@ -12968,6 +12976,10 @@ fn approval_open_form(
     let submit_kind = record.kind.clone();
     let submit_id = record.id.clone();
     let document_choices = documents.clone();
+    let held_documents = documents.clone();
+    let chosen_document = document_pick(&documents, &document_now);
+    let shown_document = chosen_document.clone().unwrap_or_default();
+    let stale_document = !document_now.is_empty() && chosen_document.is_none();
     rsx! {
         div { class: "leg-transition", aria_label: "Open approval route",
             h4 { class: "leg-h3", "Open approval route" }
@@ -13048,13 +13060,16 @@ fn approval_open_form(
                         "Document version to approve"
                         select {
                             class: "leg-input",
-                            value: "{document_now}",
+                            value: "{shown_document}",
                             disabled: locked,
                             onchange: move |event| document.set(event.value()),
                             for choice in document_choices.clone() {
                                 option { key: "{choice.id}", value: "{choice.id}", "{choice.name} · v{choice.version}" }
                             }
                         }
+                    }
+                    if stale_document {
+                        p { class: "leg-error", role: "alert", "The document you selected is no longer available. Choose a document again." }
                     }
                     label { class: "leg-form-label",
                         "Signer user IDs, separated by commas"
@@ -13095,13 +13110,19 @@ fn approval_open_form(
                             type: "button",
                             disabled: locked,
                             onclick: move |_| {
-                                let document_text = document.read().clone();
+                                let picked_document = document.read().clone();
+                                let document_text =
+                                    document_pick(&held_documents, &picked_document);
                                 let signers_text = signers.read().clone();
                                 let approvers_text = approvers.read().clone();
                                 let reason_text = reason.read().clone();
-                                match checked_document(&document_text) {
+                                match document_text.as_deref().and_then(checked_document) {
                                     None => validation.set(Some(
-                                        "Select a document from this contract.".to_owned(),
+                                        if picked_document.is_empty() {
+                                            "Select a document from this contract.".to_owned()
+                                        } else {
+                                            "The document you selected is no longer available. Choose a document again.".to_owned()
+                                        },
                                     )),
                                     Some(clean_document) => match approval_people(&signers_text, 20) {
                                         None => validation.set(Some(
@@ -22031,6 +22052,26 @@ mod tests {
             history: Vec::new(),
         };
         assert!(approval_pending(&route));
+    }
+
+    #[test]
+    fn approval_document_pick_never_substitutes_stale_selection() {
+        let doc = |id: &str| RecordDocument {
+            id: id.to_owned(),
+            name: format!("{id}.txt"),
+            version: 1,
+            checksum: "abc123".to_owned(),
+            locked: false,
+            created_by: "u1".to_owned(),
+            created_at: 1,
+        };
+        let choices = vec![doc("d1"), doc("d2")];
+        assert_eq!(document_pick(&choices, "d2"), Some("d2".to_owned()));
+        assert_eq!(document_pick(&choices, "d1"), Some("d1".to_owned()));
+        assert_eq!(document_pick(&choices, "other-doc"), None);
+        assert_eq!(document_pick(&choices, ""), None);
+        assert_eq!(document_pick(&[], "d1"), None);
+        assert_eq!(document_pick(&[], ""), None);
     }
 
     #[test]

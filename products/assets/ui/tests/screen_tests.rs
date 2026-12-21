@@ -36,7 +36,8 @@ use erpx_assets_product_ui::screens::{
     financial_setup_label, has_next_page, issue_blocker, issue_input_error, link_blocker,
     link_candidates, link_input_error, link_key, lot_label, maintenance_reference_row, milli_text,
     minor_decimal, money, named_detail, next_shown, period_row, place_blocker, place_input_error,
-    place_intent_error, place_key, plan_action_blocker, plan_action_label, plan_after_status,
+    place_intent_error, place_key, place_stale_blocker, plan_action_blocker, plan_action_label,
+    plan_after_status,
     plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_page_rows, plan_row,
     plan_rows, plan_save_input_error, prerequisites_blocker, quantity_milli_of, rate_row,
     retire_blocker, retire_input_error, retire_key, retire_renewable, retryable, revise_blocker,
@@ -1832,6 +1833,33 @@ fn place_intent_guard_blocks_changed_retry() {
             "guard message must name the submitted assignment"
         );
     }
+}
+
+#[test]
+fn place_stale_blocker_flags_detail_refreshed_after_assignment_prepared() {
+    let held = place_req();
+    assert_eq!(held.expected_version, 3);
+    let mut view = sample_detail();
+    assert_eq!(view.version, 3);
+    assert_eq!(place_stale_blocker(&view, None, None), None);
+    assert_eq!(place_stale_blocker(&view, None, Some(4)), None);
+    assert_eq!(place_stale_blocker(&view, Some(&held), None), None);
+    assert_eq!(place_stale_blocker(&view, Some(&held), Some(4)), None);
+    view.version = 4;
+    let stale_intent = place_stale_blocker(&view, Some(&held), None)
+        .expect("intent prepared against version 3 is stale at version 4");
+    assert!(
+        stale_intent.contains("Refresh the record"),
+        "stale intent copy must direct a refresh: {stale_intent}"
+    );
+    assert_eq!(place_stale_blocker(&view, Some(&held), Some(4)), None);
+    view.version = 5;
+    let stale_receipt = place_stale_blocker(&view, Some(&held), Some(4))
+        .expect("receipt at version 4 is stale at version 5");
+    assert!(
+        stale_receipt.contains("Reload the record"),
+        "stale receipt copy must direct a reload: {stale_receipt}"
+    );
 }
 
 #[test]

@@ -2281,6 +2281,39 @@ fn notification_list_renders_unread_rows() {
 }
 
 #[test]
+fn notification_list_renders_safe_local_link() {
+    let mut fake = Fake::sample();
+    fake.notifications[0].href = Some("/holdings/acme/home".to_owned());
+    let rendered = render(notification_root, props(fake, ""));
+    assert_has(&rendered, "Gate B closed");
+    assert_has(&rendered, "/holdings/acme/home");
+    assert_has(&rendered, "Open: Gate B closed");
+    assert_has(&rendered, "Open");
+}
+
+#[test]
+fn notification_list_hides_unsafe_link() {
+    let mut fake = Fake::sample();
+    fake.notifications[0].href = Some("javascript:alert(1)".to_owned());
+    let rendered = render(notification_root, props(fake, ""));
+    assert_has(&rendered, "Gate B closed");
+    assert_lacks(&rendered, "javascript:alert(1)");
+    assert_lacks(&rendered, "Open: Gate B closed");
+}
+
+#[test]
+fn notification_list_denied_hides_rows_and_links() {
+    let rendered = render(
+        notification_root,
+        props(Fake::failing(AppsError::Forbidden("denied".to_owned())), ""),
+    );
+    assert_has(&rendered, "denied");
+    assert_lacks(&rendered, "Gate B closed");
+    assert_lacks(&rendered, "/holdings/acme/home");
+    assert_lacks(&rendered, "Open: Gate B closed");
+}
+
+#[test]
 fn menu_form_renders_available_choices() {
     let rendered = render(menu_form_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Published form");

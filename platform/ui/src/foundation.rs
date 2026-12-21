@@ -659,7 +659,7 @@ fn in_area(row: &Row, area: &str) -> bool {
     if hay.is_empty() {
         hay = toks(&format!("{} {}", row.title, row.context));
     }
-    terms.iter().any(|term| hay.contains(term))
+    terms.iter().all(|term| hay.contains(term))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19798,6 +19798,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         people_held_context(state.read().0.context().cloned(), state.read().3.clone())
     });
     let mut supply_port = use_signal(|| live_supply_port(state.read().3.clone()));
+    let mut learn_bound = use_signal(|| state.read().3.clone());
     let mut learn_port = use_signal(|| live_learn_port(state.read().3.clone()));
     let mut recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
     let mut service_port = use_signal(|| live_service_port(state.read().3.clone()));
@@ -20036,6 +20037,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         apply_company_selector(work_now.as_ref(), expired_now, denied_now);
         let confirmed_now = company_selector();
         let held_now = held_for_selector(held_now, confirmed_now.as_deref());
+        let learn_now = held_now.clone();
         let people_now = held_for_selector(
             state.read().0.context().cloned(),
             confirmed_now.as_deref(),
@@ -20072,7 +20074,6 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             quality_port.set(live_quality_port(held_now.clone(), quality_user_now));
             it_port.set(live_it_port(held_now.clone()));
             supply_port.set(live_supply_port(held_now.clone()));
-            learn_port.set(live_learn_port(held_now.clone()));
             recruit_port.set(live_recruit_port(held_now.clone()));
             service_port.set(live_service_port(held_now.clone()));
             apps_port.set(live_apps_port(held_now.clone()));
@@ -20095,6 +20096,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) {
             projects_bound.set(people_now.clone());
             projects_port.set(live_projects_port(people_now));
+        }
+        let bound_learn = learn_bound.read().clone();
+        if people_context_stale(bound_learn.as_ref(), learn_now.as_ref()) {
+            learn_bound.set(learn_now.clone());
+            learn_port.set(live_learn_port(learn_now));
         }
     });
     let work = state.read().0.work_context().cloned();
@@ -20164,6 +20170,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let supply = supply_port.read().clone();
     let learn_on = learn_active(area_now.as_deref(), &sections, &tiles);
     let learn = learn_port.read().clone();
+    let learn_stamp = people_key(&learn_bound.read().clone());
     let recruit_on = recruit_active(area_now.as_deref(), &sections, &tiles);
     let recruit = recruit_port.read().clone();
     let service_on = service_active(area_now.as_deref(), &sections, &tiles);
@@ -20664,7 +20671,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     SupplyPanel { port: supply.clone(), slug: panel_slug.clone() }
                 }
                 if learn_on {
-                    LearnPanel { port: learn.clone(), slug: panel_slug.clone() }
+                    div { key: "learn-{learn_stamp}",
+                        LearnPanel { port: learn.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if recruit_on {
                     RecruitPanel { port: recruit.clone(), slug: panel_slug.clone() }
@@ -22743,6 +22752,41 @@ mod tests {
         ]);
         assert_eq!(ids(&area_rows(&rows, Some("finance"))), vec![2, 3]);
         assert_eq!(ids(&area_rows(&rows, Some("payroll"))), vec![1]);
+    }
+
+    #[test]
+    fn multi_token_area_requires_every_token_in_destination() {
+        let rows = snapshot(&[
+            fin_item(1, "Access review", "Access review · Finance", None, None),
+            fin_item(2, "Okta sync", "Identity & Access · Okta", None, None),
+            fin_item(3, "Service desk", "Support · service desk", None, None),
+            fin_item(4, "Fix compressor", "Field Service · Plant 2", None, None),
+            fin_item(5, "Run payroll", "Payroll · Bangkok", None, None),
+            fin_item(6, "March payroll", "People & Payroll · Bangkok", None, None),
+            fin_item(7, "Acme account", "Customer · Acme", None, None),
+            fin_item(8, "Acme 360", "Customer 360 · Acme", None, None),
+            fin_item(9, "Small invoice", "Finance · THB 360", None, None),
+            fin_item(
+                10,
+                "Directory",
+                "Directory",
+                Some("/identity-access/users"),
+                Some("u-1"),
+            ),
+            fin_item(
+                11,
+                "Access review ticket",
+                "Support",
+                Some("/support/tickets/access-review"),
+                Some("t-1"),
+            ),
+        ]);
+
+        assert_eq!(ids(&area_rows(&rows, Some("identity_access"))), vec![2, 10]);
+        assert_eq!(ids(&area_rows(&rows, Some("field_service"))), vec![4]);
+        assert_eq!(ids(&area_rows(&rows, Some("people_payroll"))), vec![6]);
+        assert_eq!(ids(&area_rows(&rows, Some("customer_360"))), vec![8]);
+        assert_eq!(ids(&area_rows(&rows, Some("finance"))), vec![1, 9]);
     }
 
     #[test]
@@ -25498,6 +25542,46 @@ mod tests {
             erpx_client::Context::new("co-acme", "as-9", 42, 3, None, None).expect("held");
         assert!(people_context_stale(Some(&first), Some(&second)));
         assert!(live_crm_port(Some(first)) != live_crm_port(None));
+    }
+
+    #[test]
+    fn learn_panel_keys_on_verified_context_not_port_pointer() {
+        let held =
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("held");
+        let revised =
+            erpx_client::Context::new("co-acme", "as-7", 43, 3, None, None).expect("held");
+        let other =
+            erpx_client::Context::new("co-northstar", "as-9", 42, 3, None, None).expect("held");
+        assert_eq!(
+            people_key(&Some(held.clone())),
+            people_key(&Some(held.clone()))
+        );
+        assert!(!people_context_stale(Some(&held), Some(&held.clone())));
+        assert!(people_key(&Some(held.clone())) != people_key(&Some(revised.clone())));
+        assert!(people_key(&Some(held.clone())) != people_key(&Some(other.clone())));
+        let dropped = held_for_selector(Some(other), Some("co-acme"));
+        assert_eq!(dropped, None);
+        assert!(people_context_stale(Some(&held), dropped.as_ref()));
+        assert_eq!(people_key(&dropped), String::new());
+        assert!(live_learn_port(Some(held.clone())) != live_learn_port(None));
+        assert!(live_learn_port(Some(held.clone())) != live_learn_port(Some(held.clone())));
+        let source = include_str!("foundation.rs");
+        let init = source.find("learn_bound = use_signal").expect("learn init");
+        let stale = source
+            .find("people_context_stale(bound_learn.as_ref(), learn_now.as_ref())")
+            .expect("learn stale check");
+        let rebind = source
+            .find("learn_port.set(live_learn_port(learn_now))")
+            .expect("learn rebind");
+        let stamp = source
+            .find("people_key(&learn_bound.read().clone())")
+            .expect("learn stamp");
+        let key = source
+            .find("key: \"learn-{learn_stamp}\"")
+            .expect("learn key");
+        assert!(init < stale && stale < rebind && rebind < stamp && stamp < key);
+        let ports_rebind = concat!("learn_port.set(live_learn_port(held_now", ".clone()))");
+        assert!(!source.contains(ports_rebind));
     }
 
     #[test]

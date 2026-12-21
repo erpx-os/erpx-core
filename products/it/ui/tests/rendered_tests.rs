@@ -4,6 +4,9 @@ use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_it_product_ui::ai_admin::{AiActiveRevision, AiConnectionView, AiOverview, AiSelectionView};
 use erpx_it_product_ui::approvals::{ApprovalQueue, QueueRow};
+use erpx_it_product_ui::directory::{
+    DirCase, DirConnection, DirFut, DirJob, DirectoryData,
+};
 use erpx_it_product_ui::executive::{ExecutiveLibrary, ReportSummary};
 use erpx_it_product_ui::notifications::{PushPreferences, PushSettings};
 use erpx_it_product_ui::port::{
@@ -15,11 +18,13 @@ use erpx_it_product_ui::readiness::{
     Capability, Check, CompanyAcceptance, Feature, Gate, PlatformHealth, Readiness, ReleaseInputs,
     ReleaseStatus, Scenario,
 };
+use erpx_it_product_ui::resources::{ResFut, ResOperation, ResPackage, ResourcesData};
 use erpx_it_product_ui::screens::{
     AccessSetup, AgentList, AgentRecord, AiAdminSection, ApprovalSection, AssignmentList,
     AssignmentRecord, EntryList, EntryRecord, ExecutiveSection, ItSuite, NotificationsSection,
     PlatformUsageSection, ReadinessSection, UsageSection, it_home,
 };
+use erpx_it_product_ui::settings::{SetFut, SetGroup, SetMapping, SetNode, SetRole, SettingsData};
 use erpx_it_product_ui::usage::{
     BranchUsage, CompanyUsage, HoldingUsage, Meter, UsageReport, UsageScope,
 };
@@ -648,6 +653,100 @@ fn sample_usage() -> UsageReport {
     }
 }
 
+fn sample_directory() -> DirectoryData {
+    DirectoryData {
+        connections: vec![DirConnection {
+            id: "conn-1".to_owned(),
+            name: "Main AD".to_owned(),
+            provider: "active_directory".to_owned(),
+            version: 4,
+            write_enabled: true,
+            tested_version: Some(4),
+            inventory_objects: Some(2),
+            mappings: 1,
+        }],
+        jobs: vec![DirJob {
+            id: "job-1".to_owned(),
+            connection_id: "conn-1".to_owned(),
+            status: "completed".to_owned(),
+            version: 2,
+            created_at: 1000,
+            last_error: None,
+            review_id: None,
+            approval_mode: None,
+        }],
+        cases: vec![DirCase {
+            id: "case-1".to_owned(),
+            name: "Ada".to_owned(),
+            kind: "offboarding".to_owned(),
+            effective_at: 2000,
+            account_ids: vec!["acct-1".to_owned()],
+        }],
+        can_apply: true,
+        can_manage: true,
+        can_review: true,
+    }
+}
+
+fn sample_resources() -> ResourcesData {
+    ResourcesData {
+        packages: vec![ResPackage {
+            id: "app-1".to_owned(),
+            person_id: "p-1".to_owned(),
+            package_id: "pkg-standard".to_owned(),
+            package_revision: 3,
+            source_kind: "position".to_owned(),
+            active: true,
+            created_at: 1700000000000,
+            valid_until: Some(1800000000000),
+            ended_at: None,
+        }],
+        operations: vec![ResOperation {
+            id: "op-1".to_owned(),
+            status: "retry".to_owned(),
+            version: 2,
+            last_error: Some("PROVISIONING_RETRY_REQUIRED".to_owned()),
+            steps: 2,
+            reviews_pending: 1,
+            created_at: 1700000001000,
+        }],
+    }
+}
+
+fn sample_settings() -> SettingsData {
+    SettingsData {
+        mappings: vec![SetMapping {
+            id: "map-1".to_owned(),
+            connection_id: "conn-1".to_owned(),
+            group_id: "g-ops".to_owned(),
+            role_id: "role-admin".to_owned(),
+            scope_kind: "branch".to_owned(),
+            scope_node_id: Some("br-1".to_owned()),
+            valid_until: 1800000000000,
+            version: 2,
+            status: "active".to_owned(),
+        }],
+        groups: vec![SetGroup {
+            connection_id: "conn-1".to_owned(),
+            external_id: "g-ops".to_owned(),
+            name: "Ops".to_owned(),
+            preview: false,
+        }],
+        roles: vec![SetRole {
+            id: "role-admin".to_owned(),
+            name: "Admin".to_owned(),
+            revision: Some(7),
+        }],
+        nodes: vec![SetNode {
+            id: "br-1".to_owned(),
+            name: "Main branch".to_owned(),
+            kind: "branch".to_owned(),
+            branch_id: Some("br-1".to_owned()),
+        }],
+        can_manage: true,
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     entries: Vec<Entry>,
@@ -659,6 +758,9 @@ struct Fake {
     push: PushSettings,
     exec: ExecutiveLibrary,
     readiness: Readiness,
+    directory: DirectoryData,
+    resources: ResourcesData,
+    settings: SettingsData,
     features: Vec<Feature>,
     health: PlatformHealth,
     usage: UsageReport,
@@ -677,6 +779,9 @@ impl Fake {
             push: sample_push(),
             exec: sample_exec(),
             readiness: sample_readiness(),
+            directory: sample_directory(),
+            resources: sample_resources(),
+            settings: sample_settings(),
             features: sample_features(),
             health: sample_health(),
             usage: sample_usage(),
@@ -722,6 +827,25 @@ impl Fake {
                 reports: Vec::new(),
             },
             readiness: sample_readiness(),
+            directory: DirectoryData {
+                connections: Vec::new(),
+                jobs: Vec::new(),
+                cases: Vec::new(),
+                can_apply: false,
+                can_manage: false,
+                can_review: false,
+            },
+            resources: ResourcesData {
+                packages: Vec::new(),
+                operations: Vec::new(),
+            },
+            settings: SettingsData {
+                mappings: Vec::new(),
+                groups: Vec::new(),
+                roles: Vec::new(),
+                nodes: Vec::new(),
+                can_manage: false,
+            },
             features: Vec::new(),
             health: sample_health(),
             usage: sample_usage(),
@@ -892,6 +1016,24 @@ impl ItPort for Fake {
 
     fn get_usage<'a>(&'a self, _month: &'a str) -> Fut<'a, UsageReport> {
         let value = self.usage.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move { ok(&fail, value) })
+    }
+
+    fn list_directory<'a>(&'a self) -> DirFut<'a, DirectoryData> {
+        let value = self.directory.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move { ok(&fail, value) })
+    }
+
+    fn list_resources<'a>(&'a self) -> ResFut<'a, ResourcesData> {
+        let value = self.resources.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move { ok(&fail, value) })
+    }
+
+    fn list_settings<'a>(&'a self) -> SetFut<'a, SettingsData> {
+        let value = self.settings.clone();
         let fail = self.fail.clone();
         Box::pin(async move { ok(&fail, value) })
     }
@@ -1200,6 +1342,30 @@ fn platform_usage_renders_customer_holdings() {
     assert_has(&rendered, "Customer holdings");
 }
 
+struct DirectoryOnly;
+
+impl ItPort for DirectoryOnly {
+    fn list_entries<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, EntryPage> {
+        Box::pin(async { Err(ItError::Unauthorized) })
+    }
+
+    fn get_entry<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EntryDetail>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        Box::pin(async { Err(ItError::Unauthorized) })
+    }
+
+    fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn list_directory<'a>(&'a self) -> DirFut<'a, DirectoryData> {
+        Box::pin(async { Ok(sample_directory()) })
+    }
+}
+
 #[test]
 fn it_home_renders_tiles_and_sections() {
     let rendered = render(home_root, props(Fake::sample(), ""));
@@ -1208,6 +1374,22 @@ fn it_home_renders_tiles_and_sections() {
     assert_has(&rendered, "Open approvals");
     assert_has(&rendered, "Ada");
     assert_has(&rendered, "role-admin");
+    assert_has(&rendered, "Main AD");
+}
+
+#[test]
+fn it_home_directory_only_is_not_reported_as_none_open() {
+    let directory_props = RootProps {
+        port: Port(Arc::new(DirectoryOnly)),
+        slug: "acme".to_owned(),
+        id: String::new(),
+        kind: String::new(),
+        month: "2026-12".to_owned(),
+    };
+    let rendered = render(home_root, directory_props);
+    assert_has(&rendered, "Main AD");
+    assert_lacks(&rendered, "No Technology sections are open to your access");
+    assert_lacks(&rendered, "Access entries");
 }
 
 #[test]

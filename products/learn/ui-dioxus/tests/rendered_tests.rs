@@ -9,7 +9,7 @@ use erpx_learn_product_ui::port::{
 };
 use erpx_learn_product_ui::screens::{
     AssignmentList, AssignmentRecord, CourseList, CourseRecord, LearnHome, LearnerRecord,
-    LearnerSettings, MineList,
+    LearnerRecordPaneSection, LearnerSettings, MineList,
 };
 
 #[derive(Clone)]
@@ -58,6 +58,10 @@ fn settings_root(props: RootProps) -> Element {
 
 fn learner_root(props: RootProps) -> Element {
     LearnerRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn learner_pane_root(props: RootProps) -> Element {
+    LearnerRecordPaneSection(props.port.0, props.holding_slug, props.id, None)
 }
 
 #[derive(Default)]
@@ -805,6 +809,25 @@ fn learner_settings_unauthorized_shows_sign_in() {
 fn learner_record_unauthorized_shows_sign_in() {
     let rendered = render(
         learner_root,
+        props(Fake::failing(LearnError::Unauthorized), "p1"),
+    );
+    assert_has(&rendered, "Prepare a Learning learner");
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+}
+
+#[test]
+fn learner_record_pane_loads_learner_record() {
+    let rendered = render(learner_pane_root, props(Fake::sample(), "p1"));
+    assert_has(&rendered, "Prepare a Learning learner");
+    assert_has(&rendered, "Learner preparation");
+    assert_lacks(&rendered, "Learner not found");
+}
+
+#[test]
+fn learner_record_pane_unauthorized_shows_sign_in() {
+    let rendered = render(
+        learner_pane_root,
         props(Fake::failing(LearnError::Unauthorized), "p1"),
     );
     assert_has(&rendered, "Prepare a Learning learner");

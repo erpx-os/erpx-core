@@ -2013,6 +2013,21 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let eleventh = port.clone();
+    let directory_r = use_resource(move || {
+        let p = eleventh.clone();
+        async move { p.list_directory().await }
+    });
+    let twelfth = port.clone();
+    let resources_r = use_resource(move || {
+        let p = twelfth.clone();
+        async move { p.list_resources().await }
+    });
+    let thirteenth = port.clone();
+    let settings_r = use_resource(move || {
+        let p = thirteenth.clone();
+        async move { p.list_settings().await }
+    });
     let got_entries = entries.read();
     let (ent_value, ent_caption) = tile(view((*got_entries).as_ref()), |page: &EntryPage| {
         (page.items.len(), page.next_cursor.is_some())
@@ -2108,6 +2123,35 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         }
         _ => usage_caption,
     };
+    let got_directory = directory_r.read();
+    let dir_g = directory_grant((*got_directory).as_ref());
+    let (dir_value, dir_caption) = tile(view((*got_directory).as_ref()), |page: &DirectoryData| {
+        (page.connections.len(), false)
+    });
+    let dir_caption = match &*got_directory {
+        Some(Ok(page)) if page.can_manage => "Can manage directory".to_owned(),
+        Some(Ok(_)) => "View only".to_owned(),
+        _ => dir_caption,
+    };
+    let got_resources = resources_r.read();
+    let res_g = resources_grant((*got_resources).as_ref());
+    let (res_value, res_caption) = tile(view((*got_resources).as_ref()), |page: &ResourcesData| {
+        (page.packages.len(), false)
+    });
+    let res_caption = match &*got_resources {
+        Some(Ok(page)) => format!("{} active", page.active_count()),
+        _ => res_caption,
+    };
+    let got_settings = settings_r.read();
+    let set_g = settings_grant((*got_settings).as_ref());
+    let (set_value, set_caption) = tile(view((*got_settings).as_ref()), |page: &SettingsData| {
+        (page.mappings.len(), false)
+    });
+    let set_caption = match &*got_settings {
+        Some(Ok(page)) if page.can_manage => "Can manage mappings".to_owned(),
+        Some(Ok(_)) => "View only".to_owned(),
+        _ => set_caption,
+    };
     let ent_g = section_grant(
         Section::Entries,
         (*got_entries).as_ref(),
@@ -2147,7 +2191,10 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         && (*got_exec).is_some()
         && (*got_ready).is_some()
         && (*got_usage).is_some()
-        && (*got_snapshot).is_some();
+        && (*got_snapshot).is_some()
+        && (*got_directory).is_some()
+        && (*got_resources).is_some()
+        && (*got_settings).is_some();
     let none_open = settled_home
         && ent_g == Grant::Denied
         && asg_g == Grant::Denied
@@ -2158,6 +2205,9 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         && notif_g == Grant::Denied
         && exec_g == Grant::Denied
         && ready_g == Grant::Denied
+        && dir_g == Grant::Denied
+        && res_g == Grant::Denied
+        && set_g == Grant::Denied
         && usage_denied;
     let apv_retry = match &*got_approvals {
         Some(Err(error)) if section_retry(appr_grant) => Some(error_line(error)),
@@ -2201,6 +2251,18 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         Some(Err(error)) if section_retry(snap_g) => Some(error_line(error)),
         _ => None,
     };
+    let dir_retry = match &*got_directory {
+        Some(Err(error)) if section_retry(dir_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let res_retry = match &*got_resources {
+        Some(Err(error)) if section_retry(res_g) => Some(error_line(error)),
+        _ => None,
+    };
+    let set_retry = match &*got_settings {
+        Some(Err(error)) if section_retry(set_g) => Some(error_line(error)),
+        _ => None,
+    };
     let retry_approvals = Callback::new(move |_: ()| {
         let mut r = approvals;
         r.restart();
@@ -2241,6 +2303,18 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let mut r = snapshot_r;
         r.restart();
     });
+    let retry_directory = Callback::new(move |_: ()| {
+        let mut r = directory_r;
+        r.restart();
+    });
+    let retry_resources = Callback::new(move |_: ()| {
+        let mut r = resources_r;
+        r.restart();
+    });
+    let retry_settings = Callback::new(move |_: ()| {
+        let mut r = settings_r;
+        r.restart();
+    });
     rsx! {
         div { class: "it-root it-admin-root",
             style { "{CSS}" }
@@ -2259,6 +2333,27 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                         span { class: "it-tile-label", "Assignments" }
                         span { class: "it-tile-value", "{asg_value}" }
                         span { class: "it-tile-caption", "{asg_caption}" }
+                    }
+                }
+                if tile_open(dir_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Directory" }
+                        span { class: "it-tile-value", "{dir_value}" }
+                        span { class: "it-tile-caption", "{dir_caption}" }
+                    }
+                }
+                if tile_open(res_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Resources" }
+                        span { class: "it-tile-value", "{res_value}" }
+                        span { class: "it-tile-caption", "{res_caption}" }
+                    }
+                }
+                if tile_open(set_g) {
+                    div { class: "it-tile",
+                        span { class: "it-tile-label", "Access settings" }
+                        span { class: "it-tile-value", "{set_value}" }
+                        span { class: "it-tile-caption", "{set_caption}" }
                     }
                 }
                 if tile_open(agt_g) {
@@ -2336,6 +2431,33 @@ pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 section { class: "it-card", aria_label: "Assignments", role: "alert",
                     p { class: "it-error", "{text}" }
                     button { class: "it-btn it-btn-ghost", onclick: move |_| retry_assignments.call(()), "Try again" }
+                }
+            }
+            if section_open(dir_g) {
+                { DirectorySection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = dir_retry.clone() {
+                section { class: "it-card", aria_label: "Directory", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_directory.call(()), "Try again" }
+                }
+            }
+            if section_open(res_g) {
+                { ResourcesSection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = res_retry.clone() {
+                section { class: "it-card", aria_label: "Resources", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_resources.call(()), "Try again" }
+                }
+            }
+            if section_open(set_g) {
+                { SettingsSection(port.clone(), holding_slug.clone()) }
+            }
+            if let Some(text) = set_retry.clone() {
+                section { class: "it-card", aria_label: "Access settings", role: "alert",
+                    p { class: "it-error", "{text}" }
+                    button { class: "it-btn it-btn-ghost", onclick: move |_| retry_settings.call(()), "Try again" }
                 }
             }
             if section_open(agt_g) {

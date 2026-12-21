@@ -590,6 +590,32 @@ pub fn notification_rows(page: &NotificationPage) -> Vec<Row> {
     page.items.iter().map(notification_row).collect()
 }
 
+pub fn notification_link(item: &Notification, blocked: bool) -> Option<String> {
+    if blocked {
+        return None;
+    }
+    let href = item.href.as_deref()?;
+    if href.is_empty() || href.len() > 500 || !href.starts_with('/') {
+        return None;
+    }
+    if href.starts_with("//")
+        || href.starts_with("/\\")
+        || href.contains('\\')
+        || href
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return None;
+    }
+    if let Some(tail) = href.get(1..4) {
+        let tail = tail.to_ascii_lowercase();
+        if tail == "%2f" || tail == "%5c" {
+            return None;
+        }
+    }
+    Some(href.to_owned())
+}
+
 pub fn join_notifications(pages: Vec<NotificationPage>) -> NotificationPage {
     let mut items: Vec<Notification> = Vec::new();
     let mut next_cursor: Option<String> = None;
@@ -3383,7 +3409,8 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             next.restart();
         })
     };
-    let row_data: Vec<(Row, String, String, bool)> = items
+    let link_blocked = denied || submitting || locked;
+    let row_data: Vec<(Row, String, String, bool, Option<String>)> = items
         .iter()
         .map(|item| {
             (
@@ -3391,6 +3418,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                 item.id.clone(),
                 item.id.clone(),
                 item.read_at.is_none(),
+                notification_link(item, link_blocked),
             )
         })
         .collect();
@@ -3491,7 +3519,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                 }
             }
             div { class: "app-rows",
-                for (row, read_id, archive_id, unread) in row_data {
+                for (row, read_id, archive_id, unread, link) in row_data {
                     div {
                         key: "{row.id}",
                         class: "app-row app-comment-row",
@@ -3500,6 +3528,14 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                             span { class: "app-row-sub", "{row.sub}" }
                         }
                         span { class: "app-row-amount", "{row.meta}" }
+                        if let Some(href) = &link {
+                            a {
+                                class: "app-btn app-btn-ghost app-reply-btn",
+                                href: "{href}",
+                                aria_label: "Open: {row.title}",
+                                "Open"
+                            }
+                        }
                         if unread {
                             button {
                                 class: "app-btn app-btn-ghost app-reply-btn",
@@ -5262,6 +5298,40 @@ mod comment_tests {
             next_cursor: None,
         };
         assert_eq!(notification_rows(&page).len(), 2);
+    }
+
+    #[test]
+    fn notification_link_accepts_local_paths_and_blocks_denied() {
+        let mut item = notification("n1", "work", "Gate B closed", None);
+        item.href = Some("/holdings/acme/home".to_owned());
+        assert_eq!(
+            notification_link(&item, false),
+            Some("/holdings/acme/home".to_owned())
+        );
+        assert_eq!(notification_link(&item, true), None);
+        item.href = Some("/staff-tasks/task-1?from=inbox#top".to_owned());
+        assert_eq!(
+            notification_link(&item, false),
+            Some("/staff-tasks/task-1?from=inbox#top".to_owned())
+        );
+        item.href = None;
+        assert_eq!(notification_link(&item, false), None);
+        for blocked in [
+            "",
+            "https://evil.example/home",
+            "//evil.example/home",
+            "/\\evil.example",
+            "javascript:alert(1)",
+            "relative/path",
+            "/has space",
+            "/%2f%2fevil.example",
+            "/%5Cevil.example",
+        ] {
+            item.href = Some(blocked.to_owned());
+            assert_eq!(notification_link(&item, false), None, "{blocked:?}");
+        }
+        item.href = Some(format!("/{}", "a".repeat(500)));
+        assert_eq!(notification_link(&item, false), None);
     }
 
     #[test]

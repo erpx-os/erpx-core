@@ -9949,14 +9949,26 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
-                            TicketDetailBlock {
-                                key: "act-{detail.ticket.id}",
-                                port: TicketPort(port.clone()),
-                                detail: detail.clone(),
-                                on_refresh: refresh.clone(),
+                        View::Ready(Some(detail))
+                            if detail.ticket.id == *id && kind.matches(&detail.ticket) =>
+                        {
+                            rsx! {
+                                TicketDetailBlock {
+                                    key: "act-{detail.ticket.id}",
+                                    port: TicketPort(port.clone()),
+                                    detail: detail.clone(),
+                                    on_refresh: refresh.clone(),
+                                }
                             }
-                        },
+                        }
+                        View::Ready(Some(detail)) if detail.ticket.id == *id => {
+                            not_found(match kind {
+                                Kind::Desk => "Desk ticket not found",
+                                Kind::Case => "Case not found",
+                                Kind::All => "Ticket not found",
+                            })
+                        }
+                        View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Ready(None) => not_found("Ticket not found"),
                     }
                 }
@@ -10026,14 +10038,18 @@ fn ticket_record_screen(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) if kind.matches(&detail.ticket) => rsx! {
-                        TicketDetailBlock {
-                            key: "act-{detail.ticket.id}",
-                            port: TicketPort(port.clone()),
-                            detail: detail.clone(),
-                            on_refresh: refresh.clone(),
+                    View::Ready(Some(detail))
+                        if detail.ticket.id == id && kind.matches(&detail.ticket) =>
+                    {
+                        rsx! {
+                            TicketDetailBlock {
+                                key: "act-{detail.ticket.id}",
+                                port: TicketPort(port.clone()),
+                                detail: detail.clone(),
+                                on_refresh: refresh.clone(),
+                            }
                         }
-                    },
+                    }
                     View::Ready(Some(_)) => not_found(match kind {
                         Kind::Desk => "Desk ticket not found",
                         Kind::Case => "Case not found",
@@ -10076,7 +10092,10 @@ pub fn FieldSupportRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(read)) => rsx! { {field_support_block(read)} },
+                    View::Ready(Some(read)) if read.id == id => {
+                        rsx! { {field_support_block(read)} }
+                    }
+                    View::Ready(Some(_)) => not_found("Support case not found"),
                     View::Ready(None) => not_found("Support case not found"),
                 }
             }
@@ -10297,7 +10316,7 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                        View::Ready(Some(detail)) if detail.incident.id == *id => rsx! {
                             IncidentDetailBlock {
                                 key: "act-{detail.incident.id}",
                                 port: TicketPort(port.clone()),
@@ -10305,6 +10324,7 @@ pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element
                                 on_refresh: refresh.clone(),
                             }
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Ready(None) => not_found("Incident not found"),
                     }
                 }
@@ -10343,7 +10363,7 @@ pub fn IncidentRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Ready(Some(detail)) if detail.incident.id == id => rsx! {
                         IncidentDetailBlock {
                             key: "act-{detail.incident.id}",
                             port: TicketPort(port.clone()),
@@ -10351,6 +10371,7 @@ pub fn IncidentRecord(
                             on_refresh: refresh.clone(),
                         }
                     },
+                    View::Ready(Some(_)) => not_found("Incident not found"),
                     View::Ready(None) => not_found("Incident not found"),
                 }
             }
@@ -10571,7 +10592,7 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                        View::Ready(Some(detail)) if detail.session.id == *id => rsx! {
                             SessionDetailBlock {
                                 key: "act-{detail.session.id}",
                                 port: TicketPort(port.clone()),
@@ -10579,6 +10600,7 @@ pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                                 on_refresh: refresh.clone(),
                             }
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Ready(None) => not_found("Support session not found"),
                     }
                 }
@@ -10617,7 +10639,7 @@ pub fn SessionRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Ready(Some(detail)) if detail.session.id == id => rsx! {
                         SessionDetailBlock {
                             key: "act-{detail.session.id}",
                             port: TicketPort(port.clone()),
@@ -10625,6 +10647,7 @@ pub fn SessionRecord(
                             on_refresh: refresh.clone(),
                         }
                     },
+                    View::Ready(Some(_)) => not_found("Support session not found"),
                     View::Ready(None) => not_found("Support session not found"),
                 }
             }
@@ -10953,9 +10976,10 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                     match view((*got_policy).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_policy.clone()),
-                        View::Ready(Some(detail)) => rsx! {
+                        View::Ready(Some(detail)) if detail.id == *id => rsx! {
                             {sla_policy_detail_block(port.clone(), detail.clone(), workspace.clone(), refresh.clone())}
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Ready(None) => not_found("Policy not found"),
                     }
                 }
@@ -11111,7 +11135,7 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                     match view((*got_case).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_case.clone()),
-                        View::Ready(Some(detail)) => rsx! {
+                        View::Ready(Some(detail)) if detail.ticket.id == *id => rsx! {
                             TicketDetailBlock {
                                 key: "sla-case-{detail.ticket.id}-v{detail.ticket.version}",
                                 port: TicketPort(port.clone()),
@@ -11119,6 +11143,7 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                                 on_refresh: refresh.clone(),
                             }
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Ready(None) => not_found("Case not found"),
                     }
                 }
@@ -11169,9 +11194,10 @@ pub fn SlaRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_record),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Ready(Some(detail)) if detail.id == id => rsx! {
                         {sla_policy_detail_block(port.clone(), detail.clone(), workspace.clone(), refresh.clone())}
                     },
+                    View::Ready(Some(_)) => not_found("Policy not found"),
                     View::Ready(None) => not_found("Policy not found"),
                 }
                 if workspace.is_none() {
@@ -11396,9 +11422,14 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(page)) => rsx! {
-                            {portal_record_body(page, port.clone(), refresh.clone())}
-                        },
+                        View::Ready(Some(page))
+                            if page.bindings.first().is_none_or(|binding| binding.id == *id) =>
+                        {
+                            rsx! {
+                                {portal_record_body(page, port.clone(), refresh.clone())}
+                            }
+                        }
+                        View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Ready(None) => not_found("Customer access not found"),
                     }
                 }
@@ -11461,9 +11492,14 @@ pub fn PortalRecord(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(page)) => rsx! {
-                        {portal_record_body(page, port.clone(), refresh.clone())}
-                    },
+                    View::Ready(Some(page))
+                        if page.bindings.first().is_none_or(|binding| binding.id == id) =>
+                    {
+                        rsx! {
+                            {portal_record_body(page, port.clone(), refresh.clone())}
+                        }
+                    }
+                    View::Ready(Some(_)) => not_found("Customer access not found"),
                     View::Ready(None) => not_found("Customer access not found"),
                 }
             }
