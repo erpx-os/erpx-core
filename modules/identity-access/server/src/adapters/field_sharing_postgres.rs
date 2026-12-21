@@ -421,6 +421,18 @@ impl<'s> FieldSharingAuthoritativeSource<'s> {
     }
 }
 
+const QUEUED_COUNT_SQL: &str = "SELECT count(*) AS eligible_total \
+    FROM installation_pair_commands c WHERE c.pair_id=$1 AND NOT EXISTS \
+    (SELECT 1 FROM installation_pair_command_receipts r \
+    WHERE r.command_id=c.command_id) AND NOT (c.command_id = ANY($2))";
+
+const QUEUED_PAGE_SQL: &str = "SELECT c.command_id,c.pair_id,c.company_id,c.package_id,\
+    c.kind,c.purpose,c.payload_hash,c.grant_revision,c.prepared_at,c.sent_at,c.fields,\
+    c.target FROM installation_pair_commands c WHERE c.pair_id=$1 AND NOT EXISTS \
+    (SELECT 1 FROM installation_pair_command_receipts r \
+    WHERE r.command_id=c.command_id) AND NOT (c.command_id = ANY($3)) \
+    ORDER BY c.prepared_at,c.command_id LIMIT $2 FOR UPDATE OF c SKIP LOCKED";
+
 pub struct PgFieldSharing<'c> {
     connection: &'c mut PgConnection,
     authoritative_source: Option<FieldSharingAuthoritativeSource<'c>>,
@@ -849,6 +861,30 @@ impl<'c> PgFieldSharing<'c> {
             replacement_sign_in_approved: true,
             verified_at: write.verified_at,
         })
+    }
+
+    pub async fn load_queued_command_intents_page(
+        &mut self,
+        pair_id: &str,
+        limit: i64,
+        skip_command_ids: &[String],
+    ) -> Result<(Vec<CommandIntent>, i64), FieldSharingError> {
+        self.ready().await?;
+        let skip_ids: Vec<String> = skip_command_ids.to_vec();
+        let row = sqlx::query(QUEUED_COUNT_SQL)
+            .bind(pair_id)
+            .bind(&skip_ids)
+            .fetch_one(&mut *self.connection)
+            .await?;
+        let eligible_total: i64 = row.try_get("eligible_total")?;
+        let rows = sqlx::query(QUEUED_PAGE_SQL)
+            .bind(pair_id)
+            .bind(limit.max(0))
+            .bind(&skip_ids)
+            .fetch_all(&mut *self.connection)
+            .await?;
+        let intents = rows.iter().map(map_intent).collect::<Result<Vec<_>, _>>()?;
+        Ok((intents, eligible_total))
     }
 }
 
@@ -1856,5 +1892,31 @@ impl RestoreBarrierRepository for PgFieldSharing<'_> {
             };
             Ok(saved)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QUEUED_COUNT_SQL, QUEUED_PAGE_SQL};
+
+    #[test]
+    fn queued_page_sql_limits_fetch_to_one_deterministic_page() {
+        let limit = QUEUED_PAGE_SQL.find("LIMIT $2").expect("page SQL has LIMIT");
+        let lock = QUEUED_PAGE_SQL
+            .find("FOR UPDATE OF c SKIP LOCKED")
+            .expect("page SQL locks only returned rows");
+        assert!(limit < lock);
+        assert!(QUEUED_PAGE_SQL.contains("ORDER BY c.prepared_at,c.command_id"));
+        assert!(QUEUED_PAGE_SQL.contains("NOT EXISTS"));
+        assert!(QUEUED_PAGE_SQL.contains("c.command_id = ANY($3)"));
+    }
+
+    #[test]
+    fn queued_count_sql_counts_without_fetching_or_locking_rows() {
+        assert!(QUEUED_COUNT_SQL.contains("count(*) AS eligible_total"));
+        assert!(QUEUED_COUNT_SQL.contains("NOT EXISTS"));
+        assert!(QUEUED_COUNT_SQL.contains("c.command_id = ANY($2)"));
+        assert!(!QUEUED_COUNT_SQL.contains("FOR UPDATE"));
+        assert!(!QUEUED_COUNT_SQL.contains("LIMIT"));
     }
 }

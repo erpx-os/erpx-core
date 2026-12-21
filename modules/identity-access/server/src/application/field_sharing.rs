@@ -18,6 +18,7 @@ use erpx_platform_shared_server::public::{
 };
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Instant;
 
 pub type PairFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
@@ -1340,7 +1341,6 @@ pub enum PairCommandLookup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedPairVerify {
     pub intent: CommandIntent,
-    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1376,10 +1376,7 @@ where
         outcome.held = held_code;
         return Ok(PairVerifyPrepare::Done(outcome));
     }
-    Ok(PairVerifyPrepare::Ready(PreparedPairVerify {
-        intent,
-        held: held_code,
-    }))
+    Ok(PairVerifyPrepare::Ready(PreparedPairVerify { intent }))
 }
 
 pub async fn lookup_prepared_pair_verify<T>(
@@ -1399,6 +1396,36 @@ where
     }
 }
 
+async fn verify_held_current<R>(
+    repository: &mut R,
+    intent: &CommandIntent,
+    now: i64,
+) -> Result<Option<String>, R::Error>
+where
+    R: PairCommandRepository,
+{
+    let Some(pair) = repository.load_pair(intent.pair_id.as_str()).await? else {
+        return Ok(Some(pair_not_found().code.to_owned()));
+    };
+    let policies = repository.load_policies(pair.id.as_str()).await?;
+    let tombstones = repository
+        .load_revocation_tombstones(pair.id.as_str())
+        .await?;
+    if let Some(code) = require_intent_current(&pair, intent, &policies, &tombstones, now)
+        .err()
+        .map(|error| error.code.to_owned())
+    {
+        return Ok(Some(code));
+    }
+    let binding = repository
+        .load_command_caller_binding(&intent.command_id)
+        .await?;
+    if let Err(error) = caller_binding_current(&pair, intent, binding.as_ref(), now) {
+        return Ok(Some(error.code.to_owned()));
+    }
+    Ok(None)
+}
+
 pub async fn finalize_verify_pair_command<R>(
     repository: &mut R,
     prepared: PreparedPairVerify,
@@ -1408,12 +1435,12 @@ pub async fn finalize_verify_pair_command<R>(
 where
     R: PairCommandRepository,
 {
-    let PreparedPairVerify { intent, held } = prepared;
+    let intent = prepared.intent;
     match lookup {
         PairCommandLookup::Found(mut receipt) => {
             if !receipt_matches(&intent, &receipt) {
                 let mut outcome = conflicted_outcome(&intent, Some(receipt));
-                outcome.held = held;
+                outcome.held = verify_held_current(repository, &intent, now).await?;
                 Ok(outcome)
             } else {
                 let stored = repository
@@ -1424,7 +1451,7 @@ where
                     .is_some_and(|row| intent_identity_matches(row, &intent))
                 {
                     let mut outcome = conflicted_outcome(&intent, Some(receipt));
-                    outcome.held = held;
+                    outcome.held = verify_held_current(repository, &intent, now).await?;
                     Ok(outcome)
                 } else {
                     if receipt.checked_at < now {
@@ -1432,7 +1459,7 @@ where
                     }
                     repository.save_command_receipt(&receipt).await?;
                     let mut outcome = receipt_outcome(&intent, receipt);
-                    outcome.held = held;
+                    outcome.held = verify_held_current(repository, &intent, now).await?;
                     Ok(outcome)
                 }
             }
@@ -1443,7 +1470,7 @@ where
                 status: intent.status_without_receipt(),
                 payload_hash: intent.payload_hash.clone(),
                 receipt: None,
-                held,
+                held: verify_held_current(repository, &intent, now).await?,
             })
         }
     }
@@ -1648,6 +1675,8 @@ pub struct PreparedReplaySend {
     pub sent_intent: CommandIntent,
     pub envelope: CommandEnvelope,
     pub registry: PublicationRegistry,
+    pub(crate) send_base_now: i64,
+    pub(crate) send_started_at: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1681,7 +1710,7 @@ where
             pair_not_found().code,
         )));
     }
-    let Some(pair) = repository.load_pair(intent.pair_id.as_str()).await? else {
+    let Some(_pair) = repository.load_pair(intent.pair_id.as_str()).await? else {
         if let Some(receipt) = repository.load_command_receipt(command_id).await? {
             let outcome = receipt_outcome(&intent, receipt);
             return Ok(PairReplayPrepare::Done(queued_outcome(
@@ -1698,13 +1727,8 @@ where
     if let Some(receipt) = repository.load_command_receipt(command_id).await? {
         let matches = receipt_matches(&intent, &receipt);
         let outcome = receipt_outcome(&intent, receipt);
-        let policies = repository.load_policies(pair.id.as_str()).await?;
-        let tombstones = repository
-            .load_revocation_tombstones(pair.id.as_str())
-            .await?;
-        let held = require_intent_current(&pair, &intent, &policies, &tombstones, now)
-            .err()
-            .map(|error| error.code.to_owned())
+        let held = verify_held_current(repository, &intent, now)
+            .await?
             .or_else(|| (!matches).then(|| transport_invalid().code.to_owned()));
         return Ok(PairReplayPrepare::Done(queued_outcome(outcome, held, false)));
     }
@@ -1746,34 +1770,38 @@ where
         PairCommandLookup::Found(mut receipt) => {
             if !receipt_matches(&intent, &receipt) {
                 let outcome = conflicted_outcome(&intent, Some(receipt));
+                let held = verify_held_current(repository, &intent, now)
+                    .await?
+                    .or_else(|| Some(transport_invalid().code.to_owned()));
                 Ok(PairReplayAfterLookup::Done(queued_outcome(
-                    outcome,
-                    Some(transport_invalid().code.to_owned()),
-                    false,
+                    outcome, held, false,
                 )))
             } else {
-                if receipt.checked_at < now {
-                    receipt.checked_at = now;
-                }
-                repository.save_command_receipt(&receipt).await?;
-                let held = match repository.load_pair(intent.pair_id.as_str()).await? {
-                    Some(pair) => {
-                        let policies = repository.load_policies(pair.id.as_str()).await?;
-                        let tombstones = repository
-                            .load_revocation_tombstones(pair.id.as_str())
-                            .await?;
-                        require_intent_current(&pair, &intent, &policies, &tombstones, now)
-                            .err()
-                            .map(|error| error.code.to_owned())
+                let stored = repository
+                    .load_command_intent(&intent.command_id)
+                    .await?;
+                if !stored
+                    .as_ref()
+                    .is_some_and(|row| intent_identity_matches(row, &intent))
+                {
+                    let outcome = conflicted_outcome(&intent, Some(receipt));
+                    let held = verify_held_current(repository, &intent, now)
+                        .await?
+                        .or_else(|| Some(transport_invalid().code.to_owned()));
+                    Ok(PairReplayAfterLookup::Done(queued_outcome(
+                        outcome, held, false,
+                    )))
+                } else {
+                    if receipt.checked_at < now {
+                        receipt.checked_at = now;
                     }
-                    None => Some(pair_not_found().code.to_owned()),
-                };
-                let outcome = receipt_outcome(&intent, receipt);
-                Ok(PairReplayAfterLookup::Done(queued_outcome(
-                    outcome,
-                    held,
-                    false,
-                )))
+                    repository.save_command_receipt(&receipt).await?;
+                    let held = verify_held_current(repository, &intent, now).await?;
+                    let outcome = receipt_outcome(&intent, receipt);
+                    Ok(PairReplayAfterLookup::Done(queued_outcome(
+                        outcome, held, false,
+                    )))
+                }
             }
         }
         PairCommandLookup::NotFound => {
@@ -1869,6 +1897,8 @@ where
                 sent_intent,
                 envelope,
                 registry,
+                send_base_now: now,
+                send_started_at: Instant::now(),
             }))
         }
     }
@@ -1898,25 +1928,47 @@ where
     let PreparedReplaySend {
         intent,
         sent_intent,
+        send_base_now,
+        send_started_at,
         ..
     } = prepared;
+    let now = replay_elapsed_now(send_base_now, send_started_at);
     match reply {
-        TransportReply::Unknown => Ok(QueuedReplayOutcome {
-            command_id: sent_intent.command_id.clone(),
-            status: sent_intent.status_without_receipt(),
-            payload_hash: sent_intent.payload_hash.clone(),
-            receipt: None,
-            held: None,
-            resent: true,
-        }),
+        TransportReply::Unknown => {
+            let stored = repository
+                .load_command_intent(&sent_intent.command_id)
+                .await?;
+            if stored
+                .as_ref()
+                .is_some_and(|row| intent_identity_matches(row, &sent_intent))
+            {
+                let held = verify_held_current(repository, &sent_intent, now).await?;
+                Ok(QueuedReplayOutcome {
+                    command_id: sent_intent.command_id.clone(),
+                    status: sent_intent.status_without_receipt(),
+                    payload_hash: sent_intent.payload_hash.clone(),
+                    receipt: None,
+                    held,
+                    resent: true,
+                })
+            } else {
+                let outcome = conflicted_outcome(
+                    stored.as_ref().unwrap_or(&sent_intent),
+                    None,
+                );
+                let held = verify_held_current(repository, &sent_intent, now)
+                    .await?
+                    .or_else(|| Some(transport_invalid().code.to_owned()));
+                Ok(queued_outcome(outcome, held, true))
+            }
+        }
         TransportReply::Receipt(receipt) => {
             if !receipt_matches(&intent, &receipt) {
                 let outcome = conflicted_outcome(&intent, Some(receipt));
-                Ok(queued_outcome(
-                    outcome,
-                    Some(transport_invalid().code.to_owned()),
-                    true,
-                ))
+                let held = verify_held_current(repository, &intent, now)
+                    .await?
+                    .or_else(|| Some(transport_invalid().code.to_owned()));
+                Ok(queued_outcome(outcome, held, true))
             } else {
                 let stored = repository
                     .load_command_intent(&intent.command_id)
@@ -1926,19 +1978,23 @@ where
                     .is_some_and(|row| intent_identity_matches(row, &sent_intent))
                 {
                     let outcome = conflicted_outcome(&intent, Some(receipt));
-                    Ok(queued_outcome(
-                        outcome,
-                        Some(transport_invalid().code.to_owned()),
-                        true,
-                    ))
+                    let held = verify_held_current(repository, &intent, now)
+                        .await?
+                        .or_else(|| Some(transport_invalid().code.to_owned()));
+                    Ok(queued_outcome(outcome, held, true))
                 } else {
                     repository.save_command_receipt(&receipt).await?;
+                    let held = verify_held_current(repository, &intent, now).await?;
                     let outcome = receipt_outcome(&intent, receipt);
-                    Ok(queued_outcome(outcome, None, true))
+                    Ok(queued_outcome(outcome, held, true))
                 }
             }
         }
     }
+}
+
+fn replay_elapsed_now(seeded_now: i64, started: Instant) -> i64 {
+    seeded_now.saturating_add(started.elapsed().as_millis() as i64)
 }
 
 async fn reconcile_queued_command<R, T>(
@@ -1947,6 +2003,7 @@ async fn reconcile_queued_command<R, T>(
     pair_id: &str,
     command_id: &str,
     now: i64,
+    started: Instant,
 ) -> Result<QueuedReplayOutcome, R::Error>
 where
     R: PairCommandRepository,
@@ -1956,7 +2013,8 @@ where
         PairReplayPrepare::Done(outcome) => Ok(outcome),
         PairReplayPrepare::Lookup(prepared) => {
             let lookup = lookup_prepared_replay(transport, &prepared).await;
-            match finalize_replay_lookup(repository, prepared, lookup, now).await? {
+            let lookup_now = replay_elapsed_now(now, started);
+            match finalize_replay_lookup(repository, prepared, lookup, lookup_now).await? {
                 PairReplayAfterLookup::Done(outcome) => Ok(outcome),
                 PairReplayAfterLookup::Send(prepared_send) => {
                     let reply = send_prepared_replay(transport, &prepared_send).await;
@@ -1979,10 +2037,19 @@ where
     R: PairCommandRepository,
     T: PairCommandTransport<Error = R::Error>,
 {
+    let started = Instant::now();
     let mut outcomes = Vec::with_capacity(command_ids.len());
     for command_id in command_ids {
         outcomes.push(
-            reconcile_queued_command(repository, transport, pair_id, command_id, now).await?,
+            reconcile_queued_command(
+                repository,
+                transport,
+                pair_id,
+                command_id,
+                now,
+                started,
+            )
+            .await?,
         );
     }
     Ok(QueuedReplayReport { trigger, outcomes })
@@ -3319,6 +3386,8 @@ mod tests {
         lookups: usize,
         lookup_miss: bool,
         lookup_fail: bool,
+        lookup_delay_ms: u64,
+        send_delay_ms: u64,
         dest_company: CompanyId,
     }
 
@@ -3331,6 +3400,8 @@ mod tests {
                 lookups: 0,
                 lookup_miss: false,
                 lookup_fail: false,
+                lookup_delay_ms: 0,
+                send_delay_ms: 0,
                 dest_company: CompanyId::new("company-1").unwrap(),
             }
         }
@@ -3365,6 +3436,12 @@ mod tests {
             envelope: &'a CommandEnvelope,
         ) -> PairFuture<'a, TransportReply, Self::Error> {
             Box::pin(async move {
+                if self.send_delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        self.send_delay_ms,
+                    ))
+                    .await;
+                }
                 self.sent.push(envelope.clone());
                 if self.mode == FakeMode::Fail {
                     return Err(BusinessError::invalid(
@@ -3406,6 +3483,12 @@ mod tests {
         ) -> PairFuture<'a, Option<CommandReceipt>, Self::Error> {
             Box::pin(async move {
                 self.lookups += 1;
+                if self.lookup_delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        self.lookup_delay_ms,
+                    ))
+                    .await;
+                }
                 if self.lookup_fail {
                     return Err(BusinessError::invalid(
                         "PAIR_TRANSPORT_UNAVAILABLE",
@@ -4055,7 +4138,6 @@ mod tests {
             PairVerifyPrepare::Ready(prepared) => prepared,
             PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
         };
-        assert_eq!(prepared.held, None);
         let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
         assert!(matches!(lookup, PairCommandLookup::Found(_)));
         let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
@@ -4117,6 +4199,223 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.status, CommandStatus::Conflicted);
         assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_holds_receipt_revoked_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert!(outcome.receipt.is_some());
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_holds_receipt_expired_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 1_000)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(outcome.held.as_deref(), Some("INSTALLATION_PAIR_EXPIRED"));
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].checked_at, 1_000);
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_holds_receipt_when_grant_revision_rotates_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.pair.as_mut().unwrap().grant_revision = "d".repeat(64);
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("FIELD_SHARING_POLICY_STALE")
+        );
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_holds_receipt_when_pair_revoked_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.pair.as_mut().unwrap().state = PairState::Revoked;
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("INSTALLATION_PAIR_REVOKED")
+        );
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_holds_receipt_when_caller_binding_changes_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.bindings = vec![CommandCallerBinding {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-2").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            branch_id: RecordId::new("branch-1").unwrap(),
+            user_id: UserId::new("user-initiator").unwrap(),
+            submitted_at: 200,
+        }];
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("PAIR_CALLER_BINDING_REQUIRED")
+        );
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_holds_receipt_when_pair_missing_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.pair = None;
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("INSTALLATION_PAIR_NOT_FOUND")
+        );
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_recomputes_held_for_missing_lookup() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_miss = true;
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert!(outcome.receipt.is_none());
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_clears_held_restored_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.tombstones = Vec::new();
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(outcome.held, None);
+        assert_eq!(repo.receipts.len(), 1);
     }
 
     #[tokio::test]
@@ -4249,6 +4548,273 @@ mod tests {
         assert_eq!(transport.sent.len(), 0);
         assert!(repo.receipts.is_empty());
         assert_eq!(repo.intents[0].sent_at, None);
+    }
+
+    async fn replay_send_prepared(
+        repo: &mut FakeCommands,
+        transport: &mut FakeTransport,
+    ) -> PreparedReplaySend {
+        let prepared = match prepare_replay_lookup(repo, "pair-1", "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairReplayPrepare::Lookup(prepared) => prepared,
+            PairReplayPrepare::Done(_) => panic!("expected replay lookup"),
+        };
+        let lookup = lookup_prepared_replay(transport, &prepared).await;
+        match finalize_replay_lookup(repo, prepared, lookup, 300)
+            .await
+            .unwrap()
+        {
+            PairReplayAfterLookup::Send(prepared) => prepared,
+            PairReplayAfterLookup::Done(_) => panic!("expected replay send"),
+        }
+    }
+
+    #[tokio::test]
+    async fn split_verify_finalize_holds_receipt_when_caller_binding_missing_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_verify_pair_command(&mut repo, "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairVerifyPrepare::Ready(prepared) => prepared,
+            PairVerifyPrepare::Done(_) => panic!("expected ready verify"),
+        };
+        repo.no_binding = true;
+        let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
+        let outcome = finalize_verify_pair_command(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("PAIR_CALLER_BINDING_REQUIRED")
+        );
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_replay_lookup_found_conflicts_when_intent_changes_between_phases() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_replay_lookup(&mut repo, "pair-1", "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairReplayPrepare::Lookup(prepared) => prepared,
+            PairReplayPrepare::Done(_) => panic!("expected replay lookup"),
+        };
+        repo.intents[0].payload_hash = "f".repeat(64);
+        let lookup = lookup_prepared_replay(&mut transport, &prepared).await;
+        let after = finalize_replay_lookup(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        match after {
+            PairReplayAfterLookup::Done(outcome) => {
+                assert_eq!(outcome.status, CommandStatus::Conflicted);
+                assert_eq!(
+                    outcome.held.as_deref(),
+                    Some("PAIR_COMMAND_INVALID")
+                );
+                assert!(!outcome.resent);
+            }
+            PairReplayAfterLookup::Send(_) => panic!("expected done replay"),
+        }
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn split_replay_lookup_found_holds_when_caller_binding_changes_while_awaiting() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let prepared = match prepare_replay_lookup(&mut repo, "pair-1", "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairReplayPrepare::Lookup(prepared) => prepared,
+            PairReplayPrepare::Done(_) => panic!("expected replay lookup"),
+        };
+        repo.bindings = vec![CommandCallerBinding {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-2").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            branch_id: RecordId::new("branch-1").unwrap(),
+            user_id: UserId::new("user-initiator").unwrap(),
+            submitted_at: 200,
+        }];
+        let lookup = lookup_prepared_replay(&mut transport, &prepared).await;
+        let after = finalize_replay_lookup(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        match after {
+            PairReplayAfterLookup::Done(outcome) => {
+                assert_eq!(outcome.status, CommandStatus::Confirmed);
+                assert_eq!(
+                    outcome.held.as_deref(),
+                    Some("PAIR_CALLER_BINDING_REQUIRED")
+                );
+                assert!(!outcome.resent);
+            }
+            PairReplayAfterLookup::Send(_) => panic!("expected done replay"),
+        }
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn split_replay_send_holds_receipt_revoked_while_awaiting() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_miss = true;
+        let prepared_send = replay_send_prepared(&mut repo, &mut transport).await;
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let reply = send_prepared_replay(&mut transport, &prepared_send).await;
+        let outcome = finalize_replay_send(&mut repo, prepared_send, reply)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert!(outcome.resent);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_replay_send_holds_receipt_expired_while_awaiting() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_miss = true;
+        transport.send_delay_ms = 10;
+        let prepared = match prepare_replay_lookup(&mut repo, "pair-1", "cmd-0001", 999)
+            .await
+            .unwrap()
+        {
+            PairReplayPrepare::Lookup(prepared) => prepared,
+            PairReplayPrepare::Done(_) => panic!("expected replay lookup"),
+        };
+        let lookup = lookup_prepared_replay(&mut transport, &prepared).await;
+        let prepared_send = match finalize_replay_lookup(&mut repo, prepared, lookup, 999)
+            .await
+            .unwrap()
+        {
+            PairReplayAfterLookup::Send(prepared) => prepared,
+            PairReplayAfterLookup::Done(_) => panic!("expected replay send"),
+        };
+        let reply = send_prepared_replay(&mut transport, &prepared_send).await;
+        let outcome = finalize_replay_send(&mut repo, prepared_send, reply)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("INSTALLATION_PAIR_EXPIRED")
+        );
+        assert!(outcome.resent);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_replay_send_holds_receipt_when_grant_revision_rotates_while_awaiting() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_miss = true;
+        let prepared_send = replay_send_prepared(&mut repo, &mut transport).await;
+        repo.pair.as_mut().unwrap().grant_revision = "d".repeat(64);
+        let reply = send_prepared_replay(&mut transport, &prepared_send).await;
+        let outcome = finalize_replay_send(&mut repo, prepared_send, reply)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("FIELD_SHARING_POLICY_STALE")
+        );
+        assert!(outcome.resent);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn split_replay_send_unknown_holds_when_revoked_while_awaiting() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::LoseReceipt);
+        transport.lookup_miss = true;
+        let prepared_send = replay_send_prepared(&mut repo, &mut transport).await;
+        repo.tombstones = vec![tombstone_for(&cmd_policy())];
+        let reply = send_prepared_replay(&mut transport, &prepared_send).await;
+        assert_eq!(reply, TransportReply::Unknown);
+        let outcome = finalize_replay_send(&mut repo, prepared_send, reply)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert!(outcome.resent);
+        assert!(outcome.receipt.is_none());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn split_replay_send_unknown_conflicts_when_intent_changes_while_awaiting() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::LoseReceipt);
+        transport.lookup_miss = true;
+        let prepared_send = replay_send_prepared(&mut repo, &mut transport).await;
+        repo.intents[0].payload_hash = "f".repeat(64);
+        let reply = send_prepared_replay(&mut transport, &prepared_send).await;
+        assert_eq!(reply, TransportReply::Unknown);
+        let outcome = finalize_replay_send(&mut repo, prepared_send, reply)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("PAIR_COMMAND_INVALID")
+        );
+        assert!(outcome.resent);
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_replay_lookup_wait_past_expiry_holds_without_send() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_miss = true;
+        transport.lookup_delay_ms = 10;
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &["cmd-0001".to_owned()],
+            QueuedReplayTrigger::NetworkRecovered,
+            999,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("INSTALLATION_PAIR_EXPIRED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(repo.intents[0].sent_at, None);
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]
