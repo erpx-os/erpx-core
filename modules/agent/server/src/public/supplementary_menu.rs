@@ -24,7 +24,8 @@ pub use crate::domain::schema_projection::{
     project_schema,
 };
 pub use crate::domain::supplementary_menu::{
-    ApprovedFields, MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind, MenuFieldRule,
-    MenuStorageBinding, MenuSubmission, MenuSubmissionValue, ValidatedMenuSubmission,
+    ApprovedFields, MAX_APPROVED_FIELDS, MenuDefinition, MenuDefinitionState, MenuField,
+    MenuFieldKind, MenuFieldRule, MenuStorageBinding, MenuSubmission, MenuSubmissionValue,
+    ValidatedMenuSubmission,
 };
 pub use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};

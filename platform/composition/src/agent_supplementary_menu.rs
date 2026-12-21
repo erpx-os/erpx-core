@@ -96,7 +96,7 @@ fn bounded_role(value: &str) -> bool {
         && !value.chars().any(char::is_whitespace)
 }
 
-pub(crate) const MAX_APPROVED_FIELDS: usize = 100;
+pub(crate) use erpx_agent_server::public::supplementary_menu::MAX_APPROVED_FIELDS;
 
 pub(crate) type ApprovedByScope = BTreeMap<(String, String), BTreeSet<String>>;
 

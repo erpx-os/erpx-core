@@ -11,7 +11,7 @@ const MAX_BINDING_LEN: usize = 80;
 pub(crate) const MAX_FIELDS: usize = 100;
 const MAX_AUDIENCE: usize = 8;
 const MAX_AUDIENCE_LEN: usize = 64;
-const MAX_APPROVED_FIELDS: usize = 100;
+pub const MAX_APPROVED_FIELDS: usize = 100;
 
 fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("MENU_DEFINITION_INVALID", message)
