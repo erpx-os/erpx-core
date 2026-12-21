@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 2/5 | 0 | 1 | 1 | 1 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 18/95 | 0 | 0 | 1 | 72 | 4 |
+| P05 | 27/95 | 0 | 0 | 1 | 63 | 4 |
 | P06 | 0/5 | 0 | 0 | 3 | 1 | 1 |
 | P07 | 0/4 | 0 | 0 | 1 | 3 | 0 |
 | P08 | 0/4 | 0 | 0 | 1 | 2 | 1 |
@@ -76,7 +76,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-POS-01 · [done](delivery/p05-pos.md) · Define scope
 - [ ] P05-POS-02 · [review](delivery/p05-pos.md) · Standalone use
 - [ ] P05-POS-03 · [review](delivery/p05-pos.md) · Open in ERPX
-- [ ] P05-POS-04 · [review](delivery/p05-pos.md) · Verify correctness
+- [x] P05-POS-04 · [done](delivery/p05-pos.md) · Verify correctness
 - [ ] P05-POS-05 · [review](delivery/p05-pos.md) · Submit for release review
 - [x] P05-PMS-01 · [done](delivery/p05-pms.md) · Define scope
 - [ ] P05-PMS-02 · [review](delivery/p05-pms.md) · Standalone use
@@ -90,8 +90,8 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-FINANCE-05 · [review](delivery/p05-finance.md) · Submit for release review
 - [x] P05-PEOPLE-01 · [done](delivery/p05-people.md) · Define scope
 - [ ] P05-PEOPLE-02 · [review](delivery/p05-people.md) · Standalone use
-- [ ] P05-PEOPLE-03 · [review](delivery/p05-people.md) · Open in ERPX
-- [ ] P05-PEOPLE-04 · [review](delivery/p05-people.md) · Verify correctness
+- [x] P05-PEOPLE-03 · [done](delivery/p05-people.md) · Open in ERPX
+- [x] P05-PEOPLE-04 · [done](delivery/p05-people.md) · Verify correctness
 - [ ] P05-PEOPLE-05 · [review](delivery/p05-people.md) · Submit for release review
 - [x] P05-SALES-01 · [done](delivery/p05-sales.md) · Define scope
 - [ ] P05-SALES-02 · [review](delivery/p05-sales.md) · Standalone use
@@ -119,12 +119,12 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-RECRUIT-04 · [review](delivery/p05-recruit.md) · Verify correctness
 - [ ] P05-RECRUIT-05 · [review](delivery/p05-recruit.md) · Submit for release review
 - [x] P05-LEARN-01 · [done](delivery/p05-learn.md) · Define scope
-- [ ] P05-LEARN-02 · [review](delivery/p05-learn.md) · Standalone use
+- [x] P05-LEARN-02 · [done](delivery/p05-learn.md) · Standalone use
 - [ ] P05-LEARN-03 · [review](delivery/p05-learn.md) · Open in ERPX
 - [ ] P05-LEARN-04 · [review](delivery/p05-learn.md) · Verify correctness
 - [ ] P05-LEARN-05 · [review](delivery/p05-learn.md) · Submit for release review
 - [x] P05-SUPPORT-01 · [done](delivery/p05-support.md) · Define scope
-- [ ] P05-SUPPORT-02 · [review](delivery/p05-support.md) · Standalone use
+- [x] P05-SUPPORT-02 · [done](delivery/p05-support.md) · Standalone use
 - [ ] P05-SUPPORT-03 · [review](delivery/p05-support.md) · Open in ERPX
 - [ ] P05-SUPPORT-04 · [review](delivery/p05-support.md) · Verify correctness
 - [ ] P05-SUPPORT-05 · [review](delivery/p05-support.md) · Submit for release review
@@ -139,12 +139,12 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-LEGAL-04 · [review](delivery/p05-legal.md) · Verify correctness
 - [ ] P05-LEGAL-05 · [review](delivery/p05-legal.md) · Submit for release review
 - [x] P05-MANUFACTURING-01 · [done](delivery/p05-manufacturing.md) · Define scope
-- [ ] P05-MANUFACTURING-02 · [review](delivery/p05-manufacturing.md) · Standalone use
+- [x] P05-MANUFACTURING-02 · [done](delivery/p05-manufacturing.md) · Standalone use
 - [ ] P05-MANUFACTURING-03 · [review](delivery/p05-manufacturing.md) · Open in ERPX
 - [ ] P05-MANUFACTURING-04 · [review](delivery/p05-manufacturing.md) · Verify correctness
 - [ ] P05-MANUFACTURING-05 · [review](delivery/p05-manufacturing.md) · Submit for release review
 - [x] P05-IT-01 · [done](delivery/p05-it.md) · Define scope
-- [ ] P05-IT-02 · [review](delivery/p05-it.md) · Standalone use
+- [x] P05-IT-02 · [done](delivery/p05-it.md) · Standalone use
 - [ ] P05-IT-03 · [review](delivery/p05-it.md) · Open in ERPX
 - [ ] P05-IT-04 · [review](delivery/p05-it.md) · Verify correctness
 - [ ] P05-IT-05 · [review](delivery/p05-it.md) · Submit for release review
@@ -154,9 +154,9 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-CRM-04 · [review](delivery/p05-crm.md) · Verify correctness
 - [ ] P05-CRM-05 · [review](delivery/p05-crm.md) · Submit for release review
 - [x] P05-CUSTOMER-01 · [done](delivery/p05-customer.md) · Define scope
-- [ ] P05-CUSTOMER-02 · [review](delivery/p05-customer.md) · Standalone use
+- [x] P05-CUSTOMER-02 · [done](delivery/p05-customer.md) · Standalone use
 - [ ] P05-CUSTOMER-03 · [review](delivery/p05-customer.md) · Open in ERPX
-- [ ] P05-CUSTOMER-04 · [review](delivery/p05-customer.md) · Verify correctness
+- [x] P05-CUSTOMER-04 · [done](delivery/p05-customer.md) · Verify correctness
 - [ ] P05-CUSTOMER-05 · [review](delivery/p05-customer.md) · Submit for release review
 - [ ] P05-EXIT-NEXT-MAP · [in_progress](delivery/p05-exit-next.md) · Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement
 - [ ] P05-EXIT-NEXT-RUNTIME · planned · Remove active Next.js and React runtimes after replacements are proven
