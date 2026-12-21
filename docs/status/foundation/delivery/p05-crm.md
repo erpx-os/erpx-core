@@ -309,3 +309,7 @@ P05-CRM-04 live re-drive evidence (lane 334 at HEAD `37eec5a9f2`-era tree incl. 
 #### Rebuilt-bundle browser drive (lane 527, 2026-12-21)
 
 Lane 527 drove CRM on the lane 517 bundles: all legs PASS, 0 pageerrors, no defect — signed-out gate fires before any port call (zero `crm/*` requests), Shell tile and standalone home render (Leads 5), Leads list, Identities (prospects/contacts), and Reports reads all `200`. `-04` witnessed: J1 pipeline list, J4/J7 prospects/contacts read, J8 default-period reports read, allowed and signed-out denied. Still owed: J2/J3 record/section/drawer entries, J5/J6/J7 write round trips with replay, denied matrix beyond signed-out, J9 Today, Blitz/width/keyboard/offline matrix, PG round trip. Evidence: `.scratch/dev/ember-native/lane527/REPORT.md`.
+
+#### Write round-trip via browser (lane 579, 2026-12-21)
+
+Lane 579 proved J5 end-to-end in the browser: UI lead create `200` (v1, full stamp set) → independent re-read PASS (detail/list) → held-key replay PASS (same id, no duplicate, counts unchanged). One enforcement defect: the dev PDA write path also accepted a cookie-only unstamped create and a stale-revision create with `200` (lane 334's PG binary refused both typed) — lane 586 tracing the divergence before denied-matrix credit. Evidence: `.scratch/dev/ember-native/lane579/REPORT.md`.

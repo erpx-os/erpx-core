@@ -330,3 +330,7 @@ Not closed by this ruling: executed `erpx-ui` compile/test for the mount, the li
 #### Rebuilt-bundle browser drive (lane 535, 2026-12-21)
 
 Lane 535 drove Legal on the lane 524 bundles: Shell tile and standalone home PASS with data (`legal/records` `200`, live row "Verification — fictional legal request" renders; Matters/Contracts honest-empty `200`), signed-out denied with zero `legal/*` calls, 0 pageerrors. Legal Portal tile remains absent from the Shell Legal section (lead to name the J28–J30 entry). `-04` witnessed: Shell + standalone allowed reads (J10 live row, J12/J11 lists) and signed-out denied. Still owed: remaining kinds/detail journeys, writes + replay, denied matrix, portal J28–J30, Blitz/widths, PG round trip. Evidence: `.scratch/dev/ember-native/lane535/REPORT.md`.
+
+#### Write round-trip for kind=request (lane 583, 2026-12-21)
+
+Lane 583 proved the J10 write family end-to-end via the real UI on live dev: create Request `200` (v1) → independent re-read PASS → transition to `review` `200` (v2) → same-key replays PASS (no duplicate) → stale `expectedVersion` refused `409 LEGAL_VERSION_CONFLICT`. `-04` witnessed now includes the full request-kind write round-trip; the other 11 kinds, portal J28–J30 (needs post-576 bundle), and the denied matrix remain owed. Evidence: `.scratch/dev/ember-native/lane583/REPORT.md`.
