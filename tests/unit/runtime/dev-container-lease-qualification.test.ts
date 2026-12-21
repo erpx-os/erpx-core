@@ -11,6 +11,7 @@ import {
   type Lease,
   type Row,
 } from "../../../scripts/testing/fixtures/dev-container-lease-qualification";
+import { parseDevTargets } from "../../../scripts/local/dev-container-native";
 
 const entries: Lease[] = slots.map((binding, i) => {
   const token = String(i + 1).padStart(32, "0");
@@ -59,5 +60,39 @@ describe("dev-container lease qualification (synthetic)", () => {
 
   it("passes the bundled synthetic qualification", () => {
     expect(() => synthetic()).not.toThrow();
+  });
+});
+
+describe("parseDevTargets (synthetic, no service)", () => {
+  it("accepts valid opt-in and absent cases", () => {
+    expect(parseDevTargets([{ holdingId: "h001", companyId: "acme-co", extensionFields: ["menu_extra"], workspaceSubmission: true }])).toEqual([
+      { holdingId: "h001", companyId: "acme-co", extensionFields: ["menu_extra"], workspaceSubmission: true },
+    ]);
+    expect(parseDevTargets([{ holdingId: "h001", companyId: "acme-co", extensionFields: ["menu_extra"] }])).toEqual([
+      { holdingId: "h001", companyId: "acme-co", extensionFields: ["menu_extra"] },
+    ]);
+    expect(parseDevTargets(undefined)).toEqual([]);
+  });
+
+  it("rejects invalid pair, unknown core field, and duplicate field", () => {
+    expect(() => parseDevTargets([{ holdingId: "h001", companyId: "northstar-co", extensionFields: ["menu_extra"] }])).toThrow("NATIVE_DEV_TARGET_INVALID");
+    expect(() => parseDevTargets([{ holdingId: "h001", companyId: "acme-co", extensionFields: ["core_extra"] }])).toThrow("NATIVE_DEV_TARGET_INVALID");
+    expect(() => parseDevTargets([{ holdingId: "h001", companyId: "acme-co", extensionFields: ["menu_extra", "menu_extra"] }])).toThrow("NATIVE_DEV_TARGET_INVALID");
+  });
+
+  it("rejects __proto__ from JSON.parse and exact unknown keys", () => {
+    const protoPayload = JSON.parse('[{"holdingId":"h001","companyId":"acme-co","extensionFields":["menu_extra"],"__proto__":{"polluted":true}}]');
+    expect(Object.prototype.hasOwnProperty.call(protoPayload[0], "__proto__")).toBe(true);
+    expect(() => parseDevTargets(protoPayload)).toThrow("NATIVE_DEV_TARGET_INVALID");
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    const protoOnly = JSON.parse('[{"__proto__":{"polluted":true}}]');
+    expect(() => parseDevTargets(protoOnly)).toThrow("NATIVE_DEV_TARGET_INVALID");
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    for (const key of ["extra", "HoldingId", "holdingID", "extensionField", "workspaceSubmissions", "constructor", "toString", "prototype"]) {
+      const payload = JSON.parse(`[{"holdingId":"h001","companyId":"acme-co","extensionFields":["menu_extra"],"${key}":1}]`);
+      expect(Object.prototype.hasOwnProperty.call(payload[0], key)).toBe(true);
+      expect(() => parseDevTargets(payload)).toThrow("NATIVE_DEV_TARGET_INVALID");
+    }
+    expect(() => parseDevTargets([{ holdingId: "h001", companyId: "acme-co", extensionFields: ["menu_extra"], extra: true } as never])).toThrow("NATIVE_DEV_TARGET_INVALID");
   });
 });

@@ -10,7 +10,13 @@ const config = `${data}/config`;
 const lease = '/run/erpx-secrets/workspace-key';
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || process.platform !== 'linux' || process.getuid?.() !== 0 || !existsSync('/.dockerenv') || resolve(process.cwd()) !== root || !existsSync(`${root}/.git`)) throw new Error('ISOLATED_KEYED_WORKSPACE_REQUIRED');
 for (const name of readdirSync(root)) if ((name === '.env' || name.startsWith('.env.')) && name !== '.env.example') throw new Error('WORKSPACE_ENV_FILES_FORBIDDEN');
-for (const name of Object.keys(process.env)) if ((name.startsWith('ERPX_') && name !== 'ERPX_DEV_WORKSPACE_KEY' && name !== 'ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG') || name === 'DATABASE_URL' || name === 'BETTER_AUTH_SECRET') throw new Error('EXTERNAL_RUNTIME_ENVIRONMENT_FORBIDDEN');
+for (const name of Object.keys(process.env)) if ((name.startsWith('ERPX_') && name !== 'ERPX_DEV_WORKSPACE_KEY' && name !== 'ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG' && name !== 'ERPX_DEV_TARGETS') || name === 'DATABASE_URL' || name === 'BETTER_AUTH_SECRET') throw new Error('EXTERNAL_RUNTIME_ENVIRONMENT_FORBIDDEN');
+let devTargets: ReturnType<typeof import('./dev-container-native').parseDevTargets> | undefined;
+if (process.env.ERPX_DEV_TARGETS !== undefined) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(process.env.ERPX_DEV_TARGETS); } catch { throw new Error('NATIVE_DEV_TARGET_INVALID'); }
+  devTargets = (await import('./dev-container-native')).parseDevTargets(parsed);
+}
 if (Bun.version !== '1.4.3' || (await Bun.$`/usr/local/bin/node --version`.text()).trim() !== 'v26.11.1') throw new Error('PINNED_TOOLCHAIN_REQUIRED');
 const hasLease = existsSync(lease);
 if (hasLease && (readFileSync(lease, 'utf8').trim() !== key || (statSync(lease).mode & 0o077) !== 0)) throw new Error('WORKSPACE_LEASE_MISMATCH');
@@ -233,7 +239,7 @@ if (!nativeState) {
 }
 const native = await import('./dev-container-native');
 await native.prepareSyntheticCredentials(nativeState, phase.phase === 'seed-pending');
-await native.writeNativeConfiguration(config, nativeState);
+await native.writeNativeConfiguration(config, nativeState, devTargets);
 if (phase.phase === 'seed-pending') writePhase({ ...phase, phase: 'complete' });
 console.log('BOOTSTRAP_COMPLETE: isolated transitional development data; application and HTTPS unverified');
 } finally { rmdirSync(lock); }
