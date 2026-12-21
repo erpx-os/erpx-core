@@ -1007,7 +1007,10 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
     }
 
     fn retry_pending(&mut self, id: u64) -> Result<(), String> {
-        HttpInbox::retry_pending(self, id).map_err(|error| error.to_string())
+        HttpInbox::retry_pending(self, id).map_err(|error| match error {
+            HttpError::Invalid(message) => message,
+            error => error.to_string(),
+        })
     }
 
     fn pending_completions(&self) -> Vec<u64> {
@@ -1866,11 +1869,11 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientProbe, Context, HttpError, HttpInbox, HttpSession, Transport, TransportResponse,
-        WorkContext, ensure_ok, evaluate_probe, origin_of, parse_error, parse_work_context,
-        with_requested_company,
+        ClientProbe, Context, Counts, HttpError, HttpInbox, HttpSession, Item, Transport,
+        TransportResponse, WorkContext, ensure_ok, evaluate_probe, origin_of, parse_error,
+        parse_work_context, with_requested_company,
     };
-    use crate::InboxPort;
+    use crate::{Inbox, InboxPort, MemoryInbox};
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -3284,5 +3287,153 @@ mod tests {
             header_values(&seen[1].1, "origin"),
             vec!["https://acme.example.test"]
         );
+    }
+
+    fn assert_shared_contract<P: InboxPort>(inbox: &mut Inbox<P>) {
+        assert_eq!(inbox.refresh(), Ok(()));
+        assert_eq!(inbox.items().len(), 2);
+        assert_eq!(
+            inbox.counts(),
+            Counts {
+                loaded: 2,
+                open: 2,
+                done: 0,
+                total_known: Some(2),
+            }
+        );
+        assert!(!inbox.has_more());
+        assert_eq!(inbox.load_more(), Ok(0));
+        assert!(inbox.pending_completions().is_empty());
+        assert_eq!(inbox.flush_pending(), Ok(()));
+        assert!(!inbox.session_expired());
+        assert!(!inbox.context_conflict());
+        assert_eq!(inbox.work_error(), None);
+        assert_eq!(inbox.preference(), None);
+        assert_eq!(inbox.fetch_preference(), Ok(None));
+        assert_eq!(inbox.preference(), None);
+        assert!(inbox.writes_allowed());
+        assert_eq!(inbox.wire_id(99), None);
+        assert_eq!(
+            inbox.complete(99),
+            Err("inbox item 99 was not found".to_string())
+        );
+        assert_eq!(
+            inbox.retry_pending(99),
+            Err("inbox item 99 was not found".to_string())
+        );
+        assert_eq!(
+            inbox.retry_pending(1),
+            Err("inbox item 1 is not pending".to_string())
+        );
+        assert_eq!(inbox.complete(1), Ok(()));
+        assert!(inbox.items()[0].done);
+        assert_eq!(
+            inbox.counts(),
+            Counts {
+                loaded: 2,
+                open: 1,
+                done: 1,
+                total_known: Some(2),
+            }
+        );
+        assert_eq!(
+            inbox.complete(1),
+            Err("inbox item 1 is already completed".to_string())
+        );
+    }
+
+    #[test]
+    fn memory_adapter_satisfies_the_shared_contract() {
+        let mut inbox = Inbox::new(MemoryInbox::new(vec![
+            Item {
+                id: 1,
+                title: "One".to_owned(),
+                context: "work".to_owned(),
+                done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
+            },
+            Item {
+                id: 2,
+                title: "Two".to_owned(),
+                context: "work".to_owned(),
+                done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
+            },
+        ]));
+
+        assert_shared_contract(&mut inbox);
+
+        assert_eq!(inbox.wire_id(1), None);
+        assert_eq!(inbox.fetch_work_context(), Ok(None));
+        assert_eq!(
+            inbox.save_preference(Some("inbox"), 0),
+            Err("workspace preference is not available".to_string())
+        );
+    }
+
+    #[test]
+    fn http_adapter_satisfies_the_shared_contract() {
+        const PAGE: &str = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+        let (seq, _calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(PAGE),
+            TransportResponse {
+                status: 404,
+                body: r#"{"error":{"code":"NOT_FOUND","message":"none"}}"#.to_owned(),
+            },
+            ok(r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#),
+            ok(r#"{"data":{"sectionId":"inbox","revision":5}}"#),
+            ok(CTX_A),
+        ]);
+        let mut inbox = Inbox::new(HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            seq,
+        ));
+
+        assert_shared_contract(&mut inbox);
+
+        assert_eq!(inbox.wire_id(1), Some("n-1"));
+        assert_eq!(inbox.wire_id(2), Some("n-2"));
+        let saved = inbox.save_preference(Some("inbox"), 4).unwrap();
+        assert_eq!(saved.section_id(), Some("inbox"));
+        assert_eq!(saved.revision(), 5);
+        let work = inbox.fetch_work_context().unwrap().unwrap();
+        assert!(work.valid());
+        assert_eq!(work.company_id(), Some("co-a"));
+    }
+
+    #[test]
+    fn http_retry_keeps_invalid_display_and_probe_gate() {
+        let (seq, calls) = Seq::new(vec![]);
+        let mut direct = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        let error = direct.retry_pending(99).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid request: inbox item 99 was not found"
+        );
+        assert_eq!(
+            error,
+            HttpError::Invalid("inbox item 99 was not found".to_owned())
+        );
+        assert!(calls.borrow().is_empty());
+
+        let (seq, calls) = Seq::new(vec![]);
+        let mut inbox = Inbox::new(HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            seq,
+        ));
+        let blocked = Err("writes blocked: version unverified: no probe has completed".to_owned());
+        assert!(!inbox.writes_allowed());
+        assert_eq!(inbox.retry_pending(99), blocked);
+        assert_eq!(inbox.complete(99), blocked);
+        assert!(calls.borrow().is_empty());
     }
 }

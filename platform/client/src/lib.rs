@@ -526,7 +526,11 @@ pub trait InboxPort {
     }
 
     fn retry_pending(&mut self, id: u64) -> Result<(), String> {
-        Err(format!("inbox item {id} is not pending"))
+        if self.items().iter().any(|item| item.id == id) {
+            Err(format!("inbox item {id} is not pending"))
+        } else {
+            Err(format!("inbox item {id} was not found"))
+        }
     }
 
     fn pending_completions(&self) -> Vec<u64> {
@@ -750,11 +754,12 @@ impl<P: InboxPort> Inbox<P> {
         match self.inner.probe() {
             Some(probe) if probe.compatible => {}
             Some(probe) => return Err(format!("writes blocked: {}", probe.reason)),
-            None => {
+            None if self.inner.probe_required() => {
                 return Err(
                     "writes blocked: version unverified: no probe has completed".to_owned(),
                 )
             }
+            None => {}
         }
         if let Some(work) = self.inner.fetch_work_context()? {
             if !work.valid() {
@@ -815,9 +820,13 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn writes_allowed(&self) -> bool {
-        !self.reconnect
-            && !self.inner.context_conflict()
-            && self.inner.probe().is_some_and(ClientProbe::allows_writes)
+        if self.reconnect || self.inner.context_conflict() {
+            return false;
+        }
+        match self.inner.probe() {
+            Some(probe) => probe.allows_writes(),
+            None => !self.inner.probe_required(),
+        }
     }
 
     fn gate_stale(&self) -> Result<(), String> {
@@ -1680,5 +1689,28 @@ mod tests {
         });
         assert_eq!(unstamped.context(), None);
         assert_eq!(Inbox::sample().context(), None);
+    }
+
+    #[test]
+    fn memory_sample_reports_writes_allowed_without_a_probe() {
+        assert!(Inbox::sample().writes_allowed());
+    }
+
+    #[test]
+    fn memory_reconnect_clears_the_stale_flag_without_a_probe() {
+        let mut inbox = Inbox::sample();
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert!(inbox.context_conflict());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: stale work context after server change: reconnect required"
+                .to_string())
+        );
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert!(!inbox.context_conflict());
+        assert_eq!(inbox.complete(1), Ok(()));
+        assert!(inbox.items()[0].done);
     }
 }
