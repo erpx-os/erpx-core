@@ -1,9 +1,10 @@
 use crate::domain::default_workflow::MAX_VERSION;
-use crate::domain::graph_document::{GraphDocument, SCHEMA_VERSION};
+use crate::domain::graph_document::{GraphDocument, NodeKind, SCHEMA_VERSION};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
+use std::collections::HashSet;
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -17,7 +18,14 @@ const ACTIVE_BY_KEY: &str = "SELECT company_id,product,workflow,version,pointer_
 const INSERT_ACTIVE: &str = "INSERT INTO workflow_graph_active(company_id,product,workflow,version,pointer_version,created_at,updated_at) \
  VALUES($1,$2,$3,$4,1,$5,$5) ON CONFLICT(company_id,product,workflow) DO NOTHING";
 const SWAP_ACTIVE: &str = "UPDATE workflow_graph_active SET version=$4,pointer_version=pointer_version+1,updated_at=$5 \
- WHERE company_id=$1 AND product=$2 AND workflow=$3 AND pointer_version=$6 AND updated_at<=$5";
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND pointer_version=$6 AND version=$7 AND updated_at<=$5";
+const STARTED_NODES: &str = "SELECT node_id FROM ( \
+ SELECT cursor_node AS node_id FROM workflow_graph_runs WHERE company_id=$1 AND product=$2 AND workflow=$3 AND version=$4 \
+ AND cursor_node IS NOT NULL AND status NOT IN ('completed','failed','cancelled') \
+ UNION \
+ SELECT s.node_id AS node_id FROM workflow_graph_run_steps s \
+ INNER JOIN workflow_graph_runs r ON r.company_id=s.company_id AND r.product=s.product AND r.workflow=s.workflow AND r.run_key=s.run_key \
+ WHERE s.company_id=$1 AND s.product=$2 AND s.workflow=$3 AND r.version=$4 AND r.status NOT IN ('completed','failed','cancelled')) started";
 
 fn invalid() -> BusinessError {
     BusinessError::invalid(
@@ -39,6 +47,14 @@ fn stale() -> BusinessError {
         FailureKind::Conflict,
         "GRAPH_ACTIVE_STALE",
         "The active graph pointer changed; reload it and retry.",
+    )
+}
+
+fn incompatible() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_ACTIVE_INCOMPATIBLE",
+        "The target graph revision changes a started approval or in-flight step.",
     )
 }
 
@@ -71,6 +87,31 @@ fn next_pointer(expected: i64) -> Result<i64, BusinessError> {
         Ok(expected + 1)
     } else {
         Err(invalid())
+    }
+}
+
+fn require_pointer(current: &GraphActivePointer, expected: i64) -> Result<(), BusinessError> {
+    if current.pointer_version == expected {
+        Ok(())
+    } else {
+        Err(stale())
+    }
+}
+
+fn applied_pointer(
+    pointer: &GraphActivePointer,
+    target: i64,
+    expected: i64,
+) -> Result<(), BusinessError> {
+    let want = if expected == 0 {
+        1
+    } else {
+        next_pointer(expected)?
+    };
+    if pointer.version == target && pointer.pointer_version == want {
+        Ok(())
+    } else {
+        Err(stale())
     }
 }
 
@@ -159,6 +200,58 @@ fn stored_document(text: &str) -> Result<GraphDocument, BusinessError> {
 
 fn activatable(stored: Option<GraphRevision>) -> Result<GraphRevision, BusinessError> {
     stored.ok_or_else(not_found)
+}
+
+fn activation_compatible(
+    current: &GraphDocument,
+    target: &GraphDocument,
+    started: &HashSet<String>,
+) -> Result<(), BusinessError> {
+    if current.entry() != target.entry() {
+        return Err(incompatible());
+    }
+    for node in &current.nodes {
+        let protected = started.contains(&node.id);
+        match target.node(&node.id) {
+            Some(next) => {
+                let tightened = node.kind == NodeKind::Task && next.kind == NodeKind::Approval;
+                if next.kind != node.kind && (protected || !tightened) {
+                    return Err(incompatible());
+                }
+            }
+            None => {
+                if protected || node.kind == NodeKind::Approval {
+                    return Err(incompatible());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn started_nodes(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    product: &str,
+    workflow: &str,
+    version: i64,
+) -> Result<HashSet<String>, Error> {
+    let rows = sqlx::query(STARTED_NODES)
+        .bind(company.as_str())
+        .bind(product)
+        .bind(workflow)
+        .bind(version)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut started = HashSet::new();
+    for row in &rows {
+        let node_id: String = row.try_get("node_id")?;
+        if !valid_id(&node_id) {
+            return Err(source_invalid().into());
+        }
+        started.insert(node_id);
+    }
+    Ok(started)
 }
 
 fn same_revision(stored: &GraphRevision, proposed: &GraphRevision) -> bool {
@@ -409,7 +502,7 @@ impl PgGraphRevisionStore {
         let stored = self
             .revision(connection, company, product, workflow, target_version)
             .await?;
-        activatable(stored)?;
+        let target = activatable(stored)?;
         if expected_pointer == 0 {
             let result = sqlx::query(INSERT_ACTIVE)
                 .bind(company.as_str())
@@ -423,6 +516,25 @@ impl PgGraphRevisionStore {
                 return Err(stale().into());
             }
         } else {
+            let Some(current) = self.active(connection, company, product, workflow).await? else {
+                return Err(stale().into());
+            };
+            require_pointer(&current, expected_pointer)?;
+            let Some(previous) = self
+                .revision(connection, company, product, workflow, current.version)
+                .await?
+            else {
+                return Err(source_invalid().into());
+            };
+            let started = started_nodes(
+                connection,
+                company,
+                product,
+                workflow,
+                current.version,
+            )
+            .await?;
+            activation_compatible(&previous.document, &target.document, &started)?;
             let result = sqlx::query(SWAP_ACTIVE)
                 .bind(company.as_str())
                 .bind(product)
@@ -430,6 +542,7 @@ impl PgGraphRevisionStore {
                 .bind(target_version)
                 .bind(now)
                 .bind(expected_pointer)
+                .bind(current.version)
                 .execute(&mut *connection)
                 .await?;
             if result.rows_affected() != 1 {
@@ -439,6 +552,7 @@ impl PgGraphRevisionStore {
         let Some(pointer) = self.active(connection, company, product, workflow).await? else {
             return Err(source_invalid().into());
         };
+        applied_pointer(&pointer, target_version, expected_pointer)?;
         Ok(pointer)
     }
 }
@@ -485,6 +599,23 @@ mod tests {
                 node("e", NodeKind::End),
             ],
             vec![edge("e1", "s", "t"), edge("e2", "t", "e")],
+        )
+        .unwrap()
+    }
+
+    fn approval_document() -> GraphDocument {
+        GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "ap"),
+                edge("e3", "ap", "e"),
+            ],
         )
         .unwrap()
     }
@@ -576,6 +707,168 @@ mod tests {
     }
 
     #[test]
+    fn activation_allows_same_insertion_and_task_tightening() {
+        let current = approval_document();
+        assert_eq!(
+            activation_compatible(&current, &approval_document(), &HashSet::new()),
+            Ok(())
+        );
+        let inserted = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("ap2", NodeKind::Approval),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "ap2"),
+                edge("e3", "ap2", "ap"),
+                edge("e4", "ap", "e"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            activation_compatible(&current, &inserted, &HashSet::new()),
+            Ok(())
+        );
+        let tightened = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Approval),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "ap"),
+                edge("e3", "ap", "e"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            activation_compatible(&current, &tightened, &HashSet::new()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn activation_rejects_relaxed_or_removed_approval() {
+        let current = approval_document();
+        let relaxed = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("ap", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "ap"),
+                edge("e3", "ap", "e"),
+            ],
+        )
+        .unwrap();
+        let removed = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![edge("e1", "s", "t"), edge("e2", "t", "e")],
+        )
+        .unwrap();
+        for target in [relaxed, removed] {
+            let error = activation_compatible(&current, &target, &HashSet::new()).unwrap_err();
+            assert_eq!(error.code, "GRAPH_ACTIVE_INCOMPATIBLE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[test]
+    fn activation_rejects_start_change_and_inflight_kind_change() {
+        let current = approval_document();
+        let restarted = GraphDocument::new(
+            vec![
+                node("s2", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s2", "t"),
+                edge("e2", "t", "ap"),
+                edge("e3", "ap", "e"),
+            ],
+        )
+        .unwrap();
+        let flipped = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::Task),
+                node("f", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "ap"),
+                edge("e3", "ap", "e"),
+                edge("e4", "e", "f"),
+            ],
+        )
+        .unwrap();
+        for target in [restarted, flipped] {
+            let error = activation_compatible(&current, &target, &HashSet::new()).unwrap_err();
+            assert_eq!(error.code, "GRAPH_ACTIVE_INCOMPATIBLE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[test]
+    fn activation_rejects_started_removal_and_tightening() {
+        let current = approval_document();
+        let started: HashSet<String> = HashSet::from(["t".to_owned()]);
+        let without_t = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![edge("e1", "s", "ap"), edge("e2", "ap", "e")],
+        )
+        .unwrap();
+        assert_eq!(
+            activation_compatible(&current, &without_t, &HashSet::new()),
+            Ok(())
+        );
+        let tightened = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Approval),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "ap"),
+                edge("e3", "ap", "e"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            activation_compatible(&current, &tightened, &HashSet::new()),
+            Ok(())
+        );
+        for target in [&without_t, &tightened] {
+            let error = activation_compatible(&current, target, &started).unwrap_err();
+            assert_eq!(error.code, "GRAPH_ACTIVE_INCOMPATIBLE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[test]
     fn next_pointer_advances_within_bounds_only() {
         assert_eq!(next_pointer(1), Ok(2));
         assert_eq!(next_pointer(MAX_VERSION - 1), Ok(MAX_VERSION));
@@ -584,6 +877,78 @@ mod tests {
                 next_pointer(expected).unwrap_err().code,
                 "GRAPH_REVISION_INVALID"
             );
+        }
+    }
+
+    #[test]
+    fn stale_second_publisher_cannot_pass_pointer_gate() {
+        let current = pointer_from_stored(
+            &company(),
+            "finance",
+            "approve",
+            "company-1",
+            "finance",
+            "approve",
+            1,
+            1,
+            100,
+            100,
+        )
+        .unwrap();
+        assert_eq!(require_pointer(&current, 1), Ok(()));
+        for expected in [0, 2] {
+            let error = require_pointer(&current, expected).unwrap_err();
+            assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+        let newer = pointer_from_stored(
+            &company(),
+            "finance",
+            "approve",
+            "company-1",
+            "finance",
+            "approve",
+            3,
+            3,
+            100,
+            300,
+        )
+        .unwrap();
+        let error = require_pointer(&newer, 1).unwrap_err();
+        assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let applied = pointer_from_stored(
+            &company(),
+            "finance",
+            "approve",
+            "company-1",
+            "finance",
+            "approve",
+            2,
+            2,
+            100,
+            200,
+        )
+        .unwrap();
+        assert_eq!(applied_pointer(&applied, 2, 1), Ok(()));
+        let inserted = pointer_from_stored(
+            &company(),
+            "finance",
+            "approve",
+            "company-1",
+            "finance",
+            "approve",
+            2,
+            1,
+            100,
+            100,
+        )
+        .unwrap();
+        assert_eq!(applied_pointer(&inserted, 2, 0), Ok(()));
+        for (pointer, target, expected) in [(&newer, 2, 1), (&applied, 2, 0), (&current, 2, 1)] {
+            let error = applied_pointer(pointer, target, expected).unwrap_err();
+            assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
         }
     }
 
@@ -847,7 +1212,26 @@ mod tests {
             "{SWAP_ACTIVE}"
         );
         assert!(SWAP_ACTIVE.contains("pointer_version=$6"), "{SWAP_ACTIVE}");
+        assert!(SWAP_ACTIVE.contains("AND version=$7"), "{SWAP_ACTIVE}");
+        assert!(SWAP_ACTIVE.contains("company_id=$1"), "{SWAP_ACTIVE}");
         assert!(SWAP_ACTIVE.contains("updated_at<=$5"), "{SWAP_ACTIVE}");
+        assert!(
+            STARTED_NODES.contains("workflow_graph_runs"),
+            "{STARTED_NODES}"
+        );
+        assert!(
+            STARTED_NODES.contains("cursor_node AS node_id"),
+            "{STARTED_NODES}"
+        );
+        assert!(
+            STARTED_NODES.contains("workflow_graph_run_steps s"),
+            "{STARTED_NODES}"
+        );
+        assert!(STARTED_NODES.contains("r.version=$4"), "{STARTED_NODES}");
+        assert!(
+            STARTED_NODES.contains("status NOT IN ('completed','failed','cancelled')"),
+            "{STARTED_NODES}"
+        );
     }
 
     #[test]
