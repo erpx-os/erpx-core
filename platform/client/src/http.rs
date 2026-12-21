@@ -1929,6 +1929,9 @@ impl Parser {
                     let Json::Str(key) = self.value()? else {
                         return Err("object key must be a string".into());
                     };
+                    if pairs.iter().any(|(seen, _)| seen == &key) {
+                        return Err("duplicate key".into());
+                    }
                     self.ws();
                     self.expect(':')?;
                     let value = self.value()?;
@@ -3002,7 +3005,21 @@ mod tests {
             parse_error(
                 r#"{"error":{"code":"FIRST","code":"WORK_CONTEXT_CHANGED","message":"m"}}"#
             ),
-            ("WORK_CONTEXT_CHANGED".to_owned(), "m".to_owned())
+            (
+                "HTTP_ERROR".to_owned(),
+                "request failed with status body: {\"error\":{\"code\":\"FIRST\",\"code\":\"WORK_CONTEXT_CHANGED\",\"message\":\"m\"}}"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            parse_error(
+                r#"{"error":{"code":"FIRST","\u0063ode":"WORK_CONTEXT_CHANGED","message":"m"}}"#
+            ),
+            (
+                "HTTP_ERROR".to_owned(),
+                "request failed with status body: {\"error\":{\"code\":\"FIRST\",\"\\u0063ode\":\"WORK_CONTEXT_CHANGED\",\"message\":\"m\"}}"
+                    .to_owned()
+            )
         );
     }
 
