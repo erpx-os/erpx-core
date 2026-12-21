@@ -306,6 +306,40 @@ export function nativeRequestPreviewUnavailable(res: ServerResponse): void {
   nativeApiError(res, 503, "RECORDS_NATIVE_REQUEST_UNAVAILABLE", "The native employee-request service is unavailable.");
 }
 
+async function liveAssignmentScopeKind(base: URL, req: IncomingMessage, slug: string, assignmentId: string | undefined, assignmentVersion: unknown): Promise<string | undefined> {
+  if (assignmentId === undefined || typeof assignmentVersion !== "number" || !req.headers.cookie) return undefined;
+  const body = await new Promise<string | undefined>((done) => {
+    const call = httpRequest({
+      host: base.hostname,
+      port: Number(base.port || 80),
+      method: "GET",
+      path: `/api/v1/holdings/${encodeURIComponent(slug)}/assignments/active`,
+      headers: {
+        host: req.headers.host ?? base.host,
+        cookie: req.headers.cookie ?? "",
+        origin: `https://${req.headers.host ?? base.host}`,
+        accept: "application/json",
+      },
+    }, response => {
+      let text = "";
+      response.setEncoding("utf8"); response.on("data", chunk => { text += chunk; });
+      response.once("end", () => done(response.statusCode === 200 ? text : undefined));
+      response.once("error", () => done(undefined));
+    });
+    call.setTimeout(5_000, () => call.destroy(new Error("NATIVE_CONTEXT_UNAVAILABLE")));
+    call.once("error", () => done(undefined)); call.end();
+  });
+  if (body === undefined) return undefined;
+  let options: unknown;
+  try { options = (JSON.parse(body) as { data?: { options?: unknown } }).data?.options; } catch { return undefined; }
+  if (!Array.isArray(options)) return undefined;
+  const option = options.find((item): item is Record<string, unknown> => typeof item === "object" && item !== null
+    && (item as Record<string, unknown>).id === assignmentId
+    && (item as Record<string, unknown>).version === assignmentVersion);
+  const scopeKind = option?.scopeKind;
+  return typeof scopeKind === "string" && scopeKind !== "" ? scopeKind : undefined;
+}
+
 export async function nativeSessionContext(base: URL, req: IncomingMessage, url = req.url ?? "", workspace?: HoldingNativeWorkspace): Promise<Record<string, string>> {
   const slug = /^\/api\/v1\/holdings\/([^/]+)\//.exec(url)?.[1];
   if (!slug || !req.headers.cookie) return {};
@@ -357,9 +391,12 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
   const usageBranch = usageRead && text("role") === "operations_manager"
     && text("assignmentScopeKind") === "branch"
     && usageBranchId !== undefined && text("scopeNodeId") === usageBranchId;
-  const readinessHolding = req.method === "GET"
-    && /^\/api\/v1\/holdings\/[^/]+\/business-readiness$/.test(url.split("?")[0] ?? "")
-    && text("assignmentScopeKind") === "holding";
+  const readinessPath = req.method === "GET"
+    && /^\/api\/v1\/holdings\/[^/]+\/business-readiness$/.test(url.split("?")[0] ?? "");
+  let readinessScopeKind = text("assignmentScopeKind");
+  if (readinessPath && readinessScopeKind === undefined)
+    readinessScopeKind = await liveAssignmentScopeKind(base, req, slug, text("assignmentId"), value.assignmentVersion);
+  const readinessHolding = readinessPath && readinessScopeKind === "holding";
   const headers: Record<string, string | undefined> = {
     "x-erpx-context-company": text("companyId"),
     "x-erpx-context-holding": text("holdingId"),

@@ -2322,7 +2322,7 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
   }
 }, 15_000);
 it('forwards business-readiness with a gateway-derived holding scope stamp only for holding assignments', async () => {
-  const run = async (contextData: Record<string, unknown>) => {
+  const run = async (contextData: Record<string, unknown>, assignmentsData?: Record<string, unknown>) => {
     await free(3104);
     const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-readiness-scope-dispatch-')));
     const calls: Array<{ method?: string; scope?: string; transport?: string; url?: string; user?: string }> = [];
@@ -2331,6 +2331,12 @@ it('forwards business-readiness with a gateway-derived holding scope stamp only 
         req.resume();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ data: contextData }));
+        return;
+      }
+      if (assignmentsData !== undefined && req.url?.startsWith('/api/v1/holdings/acme/assignments/active')) {
+        req.resume();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: assignmentsData }));
         return;
       }
       calls.push({ method: req.method, scope: req.headers['x-erpx-context-scope'] as string | undefined, transport: req.headers['x-erpx-api-transport'] as string | undefined, url: req.url, user: req.headers['x-erpx-context-user'] as string | undefined });
@@ -2383,4 +2389,15 @@ it('forwards business-readiness with a gateway-derived holding scope stamp only 
   ]);
   const branchCalls = await run({ ...base, role: 'operations_manager', assignmentScopeKind: 'branch', branchId: 'branch-1', scopeNodeId: 'branch-1' });
   expect(branchCalls[0]).toEqual({ method: 'GET', scope: undefined, transport: 'public', url: '/api/v1/holdings/acme/business-readiness', user: 'native-user' });
+  const liveBase = { ...base, branchSlug: null, departmentSlug: null };
+  const liveOption = (overrides: Record<string, unknown>) => ({ id: 'assignment-1', version: 2, role: 'holding_owner', companyId: 'acme-co', branchId: null, modules: [] as string[], scopeKind: 'holding', scopeNodeId: null, label: 'Holding owner', validUntil: 1893456000000, branchSlug: null, departmentSlug: null, href: '/holdings/acme/home', ...overrides });
+  const liveAssignments = (option: Record<string, unknown>) => ({ valid: true, revision: 1, assignmentVersion: 2, assignmentId: 'assignment-1', companyId: 'acme-co', userId: 'native-user', options: [option] });
+  const liveHoldingCalls = await run(liveBase, liveAssignments(liveOption({})));
+  expect(liveHoldingCalls).toEqual([
+    { method: 'GET', scope: 'holding', transport: 'public', url: '/api/v1/holdings/acme/business-readiness', user: 'native-user' },
+    { method: 'GET', scope: undefined, transport: 'public', url: '/api/v1/holdings/acme/workflow/approvals', user: 'native-user' },
+    { method: 'GET', scope: undefined, transport: 'public', url: '/api/v1/holdings/acme/business-readiness/releases', user: 'native-user' },
+  ]);
+  const liveBranchCalls = await run(liveBase, liveAssignments(liveOption({ role: 'operations_manager', scopeKind: 'branch', branchId: 'branch-1', scopeNodeId: 'branch-1', branchSlug: 'bangkok', href: '/holdings/acme/branches/bangkok/home' })));
+  expect(liveBranchCalls[0]).toEqual({ method: 'GET', scope: undefined, transport: 'public', url: '/api/v1/holdings/acme/business-readiness', user: 'native-user' });
 }, 30_000);
