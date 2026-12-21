@@ -1867,6 +1867,16 @@ if [ "$RC" = 1 ] || [ "$RH" = 1 ]; then
 fi
 if [ "$JOBS" = 1 ]; then
   printf '  jobs manifest: %s (jobs LaunchAgent/loop management stays manual: erpx-server jobs --loop --database-manifest "%s")\n' "$JMAN" "$JMAN"
+  jkeys=""
+  if [ -n "$EXTRA_ENV" ]; then
+    while IFS= read -r kv; do
+      [ -n "$kv" ] || continue
+      jkeys="$jkeys ${kv%%=*}"
+    done <<EOF
+$EXTRA_ENV
+EOF
+  fi
+  printf '  jobs loop env parity: run the manual loop with the same scanner/preview environment as the plist EnvironmentVariables (keys:%s); without it the worker heartbeats attachments.ready=false and /api/health stays degraded (jobs.ready false) even with a fresh heartbeat\n' "$jkeys"
 fi
 if [ -n "$LAN" ]; then
   if [ -n "$EXPIRY" ]; then

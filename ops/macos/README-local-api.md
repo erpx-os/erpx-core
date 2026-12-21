@@ -115,6 +115,25 @@ start it again with `pg_ctl -D <data-home>/pgdata -l <data-home>/logs/postgres.l
 before bootstrapping the agent. A future lane should add a supervised
 PostgreSQL plist.
 
+Jobs worker (manual loop): the installer creates the jobs roles and
+`databases-jobs.json` in the data home by default (`--jobs-roles`), and
+grants them after the first server start. Running the worker stays
+manual:
+
+```sh
+erpx-server jobs --loop --database-manifest "<data-home>/databases-jobs.json"
+```
+
+Run that loop with the same scanner/preview environment the plist
+carries (the `--scanner-env` / `--preview-env` values given at install,
+e.g. `ERPX_CLAMAV_VERSION`, `ERPX_CLAMD_SOCKET`,
+`ERPX_CLAMAV_DATABASE_DIR`, `ERPX_FILES_PREVIEW_BIN`). The worker writes
+its heartbeat's `attachments.ready` from its own environment probes, and
+health gates `jobs.ready` on heartbeat freshness and that flag together,
+so a loop launched without the plist environment heartbeats on schedule
+yet `/api/health` stays degraded. Without a running loop the heartbeat
+ages out and health decays to degraded the same way.
+
 ## Native client
 
 Launch the native app against this installation with the client config
