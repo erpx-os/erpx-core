@@ -834,6 +834,17 @@ fn area_tiles(work: Option<&erpx_client::WorkContext>) -> Vec<AreaTile> {
             });
         }
     }
+    let legal_portal_entitled = work.permissions().iter().any(|permission| {
+        permission.starts_with("legal.")
+            || permission == "module.legal.read"
+            || permission == "module.legal_portal.read"
+    });
+    if legal_portal_entitled && !tiles.iter().any(|tile| area_term(tile) == "legal_portal") {
+        tiles.push(AreaTile {
+            label: "Legal Portal".to_owned(),
+            permissions: vec!["legal_portal.read".to_owned()],
+        });
+    }
     tiles
 }
 
@@ -22124,6 +22135,67 @@ mod tests {
         assert!(!legal_portal_active(Some("legal"), &sections, &tiles));
         assert!(!legal_portal_active(Some("portal"), &sections, &tiles));
         assert!(!legal_portal_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn legal_portal_tile_is_offered_for_a_legal_entitlement_without_a_server_section() {
+        let work = work_context(true, &["legal.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(tiles.iter().any(|tile| {
+            area_term(tile) == "legal_portal" && tile.label == "Legal Portal"
+        }));
+        assert!(legal_portal_active(Some("legal_portal"), &[], &tiles));
+        assert!(!legal_portal_active(Some("legal"), &[], &tiles));
+        let items = nav_items(Some(&work), None);
+        assert!(items.iter().any(|item| {
+            item.term == "legal_portal" && item.label == "Legal Portal"
+        }));
+        assert_eq!(
+            visible_area(Some("legal_portal"), Some(&work), None).as_deref(),
+            Some("legal_portal")
+        );
+        assert_eq!(denied_area(Some("legal_portal"), Some(&work), None), None);
+    }
+
+    #[test]
+    fn legal_portal_tile_is_offered_for_the_legal_module_entitlement() {
+        let work = work_context(true, &["module.legal.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(tiles.iter().any(|tile| area_term(tile) == "legal_portal"));
+        assert!(legal_portal_active(Some("legal_portal"), &[], &tiles));
+    }
+
+    #[test]
+    fn legal_portal_tile_is_absent_without_a_legal_entitlement() {
+        let work = work_context(true, &["finance.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(!tiles.iter().any(|tile| area_term(tile) == "legal_portal"));
+        assert!(!legal_portal_active(Some("legal_portal"), &[], &tiles));
+        assert!(!legal_portal_active(Some("legal_portal"), &[], &[]));
+        let items = nav_items(Some(&work), None);
+        assert!(!items.iter().any(|item| item.term == "legal_portal"));
+        assert_eq!(
+            denied_area(Some("legal_portal"), Some(&work), None),
+            Some("legal_portal".to_owned())
+        );
+    }
+
+    #[test]
+    fn legal_portal_tile_is_not_duplicated_for_a_legal_portal_permission() {
+        let work = work_context(true, &["legal_portal.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert_eq!(
+            tiles
+                .iter()
+                .filter(|tile| area_term(tile) == "legal_portal")
+                .count(),
+            1
+        );
+        assert!(legal_portal_active(Some("legal_portal"), &[], &tiles));
     }
 
     #[test]
