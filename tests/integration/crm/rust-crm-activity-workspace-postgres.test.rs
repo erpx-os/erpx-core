@@ -40,6 +40,8 @@ async fn setup(pool: &DatabasePool) {
           ('other','branch','other','Other','company','company',NULL,'active',1);\
          INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','ws_sales','Workspace sales',false,1,'active');\
          INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','ws_sales',1,'[\"commerce.read\",\"commerce.sales\",\"commerce.approve\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);\
+         INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','ws_other','Workspace other',false,1,'active');\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','ws_other',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);\
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES('ws-grant','owner','ws_sales','[]','company',0,9007199254740991,1,'holding');\
          INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) VALUES('ws-person','owner','company','Owner Name','TH','fixture',0,0);\
          INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at) VALUES('ws-engagement','ws-person','company','employee','salaried','active','2000-01-01','Sales','THB','fixture',0,0);\
