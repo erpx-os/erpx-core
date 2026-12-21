@@ -3,6 +3,7 @@ mod aurora;
 mod foundation;
 mod front_access;
 mod tokens;
+mod workspace_grid;
 
 pub use account_recovery::{
     AccountRecoveryPort, DEFAULT_FORGOT_HREF, DEFAULT_RESET_RETURN, DEFAULT_SIGN_IN_HREF,
@@ -21,3 +22,8 @@ pub use foundation::{
     provide_company_selector, standalone_finance_port,
 };
 pub use tokens::TOKENS_CSS;
+pub use workspace_grid::{
+    COMPACT_COLS, GridError, Layout, MEDIUM_COLS, MEDIUM_MIN_WIDTH, MoveDir, Placed, WIDE_COLS,
+    WIDE_MIN_WIDTH, Widget, WorkspaceGrid, columns_for_width, compact_layout, keyboard_order,
+    keyboard_reachable, move_widget, rects_overlap, validate,
+};
