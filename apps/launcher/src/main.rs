@@ -19,6 +19,8 @@ mod projects;
 mod quality;
 mod recruit;
 mod role_choice;
+#[cfg(not(target_arch = "wasm32"))]
+mod run_mode;
 mod sales;
 mod select;
 mod service;
@@ -173,6 +175,18 @@ fn discover_local_client() {
 
 #[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn discover_local_client() {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_mode_denied() -> bool {
+    match run_mode::apply() {
+        Ok(()) => false,
+        Err(reason) => {
+            eprintln!("erpx launcher: {reason}");
+            let _ = DENIED.set(reason);
+            true
+        }
+    }
+}
 
 #[component]
 fn CatalogDenied() -> Element {
@@ -383,6 +397,10 @@ fn main() {
         .with_title("ERPX · My inbox")
         .with_surface_size(dioxus::native::LogicalSize::new(1180.0, 840.0));
     let config = dioxus::native::Config::default().with_window_attributes(window);
+    if run_mode_denied() {
+        dioxus::native::launch_cfg(DeniedRoot, vec![], vec![Box::new(config)]);
+        return;
+    }
     match start() {
         Some(app) => dioxus::native::launch_cfg(app, vec![], vec![Box::new(config)]),
         None if DENIED.get().is_some() => {
@@ -412,6 +430,11 @@ fn launch_web(app: fn() -> dioxus::prelude::Element) {
 fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     discover_local_client();
+    #[cfg(not(target_arch = "wasm32"))]
+    if run_mode_denied() {
+        launch_web(DeniedRoot);
+        return;
+    }
     match start() {
         Some(app) => launch_web(app),
         None if DENIED.get().is_some() => launch_web(DeniedRoot),
@@ -521,5 +544,35 @@ mod tests {
         }
         assert!(!super::usable_client_file(&path));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn native_mains_gate_run_mode_before_start_and_web_main_does_not() {
+        let source = include_str!("main.rs");
+        assert!(source.contains("#[cfg(not(target_arch = \"wasm32\"))]\nmod run_mode;"));
+        let web = part(
+            source,
+            "#[cfg(all(feature = \"blitz\", target_arch = \"wasm32\"))]",
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]",
+        );
+        assert!(!web.contains("run_mode"));
+        let native = part(
+            source,
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]",
+            "#[cfg(all(not(feature = \"blitz\"), target_arch = \"wasm32\"))]",
+        );
+        let gate = native
+            .find("run_mode_denied()")
+            .expect("native run mode gate");
+        let start = native.find("match start()").expect("native start");
+        assert!(gate < start);
+        let plain = part(
+            source,
+            "#[cfg(not(feature = \"blitz\"))]\nfn main()",
+            "#[cfg(test)]",
+        );
+        let gate = plain.find("run_mode_denied()").expect("run mode gate");
+        let start = plain.find("match start()").expect("start");
+        assert!(gate < start);
     }
 }
