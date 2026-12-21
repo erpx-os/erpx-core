@@ -7,6 +7,7 @@ mod crm;
 mod customer;
 mod example;
 mod finance;
+mod forms;
 mod it;
 mod learn;
 mod legal;
@@ -304,6 +305,7 @@ fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
         select::Product::Apps => apps::AppsStandalone,
         select::Product::Agent => agent::AgentStandalone,
         select::Product::Admin => admin::AdminStandalone,
+        select::Product::Forms => forms::FormsStandalone,
     }
 }
 
