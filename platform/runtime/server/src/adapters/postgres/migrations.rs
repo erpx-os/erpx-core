@@ -582,6 +582,8 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1128_workflow_graph_revisions.sql", include_str!("../../../../../../migrations/postgres/holding-write/1128_workflow_graph_revisions.sql")),
     ("1129_workflow_graph_runs.sql", include_str!("../../../../../../migrations/postgres/holding-write/1129_workflow_graph_runs.sql")),
     ("1130_workspace_revisions.sql", include_str!("../../../../../../migrations/postgres/holding-write/1130_workspace_revisions.sql")),
+    ("1131_graph_timers.sql", include_str!("../../../../../../migrations/postgres/holding-write/1131_graph_timers.sql")),
+    ("1132_graph_migration.sql", include_str!("../../../../../../migrations/postgres/holding-write/1132_graph_migration.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),

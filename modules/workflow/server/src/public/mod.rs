@@ -68,6 +68,8 @@ pub mod graph;
 pub mod graph_action;
 pub mod graph_revision;
 pub mod graph_run;
+pub mod graph_migration;
+pub mod graph_timer;
 pub mod native_lane_32;
 pub mod rfq_command_receipt;
 pub mod routing_attention_http;

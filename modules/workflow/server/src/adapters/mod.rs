@@ -15,6 +15,8 @@ pub(crate) mod workflow_wave3_postgres;
 pub mod default_workflow_postgres;
 pub mod graph_revision_postgres;
 pub mod graph_run_postgres;
+pub mod graph_timer_postgres;
+pub mod graph_migration_postgres;
 pub mod approval_decision_guards;
 pub mod approval_open_guards;
 pub mod approval_oversight_http;

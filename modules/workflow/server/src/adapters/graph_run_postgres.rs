@@ -13,8 +13,12 @@ const RUN_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_key,start_n
  FROM workflow_graph_runs WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
 const RUN_SNAPSHOT: &str = "SELECT r.company_id,r.product,r.workflow,r.run_key,r.start_node,r.version,r.status,r.cursor_node,r.cursor_seq,r.output,r.lease_token,r.lease_fence,r.lease_until,r.created_at,r.updated_at,\
  COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',s.seq,'step_key',s.step_key,'node_id',s.node_id,'next_node',s.next_node,'status',s.status,'output',s.output,'lease_fence',s.lease_fence) ORDER BY s.seq) \
- FROM workflow_graph_run_steps s WHERE s.company_id=r.company_id AND s.product=r.product AND s.workflow=r.workflow AND s.run_key=r.run_key),'[]'::jsonb) AS steps_json \
+ FROM workflow_graph_run_steps s WHERE s.company_id=r.company_id AND s.product=r.product AND s.workflow=r.workflow AND s.run_key=r.run_key),'[]'::jsonb) AS steps_json,\
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('fromVersion',m.from_version,'toVersion',m.to_version,'migratedOutput',m.migrated_output) ORDER BY m.from_version) \
+ FROM workflow_graph_migrations m WHERE m.company_id=r.company_id AND m.product=r.product AND m.workflow=r.workflow AND m.run_key=r.run_key),'[]'::jsonb) AS migrations_json \
  FROM workflow_graph_runs r WHERE r.company_id=$1 AND r.product=$2 AND r.workflow=$3 AND r.run_key=$4";
+const MIGRATIONS_BY_RUN: &str = "SELECT from_version,to_version,migrated_output \
+ FROM workflow_graph_migrations WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY from_version";
 const INSERT_RUN: &str = "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,start_node,version,status,cursor_node,cursor_seq,output,lease_token,lease_fence,lease_until,created_at,updated_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) \
  ON CONFLICT(company_id,product,workflow,run_key) DO NOTHING";
@@ -24,6 +28,8 @@ const INSERT_STEP: &str = "INSERT INTO workflow_graph_run_steps(company_id,produ
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)";
 const UPDATE_RUN: &str = "UPDATE workflow_graph_runs SET status=$5,cursor_node=$6,cursor_seq=$7,output=$8,lease_token=$9,lease_fence=$10,lease_until=$11,updated_at=$12 \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND version=$13 AND lease_fence=$14 AND cursor_seq=$15 AND updated_at<=$12";
+const RUN_OUTPUT: &str = "SELECT output FROM workflow_graph_runs \
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
 
 fn invalid() -> BusinessError {
     BusinessError::invalid(
@@ -100,6 +106,14 @@ fn source_invalid() -> BusinessError {
         FailureKind::Unavailable,
         "GRAPH_RUN_SOURCE_INVALID",
         "The stored graph run is invalid.",
+    )
+}
+
+fn stale_version() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_RUN_STALE_VERSION",
+        "The graph run pin is superseded by a migrated successor; reload it before continuing.",
     )
 }
 
@@ -261,6 +275,13 @@ struct StoredStep {
     lease_fence: i64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct StoredSuccessor {
+    from_version: i64,
+    to_version: i64,
+    migrated: CheckpointState,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StepDisposition {
     New,
@@ -344,6 +365,7 @@ fn apply_finish(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_from_stored(
     scope: &GraphRunScope,
     version: i64,
@@ -359,6 +381,41 @@ fn run_from_stored(
     updated_at: i64,
     steps: &[StoredStep],
 ) -> Result<GraphRun, Error> {
+    run_from_successors(
+        scope,
+        version,
+        status,
+        start_node,
+        cursor_node,
+        cursor_seq,
+        output,
+        lease_token,
+        lease_fence,
+        lease_until,
+        created_at,
+        updated_at,
+        steps,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_from_successors(
+    scope: &GraphRunScope,
+    version: i64,
+    status: &str,
+    start_node: Option<&str>,
+    cursor_node: Option<&str>,
+    cursor_seq: i64,
+    output: &Value,
+    lease_token: Option<&str>,
+    lease_fence: i64,
+    lease_until: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+    steps: &[StoredStep],
+    successors: &[StoredSuccessor],
+) -> Result<GraphRun, Error> {
     if !valid_version(version)
         || !valid_status(status)
         || !(0..=MAX_VERSION).contains(&cursor_seq)
@@ -369,15 +426,14 @@ fn run_from_stored(
         return Err(source_invalid().into());
     }
     let checkpoint = CheckpointState::parse(&output.to_string()).map_err(|_| source_invalid())?;
-    let pinned = u64::try_from(version).map_err(|_| source_invalid())?;
+    let head = successor_head(scope, &checkpoint, version, successors)?;
     let expected_cursor = if checkpoint.revision() == 0 {
         None
     } else {
         checkpoint.current_node()
     };
     let start_valid = start_node.is_some_and(valid_id)
-        && (checkpoint.revision() != 0
-            || checkpoint.current_node() == start_node);
+        && (checkpoint.revision() != 0 || checkpoint.current_node() == start_node);
     let lease_shape = match status {
         "running" => {
             lease_token.is_some()
@@ -385,8 +441,15 @@ fn run_from_stored(
                 && checkpoint.revision() > 0
                 && checkpoint.lease_generation() > 0
         }
-        "pending" => lease_token.is_none() && lease_until.is_none() && checkpoint.revision() == 0,
-        "paused" => lease_token.is_none() && lease_until.is_none() && checkpoint.lease_generation() > 0,
+        "pending" => {
+            lease_token.is_none()
+                && lease_until.is_none()
+                && checkpoint.lease_generation() == 0
+                && (checkpoint.revision() == 0 || (checkpoint.revision() == 1 && head != version))
+        }
+        "paused" => {
+            lease_token.is_none() && lease_until.is_none() && checkpoint.lease_generation() > 0
+        }
         "completed" => lease_token.is_none() && lease_until.is_none(),
         _ => true,
     };
@@ -395,7 +458,7 @@ fn run_from_stored(
         && checkpoint.scope().tenant_id() == scope.company.as_str()
         && checkpoint.scope().run_id() == scope.run_key
         && checkpoint.pin().graph_id() == scope.workflow
-        && checkpoint.pin().graph_revision() == pinned
+        && u64::try_from(head).ok() == Some(checkpoint.pin().graph_revision())
         && u64::try_from(cursor_seq).ok() == Some(checkpoint.revision())
         && u64::try_from(lease_fence).ok() == Some(checkpoint.lease_generation())
         && expected_cursor == cursor_node
@@ -459,7 +522,7 @@ fn run_from_stored(
         workflow: scope.workflow.clone(),
         run_key: scope.run_key.clone(),
         start_node: start_node.unwrap_or_default().to_owned(),
-        version,
+        version: head,
         status: status.to_owned(),
         cursor_node: cursor_node.map(str::to_owned),
         cursor_seq,
@@ -478,7 +541,8 @@ fn run_from_row(
     scope: &GraphRunScope,
     row: &PgRow,
     steps: &[StoredStep],
-) -> Result<GraphRun, Error> {
+    successors: &[StoredSuccessor],
+) -> Result<(GraphRun, i64), Error> {
     let stored_company: String = row.try_get("company_id")?;
     let stored_product: String = row.try_get("product")?;
     let stored_workflow: String = row.try_get("workflow")?;
@@ -501,7 +565,7 @@ fn run_from_row(
     {
         return Err(source_invalid().into());
     }
-    run_from_stored(
+    let run = run_from_successors(
         scope,
         version,
         &status,
@@ -515,7 +579,9 @@ fn run_from_row(
         created_at,
         updated_at,
         steps,
-    )
+        successors,
+    )?;
+    Ok((run, version))
 }
 
 fn step_from_row(row: &PgRow) -> Result<StoredStep, Error> {
@@ -568,6 +634,130 @@ fn steps_from_json(value: &Value) -> Result<Vec<StoredStep>, Error> {
     Ok(steps)
 }
 
+fn successors_from_json(value: &Value) -> Result<Vec<StoredSuccessor>, Error> {
+    let Some(items) = value.as_array() else {
+        return Err(source_invalid().into());
+    };
+    let mut successors = Vec::with_capacity(items.len());
+    for item in items {
+        let number = |key: &str| -> Result<i64, Error> {
+            item.get(key)
+                .and_then(Value::as_i64)
+                .ok_or_else(|| source_invalid().into())
+        };
+        let migrated_json = item
+            .get("migratedOutput")
+            .cloned()
+            .ok_or_else(|| Error::from(source_invalid()))?;
+        let migrated =
+            CheckpointState::parse(&migrated_json.to_string()).map_err(|_| source_invalid())?;
+        successors.push(StoredSuccessor {
+            from_version: number("fromVersion")?,
+            to_version: number("toVersion")?,
+            migrated,
+        });
+    }
+    Ok(successors)
+}
+
+async fn fetch_successors(
+    connection: &mut PgConnection,
+    scope: &GraphRunScope,
+) -> Result<Vec<StoredSuccessor>, Error> {
+    let rows = sqlx::query(MIGRATIONS_BY_RUN)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut successors = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let migrated_json: Value = row.try_get("migrated_output")?;
+        let migrated =
+            CheckpointState::parse(&migrated_json.to_string()).map_err(|_| source_invalid())?;
+        successors.push(StoredSuccessor {
+            from_version: row.try_get("from_version")?,
+            to_version: row.try_get("to_version")?,
+            migrated,
+        });
+    }
+    Ok(successors)
+}
+
+fn steps_prefix(prefix: &[StepReceipt], steps: &[StepReceipt]) -> bool {
+    prefix.len() <= steps.len()
+        && prefix
+            .iter()
+            .zip(steps.iter())
+            .all(|(expected, actual)| expected == actual)
+}
+
+fn successor_head(
+    scope: &GraphRunScope,
+    checkpoint: &CheckpointState,
+    original: i64,
+    successors: &[StoredSuccessor],
+) -> Result<i64, Error> {
+    let pin = checkpoint.pin().graph_revision();
+    let original_u64 = u64::try_from(original).ok();
+    if successors.is_empty() {
+        return if original_u64 == Some(pin) {
+            Ok(original)
+        } else {
+            Err(source_invalid().into())
+        };
+    }
+    let mut current = original;
+    let mut previous_revision: Option<u64> = None;
+    for link in successors {
+        let migrated = &link.migrated;
+        let coherent = link.from_version == current
+            && valid_version(link.from_version)
+            && valid_version(link.to_version)
+            && link.to_version > link.from_version
+            && u64::try_from(link.to_version).ok() == Some(migrated.pin().graph_revision())
+            && migrated.pin().graph_id() == scope.workflow
+            && migrated.scope().tenant_id() == scope.company.as_str()
+            && migrated.scope().run_id() == scope.run_key
+            && !migrated.is_finished()
+            && previous_revision.is_none_or(|revision| revision < migrated.revision());
+        if !coherent {
+            return Err(source_invalid().into());
+        }
+        if let Some(previous) = successors
+            .iter()
+            .find(|candidate| candidate.to_version == link.from_version)
+        {
+            if !steps_prefix(previous.migrated.steps(), migrated.steps()) {
+                return Err(source_invalid().into());
+            }
+        }
+        previous_revision = Some(migrated.revision());
+        current = link.to_version;
+    }
+    let head = current;
+    if u64::try_from(head).ok() != Some(pin) {
+        let prior = original_u64 == Some(pin)
+            || successors
+                .iter()
+                .any(|link| u64::try_from(link.to_version).ok() == Some(pin));
+        return Err(if prior {
+            stale_version().into()
+        } else {
+            source_invalid().into()
+        });
+    }
+    let head_migrated = &successors[successors.len() - 1].migrated;
+    let coherent = checkpoint.pin() == head_migrated.pin()
+        && checkpoint.revision() >= head_migrated.revision()
+        && steps_prefix(head_migrated.steps(), checkpoint.steps());
+    if !coherent {
+        return Err(source_invalid().into());
+    }
+    Ok(head)
+}
+
 async fn fetch_steps(
     connection: &mut PgConnection,
     scope: &GraphRunScope,
@@ -586,7 +776,7 @@ async fn fetch_run(
     connection: &mut PgConnection,
     scope: &GraphRunScope,
     lock: bool,
-) -> Result<Option<(GraphRun, Vec<StoredStep>)>, Error> {
+) -> Result<Option<(GraphRun, Vec<StoredStep>, i64)>, Error> {
     if lock {
         let row = sqlx::query(RUN_FOR_UPDATE)
             .bind(scope.company.as_str())
@@ -599,8 +789,9 @@ async fn fetch_run(
             return Ok(None);
         };
         let steps = fetch_steps(connection, scope).await?;
-        let run = run_from_row(scope, &row, &steps)?;
-        return Ok(Some((run, steps)));
+        let successors = fetch_successors(connection, scope).await?;
+        let (run, stored_version) = run_from_row(scope, &row, &steps, &successors)?;
+        return Ok(Some((run, steps, stored_version)));
     }
     let row = sqlx::query(RUN_SNAPSHOT)
         .bind(scope.company.as_str())
@@ -614,8 +805,10 @@ async fn fetch_run(
     };
     let steps_json: Value = row.try_get("steps_json")?;
     let steps = steps_from_json(&steps_json)?;
-    let run = run_from_row(scope, &row, &steps)?;
-    Ok(Some((run, steps)))
+    let migrations_json: Value = row.try_get("migrations_json")?;
+    let successors = successors_from_json(&migrations_json)?;
+    let (run, stored_version) = run_from_row(scope, &row, &steps, &successors)?;
+    Ok(Some((run, steps, stored_version)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -769,7 +962,7 @@ impl PgGraphRunStore {
             run.validate()?;
             return Ok((run, GraphRunStart::Started));
         }
-        let Some((existing, _)) = fetch_run(connection, scope, true).await? else {
+        let Some((existing, _, _)) = fetch_run(connection, scope, true).await? else {
             return Err(source_invalid().into());
         };
         if !same_start(&existing, &checkpoint, start_node) {
@@ -786,7 +979,7 @@ impl PgGraphRunStore {
         require_transaction(connection)?;
         scope.validate()?;
         let fetched = fetch_run(connection, scope, false).await?;
-        Ok(fetched.map(|(run, _)| without_token(run)))
+        Ok(fetched.map(|(run, _, _)| without_token(run)))
     }
 
     pub async fn acquire_lease(
@@ -810,7 +1003,7 @@ impl PgGraphRunStore {
         if !valid_lease_window(lease_until, db_now) {
             return Err(invalid().into());
         }
-        let Some((mut run, _)) = fetch_run(connection, scope, true).await? else {
+        let Some((mut run, _, stored_version)) = fetch_run(connection, scope, true).await? else {
             return Err(not_found().into());
         };
         if run.checkpoint.is_finished() || terminal_status(&run.status) {
@@ -827,7 +1020,7 @@ impl PgGraphRunStore {
         update_run(
             connection,
             scope,
-            run.version,
+            stored_version,
             "running",
             state.current_node(),
             seq,
@@ -879,7 +1072,9 @@ impl PgGraphRunStore {
                 return Err(invalid().into());
             }
         }
-        let Some((mut run, stored_steps)) = fetch_run(connection, scope, true).await? else {
+        let Some((mut run, stored_steps, stored_version)) =
+            fetch_run(connection, scope, true).await?
+        else {
             return Err(not_found().into());
         };
         let disposition = step_disposition(
@@ -942,7 +1137,7 @@ impl PgGraphRunStore {
         update_run(
             connection,
             scope,
-            run.version,
+            stored_version,
             "running",
             running.current_node(),
             acquired_seq,
@@ -976,7 +1171,7 @@ impl PgGraphRunStore {
         update_run(
             connection,
             scope,
-            run.version,
+            stored_version,
             "running",
             state.current_node(),
             final_seq,
@@ -1014,7 +1209,7 @@ impl PgGraphRunStore {
         if !valid_token(owner_token) || !valid_id(finish_key) || now <= 0 {
             return Err(invalid().into());
         }
-        let Some((mut run, _)) = fetch_run(connection, scope, true).await? else {
+        let Some((mut run, _, stored_version)) = fetch_run(connection, scope, true).await? else {
             return Err(not_found().into());
         };
         if run.status == "failed" || run.status == "cancelled" {
@@ -1042,7 +1237,7 @@ impl PgGraphRunStore {
         update_run(
             connection,
             scope,
-            run.version,
+            stored_version,
             "completed",
             None,
             seq,
@@ -1079,14 +1274,20 @@ impl PgGraphRunStore {
         if !valid_token(owner_token) || now <= 0 {
             return Err(invalid().into());
         }
-        let Some((mut run, _)) = fetch_run(connection, scope, true).await? else {
+        let Some((mut run, _, stored_version)) = fetch_run(connection, scope, true).await? else {
             return Err(not_found().into());
         };
         if run.checkpoint.is_finished() || terminal_status(&run.status) {
             return Err(terminated().into());
         }
         require_owner(&run, owner_token, db_now(connection).await?)?;
-        let output = encode(&run.checkpoint)?;
+        let output: Value = sqlx::query_scalar(RUN_OUTPUT)
+            .bind(scope.company.as_str())
+            .bind(&scope.product)
+            .bind(&scope.workflow)
+            .bind(&scope.run_key)
+            .fetch_one(&mut *connection)
+            .await?;
         let status = if run.lease_fence == 0 {
             "pending"
         } else {
@@ -1095,7 +1296,7 @@ impl PgGraphRunStore {
         update_run(
             connection,
             scope,
-            run.version,
+            stored_version,
             status,
             run.cursor_node.as_deref(),
             run.cursor_seq,
@@ -1892,8 +2093,9 @@ mod tests {
     #[test]
     fn sql_is_scoped_and_cas_bound() {
         assert!(
-            RUN_SNAPSHOT
-                .contains("WHERE r.company_id=$1 AND r.product=$2 AND r.workflow=$3 AND r.run_key=$4"),
+            RUN_SNAPSHOT.contains(
+                "WHERE r.company_id=$1 AND r.product=$2 AND r.workflow=$3 AND r.run_key=$4"
+            ),
             "{RUN_SNAPSHOT}"
         );
         assert!(RUN_SNAPSHOT.contains("steps_json"), "{RUN_SNAPSHOT}");
@@ -1918,6 +2120,250 @@ mod tests {
         assert!(UPDATE_RUN.contains("version=$13"), "{UPDATE_RUN}");
         assert!(UPDATE_RUN.contains("lease_fence=$14"), "{UPDATE_RUN}");
         assert!(UPDATE_RUN.contains("updated_at<=$12"), "{UPDATE_RUN}");
+        assert!(
+            RUN_OUTPUT.contains(
+                "WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4"
+            ),
+            "{RUN_OUTPUT}"
+        );
+    }
+
+    fn repinned(state: &CheckpointState, to_version: u64, revision: u64) -> CheckpointState {
+        let mut value: Value = serde_json::from_str(&state.encode().unwrap()).unwrap();
+        value["pin"]["graphRevision"] = Value::from(to_version);
+        value["revision"] = Value::from(revision);
+        CheckpointState::parse(&value.to_string()).unwrap()
+    }
+
+    fn successor(from_version: i64, to_version: i64, migrated: CheckpointState) -> StoredSuccessor {
+        StoredSuccessor {
+            from_version,
+            to_version,
+            migrated,
+        }
+    }
+
+    #[test]
+    fn successor_run_loads_at_effective_version() {
+        let migrated = repinned(&stepped(), 3, 3);
+        let links = vec![successor(2, 3, migrated)];
+        let run = run_from_successors(
+            &scope(),
+            2,
+            "running",
+            Some("t"),
+            Some("u"),
+            3,
+            &output_of(&repinned(&stepped(), 3, 3)),
+            Some(&hash_token(OWNER_TOKEN)),
+            1,
+            Some(200),
+            100,
+            120,
+            &steps(),
+            &links,
+        )
+        .unwrap();
+        assert_eq!(run.version, 3);
+        assert_eq!(run.checkpoint.pin().graph_revision(), 3);
+        assert_eq!(run.cursor_seq, 3);
+        assert_eq!(run.validate(), Ok(()));
+    }
+
+    #[test]
+    fn successor_run_loads_migrated_pending_at_revision_one() {
+        let migrated = repinned(&waiting(), 3, 1);
+        let links = vec![successor(2, 3, migrated.clone())];
+        let run = run_from_successors(
+            &scope(),
+            2,
+            "pending",
+            Some("t"),
+            Some("t"),
+            1,
+            &output_of(&migrated),
+            None,
+            0,
+            None,
+            100,
+            120,
+            &[],
+            &links,
+        )
+        .unwrap();
+        assert_eq!(run.version, 3);
+        assert_eq!(run.status, "pending");
+        assert_eq!(run.checkpoint.revision(), 1);
+        assert_eq!(run.checkpoint.lease_generation(), 0);
+    }
+
+    #[test]
+    fn prior_pin_is_rejected_as_stale_while_successor_remains() {
+        let head = repinned(&stepped(), 3, 3);
+        let links = vec![successor(2, 3, head.clone())];
+        assert_eq!(
+            code(run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("u"),
+                2,
+                &output_of(&stepped()),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &steps(),
+                &links,
+            )),
+            "GRAPH_RUN_STALE_VERSION"
+        );
+        let chained = vec![
+            successor(2, 3, repinned(&stepped(), 3, 3)),
+            successor(3, 4, repinned(&stepped(), 4, 4)),
+        ];
+        assert_eq!(
+            code(run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("u"),
+                3,
+                &output_of(&head),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &steps(),
+                &chained,
+            )),
+            "GRAPH_RUN_STALE_VERSION"
+        );
+    }
+
+    #[test]
+    fn successor_chain_rejects_gaps_cycles_and_audit_tamper() {
+        let migrated = repinned(&stepped(), 3, 3);
+        let gap = vec![successor(3, 4, repinned(&stepped(), 4, 4))];
+        assert_eq!(
+            code(run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("u"),
+                4,
+                &output_of(&repinned(&stepped(), 4, 4)),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &steps(),
+                &gap,
+            )),
+            "GRAPH_RUN_SOURCE_INVALID"
+        );
+        let cycle = vec![successor(2, 2, waiting())];
+        assert_eq!(
+            code(run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("u"),
+                2,
+                &output_of(&stepped()),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &steps(),
+                &cycle,
+            )),
+            "GRAPH_RUN_SOURCE_INVALID"
+        );
+        let wrong_pin = vec![successor(2, 3, waiting())];
+        assert_eq!(
+            code(run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("u"),
+                3,
+                &output_of(&migrated),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &steps(),
+                &wrong_pin,
+            )),
+            "GRAPH_RUN_SOURCE_INVALID"
+        );
+        let links = vec![successor(2, 3, migrated)];
+        assert_eq!(
+            code(run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("t"),
+                1,
+                &output_of(&repinned(&waiting(), 3, 1)),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &[],
+                &links,
+            )),
+            "GRAPH_RUN_SOURCE_INVALID"
+        );
+        assert_eq!(
+            code(run_from_successors(
+                &scope(),
+                2,
+                "running",
+                Some("t"),
+                Some("u"),
+                3,
+                &output_of(&repinned(&stepped(), 4, 3)),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &steps(),
+                &links,
+            )),
+            "GRAPH_RUN_SOURCE_INVALID"
+        );
+    }
+
+    #[test]
+    fn snapshot_sql_carries_successor_audit() {
+        assert!(RUN_SNAPSHOT.contains("migrations_json"), "{RUN_SNAPSHOT}");
+        assert!(
+            RUN_SNAPSHOT.contains("workflow_graph_migrations"),
+            "{RUN_SNAPSHOT}"
+        );
+        assert!(
+            MIGRATIONS_BY_RUN.contains("workflow_graph_migrations"),
+            "{MIGRATIONS_BY_RUN}"
+        );
+        assert!(
+            MIGRATIONS_BY_RUN.contains("ORDER BY from_version"),
+            "{MIGRATIONS_BY_RUN}"
+        );
     }
 
     #[test]

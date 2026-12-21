@@ -1,5 +1,9 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
+#[path = "graph_migration_cases.rs"]
+mod graph_migration_cases;
+#[path = "graph_timer_cases.rs"]
+mod graph_timer_cases;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
