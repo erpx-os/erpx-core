@@ -4482,6 +4482,20 @@ fn http_get_financial_detail_parse_caps() {
 }
 
 #[test]
+fn http_get_financial_detail_unrecognized_in_service_row_is_listed_not_malformed() {
+    let body = r#"{"data":{"workspace":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"canReadPhysicalRegister":true,"canRegisterPhysical":false,"assets":[],"detail":{"asset":{"id":"fa-live","assetNumber":"FA-LIVE","name":"Live shape","status":"in_service","version":2,"currency":"THB","costMinor":186400,"bookValueMinor":186400,"chartId":"ch1","accountId":"acc1","depreciationAccountId":null,"depreciationExpenseAccountId":null,"residualMinor":0,"usefulLifeMonths":60,"inServiceDate":"2026-01-15","accumulatedDepreciationMinor":0,"activationJournalId":null,"canEdit":false,"canCancel":false,"canRecognize":false,"canPrepareDisposal":false},"disposals":[],"events":[],"depreciations":[],"physicalLinks":[]},"accounts":[],"periods":[],"dimensions":[],"dimensionValues":[],"unavailableReason":null},"prerequisites":{"companyId":"co1","available":true,"contextKey":null,"canCreateChart":false,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone());
+    let view = run(port.get_financial_detail("fa-live"))
+        .expect("detail read")
+        .expect("some detail");
+    assert_eq!(view.detail.status, "in_service");
+    assert_eq!(view.detail.activation_journal_id, None);
+    assert!(!view.detail.can_recognize);
+    assert!(!view.detail.can_prepare_disposal);
+}
+
+#[test]
 fn http_financial_errors_map_deterministically() {
     let port = http(Rec::new(
         401,

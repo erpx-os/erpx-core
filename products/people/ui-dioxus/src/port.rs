@@ -4903,8 +4903,17 @@ impl FetchError {
             FetchError::Transport(message) => PeopleError::Unavailable(message),
             FetchError::Invalid(message) => PeopleError::Invalid(message),
             FetchError::Http {
-                status, message, ..
+                status,
+                code,
+                message,
             } => match status {
+                403 if matches!(
+                    code.as_deref(),
+                    Some("PACKAGE_REQUIRED" | "MODULE_UNAVAILABLE")
+                ) =>
+                {
+                    PeopleError::Unavailable(message)
+                }
                 401 | 403 => PeopleError::Unauthorized,
                 404 => PeopleError::NotFound,
                 400 | 422 => PeopleError::Invalid(message),
@@ -16430,6 +16439,41 @@ mod tests {
     use std::future::Future;
     use std::sync::{Arc, Mutex};
     use std::task::{Context as TaskContext, Poll, Waker};
+
+    #[test]
+    fn package_required_403_maps_to_unavailable_with_server_message() {
+        let err = FetchError::Http {
+            status: 403,
+            code: Some("PACKAGE_REQUIRED".to_owned()),
+            message: "This Benefits work requires its purchased capability or retained history."
+                .to_owned(),
+        }
+        .into_error();
+        assert!(
+            matches!(err, PeopleError::Unavailable(ref m) if m.contains("purchased capability"))
+        );
+        let err = FetchError::Http {
+            status: 403,
+            code: Some("MODULE_UNAVAILABLE".to_owned()),
+            message: "module unavailable".to_owned(),
+        }
+        .into_error();
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+        let err = FetchError::Http {
+            status: 403,
+            code: Some("PERMISSION_REQUIRED".to_owned()),
+            message: "denied".to_owned(),
+        }
+        .into_error();
+        assert!(matches!(err, PeopleError::Unauthorized));
+        let err = FetchError::Http {
+            status: 401,
+            code: Some("UNAUTHENTICATED".to_owned()),
+            message: "Sign in to continue.".to_owned(),
+        }
+        .into_error();
+        assert!(matches!(err, PeopleError::Unauthorized));
+    }
 
     fn run<T>(future: impl Future<Output = T>) -> T {
         let mut future = Box::pin(future);

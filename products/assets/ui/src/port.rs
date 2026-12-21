@@ -4136,7 +4136,6 @@ fn financial_detail_of(row: &Value) -> Result<FinancialDetail, AssetsError> {
         || residual_minor > cost_minor
         || accumulated_depreciation_minor < 0
         || !(1..=1200).contains(&useful_life_months)
-        || (status == "in_service" && journal_missing(&activation_journal_id))
         || activation_journal_id
             .as_deref()
             .is_some_and(|value| value.trim().is_empty())
