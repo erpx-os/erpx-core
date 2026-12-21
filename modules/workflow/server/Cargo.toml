@@ -122,3 +122,7 @@ path = "../../../tests/unit/workflow/rust-staff-reroute.test.rs"
 [[test]]
 name = "default_workflow_postgres"
 path = "../../../tests/integration/workflow/rust-default-workflow-postgres.test.rs"
+
+[[test]]
+name = "graph_loop_postgres"
+path = "../../../tests/integration/workflow/rust-graph-loop-postgres.test.rs"
