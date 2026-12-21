@@ -2140,6 +2140,10 @@
       "path": "learning/courses"
     },
     {
+      "method": "GET",
+      "path": "learning/courses/{course_id}"
+    },
+    {
       "method": "POST",
       "path": "learning/courses/{course_id}"
     },
