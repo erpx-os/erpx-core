@@ -3,7 +3,9 @@ mod aurora;
 mod foundation;
 mod front_access;
 mod tokens;
+mod workspace_editor;
 mod workspace_grid;
+mod workspace_renderer;
 
 pub use account_recovery::{
     AccountRecoveryPort, DEFAULT_FORGOT_HREF, DEFAULT_RESET_RETURN, DEFAULT_SIGN_IN_HREF,
@@ -26,4 +28,13 @@ pub use workspace_grid::{
     COMPACT_COLS, GridError, Layout, MEDIUM_COLS, MEDIUM_MIN_WIDTH, MoveDir, Placed, WIDE_COLS,
     WIDE_MIN_WIDTH, Widget, WorkspaceGrid, columns_for_width, compact_layout, keyboard_order,
     keyboard_reachable, move_widget, rects_overlap, validate,
+};
+pub use workspace_editor::{
+    EditorError, EditorState, MAX_HISTORY, WorkspaceBreakpoint, WorkspaceEditor,
+    breakpoint_for_width, key_dir,
+};
+pub use workspace_renderer::{
+    FieldValueView, ProjectedParseError, WorkspaceDocumentView, WorkspaceNode,
+    WorkspaceNodeView, WorkspacePageRenderer, WorkspacePageView, WorkspaceRenderer, node_widget,
+    page_widgets, parse_projected_document, safe_href, status_text,
 };

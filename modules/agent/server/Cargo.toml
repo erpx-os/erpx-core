@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [dependencies]
 erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
+erpx-contracts.workspace = true
 erpx-workflow-server.workspace = true
 serde.workspace = true
 serde_json.workspace = true

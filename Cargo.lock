@@ -2286,6 +2286,7 @@ name = "erpx-agent-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "erpx-contracts",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-workflow-server",
@@ -2482,6 +2483,14 @@ dependencies = [
  "utoipa",
  "uuid",
  "webpki-roots",
+]
+
+[[package]]
+name = "erpx-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3461,6 +3470,7 @@ dependencies = [
  "erpx-assets-product-ui",
  "erpx-booking-product-ui",
  "erpx-client",
+ "erpx-contracts",
  "erpx-crm-product-ui",
  "erpx-customer-product-ui",
  "erpx-finance-product-ui",

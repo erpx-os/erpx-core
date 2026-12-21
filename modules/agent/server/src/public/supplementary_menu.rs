@@ -28,4 +28,8 @@ pub use crate::domain::supplementary_menu::{
     MenuFieldKind, MenuFieldRule, MenuStorageBinding, MenuSubmission, MenuSubmissionValue,
     ValidatedMenuSubmission,
 };
+pub use crate::application::workspace_projection::{
+    ProjectedFieldValue, ProjectedWorkspaceDocument, ProjectedWorkspaceNode,
+    ProjectedWorkspacePage, WorkspaceProjectionInput, project_workspace_view,
+};
 pub use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
