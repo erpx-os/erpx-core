@@ -496,6 +496,23 @@ impl RecoveryState {
             {
                 return Err(corrupt());
             }
+            if let Some(base_key) = record.key.strip_prefix("comp:") {
+                if base_key.is_empty() || base_key.starts_with("comp:") {
+                    return Err(corrupt());
+                }
+                let base = self
+                    .records
+                    .iter()
+                    .find(|seen| seen.key == base_key)
+                    .ok_or_else(corrupt)?;
+                if base.node_id != record.node_id
+                    || base.outcome != Outcome::ConfirmedSuccess
+                    || !base.reversible
+                    || !record.reversible
+                {
+                    return Err(corrupt());
+                }
+            }
         }
         for (index, item) in self.inbox.iter().enumerate() {
             let record = self
@@ -504,6 +521,19 @@ impl RecoveryState {
                 .find(|record| record.key == item.action_key)
                 .ok_or_else(corrupt)?;
             if record.node_id != item.node_id {
+                return Err(corrupt());
+            }
+            let bound = match item.reason {
+                ManualItemReason::RetriesExhausted => {
+                    record.outcome == Outcome::ConfirmedFailure
+                        && record.attempts >= self.policy.max_attempts
+                }
+                ManualItemReason::UnknownOutcome => record.outcome == Outcome::Unknown,
+                ManualItemReason::UncompensableIrreversible => {
+                    record.outcome == Outcome::ConfirmedSuccess && !record.reversible
+                }
+            };
+            if !bound {
                 return Err(corrupt());
             }
             if self.inbox[..index]
@@ -705,11 +735,9 @@ impl RecoveryState {
                     Outcome::ConfirmedFailure
                 };
                 self.records[index].outcome = outcome;
-                if result == ProbeResult::ConfirmedSuccess {
-                    self.inbox.retain(|item| {
-                        !(item.action_key == key && item.reason == ManualItemReason::UnknownOutcome)
-                    });
-                }
+                self.inbox.retain(|item| {
+                    !(item.action_key == key && item.reason == ManualItemReason::UnknownOutcome)
+                });
                 let record = self.records[index].clone();
                 if Self::is_terminal_failure(&record, &self.policy) {
                     self.add_inbox(&record, ManualItemReason::RetriesExhausted);
@@ -928,7 +956,12 @@ mod tests {
                 reason: ManualItemReason::RetriesExhausted,
             }
         );
-        assert_eq!(flow.inbox().len(), 2);
+        assert_eq!(flow.inbox().len(), 1);
+        assert_eq!(flow.inbox()[0].reason(), ManualItemReason::RetriesExhausted);
+        assert!(!flow
+            .inbox()
+            .iter()
+            .any(|item| item.reason() == ManualItemReason::UnknownOutcome));
     }
 
     #[test]
@@ -1010,6 +1043,83 @@ mod tests {
             .iter()
             .any(|item| item.action_key() == "c"
                 && item.reason() == ManualItemReason::UnknownOutcome));
+        let parsed = RecoveryState::parse(&flow.encode().unwrap()).unwrap();
+        assert_eq!(parsed, flow);
+    }
+
+    #[test]
+    fn probe_failure_clears_stale_unknown_outcome_item() {
+        let mut flow = state(3);
+        flow.record_attempt("a", "na", true, 1, Outcome::Unknown)
+            .unwrap();
+        flow.record_probe("a", ProbeResult::Inconclusive).unwrap();
+        flow.record_attempt("b", "nb", true, 1, Outcome::Unknown)
+            .unwrap();
+        flow.record_probe("b", ProbeResult::Inconclusive).unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::Unknown)
+            .unwrap();
+        flow.record_probe("c", ProbeResult::Inconclusive).unwrap();
+        assert_eq!(flow.inbox().len(), 3);
+        let revision = flow.revision();
+        let retry = flow
+            .record_probe("a", ProbeResult::ConfirmedFailure)
+            .unwrap();
+        assert_eq!(
+            retry,
+            RecoveryDecision::Retry {
+                action_key: "a".to_string(),
+                next_attempt: 2,
+                delay_ms: 100
+            }
+        );
+        assert!(flow.revision() > revision);
+        assert_eq!(flow.record("a").unwrap().outcome(), Outcome::ConfirmedFailure);
+        assert_eq!(flow.record("a").unwrap().attempts(), 1);
+        assert_eq!(flow.record("b").unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(flow.record("c").unwrap().outcome(), Outcome::Unknown);
+        assert_eq!(flow.inbox().len(), 2);
+        assert!(!flow
+            .inbox()
+            .iter()
+            .any(|item| item.action_key() == "a"
+                && item.reason() == ManualItemReason::UnknownOutcome));
+        assert!(flow
+            .inbox()
+            .iter()
+            .any(|item| item.action_key() == "b"
+                && item.reason() == ManualItemReason::UnknownOutcome));
+        assert!(flow
+            .inbox()
+            .iter()
+            .any(|item| item.action_key() == "c"
+                && item.reason() == ManualItemReason::UnknownOutcome));
+        let parsed = RecoveryState::parse(&flow.encode().unwrap()).unwrap();
+        assert_eq!(parsed, flow);
+    }
+
+    #[test]
+    fn probe_failure_at_bound_clears_unknown_outcome_and_keeps_manual_review() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::Unknown)
+            .unwrap();
+        flow.record_probe("a", ProbeResult::Inconclusive).unwrap();
+        assert_eq!(flow.inbox().len(), 1);
+        assert_eq!(flow.inbox()[0].action_key(), "a");
+        assert_eq!(flow.inbox()[0].reason(), ManualItemReason::UnknownOutcome);
+        let review = flow
+            .record_probe("a", ProbeResult::ConfirmedFailure)
+            .unwrap();
+        assert_eq!(
+            review,
+            RecoveryDecision::ManualReview {
+                action_key: "a".to_string(),
+                reason: ManualItemReason::RetriesExhausted,
+            }
+        );
+        assert_eq!(flow.record("a").unwrap().outcome(), Outcome::ConfirmedFailure);
+        assert_eq!(flow.inbox().len(), 1);
+        assert_eq!(flow.inbox()[0].action_key(), "a");
+        assert_eq!(flow.inbox()[0].reason(), ManualItemReason::RetriesExhausted);
         let parsed = RecoveryState::parse(&flow.encode().unwrap()).unwrap();
         assert_eq!(parsed, flow);
     }
@@ -1293,6 +1403,103 @@ mod tests {
         assert_eq!(
             code(bounded.record_attempt("overflow", "n", true, 1, Outcome::ConfirmedSuccess)),
             "GRAPH_RECOVERY_LIMIT_INVALID"
+        );
+    }
+
+    #[test]
+    fn durable_receipt_mismatch_is_rejected_after_restoration() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("b", "nb", false, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("d", "nd", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.build_compensation_plan().unwrap();
+        flow.record_attempt("comp:c", "nc", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        let encoded = flow.encode().unwrap();
+        assert_eq!(RecoveryState::parse(&encoded).unwrap(), flow);
+        let replayed_key = encoded.replace(
+            "\"key\":\"comp:c\",\"nodeId\":\"nc\"",
+            "\"key\":\"comp:c\",\"nodeId\":\"na\"",
+        );
+        assert_eq!(
+            code(RecoveryState::parse(&replayed_key)),
+            "GRAPH_RECOVERY_STATE_INVALID"
+        );
+        let orphaned = encoded.replace("\"key\":\"comp:c\"", "\"key\":\"comp:zz\"");
+        assert_eq!(
+            code(RecoveryState::parse(&orphaned)),
+            "GRAPH_RECOVERY_STATE_INVALID"
+        );
+        let flipped = encoded.replace(
+            "\"key\":\"comp:c\",\"nodeId\":\"nc\",\"outcome\":\"confirmedSuccess\",\"attempts\":1,\"reversible\":true",
+            "\"key\":\"comp:c\",\"nodeId\":\"nc\",\"outcome\":\"confirmedSuccess\",\"attempts\":1,\"reversible\":false",
+        );
+        assert_eq!(
+            code(RecoveryState::parse(&flipped)),
+            "GRAPH_RECOVERY_STATE_INVALID"
+        );
+
+        let mut shared = state(1);
+        shared
+            .record_attempt("a", "n", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        shared
+            .record_attempt("b", "n", false, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        shared
+            .record_attempt("d", "n", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        shared.build_compensation_plan().unwrap();
+        let encoded = shared.encode().unwrap();
+        assert_eq!(RecoveryState::parse(&encoded).unwrap(), shared);
+        let moved = encoded.replace(
+            "\"actionKey\":\"b\",\"nodeId\":\"n\",\"reason\":\"uncompensableIrreversible\"",
+            "\"actionKey\":\"a\",\"nodeId\":\"n\",\"reason\":\"uncompensableIrreversible\"",
+        );
+        assert_eq!(
+            code(RecoveryState::parse(&moved)),
+            "GRAPH_RECOVERY_STATE_INVALID"
+        );
+
+        let mut versioned = state(3);
+        versioned
+            .record_attempt("f1", "n", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        versioned
+            .record_attempt("f2", "n", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        versioned
+            .record_attempt("f2", "n", true, 2, Outcome::ConfirmedFailure)
+            .unwrap();
+        versioned
+            .record_attempt("f2", "n", true, 3, Outcome::ConfirmedFailure)
+            .unwrap();
+        let encoded = versioned.encode().unwrap();
+        assert_eq!(RecoveryState::parse(&encoded).unwrap(), versioned);
+        let stale = encoded.replace("\"actionKey\":\"f2\"", "\"actionKey\":\"f1\"");
+        assert_eq!(
+            code(RecoveryState::parse(&stale)),
+            "GRAPH_RECOVERY_STATE_INVALID"
+        );
+
+        let mut probed = state(3);
+        probed
+            .record_attempt("u", "n", true, 1, Outcome::Unknown)
+            .unwrap();
+        probed
+            .record_attempt("a", "n", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        probed.record_probe("u", ProbeResult::Inconclusive).unwrap();
+        let encoded = probed.encode().unwrap();
+        let moved = encoded.replace("\"actionKey\":\"u\"", "\"actionKey\":\"a\"");
+        assert_eq!(
+            code(RecoveryState::parse(&moved)),
+            "GRAPH_RECOVERY_STATE_INVALID"
         );
     }
 }
