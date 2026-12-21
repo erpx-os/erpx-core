@@ -1,11 +1,13 @@
 pub mod command_json;
 pub mod default_workflow;
+pub mod graph_action;
 pub mod graph_branch;
 pub mod graph_checkpoint;
 pub mod graph_condition;
 pub mod graph_document;
 pub mod graph_join;
 pub mod graph_loop;
+pub mod graph_migration;
 pub mod graph_simulation;
 pub mod graph_subflow;
 pub mod guest_account_compat;

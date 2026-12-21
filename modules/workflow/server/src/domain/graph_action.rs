@@ -1,0 +1,1171 @@
+use super::flow_command_target::flow_command_target;
+use super::graph_condition::ConditionValue;
+use super::graph_document::{GraphDocument, NodeKind};
+use super::routing_attention::FlowKind;
+use erpx_platform_shared_server::public::BusinessError;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::Value;
+use std::collections::HashSet;
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const MAX_BYTES: usize = 512 * 1024;
+pub const MAX_ACTIONS: usize = 512;
+pub const MAX_FIELDS: usize = 64;
+pub const MAX_PERMISSIONS: usize = 32;
+pub const MAX_DENIED_FIELDS: usize = 128;
+pub const MAX_ID_CHARS: usize = 128;
+
+const SCRIPT_KEYS: [&str; 4] = ["script", "expression", "eval", "code"];
+
+fn invalid() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_ACTION_INVALID",
+        "Provide a valid published action catalogue with versioned schemas.",
+    )
+}
+
+fn unsupported() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_VERSION_UNSUPPORTED",
+        "Provide a supported action catalogue version.",
+    )
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_ID_CHARS
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn script_field(value: &str) -> bool {
+    SCRIPT_KEYS
+        .iter()
+        .any(|blocked| value.trim().eq_ignore_ascii_case(blocked))
+}
+
+fn valid_field(value: &str) -> bool {
+    valid_id(value) && !script_field(value)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GraphActionError {
+    Invalid,
+    Unknown {
+        owner: String,
+        action: String,
+    },
+    Stale {
+        owner: String,
+        action: String,
+        bound: u32,
+        published: u32,
+    },
+    PermissionDenied {
+        permission: String,
+    },
+    SeparationDenied,
+    DeniedField(String),
+    UnknownField(String),
+    MissingField(String),
+    TypeMismatch(String),
+    Binding(&'static str),
+}
+
+impl GraphActionError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid => "GRAPH_ACTION_INVALID",
+            Self::Unknown { .. } => "GRAPH_ACTION_UNKNOWN",
+            Self::Stale { .. } => "GRAPH_ACTION_STALE",
+            Self::PermissionDenied { .. } => "GRAPH_ACTION_PERMISSION_DENIED",
+            Self::SeparationDenied => "GRAPH_ACTION_SEPARATION_DENIED",
+            Self::DeniedField(_) => "GRAPH_ACTION_FIELD_DENIED",
+            Self::UnknownField(_) => "GRAPH_ACTION_UNKNOWN_FIELD",
+            Self::MissingField(_) => "GRAPH_ACTION_MISSING_FIELD",
+            Self::TypeMismatch(_) => "GRAPH_ACTION_TYPE_MISMATCH",
+            Self::Binding(_) => "GRAPH_ACTION_BINDING_INVALID",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldKind {
+    Bool,
+    Integer,
+    Text,
+}
+
+fn value_matches(kind: FieldKind, value: &ConditionValue) -> bool {
+    matches!(
+        (kind, value),
+        (FieldKind::Bool, ConditionValue::Boolean(_))
+            | (FieldKind::Integer, ConditionValue::Integer(_))
+            | (FieldKind::Text, ConditionValue::Text(_))
+    )
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FieldSchema {
+    pub name: String,
+    pub kind: FieldKind,
+    pub required: bool,
+}
+
+impl FieldSchema {
+    pub fn new(name: &str, kind: FieldKind, required: bool) -> Result<Self, BusinessError> {
+        if !valid_field(name) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            kind,
+            required,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn kind(&self) -> FieldKind {
+        self.kind
+    }
+
+    pub fn required(&self) -> bool {
+        self.required
+    }
+}
+
+fn canonical_fields(fields: &mut [FieldSchema]) -> Result<(), BusinessError> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for field in fields.iter() {
+        if !valid_field(&field.name) || !seen.insert(field.name.as_str()) {
+            return Err(invalid());
+        }
+    }
+    fields.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedAction {
+    owner: FlowKind,
+    name: String,
+    schema_version: u32,
+    input: Vec<FieldSchema>,
+    output: Vec<FieldSchema>,
+    permissions: Vec<String>,
+    separate_approver: bool,
+}
+
+impl PublishedAction {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        owner: FlowKind,
+        name: &str,
+        schema_version: u32,
+        mut input: Vec<FieldSchema>,
+        mut output: Vec<FieldSchema>,
+        mut permissions: Vec<String>,
+        separate_approver: bool,
+    ) -> Result<Self, BusinessError> {
+        if !valid_id(name) || schema_version == 0 {
+            return Err(invalid());
+        }
+        if input.len() > MAX_FIELDS || output.len() > MAX_FIELDS {
+            return Err(invalid());
+        }
+        canonical_fields(&mut input)?;
+        canonical_fields(&mut output)?;
+        if permissions.is_empty() || permissions.len() > MAX_PERMISSIONS {
+            return Err(invalid());
+        }
+        for permission in permissions.iter() {
+            if !valid_id(permission) {
+                return Err(invalid());
+            }
+        }
+        permissions.sort();
+        permissions.dedup();
+        if permissions.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            owner,
+            name: name.to_owned(),
+            schema_version,
+            input,
+            output,
+            permissions,
+            separate_approver,
+        })
+    }
+
+    pub fn owner(&self) -> FlowKind {
+        self.owner
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    pub fn input(&self) -> &[FieldSchema] {
+        &self.input
+    }
+
+    pub fn output(&self) -> &[FieldSchema] {
+        &self.output
+    }
+
+    pub fn permissions(&self) -> &[String] {
+        &self.permissions
+    }
+
+    pub fn requires_separate_approver(&self) -> bool {
+        self.separate_approver
+    }
+
+    fn input_field(&self, name: &str) -> Option<&FieldSchema> {
+        self.input.iter().find(|field| field.name == name)
+    }
+
+    fn output_field(&self, name: &str) -> Option<&FieldSchema> {
+        self.output.iter().find(|field| field.name == name)
+    }
+}
+
+impl Serialize for PublishedAction {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(7))?;
+        map.serialize_entry("owner", self.owner.as_str())?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("schemaVersion", &self.schema_version)?;
+        map.serialize_entry("input", &self.input)?;
+        map.serialize_entry("output", &self.output)?;
+        map.serialize_entry("permissions", &self.permissions)?;
+        map.serialize_entry("separateApprover", &self.separate_approver)?;
+        map.end()
+    }
+}
+
+pub fn owner_action(
+    operation: &str,
+    id: &str,
+    input: Option<&Value>,
+) -> Option<(FlowKind, String)> {
+    let target = flow_command_target(operation, id, input)?;
+    Some((FlowKind::parse(&target.kind)?, target.action))
+}
+
+pub trait ActionCataloguePort {
+    fn published(&self, owner: FlowKind, action: &str) -> Option<&PublishedAction>;
+    fn denied_fields(&self) -> &[String];
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawAction {
+    owner: String,
+    name: String,
+    schema_version: u32,
+    input: Vec<FieldSchema>,
+    output: Vec<FieldSchema>,
+    permissions: Vec<String>,
+    separate_approver: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawCatalogue {
+    version: u32,
+    denied_fields: Vec<String>,
+    actions: Vec<RawAction>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", try_from = "RawCatalogue")]
+pub struct ActionCatalogue {
+    version: u32,
+    denied_fields: Vec<String>,
+    actions: Vec<PublishedAction>,
+}
+
+impl TryFrom<RawCatalogue> for ActionCatalogue {
+    type Error = BusinessError;
+
+    fn try_from(raw: RawCatalogue) -> Result<Self, BusinessError> {
+        let mut actions = Vec::with_capacity(raw.actions.len());
+        for action in raw.actions {
+            let owner = FlowKind::parse(&action.owner).ok_or_else(invalid)?;
+            actions.push(PublishedAction::new(
+                owner,
+                &action.name,
+                action.schema_version,
+                action.input,
+                action.output,
+                action.permissions,
+                action.separate_approver,
+            )?);
+        }
+        Self::build(raw.version, raw.denied_fields, actions)
+    }
+}
+
+impl ActionCatalogue {
+    pub fn new(
+        denied_fields: Vec<String>,
+        actions: Vec<PublishedAction>,
+    ) -> Result<Self, BusinessError> {
+        Self::build(SCHEMA_VERSION, denied_fields, actions)
+    }
+
+    fn build(
+        version: u32,
+        mut denied_fields: Vec<String>,
+        mut actions: Vec<PublishedAction>,
+    ) -> Result<Self, BusinessError> {
+        if version != SCHEMA_VERSION {
+            return Err(unsupported());
+        }
+        if denied_fields.len() > MAX_DENIED_FIELDS {
+            return Err(invalid());
+        }
+        denied_fields.sort();
+        let mut denied: HashSet<&str> = HashSet::new();
+        for field in denied_fields.iter() {
+            if !valid_field(field) || !denied.insert(field.as_str()) {
+                return Err(invalid());
+            }
+        }
+        if actions.is_empty() || actions.len() > MAX_ACTIONS {
+            return Err(invalid());
+        }
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        for action in actions.iter() {
+            if !seen.insert((action.owner.as_str(), action.name.as_str())) {
+                return Err(invalid());
+            }
+            for field in action.input.iter().chain(action.output.iter()) {
+                if denied.contains(field.name.as_str()) {
+                    return Err(invalid());
+                }
+            }
+        }
+        actions.sort_by(|left, right| {
+            (left.owner.as_str(), &left.name).cmp(&(right.owner.as_str(), &right.name))
+        });
+        Ok(Self {
+            version,
+            denied_fields,
+            actions,
+        })
+    }
+
+    pub fn parse(json: &str) -> Result<Self, BusinessError> {
+        if json.len() > MAX_BYTES {
+            return Err(invalid());
+        }
+        let raw: RawCatalogue = serde_json::from_str(json).map_err(|_| invalid())?;
+        Self::try_from(raw)
+    }
+
+    pub fn encode(&self) -> Result<String, BusinessError> {
+        let encoded = serde_json::to_string(self).map_err(|_| invalid())?;
+        if encoded.len() > MAX_BYTES {
+            return Err(invalid());
+        }
+        Ok(encoded)
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn denied_fields(&self) -> &[String] {
+        &self.denied_fields
+    }
+
+    pub fn actions(&self) -> &[PublishedAction] {
+        &self.actions
+    }
+
+    pub fn for_owner(&self, owner: FlowKind) -> impl Iterator<Item = &PublishedAction> {
+        self.actions
+            .iter()
+            .filter(move |action| action.owner == owner)
+    }
+
+    pub fn get(&self, owner: FlowKind, action: &str) -> Option<&PublishedAction> {
+        self.actions
+            .iter()
+            .find(|item| item.owner == owner && item.name == action)
+    }
+}
+
+impl ActionCataloguePort for ActionCatalogue {
+    fn published(&self, owner: FlowKind, action: &str) -> Option<&PublishedAction> {
+        self.get(owner, action)
+    }
+
+    fn denied_fields(&self) -> &[String] {
+        &self.denied_fields
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActionBinding<'a> {
+    pub node_id: &'a str,
+    pub owner: &'a str,
+    pub action: &'a str,
+    pub schema_version: u32,
+    pub fields: &'a [&'a str],
+}
+
+pub type ActionRecord = [(String, ConditionValue)];
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundAction {
+    node_id: String,
+    published: PublishedAction,
+    fields: Vec<String>,
+    denied_fields: Vec<String>,
+}
+
+impl BoundAction {
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    pub fn published(&self) -> &PublishedAction {
+        &self.published
+    }
+
+    pub fn owner(&self) -> FlowKind {
+        self.published.owner
+    }
+
+    pub fn action(&self) -> &str {
+        &self.published.name
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        self.published.schema_version
+    }
+
+    pub fn fields(&self) -> &[String] {
+        &self.fields
+    }
+
+    pub fn require_invocable(
+        &self,
+        granted_permissions: &[String],
+        actor_id: &str,
+        requester_id: Option<&str>,
+        input: &ActionRecord,
+    ) -> Result<(), GraphActionError> {
+        require_invocable(
+            &self.published,
+            &self.denied_fields,
+            granted_permissions,
+            actor_id,
+            requester_id,
+            input,
+        )
+    }
+
+    pub fn validate_output(&self, output: &ActionRecord) -> Result<(), GraphActionError> {
+        validate_output(&self.published, &self.denied_fields, output)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompiledActions {
+    actions: Vec<BoundAction>,
+}
+
+impl CompiledActions {
+    pub fn actions(&self) -> &[BoundAction] {
+        &self.actions
+    }
+
+    pub fn get(&self, node_id: &str) -> Option<&BoundAction> {
+        self.actions.iter().find(|bound| bound.node_id == node_id)
+    }
+}
+
+fn binding_error(reason: &'static str) -> GraphActionError {
+    GraphActionError::Binding(reason)
+}
+
+fn check_fields(
+    published: &PublishedAction,
+    denied_fields: &[String],
+    present: &ActionRecord,
+    input_side: bool,
+) -> Result<(), GraphActionError> {
+    let denied: HashSet<&str> = denied_fields.iter().map(String::as_str).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (name, value) in present {
+        if denied.contains(name.as_str()) {
+            return Err(GraphActionError::DeniedField(name.clone()));
+        }
+        if !valid_field(name) {
+            return Err(GraphActionError::Invalid);
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(GraphActionError::Invalid);
+        }
+        let found = if input_side {
+            published.input_field(name)
+        } else {
+            published.output_field(name)
+        };
+        let schema = found.ok_or_else(|| GraphActionError::UnknownField(name.clone()))?;
+        if !value_matches(schema.kind, value) {
+            return Err(GraphActionError::TypeMismatch(name.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn require_present(schema: &[FieldSchema], present: &ActionRecord) -> Result<(), GraphActionError> {
+    for field in schema {
+        if field.required && !present.iter().any(|(name, _)| name == &field.name) {
+            return Err(GraphActionError::MissingField(field.name.clone()));
+        }
+    }
+    Ok(())
+}
+
+pub fn require_invocable(
+    published: &PublishedAction,
+    denied_fields: &[String],
+    granted_permissions: &[String],
+    actor_id: &str,
+    requester_id: Option<&str>,
+    input: &ActionRecord,
+) -> Result<(), GraphActionError> {
+    if !valid_id(actor_id) {
+        return Err(GraphActionError::Invalid);
+    }
+    for permission in published.permissions.iter() {
+        if !granted_permissions.contains(permission) {
+            return Err(GraphActionError::PermissionDenied {
+                permission: permission.clone(),
+            });
+        }
+    }
+    if published.separate_approver {
+        let separated =
+            requester_id.is_some_and(|requester| !requester.is_empty() && requester != actor_id);
+        if !separated {
+            return Err(GraphActionError::SeparationDenied);
+        }
+    }
+    check_fields(published, denied_fields, input, true)?;
+    require_present(&published.input, input)
+}
+
+pub fn validate_output(
+    published: &PublishedAction,
+    denied_fields: &[String],
+    output: &ActionRecord,
+) -> Result<(), GraphActionError> {
+    check_fields(published, denied_fields, output, false)?;
+    require_present(&published.output, output)
+}
+
+pub fn compile_actions(
+    document: &GraphDocument,
+    bindings: &[ActionBinding<'_>],
+    catalogue: &dyn ActionCataloguePort,
+) -> Result<CompiledActions, GraphActionError> {
+    let required: Vec<&str> = document
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, NodeKind::Task | NodeKind::Approval))
+        .map(|node| node.id.as_str())
+        .collect();
+    let required_set: HashSet<&str> = required.iter().copied().collect();
+    let denied: HashSet<&str> = catalogue
+        .denied_fields()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut by_node: std::collections::HashMap<&str, &ActionBinding<'_>> =
+        std::collections::HashMap::with_capacity(required.len());
+    for binding in bindings {
+        if !valid_id(binding.node_id) {
+            return Err(binding_error("node_id"));
+        }
+        if !required_set.contains(binding.node_id) {
+            return Err(binding_error("unused"));
+        }
+        if binding.owner.is_empty() || !valid_id(binding.action) || binding.schema_version == 0 {
+            return Err(GraphActionError::Invalid);
+        }
+        let mut seen_fields: HashSet<&str> = HashSet::new();
+        for field in binding.fields {
+            if denied.contains(field) {
+                return Err(GraphActionError::DeniedField(field.to_string()));
+            }
+            if !valid_field(field) || !seen_fields.insert(field) {
+                return Err(GraphActionError::Invalid);
+            }
+        }
+        if by_node.insert(binding.node_id, binding).is_some() {
+            return Err(binding_error("duplicate"));
+        }
+    }
+    for node_id in &required {
+        if !by_node.contains_key(node_id) {
+            return Err(binding_error("missing"));
+        }
+    }
+    let denied_fields = catalogue.denied_fields().to_vec();
+    let mut compiled = Vec::with_capacity(required.len());
+    for node_id in &required {
+        let binding = by_node[node_id];
+        let owner = FlowKind::parse(binding.owner).ok_or_else(|| GraphActionError::Unknown {
+            owner: binding.owner.to_owned(),
+            action: binding.action.to_owned(),
+        })?;
+        let published = catalogue.published(owner, binding.action).ok_or_else(|| {
+            GraphActionError::Unknown {
+                owner: binding.owner.to_owned(),
+                action: binding.action.to_owned(),
+            }
+        })?;
+        if binding.schema_version != published.schema_version {
+            return Err(GraphActionError::Stale {
+                owner: binding.owner.to_owned(),
+                action: binding.action.to_owned(),
+                bound: binding.schema_version,
+                published: published.schema_version,
+            });
+        }
+        for field in binding.fields {
+            if published.input_field(field).is_none() {
+                return Err(GraphActionError::UnknownField(field.to_string()));
+            }
+        }
+        compiled.push(BoundAction {
+            node_id: node_id.to_string(),
+            published: published.clone(),
+            fields: binding
+                .fields
+                .iter()
+                .map(|field| field.to_string())
+                .collect(),
+            denied_fields: denied_fields.clone(),
+        });
+    }
+    Ok(CompiledActions { actions: compiled })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::graph_document::{EdgeKind, GraphEdge, GraphNode};
+    use serde_json::json;
+
+    fn field(name: &str, kind: FieldKind, required: bool) -> FieldSchema {
+        FieldSchema::new(name, kind, required).unwrap()
+    }
+
+    fn submit(schema_version: u32) -> PublishedAction {
+        PublishedAction::new(
+            FlowKind::Expense,
+            "submit",
+            schema_version,
+            vec![
+                field("note", FieldKind::Text, false),
+                field("amount", FieldKind::Integer, true),
+            ],
+            vec![field("receipt", FieldKind::Text, true)],
+            vec!["expense.submit".to_owned()],
+            false,
+        )
+        .unwrap()
+    }
+
+    fn approve() -> PublishedAction {
+        PublishedAction::new(
+            FlowKind::Expense,
+            "approve",
+            1,
+            vec![field("decision", FieldKind::Bool, true)],
+            vec![field("receipt", FieldKind::Text, true)],
+            vec!["expense.approve".to_owned()],
+            true,
+        )
+        .unwrap()
+    }
+
+    fn catalogue() -> ActionCatalogue {
+        ActionCatalogue::new(vec!["secret".to_owned()], vec![submit(1), approve()]).unwrap()
+    }
+
+    fn node(id: &str, kind: NodeKind) -> GraphNode {
+        GraphNode {
+            id: id.into(),
+            kind,
+            label: None,
+            config: None,
+        }
+    }
+
+    fn edge(id: &str, from: &str, to: &str) -> GraphEdge {
+        GraphEdge {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            kind: EdgeKind::Next,
+            label: None,
+            config: None,
+        }
+    }
+
+    fn document() -> GraphDocument {
+        let mut gate = node("c", NodeKind::Condition);
+        gate.config = Some(json!({ "conditionId": "route-1" }));
+        GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                node("t", NodeKind::Task),
+                node("a", NodeKind::Approval),
+                gate,
+                node("e", NodeKind::End),
+                node("e2", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "t"),
+                edge("e2", "t", "a"),
+                edge("e3", "a", "c"),
+                edge("e4", "c", "e"),
+                edge("e5", "c", "e2"),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn bind<'a>(
+        node_id: &'a str,
+        action: &'a str,
+        version: u32,
+        fields: &'a [&'a str],
+    ) -> ActionBinding<'a> {
+        ActionBinding {
+            node_id,
+            owner: "expense",
+            action,
+            schema_version: version,
+            fields,
+        }
+    }
+
+    fn valid_bindings<'a>() -> [ActionBinding<'a>; 2] {
+        [
+            bind("t", "submit", 1, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ]
+    }
+
+    fn record(items: &[(&str, ConditionValue)]) -> Vec<(String, ConditionValue)> {
+        items
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
+    }
+
+    fn amount(value: i64) -> Vec<(String, ConditionValue)> {
+        record(&[("amount", ConditionValue::Integer(value))])
+    }
+
+    fn code(result: Result<CompiledActions, GraphActionError>) -> &'static str {
+        result.unwrap_err().code()
+    }
+
+    #[test]
+    fn catalogue_round_trip_is_canonical() {
+        let shuffled =
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![approve(), submit(1)]).unwrap();
+        let encoded = shuffled.encode().unwrap();
+        let parsed = ActionCatalogue::parse(&encoded).unwrap();
+        assert_eq!(parsed, catalogue());
+        assert_eq!(parsed.version(), SCHEMA_VERSION);
+        assert_eq!(parsed.for_owner(FlowKind::Expense).count(), 2);
+        assert_eq!(parsed.for_owner(FlowKind::Leave).count(), 0);
+        let names: Vec<&str> = parsed.actions().iter().map(PublishedAction::name).collect();
+        assert_eq!(names, vec!["approve", "submit"]);
+        let submit = parsed.get(FlowKind::Expense, "submit").unwrap();
+        assert_eq!(submit.owner(), FlowKind::Expense);
+        assert_eq!(submit.schema_version(), 1);
+        assert_eq!(submit.input()[0].name(), "amount");
+        assert!(submit.input()[0].required());
+        assert_eq!(submit.permissions(), ["expense.submit"]);
+        assert!(!submit.requires_separate_approver());
+        assert!(parsed
+            .get(FlowKind::Expense, "approve")
+            .unwrap()
+            .requires_separate_approver());
+    }
+
+    #[test]
+    fn catalogue_rejects_invalid_publications() {
+        let text = catalogue().encode().unwrap();
+        let bumped = text.replace("\"version\":1", "\"version\":2");
+        assert_eq!(
+            ActionCatalogue::parse(&bumped).unwrap_err().code,
+            "GRAPH_VERSION_UNSUPPORTED"
+        );
+        let unknown_owner = text.replace("\"owner\":\"expense\"", "\"owner\":\"galaxy\"");
+        assert_eq!(
+            ActionCatalogue::parse(&unknown_owner).unwrap_err().code,
+            "GRAPH_ACTION_INVALID"
+        );
+        assert_eq!(
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![submit(1), submit(1)])
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+        let denied_schema = PublishedAction::new(
+            FlowKind::Expense,
+            "peek",
+            1,
+            vec![field("secret", FieldKind::Text, true)],
+            vec![],
+            vec!["expense.peek".to_owned()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![denied_schema])
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+        assert_eq!(
+            FieldSchema::new("script", FieldKind::Text, true)
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+        assert_eq!(
+            PublishedAction::new(FlowKind::Expense, "open", 1, vec![], vec![], vec![], false,)
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+        assert_eq!(
+            PublishedAction::new(
+                FlowKind::Expense,
+                "open",
+                1,
+                vec![
+                    field("note", FieldKind::Text, false),
+                    field("note", FieldKind::Text, true),
+                ],
+                vec![],
+                vec!["expense.open".to_owned()],
+                false,
+            )
+            .unwrap_err()
+            .code,
+            "GRAPH_ACTION_INVALID"
+        );
+    }
+
+    #[test]
+    fn owner_action_maps_operation_to_coarse_and_fine() {
+        assert_eq!(
+            owner_action("expense.submit", "r1", None),
+            Some((FlowKind::Expense, "submit".to_owned()))
+        );
+        assert_eq!(
+            owner_action(
+                "expense.transition",
+                "r1",
+                Some(&json!({ "action": "approve" }))
+            ),
+            Some((FlowKind::Expense, "approve".to_owned()))
+        );
+        assert_eq!(owner_action("expense.create", "r1", None), None);
+        assert_eq!(owner_action("unknown.operation", "r1", None), None);
+    }
+
+    #[test]
+    fn compile_binds_task_and_approval_nodes_in_document_order() {
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let nodes: Vec<&str> = compiled
+            .actions()
+            .iter()
+            .map(BoundAction::node_id)
+            .collect();
+        assert_eq!(nodes, vec!["t", "a"]);
+        let task = compiled.get("t").unwrap();
+        assert_eq!(task.owner(), FlowKind::Expense);
+        assert_eq!(task.action(), "submit");
+        assert_eq!(task.schema_version(), 1);
+        assert_eq!(task.fields(), ["amount"]);
+        assert_eq!(compiled.get("ghost"), None);
+        let approval = compiled.get("a").unwrap();
+        assert!(approval.published().requires_separate_approver());
+    }
+
+    #[test]
+    fn compile_rejects_missing_duplicate_and_unused_bindings() {
+        let doc = document();
+        let cat = catalogue();
+        assert_eq!(
+            compile_actions(&doc, &[bind("t", "submit", 1, &["amount"])], &cat),
+            Err(GraphActionError::Binding("missing"))
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &[], &cat)),
+            "GRAPH_ACTION_BINDING_INVALID"
+        );
+        let dup = [
+            bind("t", "submit", 1, &["amount"]),
+            bind("t", "submit", 1, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &dup, &cat),
+            Err(GraphActionError::Binding("duplicate"))
+        );
+        let unused = [
+            bind("t", "submit", 1, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+            bind("c", "submit", 1, &["amount"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &unused, &cat),
+            Err(GraphActionError::Binding("unused"))
+        );
+        let ghost = [
+            bind("t", "submit", 1, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+            bind("ghost", "submit", 1, &["amount"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &ghost, &cat),
+            Err(GraphActionError::Binding("unused"))
+        );
+    }
+
+    #[test]
+    fn compile_rejects_unknown_owner_action_and_stale_schema() {
+        let doc = document();
+        let cat = catalogue();
+        let unknown = [
+            bind("t", "explode", 1, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &unknown, &cat),
+            Err(GraphActionError::Unknown {
+                owner: "expense".to_owned(),
+                action: "explode".to_owned(),
+            })
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &unknown, &cat)),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+        let stale = [
+            bind("t", "submit", 99, &["amount"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &stale, &cat),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 99,
+                published: 1,
+            })
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &stale, &cat)),
+            "GRAPH_ACTION_STALE"
+        );
+        let bad_owner = [
+            ActionBinding {
+                node_id: "t",
+                owner: "galaxy",
+                action: "submit",
+                schema_version: 1,
+                fields: &["amount"],
+            },
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            code(compile_actions(&doc, &bad_owner, &cat)),
+            "GRAPH_ACTION_UNKNOWN"
+        );
+    }
+
+    #[test]
+    fn compile_rejects_denied_and_unknown_binding_fields() {
+        let doc = document();
+        let cat = catalogue();
+        let denied = [
+            bind("t", "submit", 1, &["secret"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &denied, &cat),
+            Err(GraphActionError::DeniedField("secret".to_owned()))
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &denied, &cat)),
+            "GRAPH_ACTION_FIELD_DENIED"
+        );
+        let unknown = [
+            bind("t", "submit", 1, &["bogus"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        assert_eq!(
+            compile_actions(&doc, &unknown, &cat),
+            Err(GraphActionError::UnknownField("bogus".to_owned()))
+        );
+        assert_eq!(
+            code(compile_actions(&doc, &unknown, &cat)),
+            "GRAPH_ACTION_UNKNOWN_FIELD"
+        );
+    }
+
+    #[test]
+    fn invocation_checks_permissions_at_invocation_not_binding() {
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let task = compiled.get("t").unwrap();
+        assert_eq!(
+            task.require_invocable(&[], "user-1", None, &amount(42)),
+            Err(GraphActionError::PermissionDenied {
+                permission: "expense.submit".to_owned(),
+            })
+        );
+        assert_eq!(
+            task.require_invocable(&[], "user-1", None, &amount(42))
+                .unwrap_err()
+                .code(),
+            "GRAPH_ACTION_PERMISSION_DENIED"
+        );
+        assert!(task
+            .require_invocable(&["expense.submit".to_owned()], "user-1", None, &amount(42),)
+            .is_ok());
+    }
+
+    #[test]
+    fn invocation_enforces_approval_separation() {
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let approval = compiled.get("a").unwrap();
+        let granted = vec!["expense.approve".to_owned()];
+        let input = record(&[("decision", ConditionValue::Boolean(true))]);
+        assert_eq!(
+            approval.require_invocable(&granted, "user-1", Some("user-1"), &input),
+            Err(GraphActionError::SeparationDenied)
+        );
+        assert_eq!(
+            approval
+                .require_invocable(&granted, "user-1", Some("user-1"), &input)
+                .unwrap_err()
+                .code(),
+            "GRAPH_ACTION_SEPARATION_DENIED"
+        );
+        assert_eq!(
+            approval.require_invocable(&granted, "user-1", None, &input),
+            Err(GraphActionError::SeparationDenied)
+        );
+        assert!(approval
+            .require_invocable(&granted, "user-2", Some("user-1"), &input)
+            .is_ok());
+    }
+
+    #[test]
+    fn invocation_rejects_unknown_denied_missing_and_mistyped_fields() {
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let task = compiled.get("t").unwrap();
+        let granted = vec!["expense.submit".to_owned()];
+        let unknown = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("bogus", ConditionValue::Text("x".to_owned())),
+        ]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &unknown),
+            Err(GraphActionError::UnknownField("bogus".to_owned()))
+        );
+        let denied = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("secret", ConditionValue::Text("x".to_owned())),
+        ]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &denied),
+            Err(GraphActionError::DeniedField("secret".to_owned()))
+        );
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &[]),
+            Err(GraphActionError::MissingField("amount".to_owned()))
+        );
+        let mistyped = record(&[("amount", ConditionValue::Text("42".to_owned()))]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &mistyped),
+            Err(GraphActionError::TypeMismatch("amount".to_owned()))
+        );
+        let null_amount = record(&[("amount", ConditionValue::Null)]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &null_amount),
+            Err(GraphActionError::TypeMismatch("amount".to_owned()))
+        );
+        let duplicate = record(&[
+            ("amount", ConditionValue::Integer(1)),
+            ("amount", ConditionValue::Integer(2)),
+        ]);
+        assert_eq!(
+            task.require_invocable(&granted, "user-1", None, &duplicate),
+            Err(GraphActionError::Invalid)
+        );
+    }
+
+    #[test]
+    fn output_schema_is_versioned_and_enforced() {
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let task = compiled.get("t").unwrap();
+        let good = record(&[("receipt", ConditionValue::Text("r-1".to_owned()))]);
+        assert!(task.validate_output(&good).is_ok());
+        assert_eq!(
+            task.validate_output(&[]),
+            Err(GraphActionError::MissingField("receipt".to_owned()))
+        );
+        let unknown = record(&[
+            ("receipt", ConditionValue::Text("r-1".to_owned())),
+            ("extra", ConditionValue::Text("x".to_owned())),
+        ]);
+        assert_eq!(
+            task.validate_output(&unknown),
+            Err(GraphActionError::UnknownField("extra".to_owned()))
+        );
+        let mistyped = record(&[("receipt", ConditionValue::Integer(1))]);
+        assert_eq!(
+            task.validate_output(&mistyped),
+            Err(GraphActionError::TypeMismatch("receipt".to_owned()))
+        );
+    }
+}

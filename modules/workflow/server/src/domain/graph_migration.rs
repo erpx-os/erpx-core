@@ -1,0 +1,1232 @@
+use super::graph_checkpoint::{
+    CheckpointScope, CheckpointState, CheckpointStatus, StepReceipt, MAX_LOOPS, MAX_OUTPUT_CHARS,
+    MAX_STEPS,
+};
+use super::graph_document::{EdgeKind, GraphDocument, NodeKind, SCHEMA_VERSION as GRAPH_SCHEMA};
+use super::graph_loop::{LoopState, MAX_ITERATIONS as MAX_LOOP_ITERATIONS};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const MAX_BYTES: usize = 512 * 1024;
+pub const MAX_ID_CHARS: usize = 128;
+pub const MAX_ADDED_APPROVALS: usize = 512;
+
+fn invalid_input() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_INPUT_INVALID",
+        "Provide a valid migration key for this graph version migration.",
+    )
+}
+
+fn incompatible() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_INCOMPATIBLE",
+        "The target graph version cannot preserve the committed work of this run.",
+    )
+}
+
+fn pending() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_PENDING",
+        "Release the checkpoint lease and provide a current step before migrating.",
+    )
+}
+
+fn unknown_work() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_UNKNOWN_WORK",
+        "The checkpoint references work that is unknown in the pinned or target graph.",
+    )
+}
+
+fn terminated() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_TERMINATED",
+        "The checkpoint has already finished and cannot migrate.",
+    )
+}
+
+fn stale_version() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_MIGRATION_STALE_VERSION",
+        "Reload the checkpoint pin and provide a newer target graph revision.",
+    )
+}
+
+fn revision_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_MIGRATION_REVISION_CONFLICT",
+        "Reload the checkpoint and retry the graph version migration.",
+    )
+}
+
+fn scope_mismatch() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_SCOPE_MISMATCH",
+        "Provide a checkpoint for this tenant and run.",
+    )
+}
+
+fn plan_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_PLAN_INVALID",
+        "Provide a valid persisted graph migration plan.",
+    )
+}
+
+fn unsupported() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_VERSION_UNSUPPORTED",
+        "Provide a supported graph schema version.",
+    )
+}
+
+fn overflow() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_MIGRATION_OVERFLOW",
+        "The checkpoint revision cannot advance further.",
+    )
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_ID_CHARS
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn valid_output(value: &str) -> bool {
+    value.chars().count() <= MAX_OUTPUT_CHARS && !value.contains('\0')
+}
+
+fn next_adjacency<'a>(document: &'a GraphDocument) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &document.edges {
+        if edge.kind == EdgeKind::Next {
+            adjacency
+                .entry(edge.from.as_str())
+                .or_default()
+                .push(edge.to.as_str());
+        }
+    }
+    adjacency
+}
+
+fn reverse_adjacency<'a>(document: &'a GraphDocument) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &document.edges {
+        if edge.kind == EdgeKind::Next {
+            adjacency
+                .entry(edge.to.as_str())
+                .or_default()
+                .push(edge.from.as_str());
+        }
+    }
+    adjacency
+}
+
+fn reachable<'a>(
+    adjacency: &HashMap<&'a str, Vec<&'a str>>,
+    roots: &[&'a str],
+) -> HashSet<&'a str> {
+    let mut seen: HashSet<&str> = roots.iter().copied().collect();
+    let mut queue: VecDeque<&str> = roots.iter().copied().collect();
+    while let Some(current) = queue.pop_front() {
+        if let Some(next) = adjacency.get(current) {
+            for &node in next {
+                if seen.insert(node) {
+                    queue.push_back(node);
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn start_id(document: &GraphDocument) -> Option<&str> {
+    document
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::Start)
+        .map(|node| node.id.as_str())
+}
+
+fn loop_limit(document: &GraphDocument, node_id: &str) -> Option<u32> {
+    let node = document.node(node_id)?;
+    if node.kind != NodeKind::Loop {
+        return None;
+    }
+    let limit = node.config.as_ref()?.get("maxIterations")?.as_u64()?;
+    u32::try_from(limit).ok()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", try_from = "RawMigrationPlan")]
+pub struct MigrationPlan {
+    version: u32,
+    key: String,
+    graph_id: String,
+    from_revision: u64,
+    to_revision: u64,
+    from_schema_version: u32,
+    to_schema_version: u32,
+    scope: CheckpointScope,
+    base_revision: u64,
+    current_node: Option<String>,
+    steps: Vec<StepReceipt>,
+    loops: Vec<LoopState>,
+    added_approvals: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawMigrationPlan {
+    version: u32,
+    key: String,
+    graph_id: String,
+    from_revision: u64,
+    to_revision: u64,
+    from_schema_version: u32,
+    to_schema_version: u32,
+    scope: CheckpointScope,
+    base_revision: u64,
+    current_node: Option<String>,
+    steps: Vec<StepReceipt>,
+    loops: Vec<LoopState>,
+    added_approvals: Vec<String>,
+}
+
+impl TryFrom<RawMigrationPlan> for MigrationPlan {
+    type Error = BusinessError;
+
+    fn try_from(raw: RawMigrationPlan) -> Result<Self, BusinessError> {
+        let mut steps = raw.steps;
+        steps.sort_by(|left, right| left.node_id().cmp(right.node_id()));
+        let mut loops = raw.loops;
+        loops.sort_by(|left, right| left.loop_id().cmp(right.loop_id()));
+        let mut added_approvals = raw.added_approvals;
+        added_approvals.sort();
+        let plan = Self {
+            version: raw.version,
+            key: raw.key,
+            graph_id: raw.graph_id,
+            from_revision: raw.from_revision,
+            to_revision: raw.to_revision,
+            from_schema_version: raw.from_schema_version,
+            to_schema_version: raw.to_schema_version,
+            scope: raw.scope,
+            base_revision: raw.base_revision,
+            current_node: raw.current_node,
+            steps,
+            loops,
+            added_approvals,
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+}
+
+impl MigrationPlan {
+    pub fn parse(json: &str) -> Result<Self, BusinessError> {
+        if json.len() > MAX_BYTES {
+            return Err(plan_invalid());
+        }
+        let raw: RawMigrationPlan = serde_json::from_str(json).map_err(|_| plan_invalid())?;
+        Self::try_from(raw)
+    }
+
+    pub fn encode(&self) -> Result<String, BusinessError> {
+        self.validate()?;
+        let encoded = serde_json::to_string(self).map_err(|_| plan_invalid())?;
+        if encoded.len() > MAX_BYTES {
+            return Err(plan_invalid());
+        }
+        Ok(encoded)
+    }
+
+    fn validate(&self) -> Result<(), BusinessError> {
+        if self.version != SCHEMA_VERSION {
+            return Err(unsupported());
+        }
+        let scope_ok = valid_id(self.scope.tenant_id()) && valid_id(self.scope.run_id());
+        let schema_ok =
+            self.from_schema_version == GRAPH_SCHEMA && self.to_schema_version == GRAPH_SCHEMA;
+        let current_ok = self.current_node.as_deref().is_some_and(valid_id);
+        let steps_ok = self.steps.len() <= MAX_STEPS
+            && self.steps.iter().all(|step| {
+                valid_id(step.node_id()) && valid_id(step.key()) && valid_output(step.output())
+            })
+            && self
+                .steps
+                .windows(2)
+                .all(|pair| pair[0].node_id() < pair[1].node_id());
+        let step_keys_ok = {
+            let mut keys: Vec<&str> = self.steps.iter().map(|step| step.key()).collect();
+            keys.sort_unstable();
+            keys.windows(2).all(|pair| pair[0] != pair[1])
+        };
+        let loops_ok = self.loops.len() <= MAX_LOOPS
+            && self.loops.iter().all(|entry| {
+                valid_id(entry.loop_id())
+                    && (1..=MAX_LOOP_ITERATIONS).contains(&entry.limit())
+                    && entry.iteration() <= entry.limit()
+            })
+            && self
+                .loops
+                .windows(2)
+                .all(|pair| pair[0].loop_id() < pair[1].loop_id());
+        let added_ok = self.added_approvals.len() <= MAX_ADDED_APPROVALS
+            && self.added_approvals.iter().all(|node| valid_id(node))
+            && self
+                .added_approvals
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]);
+        if !valid_id(&self.key)
+            || !valid_id(&self.graph_id)
+            || !scope_ok
+            || !schema_ok
+            || self.to_revision <= self.from_revision
+            || !current_ok
+            || !steps_ok
+            || !step_keys_ok
+            || !loops_ok
+            || !added_ok
+        {
+            return Err(plan_invalid());
+        }
+        Ok(())
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn graph_id(&self) -> &str {
+        &self.graph_id
+    }
+
+    pub fn from_revision(&self) -> u64 {
+        self.from_revision
+    }
+
+    pub fn to_revision(&self) -> u64 {
+        self.to_revision
+    }
+
+    pub fn from_schema_version(&self) -> u32 {
+        self.from_schema_version
+    }
+
+    pub fn to_schema_version(&self) -> u32 {
+        self.to_schema_version
+    }
+
+    pub fn scope(&self) -> &CheckpointScope {
+        &self.scope
+    }
+
+    pub fn base_revision(&self) -> u64 {
+        self.base_revision
+    }
+
+    pub fn current_node(&self) -> Option<&str> {
+        self.current_node.as_deref()
+    }
+
+    pub fn steps(&self) -> &[StepReceipt] {
+        &self.steps
+    }
+
+    pub fn loops(&self) -> &[LoopState] {
+        &self.loops
+    }
+
+    pub fn added_approvals(&self) -> &[String] {
+        &self.added_approvals
+    }
+}
+
+pub fn plan_migration(
+    state: &CheckpointState,
+    old_document: &GraphDocument,
+    new_document: &GraphDocument,
+    new_graph_revision: u64,
+    key: &str,
+) -> Result<MigrationPlan, BusinessError> {
+    if !valid_id(key) {
+        return Err(invalid_input());
+    }
+    old_document.validate()?;
+    new_document.validate()?;
+    let resumed = state.resume()?;
+    match state.status() {
+        CheckpointStatus::Running => return Err(pending()),
+        CheckpointStatus::Finished => return Err(terminated()),
+        CheckpointStatus::Waiting => {}
+    }
+    resumed.verify_document(old_document)?;
+    let pin = resumed.pin();
+    let from_revision = pin.graph_revision();
+    if new_graph_revision <= from_revision {
+        return Err(stale_version());
+    }
+    if start_id(old_document) != start_id(new_document) {
+        return Err(incompatible());
+    }
+    let current = resumed.current_node().ok_or_else(pending)?.to_owned();
+    let completed: HashSet<&str> = resumed.steps().iter().map(|step| step.node_id()).collect();
+    for step in resumed.steps() {
+        let id = step.node_id();
+        let old_node = old_document.node(id).ok_or_else(unknown_work)?;
+        let new_node = new_document.node(id).ok_or_else(unknown_work)?;
+        if old_node.kind != new_node.kind {
+            return Err(incompatible());
+        }
+    }
+    let old_current = old_document.node(&current).ok_or_else(unknown_work)?;
+    let new_current = new_document.node(&current).ok_or_else(unknown_work)?;
+    if old_current.kind != new_current.kind {
+        return Err(incompatible());
+    }
+    for entry in resumed.loops() {
+        let id = entry.loop_id();
+        let old_node = old_document.node(id).ok_or_else(unknown_work)?;
+        let new_node = new_document.node(id).ok_or_else(unknown_work)?;
+        if old_node.kind != NodeKind::Loop || new_node.kind != NodeKind::Loop {
+            return Err(incompatible());
+        }
+        let limit = loop_limit(new_document, id).ok_or_else(incompatible)?;
+        if entry.iteration() > limit {
+            return Err(incompatible());
+        }
+    }
+    let new_next: HashSet<(&str, &str)> = new_document
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Next)
+        .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+        .collect();
+    for edge in &old_document.edges {
+        if edge.kind != EdgeKind::Next || !completed.contains(edge.from.as_str()) {
+            continue;
+        }
+        let taken = completed.contains(edge.to.as_str()) || edge.to == current;
+        if taken && !new_next.contains(&(edge.from.as_str(), edge.to.as_str())) {
+            return Err(incompatible());
+        }
+    }
+    let future_adjacency = next_adjacency(new_document);
+    let mut future = reachable(&future_adjacency, &[current.as_str()]);
+    future.remove(current.as_str());
+    future.retain(|node| !completed.contains(node));
+    let reverse = reverse_adjacency(new_document);
+    let mut past = reachable(&reverse, &[current.as_str()]);
+    past.remove(current.as_str());
+    past.retain(|node| !completed.contains(node));
+    let loop_ids: HashSet<&str> = resumed
+        .loops()
+        .iter()
+        .map(|entry| entry.loop_id())
+        .collect();
+    let mut added_approvals: Vec<String> = Vec::new();
+    for node in &new_document.nodes {
+        let id = node.id.as_str();
+        let new_kind = node.kind;
+        match old_document.node(id) {
+            Some(old_node) => {
+                if old_node.kind == new_kind {
+                    continue;
+                }
+                let committed = completed.contains(id) || id == current || loop_ids.contains(id);
+                if committed {
+                    return Err(incompatible());
+                }
+                match (old_node.kind, new_kind) {
+                    (NodeKind::Task, NodeKind::Approval) if future.contains(id) => {
+                        added_approvals.push(id.to_owned());
+                    }
+                    (NodeKind::Approval, NodeKind::Task) => {}
+                    _ => return Err(incompatible()),
+                }
+            }
+            None => {
+                if future.contains(id) {
+                    if new_kind == NodeKind::Approval {
+                        added_approvals.push(id.to_owned());
+                    }
+                } else if past.contains(id) {
+                    return Err(incompatible());
+                } else if new_kind == NodeKind::Approval {
+                    return Err(incompatible());
+                }
+            }
+        }
+    }
+    added_approvals.sort();
+    let plan = MigrationPlan {
+        version: SCHEMA_VERSION,
+        key: key.to_owned(),
+        graph_id: pin.graph_id().to_owned(),
+        from_revision,
+        to_revision: new_graph_revision,
+        from_schema_version: old_document.schema_version,
+        to_schema_version: new_document.schema_version,
+        scope: resumed.scope().clone(),
+        base_revision: resumed.revision(),
+        current_node: Some(current),
+        steps: resumed.steps().to_vec(),
+        loops: resumed.loops().to_vec(),
+        added_approvals,
+    };
+    plan.validate()?;
+    Ok(plan)
+}
+
+pub fn apply_migration(
+    state: &CheckpointState,
+    plan: &MigrationPlan,
+) -> Result<CheckpointState, BusinessError> {
+    plan.validate()?;
+    let base = state.resume()?;
+    match state.status() {
+        CheckpointStatus::Running => return Err(pending()),
+        CheckpointStatus::Finished => return Err(terminated()),
+        CheckpointStatus::Waiting => {}
+    }
+    if base.scope() != plan.scope() {
+        return Err(scope_mismatch());
+    }
+    let payload_matches = base.steps() == plan.steps()
+        && base.loops() == plan.loops()
+        && base.current_node() == plan.current_node();
+    let pin = base.pin();
+    let already = pin.graph_revision() == plan.to_revision() && pin.graph_id() == plan.graph_id();
+    if already {
+        let expected = plan.base_revision().checked_add(1).ok_or_else(overflow)?;
+        return if base.revision() == expected && payload_matches {
+            Ok(base)
+        } else {
+            Err(revision_conflict())
+        };
+    }
+    if pin.graph_id() != plan.graph_id()
+        || pin.graph_revision() != plan.from_revision()
+        || pin.graph_schema_version() != plan.from_schema_version()
+    {
+        return Err(stale_version());
+    }
+    if base.revision() != plan.base_revision() || !payload_matches {
+        return Err(revision_conflict());
+    }
+    let revision = base.revision().checked_add(1).ok_or_else(overflow)?;
+    let encoded = base.encode()?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&encoded).map_err(|_| plan_invalid())?;
+    let pin_value = value
+        .get_mut("pin")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(plan_invalid)?;
+    pin_value.insert(
+        "graphRevision".to_owned(),
+        serde_json::Value::from(plan.to_revision()),
+    );
+    pin_value.insert(
+        "graphSchemaVersion".to_owned(),
+        serde_json::Value::from(plan.to_schema_version()),
+    );
+    let root = value.as_object_mut().ok_or_else(plan_invalid)?;
+    root.insert("revision".to_owned(), serde_json::Value::from(revision));
+    let text = serde_json::to_string(&value).map_err(|_| plan_invalid())?;
+    let migrated = CheckpointState::parse(&text)?;
+    if migrated.pin().graph_revision() != plan.to_revision()
+        || migrated.pin().graph_schema_version() != plan.to_schema_version()
+        || migrated.revision() != revision
+        || migrated.steps() != plan.steps()
+        || migrated.loops() != plan.loops()
+        || migrated.current_node() != plan.current_node()
+    {
+        return Err(plan_invalid());
+    }
+    Ok(migrated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::graph_checkpoint::CheckpointScope;
+    use super::super::graph_document::{EdgeKind, GraphEdge, GraphNode};
+    use super::*;
+
+    fn node(id: &str, kind: NodeKind) -> GraphNode {
+        GraphNode {
+            id: id.into(),
+            kind,
+            label: None,
+            config: None,
+        }
+    }
+
+    fn edge(id: &str, from: &str, to: &str) -> GraphEdge {
+        GraphEdge {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            kind: EdgeKind::Next,
+            label: None,
+            config: None,
+        }
+    }
+
+    fn back(id: &str, from: &str, to: &str) -> GraphEdge {
+        GraphEdge {
+            kind: EdgeKind::Back,
+            ..edge(id, from, to)
+        }
+    }
+
+    fn doc(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> GraphDocument {
+        GraphDocument::new(nodes, edges).unwrap()
+    }
+
+    fn linear() -> GraphDocument {
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "e"),
+            ],
+        )
+    }
+
+    fn linear_approval() -> GraphDocument {
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "appr"),
+                edge("e4", "appr", "e"),
+            ],
+        )
+    }
+
+    fn scope() -> CheckpointScope {
+        CheckpointScope::new("tenant-1", "run-1").unwrap()
+    }
+
+    fn linear_state() -> CheckpointState {
+        let doc = linear();
+        let scope = scope();
+        CheckpointState::for_document(scope.clone(), "graph-1", 7, &doc, "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap()
+    }
+
+    fn code<T>(result: Result<T, BusinessError>) -> &'static str {
+        result.err().unwrap().code
+    }
+
+    fn planned() -> (CheckpointState, MigrationPlan) {
+        let state = linear_state();
+        let plan = plan_migration(&state, &linear(), &linear_approval(), 8, "mig-1").unwrap();
+        (state, plan)
+    }
+
+    #[test]
+    fn compatible_migration_auto_adds_future_approval_and_preserves_work() {
+        let (state, plan) = planned();
+        assert_eq!(plan.version(), SCHEMA_VERSION);
+        assert_eq!(plan.key(), "mig-1");
+        assert_eq!(plan.graph_id(), "graph-1");
+        assert_eq!(plan.from_revision(), 7);
+        assert_eq!(plan.to_revision(), 8);
+        assert_eq!(plan.from_schema_version(), 1);
+        assert_eq!(plan.to_schema_version(), 1);
+        assert_eq!(plan.scope(), &scope());
+        assert_eq!(plan.base_revision(), state.revision());
+        assert_eq!(plan.current_node(), Some("b"));
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.steps(), state.steps());
+        assert!(plan.loops().is_empty());
+        let migrated = apply_migration(&state, &plan).unwrap();
+        assert_eq!(migrated.pin().graph_id(), "graph-1");
+        assert_eq!(migrated.pin().graph_revision(), 8);
+        assert_eq!(migrated.pin().graph_schema_version(), 1);
+        assert_eq!(migrated.revision(), state.revision() + 1);
+        assert_eq!(migrated.status(), CheckpointStatus::Waiting);
+        assert_eq!(migrated.current_node(), Some("b"));
+        assert_eq!(migrated.steps(), state.steps());
+        assert_eq!(migrated.steps()[0].node_id(), "a");
+        assert_eq!(migrated.steps()[0].key(), "ka");
+        assert_eq!(migrated.steps()[0].output(), "out-a");
+        assert!(migrated.loops().is_empty());
+        migrated.verify_document(&linear_approval()).unwrap();
+    }
+
+    #[test]
+    fn future_task_turned_approval_is_auto_added() {
+        let old = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "e"),
+            ],
+        );
+        let new = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "c"),
+                edge("e4", "c", "e"),
+            ],
+        );
+        let plan = plan_migration(&linear_state(), &old, &new, 8, "mig-flip").unwrap();
+        assert_eq!(plan.added_approvals(), ["c"]);
+        assert_eq!(plan.current_node(), Some("b"));
+    }
+
+    #[test]
+    fn denies_removed_completed_and_current_work_as_unknown() {
+        let state = linear_state();
+        let without_a = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("b", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![edge("e1", "s", "b"), edge("e2", "b", "e")],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &linear(), &without_a, 8, "mig-1")),
+            "GRAPH_MIGRATION_UNKNOWN_WORK"
+        );
+        let without_b = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![edge("e1", "s", "a"), edge("e2", "a", "e")],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &linear(), &without_b, 8, "mig-1")),
+            "GRAPH_MIGRATION_UNKNOWN_WORK"
+        );
+    }
+
+    #[test]
+    fn denies_kind_changes_on_completed_and_current_steps() {
+        let state = linear_state();
+        let completed_as_approval = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Approval),
+                node("b", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &linear(),
+                &completed_as_approval,
+                8,
+                "mig-1"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let current_as_approval = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &linear(),
+                &current_as_approval,
+                8,
+                "mig-1"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_retroactive_insertions_before_the_current_step() {
+        let state = linear_state();
+        let past_approval = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("appr", NodeKind::Approval),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "appr"),
+                edge("e2", "appr", "a"),
+                edge("e3", "a", "b"),
+                edge("e4", "b", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &linear(),
+                &past_approval,
+                8,
+                "mig-1"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let past_task = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("z", NodeKind::Task),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "z"),
+                edge("e2", "z", "a"),
+                edge("e3", "a", "b"),
+                edge("e4", "b", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(&state, &linear(), &past_task, 8, "mig-1")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_stale_target_revisions_and_invalid_keys() {
+        let state = linear_state();
+        for revision in [7, 3, 0] {
+            assert_eq!(
+                code(plan_migration(
+                    &state,
+                    &linear(),
+                    &linear_approval(),
+                    revision,
+                    "mig-1"
+                )),
+                "GRAPH_MIGRATION_STALE_VERSION",
+                "{revision}"
+            );
+        }
+        for key in ["", "has space", "tab\tkey"] {
+            assert_eq!(
+                code(plan_migration(
+                    &state,
+                    &linear(),
+                    &linear_approval(),
+                    8,
+                    key
+                )),
+                "GRAPH_MIGRATION_INPUT_INVALID",
+                "{key:?}"
+            );
+        }
+        let mut tampered = linear_approval();
+        tampered.schema_version = 2;
+        assert_eq!(
+            code(plan_migration(&state, &linear(), &tampered, 8, "mig-1")),
+            "GRAPH_VERSION_UNSUPPORTED"
+        );
+    }
+
+    #[test]
+    fn denies_pending_and_finished_checkpoints() {
+        let scope = scope();
+        let running = CheckpointState::for_document(scope.clone(), "graph-1", 7, &linear(), "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap();
+        assert_eq!(
+            code(plan_migration(
+                &running,
+                &linear(),
+                &linear_approval(),
+                8,
+                "mig-1"
+            )),
+            "GRAPH_MIGRATION_PENDING"
+        );
+        let (_, plan) = planned();
+        assert_eq!(
+            code(apply_migration(&running, &plan)),
+            "GRAPH_MIGRATION_PENDING"
+        );
+        let finished = running.finish(1, &scope, 1, "kf").unwrap();
+        assert_eq!(
+            code(plan_migration(
+                &finished,
+                &linear(),
+                &linear_approval(),
+                8,
+                "mig-1"
+            )),
+            "GRAPH_MIGRATION_TERMINATED"
+        );
+        assert_eq!(
+            code(apply_migration(&finished, &plan)),
+            "GRAPH_MIGRATION_TERMINATED"
+        );
+    }
+
+    fn loop_doc(limit: u32, approval: bool) -> GraphDocument {
+        let mut gate = node("c", NodeKind::Condition);
+        gate.config = Some(serde_json::json!({ "conditionId": "route-1" }));
+        let mut iteration = node("l", NodeKind::Loop);
+        iteration.config = Some(serde_json::json!({ "maxIterations": limit }));
+        let (nodes, edges) = if approval {
+            (
+                vec![
+                    node("s", NodeKind::Start),
+                    gate,
+                    node("t", NodeKind::Task),
+                    iteration,
+                    node("appr", NodeKind::Approval),
+                    node("e", NodeKind::End),
+                ],
+                vec![
+                    edge("e1", "s", "c"),
+                    edge("e2", "c", "t"),
+                    back("e3", "t", "l"),
+                    edge("e4", "c", "l"),
+                    edge("e5", "l", "appr"),
+                    edge("e6", "appr", "e"),
+                ],
+            )
+        } else {
+            (
+                vec![
+                    node("s", NodeKind::Start),
+                    gate,
+                    node("t", NodeKind::Task),
+                    iteration,
+                    node("e", NodeKind::End),
+                ],
+                vec![
+                    edge("e1", "s", "c"),
+                    edge("e2", "c", "t"),
+                    back("e3", "t", "l"),
+                    edge("e4", "c", "l"),
+                    edge("e5", "l", "e"),
+                ],
+            )
+        };
+        doc(nodes, edges)
+    }
+
+    fn loop_state(advances: u32) -> CheckpointState {
+        let scope = scope();
+        let mut state =
+            CheckpointState::for_document(scope.clone(), "graph-1", 7, &loop_doc(3, false), "t")
+                .unwrap()
+                .acquire_lease(0, &scope)
+                .unwrap()
+                .add_loop(1, &scope, 1, "l", 3)
+                .unwrap();
+        for index in 0..advances {
+            let key = format!("lk{}", index + 1);
+            state = state
+                .advance_loop(state.revision(), &scope, 1, "l", &key)
+                .unwrap();
+        }
+        let completed = state
+            .complete_step(state.revision(), &scope, 1, "t", "kt", "out-t", Some("l"))
+            .unwrap();
+        let revision = completed.revision();
+        completed.release_lease(revision, &scope, 1).unwrap()
+    }
+
+    #[test]
+    fn preserves_loop_state_and_adds_approval_after_the_loop() {
+        let state = loop_state(1);
+        let plan = plan_migration(
+            &state,
+            &loop_doc(3, false),
+            &loop_doc(3, true),
+            8,
+            "mig-loop",
+        )
+        .unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.current_node(), Some("l"));
+        assert_eq!(plan.loops(), state.loops());
+        assert_eq!(plan.loops()[0].loop_id(), "l");
+        assert_eq!(plan.loops()[0].iteration(), 1);
+        assert_eq!(plan.loops()[0].limit(), 3);
+        let migrated = apply_migration(&state, &plan).unwrap();
+        assert_eq!(migrated.loops(), state.loops());
+        assert_eq!(migrated.steps(), state.steps());
+        assert_eq!(migrated.current_node(), Some("l"));
+        assert_eq!(migrated.pin().graph_revision(), 8);
+    }
+
+    #[test]
+    fn denies_loop_budget_shrunk_below_spent_iterations() {
+        let state = loop_state(2);
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &loop_doc(3, false),
+                &loop_doc(1, true),
+                8,
+                "mig-loop"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_loop_state_unknown_to_either_document() {
+        let scope = scope();
+        let state = CheckpointState::for_document(scope.clone(), "graph-1", 7, &linear(), "a")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .add_loop(1, &scope, 1, "ghost", 3)
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap();
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &linear(),
+                &linear_approval(),
+                8,
+                "mig-1"
+            )),
+            "GRAPH_MIGRATION_UNKNOWN_WORK"
+        );
+    }
+
+    fn branch_doc(rewired: bool) -> GraphDocument {
+        let mut gate = node("c", NodeKind::Condition);
+        gate.config = Some(serde_json::json!({ "conditionId": "route-1" }));
+        if rewired {
+            doc(
+                vec![
+                    node("s", NodeKind::Start),
+                    gate,
+                    node("x", NodeKind::Task),
+                    node("y", NodeKind::Task),
+                    node("z", NodeKind::Task),
+                    node("e", NodeKind::End),
+                ],
+                vec![
+                    edge("e1", "s", "c"),
+                    edge("e2", "c", "y"),
+                    edge("e3", "c", "z"),
+                    edge("e4", "y", "x"),
+                    edge("e5", "x", "e"),
+                    edge("e6", "z", "e"),
+                ],
+            )
+        } else {
+            doc(
+                vec![
+                    node("s", NodeKind::Start),
+                    gate,
+                    node("x", NodeKind::Task),
+                    node("y", NodeKind::Task),
+                    node("e", NodeKind::End),
+                ],
+                vec![
+                    edge("e1", "s", "c"),
+                    edge("e2", "c", "x"),
+                    edge("e3", "c", "y"),
+                    edge("e4", "x", "e"),
+                    edge("e5", "y", "e"),
+                ],
+            )
+        }
+    }
+
+    fn branch_state() -> CheckpointState {
+        let scope = scope();
+        CheckpointState::for_document(scope.clone(), "graph-1", 7, &branch_doc(false), "c")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "c", "kc", "out-c", Some("x"))
+            .unwrap()
+            .complete_step(2, &scope, 1, "x", "kx", "out-x", Some("e"))
+            .unwrap()
+            .release_lease(3, &scope, 1)
+            .unwrap()
+    }
+
+    #[test]
+    fn denies_rewiring_of_an_already_taken_branch() {
+        let state = branch_state();
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &branch_doc(false),
+                &branch_doc(true),
+                8,
+                "mig-branch"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let plan = plan_migration(
+            &state,
+            &branch_doc(false),
+            &branch_doc(false),
+            8,
+            "mig-branch",
+        )
+        .unwrap();
+        assert!(plan.added_approvals().is_empty());
+        assert_eq!(plan.steps().len(), 2);
+        assert_eq!(plan.current_node(), Some("e"));
+    }
+
+    #[test]
+    fn apply_denies_stale_pin_scope_and_revision() {
+        let (_, plan) = planned();
+        let scope = scope();
+        let fresh =
+            CheckpointState::for_document(scope.clone(), "graph-1", 7, &linear(), "a").unwrap();
+        assert_eq!(
+            code(apply_migration(&fresh, &plan)),
+            "GRAPH_MIGRATION_REVISION_CONFLICT"
+        );
+        let foreign_graph =
+            CheckpointState::for_document(scope.clone(), "graph-2", 7, &linear(), "a")
+                .unwrap()
+                .acquire_lease(0, &scope)
+                .unwrap()
+                .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+                .unwrap()
+                .release_lease(2, &scope, 1)
+                .unwrap();
+        assert_eq!(
+            code(apply_migration(&foreign_graph, &plan)),
+            "GRAPH_MIGRATION_STALE_VERSION"
+        );
+        let foreign_scope = CheckpointScope::new("tenant-2", "run-1").unwrap();
+        let wrong_tenant =
+            CheckpointState::for_document(foreign_scope.clone(), "graph-1", 7, &linear(), "a")
+                .unwrap()
+                .acquire_lease(0, &foreign_scope)
+                .unwrap()
+                .complete_step(1, &foreign_scope, 1, "a", "ka", "out-a", Some("b"))
+                .unwrap()
+                .release_lease(2, &foreign_scope, 1)
+                .unwrap();
+        assert_eq!(
+            code(apply_migration(&wrong_tenant, &plan)),
+            "GRAPH_MIGRATION_SCOPE_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn replay_is_idempotent_until_the_checkpoint_advances() {
+        let (state, plan) = planned();
+        let migrated = apply_migration(&state, &plan).unwrap();
+        let replayed = apply_migration(&migrated, &plan).unwrap();
+        assert_eq!(replayed, migrated);
+        assert_eq!(replayed.revision(), migrated.revision());
+        let scope = scope();
+        let revision = migrated.revision();
+        let leased = migrated.acquire_lease(revision, &scope).unwrap();
+        let generation = leased.lease_generation();
+        let advanced = leased
+            .complete_step(
+                revision + 1,
+                &scope,
+                generation,
+                "b",
+                "kb",
+                "out-b",
+                Some("appr"),
+            )
+            .unwrap()
+            .release_lease(revision + 2, &scope, generation)
+            .unwrap();
+        assert_eq!(
+            code(apply_migration(&advanced, &plan)),
+            "GRAPH_MIGRATION_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn plan_round_trips_and_forged_plans_are_rejected() {
+        let (_, plan) = planned();
+        let encoded = plan.encode().unwrap();
+        assert_eq!(MigrationPlan::parse(&encoded).unwrap(), plan);
+        let bad_version = encoded.replace("\"version\":1", "\"version\":99");
+        assert_eq!(
+            code(MigrationPlan::parse(&bad_version)),
+            "GRAPH_VERSION_UNSUPPORTED"
+        );
+        let extra = encoded.replacen('{', "{\"extra\":true,", 1);
+        assert_eq!(
+            code(MigrationPlan::parse(&extra)),
+            "GRAPH_MIGRATION_PLAN_INVALID"
+        );
+        let wrong_direction = encoded.replace("\"toRevision\":8", "\"toRevision\":7");
+        assert_eq!(
+            code(MigrationPlan::parse(&wrong_direction)),
+            "GRAPH_MIGRATION_PLAN_INVALID"
+        );
+    }
+}
