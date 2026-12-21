@@ -27,7 +27,7 @@ const STEPS_BY_RUN: &str = "SELECT seq,step_key,node_id,next_node,status,output,
 const INSERT_STEP: &str = "INSERT INTO workflow_graph_run_steps(company_id,product,workflow,run_key,seq,step_key,node_id,next_node,status,output,lease_fence,created_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)";
 const UPDATE_RUN: &str = "UPDATE workflow_graph_runs SET status=$5,cursor_node=$6,cursor_seq=$7,output=$8,lease_token=$9,lease_fence=$10,lease_until=$11,updated_at=$12 \
- WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND version=$13 AND lease_fence=$14 AND cursor_seq=$15 AND updated_at<=$12";
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND version=$13 AND lease_fence=$14 AND cursor_seq=$15 AND updated_at<=$12 AND status NOT IN ('completed','failed','cancelled')";
 const RUN_OUTPUT: &str = "SELECT output FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
 
@@ -852,6 +852,16 @@ async fn update_run(
     }
 }
 
+fn lease_guard(run: &GraphRun, db_now: i64) -> Result<(), Error> {
+    if run.checkpoint.is_finished() || terminal_status(&run.status) {
+        return Err(terminated().into());
+    }
+    if lease_live(run.lease_until, db_now) {
+        return Err(lease_held().into());
+    }
+    Ok(())
+}
+
 fn require_owner(run: &GraphRun, owner_token: &str, db_now: i64) -> Result<(), Error> {
     let held = lease_live(run.lease_until, db_now);
     if run.lease_token.as_deref() == Some(hash_token(owner_token).as_str()) && held {
@@ -999,19 +1009,18 @@ impl PgGraphRunStore {
         {
             return Err(invalid().into());
         }
-        let db_now = db_now(connection).await?;
-        if !valid_lease_window(lease_until, db_now) {
+        let before = db_now(connection).await?;
+        if !valid_lease_window(lease_until, before) {
             return Err(invalid().into());
         }
         let Some((mut run, _, stored_version)) = fetch_run(connection, scope, true).await? else {
             return Err(not_found().into());
         };
-        if run.checkpoint.is_finished() || terminal_status(&run.status) {
-            return Err(terminated().into());
+        let after = db_now(connection).await?;
+        if !valid_lease_window(lease_until, after) {
+            return Err(invalid().into());
         }
-        if lease_live(run.lease_until, db_now) {
-            return Err(lease_held().into());
-        }
+        lease_guard(&run, after)?;
         let state = acquired(&run.checkpoint)?;
         let fence = seq_of(state.lease_generation())?;
         let seq = seq_of(state.revision())?;
@@ -2077,6 +2086,13 @@ mod tests {
     }
 
     #[test]
+    fn acquire_lease_window_expires_after_lock_wait() {
+        assert!(valid_lease_window(300, 200));
+        assert!(!valid_lease_window(300, 300));
+        assert!(!valid_lease_window(300, 301));
+    }
+
+    #[test]
     fn require_owner_denies_stale_token_and_expiry() {
         let run = stored().unwrap();
         assert!(require_owner(&run, OWNER_TOKEN, 150).is_ok());
@@ -2088,6 +2104,65 @@ mod tests {
             business(require_owner(&run, OWNER_TOKEN, 200).unwrap_err()).code,
             "GRAPH_RUN_LEASE_STALE"
         );
+    }
+
+    #[test]
+    fn lease_guard_rejects_terminal_before_stale_recovery() {
+        let parsed = CheckpointState::parse(&stepped().encode().unwrap()).unwrap();
+        let done = apply_finish(&parsed, "finish-1").unwrap();
+        let completed = run_from_stored(
+            &scope(),
+            2,
+            "completed",
+            Some("t"),
+            None,
+            seq_of(done.revision()).unwrap(),
+            &output_of(&done),
+            None,
+            seq_of(done.lease_generation()).unwrap(),
+            None,
+            100,
+            120,
+            &steps(),
+        )
+        .unwrap();
+        for db_now in [0, 150, 10_000] {
+            assert_eq!(
+                business(lease_guard(&completed, db_now).unwrap_err()).code,
+                "GRAPH_RUN_TERMINATED"
+            );
+        }
+        for status in ["failed", "cancelled"] {
+            let run = run_from_stored(
+                &scope(),
+                2,
+                status,
+                Some("t"),
+                Some("u"),
+                2,
+                &output_of(&stepped()),
+                Some(&hash_token(OWNER_TOKEN)),
+                1,
+                Some(200),
+                100,
+                120,
+                &steps(),
+            )
+            .unwrap();
+            for db_now in [150, 201] {
+                assert_eq!(
+                    business(lease_guard(&run, db_now).unwrap_err()).code,
+                    "GRAPH_RUN_TERMINATED",
+                    "{status}@{db_now}"
+                );
+            }
+        }
+        assert_eq!(
+            business(lease_guard(&stored().unwrap(), 150).unwrap_err()).code,
+            "GRAPH_RUN_LEASE_HELD"
+        );
+        assert!(lease_guard(&stored().unwrap(), 201).is_ok());
+        assert!(UPDATE_RUN.contains("status NOT IN ('completed','failed','cancelled')"));
     }
 
     #[test]
