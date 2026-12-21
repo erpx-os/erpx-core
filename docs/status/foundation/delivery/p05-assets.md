@@ -465,3 +465,7 @@ On the lane 517 rebuilt bundles, the Shell Assets surface renders without trap o
 #### Gateway gap closed; Maintenance mounted (lanes 520–521, 2026-12-21)
 
 Lane 520 named the `405` root cause (gateway direct-resource method gate, assets branch POST-only, running before the native-read branch) and landed a confined dispatch skip plus registrations (`826c69eac0`); lead restart + `probe520` prove GW `GET /assets` `200` len 15541 identical to PDA. Lane 521 traced the Maintenance `404` to the PDA dev config lacking `maintenanceCompanies` (serde-default empty; mount gate never merges); lead populated `h001`/`acme-co` and restarted PDA (pid `71396`), after which list/plans/downtime return `200` and bogus detail typed `404` on both PDA and gateway, and POST bogus returns typed `422` on both legs. Lane 522 re-evaluates POST registration under the bogus-typed rule; a red `malformed finance asset row` sub-panel residual is under trace in lane 523. Evidence: `.scratch/dev/ember-native/lane520/REPORT.md`, `.scratch/dev/ember-native/lane521/REPORT.md`.
+
+#### Re-drive PASS on lane 524 bundles (lane 532, 2026-12-21)
+
+Lane 532 re-drove Assets on the lane 524 bundles (incl. lane 523 parser fix): Register/Custody/Maintenance cards all data-`200`, the red `malformed finance asset row` panel is gone, and the journal-less candidate `FA-ACME-CO-001` lists on the Financial-assets screen (Register-form select correctly offers only `Link after registration` by design). Evidence: `.scratch/dev/ember-native/lane532/REPORT.md`.
