@@ -2632,11 +2632,19 @@
       "path": "maintenance"
     },
     {
+      "method": "POST",
+      "path": "maintenance"
+    },
+    {
       "method": "GET",
       "path": "maintenance/downtime-evidence"
     },
     {
       "method": "GET",
+      "path": "maintenance/plans"
+    },
+    {
+      "method": "POST",
       "path": "maintenance/plans"
     },
     {
