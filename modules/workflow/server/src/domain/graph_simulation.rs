@@ -462,8 +462,7 @@ impl StepOutcome {
 struct Token {
     id: u64,
     node: String,
-    branch: Option<String>,
-    join: Option<(String, u32)>,
+    stack: Vec<(String, u32, String)>,
 }
 
 impl Token {
@@ -471,8 +470,7 @@ impl Token {
         Self {
             id,
             node,
-            branch: None,
-            join: None,
+            stack: Vec::new(),
         }
     }
 }
@@ -491,7 +489,7 @@ pub struct Simulator {
     next_token: u64,
     breakpoints: BTreeSet<String>,
     paused: Option<(u64, String)>,
-    skip_breakpoint: Option<u64>,
+    skip_breakpoint: Option<(u64, String)>,
     finished: bool,
     last_node: Option<String>,
 }
@@ -612,8 +610,8 @@ impl Simulator {
     }
 
     pub fn resume(&mut self) {
-        if let Some((token, _)) = self.paused.take() {
-            self.skip_breakpoint = Some(token);
+        if let Some(paused) = self.paused.take() {
+            self.skip_breakpoint = Some(paused);
         }
     }
 
@@ -661,16 +659,19 @@ impl Simulator {
         }
         let token = self.tokens.first().cloned().ok_or_else(invalid)?;
         let node = self.graph.node(&token.node).cloned().ok_or_else(invalid)?;
-        if self.breakpoints.contains(&token.node) && self.skip_breakpoint != Some(token.id) {
+        let skip = self.skip_breakpoint.clone();
+        let skipping =
+            matches!(&skip, Some((id, node)) if *id == token.id && *node == token.node);
+        if matches!(&skip, Some((id, node)) if *id == token.id && *node != token.node) {
+            self.skip_breakpoint = None;
+        }
+        if self.breakpoints.contains(&token.node) && !skipping {
             self.paused = Some((token.id, token.node.clone()));
             self.trace.push(TraceEvent::BreakpointHit {
                 node: token.node.clone(),
             });
             self.last_node = Some(token.node.clone());
             return Ok(self.outcome(&token.node, true));
-        }
-        if self.skip_breakpoint == Some(token.id) {
-            self.skip_breakpoint = None;
         }
         match node.kind {
             Kind::Start | Kind::Task => {
@@ -725,7 +726,7 @@ impl Simulator {
         }
     }
 
-    fn step_split(&mut self, _token: &Token, node: &SimNode) -> Result<StepOutcome, BusinessError> {
+    fn step_split(&mut self, token: &Token, node: &SimNode) -> Result<StepOutcome, BusinessError> {
         let join_id = node.join.clone().ok_or_else(invalid)?;
         let targets = node.targets.clone();
         if targets.len() < 2 || targets.len() > MAX_TOKENS {
@@ -747,11 +748,12 @@ impl Simulator {
         for target in &targets {
             let id = self.next_token;
             self.next_token += 1;
+            let mut stack = token.stack.clone();
+            stack.push((join_id.clone(), activation, target.clone()));
             self.tokens.push(Token {
                 id,
                 node: target.clone(),
-                branch: Some(target.clone()),
-                join: Some((join_id.clone(), activation)),
+                stack,
             });
         }
         self.next_token = after;
@@ -767,11 +769,15 @@ impl Simulator {
     }
 
     fn step_join(&mut self, token: &Token, node: &SimNode) -> Result<StepOutcome, BusinessError> {
-        let context = token.join.clone().ok_or_else(invalid)?;
-        if context.0 != node.id {
+        let (join_id, activation, branch) = token
+            .stack
+            .last()
+            .cloned()
+            .ok_or_else(invalid)?;
+        if join_id != node.id {
             return Err(invalid());
         }
-        let branch = token.branch.clone().ok_or_else(invalid)?;
+        let context = (join_id, activation);
         let state = self.joins.get(&context).cloned().ok_or_else(invalid)?;
         let scope = state.scope().clone();
         let key = format!("tok-{}", token.id);
@@ -794,7 +800,13 @@ impl Simulator {
         });
         if joined {
             self.next_token = after;
-            self.tokens.push(Token::new(next_id, next));
+            let mut stack = token.stack.clone();
+            stack.pop();
+            self.tokens.push(Token {
+                id: next_id,
+                node: next,
+                stack,
+            });
             self.trace.push(TraceEvent::Joined {
                 node: node.id.clone(),
             });
@@ -1026,6 +1038,21 @@ mod tests {
         .unwrap()
     }
 
+    fn nested_graph() -> SimGraph {
+        SimGraph::new(vec![
+            SimNode::start("s", "sp").unwrap(),
+            SimNode::split("sp", &["sp2", "b"], "j").unwrap(),
+            SimNode::task("b", "j").unwrap(),
+            SimNode::split("sp2", &["a2", "a1"], "j2").unwrap(),
+            SimNode::task("a1", "j2").unwrap(),
+            SimNode::task("a2", "j2").unwrap(),
+            SimNode::join("j2", "j").unwrap(),
+            SimNode::join("j", "e").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap()
+    }
+
     fn loop_graph(limit: u32) -> SimGraph {
         SimGraph::new(vec![
             SimNode::start("s", "l").unwrap(),
@@ -1068,6 +1095,53 @@ mod tests {
         assert_eq!(events(&sim, "joined"), 1);
         assert_eq!(events(&sim, "finished"), 1);
         assert_eq!(sim.steps(), 7);
+    }
+
+    #[test]
+    fn nested_split_branch_delivers_to_outer_join() {
+        let mut sim = sim(nested_graph(), 0, 100);
+        assert_eq!(sim.run(100).unwrap(), Status::Finished);
+        assert_eq!(events(&sim, "split"), 2);
+        assert_eq!(events(&sim, "joined"), 2);
+        assert_eq!(events(&sim, "finished"), 1);
+        assert_eq!(sim.steps(), 11);
+        assert!(sim.pending().is_empty());
+    }
+
+    #[test]
+    fn nested_subflow_budget_exhaustion_leaves_state_unchanged() {
+        let mut sim = sim(nested_graph(), 0, 5);
+        assert_eq!(code(sim.run(100)), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(sim.steps(), 5);
+        assert_eq!(sim.pending(), ["a1", "a2"]);
+        assert_eq!(sim.trace().len(), 8);
+        assert_eq!(events(&sim, "joined"), 0);
+        assert_eq!(events(&sim, "pending"), 1);
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(sim.steps(), 5);
+        assert_eq!(sim.pending(), ["a1", "a2"]);
+        assert_eq!(sim.trace().len(), 8);
+    }
+
+    #[test]
+    fn task_cycle_cannot_bypass_step_budget() {
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "a").unwrap(),
+            SimNode::task("a", "b").unwrap(),
+            SimNode::task("b", "a").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 0, 4);
+        assert_eq!(code(sim.run(100)), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(sim.steps(), 4);
+        assert_eq!(sim.pending(), ["b"]);
+        assert_eq!(sim.trace().len(), 4);
+        assert_eq!(code(sim.run(100)), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(sim.steps(), 4);
+        assert_eq!(sim.pending(), ["b"]);
+        assert_eq!(sim.trace().len(), 4);
     }
 
     #[test]
@@ -1261,5 +1335,58 @@ mod tests {
         assert_eq!(first.steps(), second.steps());
         assert_eq!(first.graph(), &graph);
         assert_eq!(first.record(), inputs.as_slice());
+    }
+
+    #[test]
+    fn failed_branch_retry_after_breakpoint_does_not_grow_trace() {
+        let tied = BranchPlan::new(vec![
+            Branch::guarded("b-b", "b", 10, guard("amt", 40)).unwrap(),
+            Branch::guarded("b-a", "a", 10, guard("amt", 40)).unwrap(),
+            Branch::fallback("b-fb", "d", 0).unwrap(),
+        ])
+        .unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "c").unwrap(),
+            SimNode::cond("c", tied).unwrap(),
+            SimNode::task("a", "e").unwrap(),
+            SimNode::task("b", "e").unwrap(),
+            SimNode::task("d", "e").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 42, 100);
+        sim.set_breakpoint("c").unwrap();
+        sim.step().unwrap();
+        assert!(sim.step().unwrap().is_breakpoint());
+        sim.resume();
+        assert_eq!(code(sim.step()), "GRAPH_BRANCH_TIE");
+        assert_eq!(code(sim.step()), "GRAPH_BRANCH_TIE");
+        assert_eq!(sim.status(), Status::Running);
+        assert_eq!(sim.steps(), 1);
+        assert_eq!(sim.pending(), ["c"]);
+        assert_eq!(events(&sim, "breakpoint"), 1);
+        assert_eq!(sim.trace().len(), 2);
+    }
+
+    #[test]
+    fn breakpoint_pauses_again_when_loop_revisits_node() {
+        let mut sim = sim(loop_graph(2), 0, 100);
+        sim.set_breakpoint("t").unwrap();
+        sim.step().unwrap();
+        sim.step().unwrap();
+        assert!(sim.step().unwrap().is_breakpoint());
+        assert_eq!(sim.steps(), 2);
+        sim.resume();
+        sim.step().unwrap();
+        sim.step().unwrap();
+        let hit = sim.step().unwrap();
+        assert!(hit.is_breakpoint());
+        assert_eq!(hit.node(), "t");
+        assert_eq!(sim.steps(), 4);
+        assert_eq!(sim.pending(), ["t"]);
+        assert_eq!(events(&sim, "breakpoint"), 2);
+        sim.resume();
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(events(&sim, "breakpoint"), 2);
     }
 }
