@@ -24,6 +24,7 @@ pub mod invoice_http;
 pub mod payment_command_http;
 pub mod payment_command_postgres;
 pub mod invoice_postgres;
+pub(crate) mod jobs_postgres;
 pub mod retry_job;
 pub mod retry_job_http;
 pub mod target;

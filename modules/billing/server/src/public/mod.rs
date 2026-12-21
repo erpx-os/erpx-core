@@ -23,6 +23,7 @@ pub mod forecast_read;
 pub mod holding_target_http;
 pub mod invoice;
 pub mod invoice_http;
+pub mod jobs;
 pub mod payment_command;
 pub mod payment_command_http;
 pub mod retry_job;
