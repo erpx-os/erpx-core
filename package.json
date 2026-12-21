@@ -90,6 +90,8 @@
     "products:receipts:import": "bun scripts/docs/import-product-migration-receipt.ts",
     "console:retirement:check": "bun scripts/local/check-console-retirement.ts",
     "build:affected": "bun scripts/testing/scoped.ts build",
+    "build:dioxus": "bun scripts/local/build-dioxus-release.ts both",
+    "build:dioxus:dom": "bun scripts/local/build-dioxus-release.ts dom",
     "release:prepare": "bun scripts/local/prepare-workspace-release.ts",
     "release:acceptance": "bun scripts/testing/release-acceptance.ts",
     "workspaces:catalogue": "bun scripts/testing/workspace-catalogue.ts",
