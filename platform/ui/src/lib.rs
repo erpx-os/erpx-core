@@ -2,6 +2,7 @@ mod account_recovery;
 mod aurora;
 mod foundation;
 mod front_access;
+pub mod graph_editor;
 mod tokens;
 mod workspace_editor;
 mod workspace_form;

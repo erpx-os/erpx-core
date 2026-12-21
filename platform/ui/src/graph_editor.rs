@@ -1,0 +1,3401 @@
+use dioxus::html::InteractionLocation;
+use dioxus::html::input_data::MouseButton;
+use dioxus::prelude::*;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+
+use crate::workspace_editor::key_dir;
+use crate::workspace_grid::{MEDIUM_MIN_WIDTH, MoveDir, WIDE_MIN_WIDTH};
+
+pub const GRAPH_SCHEMA_VERSION: u32 = 1;
+pub const GRAPH_MAX_NODES: usize = 512;
+pub const GRAPH_MAX_EDGES: usize = 2048;
+pub const GRAPH_MAX_ID_CHARS: usize = 128;
+pub const GRAPH_MAX_LABEL_CHARS: usize = 512;
+pub const GRAPH_MAX_CONFIG_CHARS: usize = 16_384;
+pub const GRAPH_MAX_HISTORY: usize = 64;
+pub const GRAPH_CANVAS_MAX: u32 = 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GraphNodeKind {
+    Start,
+    End,
+    Task,
+    Approval,
+    Condition,
+    Loop,
+}
+
+impl GraphNodeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::End => "End",
+            Self::Task => "Task",
+            Self::Approval => "Approval",
+            Self::Condition => "Condition",
+            Self::Loop => "Loop",
+        }
+    }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+            Self::Task => "task",
+            Self::Approval => "approval",
+            Self::Condition => "condition",
+            Self::Loop => "loop",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "start" => Some(Self::Start),
+            "end" => Some(Self::End),
+            "task" => Some(Self::Task),
+            "approval" => Some(Self::Approval),
+            "condition" => Some(Self::Condition),
+            "loop" => Some(Self::Loop),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GraphEdgeKind {
+    Next,
+    Back,
+}
+
+impl GraphEdgeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Next => "Next",
+            Self::Back => "Back",
+        }
+    }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Back => "back",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "next" => Some(Self::Next),
+            "back" => Some(Self::Back),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphNodeView {
+    pub id: String,
+    pub kind: GraphNodeKind,
+    pub label: Option<String>,
+    pub config: Option<String>,
+    pub order: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+impl GraphNodeView {
+    pub fn new(id: impl Into<String>, kind: GraphNodeKind, order: u32, x: u32, y: u32) -> Self {
+        Self {
+            id: id.into(),
+            kind,
+            label: None,
+            config: None,
+            order,
+            x,
+            y,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphEdgeView {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: GraphEdgeKind,
+    pub label: Option<String>,
+    pub config: Option<String>,
+}
+
+impl GraphEdgeView {
+    pub fn new(
+        id: impl Into<String>,
+        from: impl Into<String>,
+        to: impl Into<String>,
+        kind: GraphEdgeKind,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            kind,
+            label: None,
+            config: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphDocumentView {
+    pub schema_version: u32,
+    pub nodes: Vec<GraphNodeView>,
+    pub edges: Vec<GraphEdgeView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphWireNode {
+    pub id: String,
+    pub kind: GraphNodeKind,
+    pub label: Option<String>,
+    pub config: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphWireEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: GraphEdgeKind,
+    pub label: Option<String>,
+    pub config: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphWireDocument {
+    pub schema_version: u32,
+    pub nodes: Vec<GraphWireNode>,
+    pub edges: Vec<GraphWireEdge>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphBreakpoint {
+    Wide,
+    Medium,
+    #[default]
+    Compact,
+}
+
+impl GraphBreakpoint {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wide => "Wide",
+            Self::Medium => "Medium",
+            Self::Compact => "Compact",
+        }
+    }
+
+    pub fn width(self) -> u32 {
+        match self {
+            Self::Wide => WIDE_MIN_WIDTH,
+            Self::Medium => MEDIUM_MIN_WIDTH,
+            Self::Compact => MEDIUM_MIN_WIDTH.saturating_sub(1),
+        }
+    }
+}
+
+pub fn graph_breakpoint_for_width(width: u32) -> GraphBreakpoint {
+    if width >= WIDE_MIN_WIDTH {
+        GraphBreakpoint::Wide
+    } else if width >= MEDIUM_MIN_WIDTH {
+        GraphBreakpoint::Medium
+    } else {
+        GraphBreakpoint::Compact
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphValidationError {
+    UnsupportedVersion(u32),
+    EmptyNodes,
+    TooManyNodes,
+    TooManyEdges,
+    InvalidId(String),
+    DuplicateNode(String),
+    InvalidLabel(String),
+    InvalidConfig(String),
+    StartCount(usize),
+    MissingEnd,
+    DuplicateEdge(String),
+    DuplicateLink(String, String, GraphEdgeKind),
+    UnknownNode(String),
+    SelfEdge(String),
+    EndSource(String),
+    StartTarget(String),
+    BackTargetNotLoop(String),
+    Unreachable(String),
+    NoPathToEnd(String),
+    PortMismatch(String),
+    NextCycle,
+    PositionOutOfBounds(String),
+}
+
+impl fmt::Display for GraphValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedVersion(version) => {
+                write!(f, "unsupported graph schema version: {version}")
+            }
+            Self::EmptyNodes => write!(f, "graph has no nodes"),
+            Self::TooManyNodes => write!(f, "graph exceeds the maximum node count"),
+            Self::TooManyEdges => write!(f, "graph exceeds the maximum edge count"),
+            Self::InvalidId(id) => write!(f, "invalid node or edge id: {id}"),
+            Self::DuplicateNode(id) => write!(f, "duplicate node id: {id}"),
+            Self::InvalidLabel(id) => write!(f, "invalid label for: {id}"),
+            Self::InvalidConfig(id) => write!(f, "invalid config for: {id}"),
+            Self::StartCount(count) => {
+                write!(f, "graph must have exactly one start node, found {count}")
+            }
+            Self::MissingEnd => write!(f, "graph has no end node"),
+            Self::DuplicateEdge(id) => write!(f, "duplicate edge id: {id}"),
+            Self::DuplicateLink(from, to, kind) => {
+                write!(
+                    f,
+                    "duplicate {} connection from {from} to {to}",
+                    kind.label()
+                )
+            }
+            Self::UnknownNode(id) => write!(f, "unknown node id: {id}"),
+            Self::SelfEdge(id) => write!(f, "connection {id} links a node to itself"),
+            Self::EndSource(id) => write!(f, "connection {id} starts at an end node"),
+            Self::StartTarget(id) => write!(f, "connection {id} ends at the start node"),
+            Self::BackTargetNotLoop(id) => {
+                write!(f, "back connection {id} must end at a loop node")
+            }
+            Self::Unreachable(id) => write!(f, "node {id} is not reachable from the start"),
+            Self::NoPathToEnd(id) => write!(f, "node {id} cannot reach an end node"),
+            Self::PortMismatch(id) => write!(
+                f,
+                "node {id} has the wrong number of connections for its kind"
+            ),
+            Self::NextCycle => write!(f, "next connections contain a cycle"),
+            Self::PositionOutOfBounds(id) => write!(f, "node {id} is outside the canvas"),
+        }
+    }
+}
+
+impl std::error::Error for GraphValidationError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphEditError {
+    Locked,
+    Pending,
+    UnknownNode(String),
+    UnknownEdge(String),
+    NoLinkSource,
+    NoAnchorEdge,
+    Rejected(GraphValidationError),
+}
+
+impl fmt::Display for GraphEditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Locked => write!(f, "graph editor is not editable"),
+            Self::Pending => write!(f, "previous edit is awaiting a decision"),
+            Self::UnknownNode(id) => write!(f, "unknown node id: {id}"),
+            Self::UnknownEdge(id) => write!(f, "unknown edge id: {id}"),
+            Self::NoLinkSource => write!(f, "no link source node is selected"),
+            Self::NoAnchorEdge => write!(f, "no edge is available for the new node"),
+            Self::Rejected(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for GraphEditError {}
+
+fn graph_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= GRAPH_MAX_ID_CHARS
+        && !value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn graph_label_ok(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= GRAPH_MAX_LABEL_CHARS
+        && !value.chars().any(char::is_control)
+}
+
+fn graph_config_ok(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= GRAPH_MAX_CONFIG_CHARS
+        && !value.contains('\0')
+}
+
+fn sorted_node_ids(nodes: &[GraphNodeView]) -> Vec<String> {
+    let mut sorted: Vec<&GraphNodeView> = nodes.iter().collect();
+    sorted.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
+    sorted.iter().map(|node| node.id.clone()).collect()
+}
+
+fn reachable_ids(edges: &[GraphEdgeView], roots: &[String], reverse: bool) -> HashSet<String> {
+    let mut seen: HashSet<String> = roots.iter().cloned().collect();
+    let mut queue: VecDeque<String> = roots.iter().cloned().collect();
+    while let Some(current) = queue.pop_front() {
+        for edge in edges {
+            let next = if reverse {
+                (edge.to == current).then(|| edge.from.clone())
+            } else {
+                (edge.from == current).then(|| edge.to.clone())
+            };
+            if let Some(next) = next {
+                if seen.insert(next.clone()) {
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    seen
+}
+
+pub fn validate_graph(document: &GraphDocumentView) -> Result<(), GraphValidationError> {
+    if document.schema_version != GRAPH_SCHEMA_VERSION {
+        return Err(GraphValidationError::UnsupportedVersion(
+            document.schema_version,
+        ));
+    }
+    if document.nodes.is_empty() {
+        return Err(GraphValidationError::EmptyNodes);
+    }
+    if document.nodes.len() > GRAPH_MAX_NODES {
+        return Err(GraphValidationError::TooManyNodes);
+    }
+    if document.edges.len() > GRAPH_MAX_EDGES {
+        return Err(GraphValidationError::TooManyEdges);
+    }
+    let mut by_id: HashMap<&str, &GraphNodeView> = HashMap::new();
+    let mut starts = 0usize;
+    let mut ends: Vec<String> = Vec::new();
+    for node in &document.nodes {
+        if !graph_id_ok(&node.id) {
+            return Err(GraphValidationError::InvalidId(node.id.clone()));
+        }
+        if node.x > GRAPH_CANVAS_MAX || node.y > GRAPH_CANVAS_MAX {
+            return Err(GraphValidationError::PositionOutOfBounds(node.id.clone()));
+        }
+        if by_id.insert(node.id.as_str(), node).is_some() {
+            return Err(GraphValidationError::DuplicateNode(node.id.clone()));
+        }
+        if let Some(label) = &node.label {
+            if !graph_label_ok(label) {
+                return Err(GraphValidationError::InvalidLabel(node.id.clone()));
+            }
+        }
+        let config_ok = match node.kind {
+            GraphNodeKind::Start | GraphNodeKind::End => node.config.is_none(),
+            GraphNodeKind::Condition | GraphNodeKind::Loop => node
+                .config
+                .as_ref()
+                .is_some_and(|config| graph_config_ok(config)),
+            GraphNodeKind::Task | GraphNodeKind::Approval => node
+                .config
+                .as_ref()
+                .is_none_or(|config| graph_config_ok(config)),
+        };
+        if !config_ok {
+            return Err(GraphValidationError::InvalidConfig(node.id.clone()));
+        }
+        match node.kind {
+            GraphNodeKind::Start => starts += 1,
+            GraphNodeKind::End => ends.push(node.id.clone()),
+            _ => {}
+        }
+    }
+    if starts != 1 {
+        return Err(GraphValidationError::StartCount(starts));
+    }
+    if ends.is_empty() {
+        return Err(GraphValidationError::MissingEnd);
+    }
+    let mut edge_ids: HashSet<&str> = HashSet::new();
+    let mut links: HashSet<(&str, &str, GraphEdgeKind)> = HashSet::new();
+    for edge in &document.edges {
+        if !graph_id_ok(&edge.id) || !edge_ids.insert(edge.id.as_str()) {
+            if graph_id_ok(&edge.id) {
+                return Err(GraphValidationError::DuplicateEdge(edge.id.clone()));
+            }
+            return Err(GraphValidationError::InvalidId(edge.id.clone()));
+        }
+        if let Some(label) = &edge.label {
+            if !graph_label_ok(label) {
+                return Err(GraphValidationError::InvalidLabel(edge.id.clone()));
+            }
+        }
+        if let Some(config) = &edge.config {
+            if !graph_config_ok(config) {
+                return Err(GraphValidationError::InvalidConfig(edge.id.clone()));
+            }
+        }
+        if edge.from == edge.to {
+            return Err(GraphValidationError::SelfEdge(edge.id.clone()));
+        }
+        let Some(source) = by_id.get(edge.from.as_str()) else {
+            return Err(GraphValidationError::UnknownNode(edge.from.clone()));
+        };
+        let Some(target) = by_id.get(edge.to.as_str()) else {
+            return Err(GraphValidationError::UnknownNode(edge.to.clone()));
+        };
+        if !links.insert((edge.from.as_str(), edge.to.as_str(), edge.kind)) {
+            return Err(GraphValidationError::DuplicateLink(
+                edge.from.clone(),
+                edge.to.clone(),
+                edge.kind,
+            ));
+        }
+        if edge.kind == GraphEdgeKind::Back && target.kind != GraphNodeKind::Loop {
+            return Err(GraphValidationError::BackTargetNotLoop(edge.id.clone()));
+        }
+        if source.kind == GraphNodeKind::End {
+            return Err(GraphValidationError::EndSource(edge.id.clone()));
+        }
+        if target.kind == GraphNodeKind::Start {
+            return Err(GraphValidationError::StartTarget(edge.id.clone()));
+        }
+    }
+    let start_id = document
+        .nodes
+        .iter()
+        .find(|node| node.kind == GraphNodeKind::Start)
+        .map(|node| node.id.clone())
+        .ok_or(GraphValidationError::StartCount(starts))?;
+    let forward = reachable_ids(&document.edges, std::slice::from_ref(&start_id), false);
+    let backward = reachable_ids(&document.edges, &ends, true);
+    for node in &document.nodes {
+        if !forward.contains(&node.id) {
+            return Err(GraphValidationError::Unreachable(node.id.clone()));
+        }
+    }
+    for node in &document.nodes {
+        if !backward.contains(&node.id) {
+            return Err(GraphValidationError::NoPathToEnd(node.id.clone()));
+        }
+    }
+    let mut in_next: HashMap<&str, usize> = HashMap::new();
+    let mut in_back: HashMap<&str, usize> = HashMap::new();
+    let mut out_next: HashMap<&str, usize> = HashMap::new();
+    let mut out_back: HashMap<&str, usize> = HashMap::new();
+    for node in &document.nodes {
+        in_next.insert(node.id.as_str(), 0);
+        in_back.insert(node.id.as_str(), 0);
+        out_next.insert(node.id.as_str(), 0);
+        out_back.insert(node.id.as_str(), 0);
+    }
+    for edge in &document.edges {
+        match edge.kind {
+            GraphEdgeKind::Next => {
+                *out_next.entry(edge.from.as_str()).or_default() += 1;
+                *in_next.entry(edge.to.as_str()).or_default() += 1;
+            }
+            GraphEdgeKind::Back => {
+                *out_back.entry(edge.from.as_str()).or_default() += 1;
+                *in_back.entry(edge.to.as_str()).or_default() += 1;
+            }
+        }
+    }
+    for node in &document.nodes {
+        let id = node.id.as_str();
+        let ports_ok = match node.kind {
+            GraphNodeKind::Start => out_next[id] == 1 && out_back[id] == 0,
+            GraphNodeKind::End => out_next[id] == 0 && out_back[id] == 0,
+            GraphNodeKind::Task | GraphNodeKind::Approval => out_next[id] + out_back[id] == 1,
+            GraphNodeKind::Condition => out_next[id] >= 2 && out_back[id] == 0,
+            GraphNodeKind::Loop => {
+                in_next[id] == 1 && in_back[id] == 1 && out_next[id] == 1 && out_back[id] == 0
+            }
+        };
+        if !ports_ok {
+            return Err(GraphValidationError::PortMismatch(node.id.clone()));
+        }
+    }
+    let mut indegree: HashMap<&str, usize> = in_next;
+    let mut queue: VecDeque<&str> = indegree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut visited = 0usize;
+    while let Some(current) = queue.pop_front() {
+        visited += 1;
+        for edge in &document.edges {
+            if edge.kind == GraphEdgeKind::Next && edge.from == current {
+                let degree = indegree.entry(edge.to.as_str()).or_default();
+                *degree = degree.saturating_sub(1);
+                if *degree == 0 {
+                    queue.push_back(edge.to.as_str());
+                }
+            }
+        }
+    }
+    if visited != document.nodes.len() {
+        return Err(GraphValidationError::NextCycle);
+    }
+    Ok(())
+}
+
+pub fn graph_layout(nodes: &[GraphNodeView], edges: &[GraphEdgeView]) -> Vec<(String, u32, u32)> {
+    let ordered = sorted_node_ids(nodes);
+    let mut depth: HashMap<String, u32> = HashMap::new();
+    let start_ids: Vec<String> = nodes
+        .iter()
+        .filter(|node| node.kind == GraphNodeKind::Start)
+        .map(|node| node.id.clone())
+        .collect();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for id in &start_ids {
+        if depth.insert(id.clone(), 0).is_none() {
+            queue.push_back(id.clone());
+        }
+    }
+    while let Some(current) = queue.pop_front() {
+        let current_depth = depth[&current];
+        let mut next_ids: Vec<String> = edges
+            .iter()
+            .filter(|edge| edge.kind == GraphEdgeKind::Next && edge.from == current)
+            .map(|edge| edge.to.clone())
+            .collect();
+        next_ids.sort_by(|a, b| {
+            let key = |id: &String| {
+                nodes
+                    .iter()
+                    .find(|node| &node.id == id)
+                    .map(|node| (node.order, node.id.clone()))
+                    .unwrap_or((u32::MAX, id.clone()))
+            };
+            key(a).cmp(&key(b))
+        });
+        for next in next_ids {
+            if !depth.contains_key(&next) {
+                depth.insert(next.clone(), current_depth.saturating_add(1));
+                queue.push_back(next);
+            }
+        }
+    }
+    let deepest = depth.values().copied().max().unwrap_or(0);
+    let stray_depth = deepest.saturating_add(1);
+    for id in &ordered {
+        depth.entry(id.clone()).or_insert(stray_depth);
+    }
+    let max_depth = depth.values().copied().max().unwrap_or(0);
+    let mut by_depth: Vec<Vec<String>> =
+        vec![Vec::new(); usize::try_from(max_depth).unwrap_or(0) + 1];
+    for id in &ordered {
+        let layer = usize::try_from(depth[id]).unwrap_or(0);
+        by_depth[layer].push(id.clone());
+    }
+    let mut placed: HashMap<String, (u32, u32)> = HashMap::new();
+    for (layer, ids) in by_depth.iter().enumerate() {
+        let x = if max_depth == 0 {
+            500
+        } else {
+            80 + 840 * u32::try_from(layer).unwrap_or(0) / max_depth
+        };
+        for (index, id) in ids.iter().enumerate() {
+            let y = if ids.len() == 1 {
+                500
+            } else {
+                100 + 800 * u32::try_from(index).unwrap_or(0)
+                    / u32::try_from(ids.len() - 1).unwrap_or(1)
+            };
+            placed.insert(id.clone(), (x, y));
+        }
+    }
+    ordered
+        .iter()
+        .map(|id| {
+            let (x, y) = placed.get(id).copied().unwrap_or((500, 500));
+            (id.clone(), x, y)
+        })
+        .collect()
+}
+
+impl GraphDocumentView {
+    pub fn new(nodes: Vec<GraphNodeView>, edges: Vec<GraphEdgeView>) -> Self {
+        Self {
+            schema_version: GRAPH_SCHEMA_VERSION,
+            nodes,
+            edges,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), GraphValidationError> {
+        validate_graph(self)
+    }
+
+    pub fn node(&self, id: &str) -> Option<&GraphNodeView> {
+        self.nodes.iter().find(|node| node.id == id)
+    }
+
+    pub fn edge(&self, id: &str) -> Option<&GraphEdgeView> {
+        self.edges.iter().find(|edge| edge.id == id)
+    }
+
+    pub fn order(&self) -> Vec<String> {
+        sorted_node_ids(&self.nodes)
+    }
+
+    pub fn wire(&self) -> GraphWireDocument {
+        GraphWireDocument {
+            schema_version: self.schema_version,
+            nodes: self
+                .nodes
+                .iter()
+                .map(|node| GraphWireNode {
+                    id: node.id.clone(),
+                    kind: node.kind,
+                    label: node.label.clone(),
+                    config: node.config.clone(),
+                })
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .map(|edge| GraphWireEdge {
+                    id: edge.id.clone(),
+                    from: edge.from.clone(),
+                    to: edge.to.clone(),
+                    kind: edge.kind,
+                    label: edge.label.clone(),
+                    config: edge.config.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn from_wire(wire: GraphWireDocument) -> Result<Self, GraphEditError> {
+        let mut nodes: Vec<GraphNodeView> = wire
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| GraphNodeView {
+                id: node.id.clone(),
+                kind: node.kind,
+                label: node.label.clone(),
+                config: node.config.clone(),
+                order: u32::try_from(index).unwrap_or(u32::MAX),
+                x: 500,
+                y: 500,
+            })
+            .collect();
+        let edges: Vec<GraphEdgeView> = wire
+            .edges
+            .iter()
+            .map(|edge| GraphEdgeView {
+                id: edge.id.clone(),
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                kind: edge.kind,
+                label: edge.label.clone(),
+                config: edge.config.clone(),
+            })
+            .collect();
+        for (id, x, y) in graph_layout(&nodes, &edges) {
+            if let Some(node) = nodes.iter_mut().find(|node| node.id == id) {
+                node.x = x;
+                node.y = y;
+            }
+        }
+        let document = Self {
+            schema_version: wire.schema_version,
+            nodes,
+            edges,
+        };
+        document.validate().map_err(GraphEditError::Rejected)?;
+        Ok(document)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphEditorState {
+    base: GraphDocumentView,
+    document: GraphDocumentView,
+    undo: Vec<GraphDocumentView>,
+    redo: Vec<GraphDocumentView>,
+    pending: Option<GraphDocumentView>,
+    can_edit: bool,
+    width: u32,
+    selected_node: Option<String>,
+    selected_edge: Option<String>,
+    link_source: Option<String>,
+    error: Option<GraphValidationError>,
+}
+
+impl GraphEditorState {
+    pub fn new(document: GraphDocumentView, can_edit: bool, width: u32) -> Self {
+        Self {
+            base: document.clone(),
+            document,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            pending: None,
+            can_edit,
+            width,
+            selected_node: None,
+            selected_edge: None,
+            link_source: None,
+            error: None,
+        }
+    }
+
+    pub fn base(&self) -> &GraphDocumentView {
+        &self.base
+    }
+
+    pub fn document(&self) -> &GraphDocumentView {
+        &self.document
+    }
+
+    pub fn can_edit(&self) -> bool {
+        self.can_edit
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn breakpoint(&self) -> GraphBreakpoint {
+        graph_breakpoint_for_width(self.width)
+    }
+
+    pub fn error(&self) -> Option<&GraphValidationError> {
+        self.error.as_ref()
+    }
+
+    pub fn validation(&self) -> Result<(), GraphValidationError> {
+        self.document.validate()
+    }
+
+    pub fn selected_node(&self) -> Option<&str> {
+        self.selected_node.as_deref()
+    }
+
+    pub fn selected_edge(&self) -> Option<&str> {
+        self.selected_edge.as_deref()
+    }
+
+    pub fn link_source(&self) -> Option<&str> {
+        self.link_source.as_deref()
+    }
+
+    pub fn order(&self) -> Vec<String> {
+        self.document.order()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.document != self.base
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.pending.is_some() || !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.pending.is_none() && !self.redo.is_empty()
+    }
+
+    pub fn set_can_edit(&mut self, can_edit: bool) {
+        self.can_edit = can_edit;
+        if !can_edit {
+            self.selected_node = None;
+            self.selected_edge = None;
+            self.link_source = None;
+        }
+    }
+
+    pub fn set_width(&mut self, width: u32) {
+        self.width = width;
+    }
+
+    pub fn set_breakpoint(&mut self, breakpoint: GraphBreakpoint) {
+        self.width = breakpoint.width();
+    }
+
+    pub fn select_node(&mut self, id: &str) -> bool {
+        if self.document.node(id).is_some() {
+            self.selected_node = Some(id.to_owned());
+            self.selected_edge = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn select_edge(&mut self, id: &str) -> bool {
+        if self.document.edge(id).is_some() {
+            self.selected_edge = Some(id.to_owned());
+            self.selected_node = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn deselect(&mut self) {
+        self.selected_node = None;
+        self.selected_edge = None;
+    }
+
+    pub fn sync(&mut self, document: GraphDocumentView) {
+        self.base = document.clone();
+        self.document = document;
+        self.undo.clear();
+        self.redo.clear();
+        self.pending = None;
+        self.error = None;
+        self.prune_selection();
+    }
+
+    pub fn begin_link(&mut self, from: &str) -> Result<bool, GraphEditError> {
+        self.guard_node(from)?;
+        if self.link_source.as_deref() == Some(from) {
+            self.link_source = None;
+            return Ok(true);
+        }
+        self.link_source = Some(from.to_owned());
+        self.selected_node = Some(from.to_owned());
+        Ok(true)
+    }
+
+    pub fn cancel_link(&mut self) -> bool {
+        self.link_source.take().is_some()
+    }
+
+    pub fn complete_link(
+        &mut self,
+        to: &str,
+        kind: GraphEdgeKind,
+    ) -> Result<String, GraphEditError> {
+        let Some(from) = self.link_source.clone() else {
+            return Err(GraphEditError::NoLinkSource);
+        };
+        let edge_id = self.connect(&from, to, kind)?;
+        self.link_source = None;
+        Ok(edge_id)
+    }
+
+    pub fn connect(
+        &mut self,
+        from: &str,
+        to: &str,
+        kind: GraphEdgeKind,
+    ) -> Result<String, GraphEditError> {
+        self.guard_node(from)?;
+        self.guard_node(to)?;
+        let edge_id = self.next_edge_id();
+        let mut candidate = self.document.clone();
+        candidate
+            .edges
+            .push(GraphEdgeView::new(edge_id.clone(), from, to, kind));
+        self.apply(candidate)?;
+        Ok(edge_id)
+    }
+
+    pub fn remove_edge(&mut self, edge_id: &str) -> Result<bool, GraphEditError> {
+        self.guard_edge(edge_id)?;
+        let mut candidate = self.document.clone();
+        candidate.edges.retain(|edge| edge.id != edge_id);
+        self.apply(candidate)
+    }
+
+    pub fn retarget_edge(
+        &mut self,
+        edge_id: &str,
+        to: &str,
+        kind: GraphEdgeKind,
+    ) -> Result<bool, GraphEditError> {
+        self.guard_edge(edge_id)?;
+        self.guard_node(to)?;
+        let mut candidate = self.document.clone();
+        if let Some(edge) = candidate.edges.iter_mut().find(|edge| edge.id == edge_id) {
+            edge.to = to.to_owned();
+            edge.kind = kind;
+        }
+        self.apply(candidate)
+    }
+
+    pub fn move_node_by(&mut self, id: &str, dir: MoveDir) -> Result<bool, GraphEditError> {
+        self.guard_node(id)?;
+        let mut candidate = self.document.clone();
+        let mut ids = candidate.order();
+        let from = ids.iter().position(|existing| existing == id).unwrap_or(0);
+        let to = match dir {
+            MoveDir::Earlier => from.saturating_sub(1),
+            MoveDir::Later => from.saturating_add(1).min(ids.len().saturating_sub(1)),
+            MoveDir::First => 0,
+            MoveDir::Last => ids.len().saturating_sub(1),
+        };
+        let moved = ids.remove(from);
+        ids.insert(to, moved);
+        set_node_orders(&mut candidate, &ids);
+        self.apply(candidate)
+    }
+
+    pub fn drag_to(&mut self, id: &str, index: usize) -> Result<bool, GraphEditError> {
+        self.guard_node(id)?;
+        let mut candidate = self.document.clone();
+        let mut ids = candidate.order();
+        let from = ids.iter().position(|existing| existing == id).unwrap_or(0);
+        let to = index.min(ids.len().saturating_sub(1));
+        let moved = ids.remove(from);
+        ids.insert(to, moved);
+        set_node_orders(&mut candidate, &ids);
+        self.apply(candidate)
+    }
+
+    pub fn move_node_xy(&mut self, id: &str, x: u32, y: u32) -> Result<bool, GraphEditError> {
+        self.guard_node(id)?;
+        let mut candidate = self.document.clone();
+        if let Some(node) = candidate.nodes.iter_mut().find(|node| node.id == id) {
+            node.x = x;
+            node.y = y;
+        }
+        self.apply(candidate)
+    }
+
+    pub fn next_node_id(&self) -> String {
+        let mut number = 1usize;
+        loop {
+            let candidate = format!("node-{number}");
+            if self.document.node(&candidate).is_none() {
+                return candidate;
+            }
+            number += 1;
+        }
+    }
+
+    pub fn add_node(
+        &mut self,
+        new_id: &str,
+        kind: GraphNodeKind,
+    ) -> Result<String, GraphEditError> {
+        self.guard_edit()?;
+        let anchor_id = self
+            .selected_node
+            .as_deref()
+            .and_then(|selected| {
+                self.document
+                    .edges
+                    .iter()
+                    .find(|edge| edge.from == selected && edge.kind == GraphEdgeKind::Next)
+                    .map(|edge| edge.id.clone())
+            })
+            .or_else(|| {
+                self.document
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == GraphNodeKind::Start)
+                    .and_then(|start| {
+                        self.document
+                            .edges
+                            .iter()
+                            .find(|edge| edge.from == start.id && edge.kind == GraphEdgeKind::Next)
+                            .map(|edge| edge.id.clone())
+                    })
+            })
+            .or_else(|| {
+                self.document
+                    .edges
+                    .iter()
+                    .find(|edge| edge.kind == GraphEdgeKind::Next)
+                    .map(|edge| edge.id.clone())
+            })
+            .or_else(|| self.document.edges.first().map(|edge| edge.id.clone()))
+            .ok_or(GraphEditError::NoAnchorEdge)?;
+        self.splice_node(&anchor_id, new_id, kind)
+    }
+
+    pub fn insert_node_on_edge(
+        &mut self,
+        edge_id: &str,
+        new_id: &str,
+        kind: GraphNodeKind,
+    ) -> Result<String, GraphEditError> {
+        self.guard_edge(edge_id)?;
+        self.splice_node(edge_id, new_id, kind)
+    }
+
+    pub fn rename_node(&mut self, id: &str, label: Option<&str>) -> Result<bool, GraphEditError> {
+        self.guard_node(id)?;
+        let mut candidate = self.document.clone();
+        if let Some(node) = candidate.nodes.iter_mut().find(|node| node.id == id) {
+            node.label = label.map(|value| value.to_owned());
+        }
+        self.apply(candidate)
+    }
+
+    pub fn remove_node(&mut self, id: &str) -> Result<bool, GraphEditError> {
+        self.guard_node(id)?;
+        let incoming: Vec<GraphEdgeView> = self
+            .document
+            .edges
+            .iter()
+            .filter(|edge| edge.to == id)
+            .cloned()
+            .collect();
+        let outgoing: Vec<GraphEdgeView> = self
+            .document
+            .edges
+            .iter()
+            .filter(|edge| edge.from == id)
+            .cloned()
+            .collect();
+        let mut candidate = self.document.clone();
+        candidate.nodes.retain(|node| node.id != id);
+        candidate
+            .edges
+            .retain(|edge| edge.from != id && edge.to != id);
+        for incoming_edge in &incoming {
+            for outgoing_edge in &outgoing {
+                push_shortcut(
+                    &mut candidate.edges,
+                    &incoming_edge.from,
+                    &outgoing_edge.to,
+                    outgoing_edge.kind,
+                );
+            }
+        }
+        if !self.apply(candidate)? {
+            return Ok(false);
+        }
+        for neighbor in incoming
+            .iter()
+            .map(|edge| &edge.from)
+            .chain(outgoing.iter().map(|edge| &edge.to))
+        {
+            if self.document.node(neighbor).is_some() {
+                self.selected_node = Some(neighbor.clone());
+                self.selected_edge = None;
+                break;
+            }
+        }
+        Ok(true)
+    }
+
+    fn splice_node(
+        &mut self,
+        anchor_edge_id: &str,
+        new_id: &str,
+        kind: GraphNodeKind,
+    ) -> Result<String, GraphEditError> {
+        self.guard_edit()?;
+        let anchor = self
+            .document
+            .edge(anchor_edge_id)
+            .cloned()
+            .ok_or_else(|| GraphEditError::UnknownEdge(anchor_edge_id.to_owned()))?;
+        let (from_x, from_y) = self
+            .document
+            .node(&anchor.from)
+            .map(|node| (node.x, node.y))
+            .unwrap_or((500, 500));
+        let (to_x, to_y) = self
+            .document
+            .node(&anchor.to)
+            .map(|node| (node.x, node.y))
+            .unwrap_or((500, 500));
+        let order = self
+            .document
+            .nodes
+            .iter()
+            .map(|node| node.order)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut candidate = self.document.clone();
+        candidate.edges.retain(|edge| edge.id != anchor.id);
+        candidate.nodes.push(GraphNodeView {
+            id: new_id.to_owned(),
+            kind,
+            label: None,
+            config: default_config(kind),
+            order,
+            x: (from_x + to_x) / 2,
+            y: (from_y + to_y) / 2,
+        });
+        let first = free_edge_id(&candidate.edges);
+        candidate.edges.push(GraphEdgeView::new(
+            first,
+            anchor.from.clone(),
+            new_id,
+            anchor.kind,
+        ));
+        let second = free_edge_id(&candidate.edges);
+        candidate.edges.push(GraphEdgeView::new(
+            second,
+            new_id,
+            anchor.to.clone(),
+            GraphEdgeKind::Next,
+        ));
+        self.apply(candidate)?;
+        self.selected_node = Some(new_id.to_owned());
+        self.selected_edge = None;
+        Ok(new_id.to_owned())
+    }
+
+    pub fn accept(&mut self) -> bool {
+        if self.pending.take().is_some() {
+            self.base = self.document.clone();
+            self.error = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reject(&mut self, reason: GraphValidationError) -> bool {
+        if self.pending.is_none() {
+            return false;
+        }
+        self.error = Some(reason);
+        self.rollback()
+    }
+
+    pub fn rollback(&mut self) -> bool {
+        let Some(before) = self.pending.take() else {
+            return false;
+        };
+        self.document = before;
+        self.undo.pop();
+        self.prune_selection();
+        true
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if self.pending.is_some() {
+            return self.rollback();
+        }
+        let Some(prev) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(self.document.clone());
+        self.document = prev;
+        self.error = None;
+        self.prune_selection();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.push_undo(self.document.clone());
+        self.document = next;
+        self.error = None;
+        self.prune_selection();
+        true
+    }
+
+    pub fn revert(&mut self) -> bool {
+        let changed = self.is_dirty() || self.pending.is_some();
+        self.document = self.base.clone();
+        self.undo.clear();
+        self.redo.clear();
+        self.pending = None;
+        self.error = None;
+        self.link_source = None;
+        self.prune_selection();
+        changed
+    }
+
+    fn guard_edit(&self) -> Result<(), GraphEditError> {
+        if !self.can_edit {
+            return Err(GraphEditError::Locked);
+        }
+        if self.pending.is_some() {
+            return Err(GraphEditError::Pending);
+        }
+        Ok(())
+    }
+
+    fn guard_node(&self, id: &str) -> Result<(), GraphEditError> {
+        self.guard_edit()?;
+        if self.document.node(id).is_none() {
+            return Err(GraphEditError::UnknownNode(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn guard_edge(&self, id: &str) -> Result<(), GraphEditError> {
+        self.guard_edit()?;
+        if self.document.edge(id).is_none() {
+            return Err(GraphEditError::UnknownEdge(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, candidate: GraphDocumentView) -> Result<bool, GraphEditError> {
+        if candidate == self.document {
+            return Ok(false);
+        }
+        if let Err(error) = candidate.validate() {
+            self.error = Some(error.clone());
+            return Err(GraphEditError::Rejected(error));
+        }
+        self.push_undo(self.document.clone());
+        self.redo.clear();
+        self.pending = Some(std::mem::replace(&mut self.document, candidate));
+        self.error = None;
+        self.prune_selection();
+        Ok(true)
+    }
+
+    fn push_undo(&mut self, snapshot: GraphDocumentView) {
+        self.undo.push(snapshot);
+        if self.undo.len() > GRAPH_MAX_HISTORY {
+            self.undo.remove(0);
+        }
+    }
+
+    fn prune_selection(&mut self) {
+        if let Some(id) = self.selected_node.clone() {
+            if self.document.node(&id).is_none() {
+                self.selected_node = None;
+            }
+        }
+        if let Some(id) = self.selected_edge.clone() {
+            if self.document.edge(&id).is_none() {
+                self.selected_edge = None;
+            }
+        }
+        if let Some(id) = self.link_source.clone() {
+            if self.document.node(&id).is_none() {
+                self.link_source = None;
+            }
+        }
+    }
+
+    fn next_edge_id(&self) -> String {
+        free_edge_id(&self.document.edges)
+    }
+}
+
+fn free_edge_id(edges: &[GraphEdgeView]) -> String {
+    let mut number = 1usize;
+    loop {
+        let candidate = format!("edge-{number}");
+        if edges.iter().all(|edge| edge.id != candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+fn default_config(kind: GraphNodeKind) -> Option<String> {
+    match kind {
+        GraphNodeKind::Condition | GraphNodeKind::Loop => Some("{}".to_owned()),
+        _ => None,
+    }
+}
+
+fn push_shortcut(edges: &mut Vec<GraphEdgeView>, from: &str, to: &str, kind: GraphEdgeKind) {
+    if from == to {
+        return;
+    }
+    if edges
+        .iter()
+        .any(|edge| edge.from == from && edge.to == to && edge.kind == kind)
+    {
+        return;
+    }
+    let edge_id = free_edge_id(edges);
+    edges.push(GraphEdgeView::new(edge_id, from, to, kind));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GraphShortcut {
+    Undo,
+    Redo,
+    Delete,
+}
+
+fn shortcut_action(key: &Key, modifiers: Modifiers) -> Option<GraphShortcut> {
+    let command = modifiers.contains(Modifiers::CONTROL) || modifiers.contains(Modifiers::META);
+    match key {
+        Key::Named(NamedKey::Delete | NamedKey::Backspace) if !command => {
+            Some(GraphShortcut::Delete)
+        }
+        Key::Character(character) if command => {
+            let lowered = character.to_lowercase();
+            if lowered == "z" {
+                if modifiers.contains(Modifiers::SHIFT) {
+                    Some(GraphShortcut::Redo)
+                } else {
+                    Some(GraphShortcut::Undo)
+                }
+            } else if lowered == "y" {
+                Some(GraphShortcut::Redo)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GraphDrag {
+    id: String,
+    pointer_id: i32,
+    last_x: f64,
+    last_y: f64,
+    x: f64,
+    y: f64,
+    canvas_px: f64,
+}
+
+impl GraphDrag {
+    fn apply_move(&mut self, client_x: f64, client_y: f64) {
+        let next = clamped_drag_point(
+            (self.x, self.y),
+            (client_x - self.last_x, client_y - self.last_y),
+            self.canvas_px,
+        );
+        self.x = next.0;
+        self.y = next.1;
+        self.last_x = client_x;
+        self.last_y = client_y;
+    }
+
+    fn point(&self) -> (u32, u32) {
+        (canvas_unit(self.x), canvas_unit(self.y))
+    }
+}
+
+fn canvas_unit(value: f64) -> u32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    value.round().clamp(0.0, f64::from(GRAPH_CANVAS_MAX)) as u32
+}
+
+fn clamped_drag_point(current: (f64, f64), delta: (f64, f64), canvas_px: f64) -> (f64, f64) {
+    if !canvas_px.is_finite() || canvas_px <= 0.0 {
+        return current;
+    }
+    let scale = f64::from(GRAPH_CANVAS_MAX) / canvas_px;
+    let move_axis = |value: f64, step: f64| {
+        if !value.is_finite() {
+            return 0.0;
+        }
+        if !step.is_finite() {
+            return value.clamp(0.0, f64::from(GRAPH_CANVAS_MAX));
+        }
+        (value + step * scale).clamp(0.0, f64::from(GRAPH_CANVAS_MAX))
+    };
+    (move_axis(current.0, delta.0), move_axis(current.1, delta.1))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    use web_sys::wasm_bindgen::JsCast;
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+    {
+        if !el.has_attribute("disabled") {
+            if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
+                let _ = el.focus();
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_id(_id: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+fn canvas_width_px() -> f64 {
+    use web_sys::wasm_bindgen::JsCast;
+    let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("graph-editor-canvas"))
+    else {
+        return 0.0;
+    };
+    el.dyn_into::<web_sys::HtmlElement>()
+        .map(|el| f64::from(el.client_width()))
+        .unwrap_or(0.0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn canvas_width_px() -> f64 {
+    0.0
+}
+
+#[cfg(target_arch = "wasm32")]
+fn capture_pointer(id: &str, pointer_id: i32) {
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+    {
+        let _ = el.set_pointer_capture(f64::from(pointer_id));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn capture_pointer(_id: &str, _pointer_id: i32) {}
+
+fn focus_selected(state: Signal<GraphEditorState>) {
+    if let Some(id) = state.read().selected_node().map(|id| id.to_owned()) {
+        focus_id(&format!("graph-node-{id}"));
+    }
+}
+
+fn set_node_orders(document: &mut GraphDocumentView, ids: &[String]) {
+    for (position, id) in ids.iter().enumerate() {
+        if let Some(node) = document.nodes.iter_mut().find(|node| &node.id == id) {
+            node.order = u32::try_from(position).unwrap_or(u32::MAX);
+        }
+    }
+}
+
+fn emit(on_change: &Option<EventHandler<GraphDocumentView>>, state: Signal<GraphEditorState>) {
+    if let Some(handler) = on_change {
+        handler.call(state.read().document().clone());
+    }
+}
+
+fn node_name(node: &GraphNodeView) -> String {
+    node.label.clone().unwrap_or_else(|| node.id.clone())
+}
+
+fn node_tile(
+    node: GraphNodeView,
+    style: &str,
+    mut state: Signal<GraphEditorState>,
+    mut xy_drag: Signal<Option<GraphDrag>>,
+    on_change: Option<EventHandler<GraphDocumentView>>,
+) -> Element {
+    let wid = node.id.clone();
+    let name = node_name(&node);
+    let snapshot = state.read();
+    let editable = snapshot.can_edit();
+    let busy = snapshot.has_pending();
+    let preview_width = snapshot.width();
+    let is_source = snapshot.link_source() == Some(wid.as_str());
+    let is_selected = snapshot.selected_node() == Some(wid.as_str());
+    drop(snapshot);
+    let is_drag = xy_drag
+        .read()
+        .as_ref()
+        .is_some_and(|session| session.id == wid);
+    let on_canvas = !style.is_empty();
+    let full_style = format!("{style}touch-action:none;");
+    let mut tile_class = "graph-editor-node".to_owned();
+    if is_selected {
+        tile_class.push_str(" graph-editor-node-selected");
+    }
+    if is_source {
+        tile_class.push_str(" graph-editor-node-source");
+    }
+    if is_drag {
+        tile_class.push_str(" graph-editor-node-drag");
+    }
+    let aria = if is_source {
+        format!("{name}, {}, link source", node.kind.label())
+    } else if is_selected {
+        format!("{name}, {}, selected", node.kind.label())
+    } else {
+        format!("{name}, {}", node.kind.label())
+    };
+    let down_id = wid.clone();
+    let move_id = wid.clone();
+    let up_id = wid.clone();
+    let cancel_id = wid.clone();
+    let click_id = wid.clone();
+    let key_id = wid.clone();
+    let link_id = wid.clone();
+    let remove_id = wid.clone();
+    let up_change = on_change.clone();
+    let click_change = on_change.clone();
+    let key_change = on_change.clone();
+    let link_change = on_change.clone();
+    let remove_change = on_change.clone();
+    let link_label = if is_source {
+        format!("Cancel link from {wid}")
+    } else {
+        format!("Link from {wid}")
+    };
+    let link_text = if is_source { "Cancel link" } else { "Link" };
+    let link_pressed = if is_source { "true" } else { "false" };
+    rsx! {
+        div {
+            key: "{wid}",
+            id: "graph-node-{wid}",
+            class: "{tile_class}",
+            style: "{full_style}",
+            tabindex: "0",
+            aria_label: "{aria}",
+            onpointerdown: move |evt| {
+                if !on_canvas || evt.trigger_button() != Some(MouseButton::Primary) || !evt.is_primary() {
+                    return;
+                }
+                let (editable_now, busy_now, armed) = {
+                    let snapshot = state.read();
+                    (
+                        snapshot.can_edit(),
+                        snapshot.has_pending(),
+                        snapshot.link_source().is_some(),
+                    )
+                };
+                if !editable_now || busy_now || armed {
+                    return;
+                }
+                state.write().select_node(&down_id);
+                let client = evt.client_coordinates();
+                let mut canvas_px = canvas_width_px();
+                if canvas_px <= 0.0 {
+                    canvas_px = f64::from(preview_width);
+                }
+                let (node_x, node_y) = state
+                    .read()
+                    .document()
+                    .node(&down_id)
+                    .map(|node| (node.x, node.y))
+                    .unwrap_or((500, 500));
+                capture_pointer(&format!("graph-node-{down_id}"), evt.pointer_id());
+                xy_drag.set(Some(GraphDrag {
+                    id: down_id.clone(),
+                    pointer_id: evt.pointer_id(),
+                    last_x: client.x,
+                    last_y: client.y,
+                    x: f64::from(node_x),
+                    y: f64::from(node_y),
+                    canvas_px,
+                }));
+            },
+            onpointermove: move |evt| {
+                let session = { xy_drag.read().clone() };
+                if let Some(mut session) = session {
+                    if session.id == move_id && session.pointer_id == evt.pointer_id() {
+                        let client = evt.client_coordinates();
+                        session.apply_move(client.x, client.y);
+                        xy_drag.set(Some(session));
+                    }
+                }
+            },
+            onpointerup: move |evt| {
+                let session = { xy_drag.read().clone() };
+                if let Some(session) = session {
+                    if session.id == up_id && session.pointer_id == evt.pointer_id() {
+                        xy_drag.set(None);
+                        let (target_x, target_y) = session.point();
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.move_node_xy(&up_id, target_x, target_y), Ok(true))
+                        };
+                        if changed {
+                            emit(&up_change, state);
+                        }
+                        focus_id(&format!("graph-node-{up_id}"));
+                    }
+                }
+            },
+            onpointercancel: move |evt| {
+                let session = { xy_drag.read().clone() };
+                if let Some(session) = session {
+                    if session.id == cancel_id && session.pointer_id == evt.pointer_id() {
+                        xy_drag.set(None);
+                    }
+                }
+            },
+            onclick: move |_| {
+                let armed = state.read().link_source().map(|source| source.to_owned());
+                match armed {
+                    Some(source) if source != click_id => {
+                        let connected = {
+                            let mut editor = state.write();
+                            editor.complete_link(&click_id, GraphEdgeKind::Next).is_ok()
+                        };
+                        if connected {
+                            emit(&click_change, state);
+                        }
+                    }
+                    _ => {
+                        state.write().select_node(&click_id);
+                    }
+                }
+            },
+            onkeydown: move |evt| {
+                if let Some(action) = shortcut_action(&evt.key(), evt.modifiers()) {
+                    evt.prevent_default();
+                    evt.stop_propagation();
+                    match action {
+                        GraphShortcut::Undo => {
+                            let changed = state.write().undo();
+                            if changed {
+                                emit(&key_change, state);
+                                focus_selected(state);
+                            }
+                        }
+                        GraphShortcut::Redo => {
+                            let changed = state.write().redo();
+                            if changed {
+                                emit(&key_change, state);
+                                focus_selected(state);
+                            }
+                        }
+                        GraphShortcut::Delete => {
+                            let changed = {
+                                let mut editor = state.write();
+                                matches!(editor.remove_node(&key_id), Ok(true))
+                            };
+                            if changed {
+                                emit(&key_change, state);
+                                focus_selected(state);
+                            }
+                        }
+                    }
+                    return;
+                }
+                if evt.key() == Key::Named(NamedKey::Enter) {
+                    evt.prevent_default();
+                    let armed = state.read().link_source().map(|source| source.to_owned());
+                    let changed = {
+                        let mut editor = state.write();
+                        match armed {
+                            Some(source) if source != key_id => {
+                                editor.complete_link(&key_id, GraphEdgeKind::Next).is_ok()
+                            }
+                            _ => matches!(editor.begin_link(&key_id), Ok(true)),
+                        }
+                    };
+                    if changed {
+                        emit(&key_change, state);
+                    }
+                } else if evt.key() == Key::Named(NamedKey::Escape) {
+                    evt.prevent_default();
+                    let mut editor = state.write();
+                    if !editor.cancel_link() {
+                        editor.deselect();
+                    }
+                } else if let Some(dir) = key_dir(&evt.key()) {
+                    evt.prevent_default();
+                    let changed = {
+                        let mut editor = state.write();
+                        matches!(editor.move_node_by(&key_id, dir), Ok(true))
+                    };
+                    if changed {
+                        emit(&key_change, state);
+                    }
+                }
+            },
+            span { class: "graph-editor-node-name", "{name}" }
+            span { class: "fx-muted", "{node.kind.label()}" }
+            if editable {
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    r#type: "button",
+                    aria_label: "{link_label}",
+                    aria_pressed: "{link_pressed}",
+                    disabled: busy,
+                    onpointerdown: move |evt| {
+                        evt.stop_propagation();
+                    },
+                    onclick: move |_| {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.begin_link(&link_id), Ok(true))
+                        };
+                        if changed {
+                            emit(&link_change, state);
+                        }
+                    },
+                    "{link_text}"
+                }
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    r#type: "button",
+                    aria_label: "Remove {wid}",
+                    disabled: busy,
+                    onpointerdown: move |evt| {
+                        evt.stop_propagation();
+                    },
+                    onclick: move |_| {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.remove_node(&remove_id), Ok(true))
+                        };
+                        if changed {
+                            emit(&remove_change, state);
+                            focus_selected(state);
+                        }
+                    },
+                    "Remove"
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_row(
+    node: GraphNodeView,
+    position: usize,
+    last: usize,
+    mut state: Signal<GraphEditorState>,
+    mut drag: Signal<Option<String>>,
+    on_change: Option<EventHandler<GraphDocumentView>>,
+) -> Element {
+    let wid = node.id.clone();
+    let name = node_name(&node);
+    let snapshot = state.read();
+    let editable = snapshot.can_edit();
+    let busy = snapshot.has_pending();
+    let is_selected = snapshot.selected_node() == Some(wid.as_str());
+    drop(snapshot);
+    let drag_attr = if editable && !busy { "true" } else { "false" };
+    let row_class = if is_selected {
+        "graph-editor-order-row graph-editor-order-row-selected"
+    } else {
+        "graph-editor-order-row"
+    };
+    let start_id = wid.clone();
+    let drop_id = wid.clone();
+    let early_id = wid.clone();
+    let late_id = wid.clone();
+    let remove_id = wid.clone();
+    let drop_change = on_change.clone();
+    let earlier = on_change.clone();
+    let later = on_change.clone();
+    let remove_change = on_change.clone();
+    let earlier_label = format!("Move {wid} earlier");
+    let later_label = format!("Move {wid} later");
+    let handle_label = format!("Drag {wid} to reorder");
+    rsx! {
+        div {
+            key: "order-{wid}",
+            class: "{row_class}",
+            ondrop: move |_| {
+                let source = drag.read().clone();
+                drag.set(None);
+                if let Some(source) = source {
+                    if source != drop_id {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.drag_to(&source, position), Ok(true))
+                        };
+                        if changed {
+                            emit(&drop_change, state);
+                        }
+                    }
+                }
+            },
+            div {
+                class: "graph-editor-drag-handle",
+                draggable: "{drag_attr}",
+                aria_label: "{handle_label}",
+                ondragstart: move |_| {
+                    drag.set(Some(start_id.clone()));
+                },
+                ondragend: move |_| {
+                    drag.set(None);
+                },
+                "Drag"
+            }
+            span { class: "graph-editor-node-name", "{name}" }
+            span { class: "fx-muted", "{node.kind.label()}" }
+            if editable {
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    r#type: "button",
+                    aria_label: "{earlier_label}",
+                    disabled: position == 0 || busy,
+                    onclick: move |_| {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.move_node_by(&early_id, MoveDir::Earlier), Ok(true))
+                        };
+                        if changed {
+                            emit(&earlier, state);
+                        }
+                    },
+                    "Earlier"
+                }
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    r#type: "button",
+                    aria_label: "{later_label}",
+                    disabled: position >= last || busy,
+                    onclick: move |_| {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.move_node_by(&late_id, MoveDir::Later), Ok(true))
+                        };
+                        if changed {
+                            emit(&later, state);
+                        }
+                    },
+                    "Later"
+                }
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    r#type: "button",
+                    aria_label: "Remove {wid}",
+                    disabled: busy,
+                    onclick: move |_| {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.remove_node(&remove_id), Ok(true))
+                        };
+                        if changed {
+                            emit(&remove_change, state);
+                            focus_selected(state);
+                        }
+                    },
+                    "Remove"
+                }
+            }
+        }
+    }
+}
+
+fn edge_row(
+    edge: GraphEdgeView,
+    selected: bool,
+    editable: bool,
+    busy: bool,
+    mut state: Signal<GraphEditorState>,
+    on_change: Option<EventHandler<GraphDocumentView>>,
+) -> Element {
+    let eid = edge.id.clone();
+    let row_class = if selected {
+        "graph-editor-edge-row graph-editor-edge-row-selected"
+    } else {
+        "graph-editor-edge-row"
+    };
+    let select_id = eid.clone();
+    let toggle_id = eid.clone();
+    let toggle_to = edge.to.clone();
+    let toggle_kind = if edge.kind == GraphEdgeKind::Next {
+        GraphEdgeKind::Back
+    } else {
+        GraphEdgeKind::Next
+    };
+    let remove_id = eid.clone();
+    let toggle_change = on_change.clone();
+    let remove_change = on_change.clone();
+    let select_label = format!("Select connection {} to {}", edge.from, edge.to);
+    let toggle_label = if edge.kind == GraphEdgeKind::Next {
+        format!("Make connection {} a back connection", eid)
+    } else {
+        format!("Make connection {} a next connection", eid)
+    };
+    let toggle_text = if edge.kind == GraphEdgeKind::Next {
+        "Make back"
+    } else {
+        "Make next"
+    };
+    let remove_label = format!("Remove connection {} to {}", edge.from, edge.to);
+    let pressed = if selected { "true" } else { "false" };
+    rsx! {
+        div { key: "edge-{eid}", class: "{row_class}",
+            button {
+                class: "fx-btn fx-btn-ghost",
+                r#type: "button",
+                aria_label: "{select_label}",
+                aria_pressed: "{pressed}",
+                onclick: move |_| {
+                    state.write().select_edge(&select_id);
+                },
+                "{edge.from} to {edge.to} · {edge.kind.label()}"
+            }
+            if editable {
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    r#type: "button",
+                    aria_label: "{toggle_label}",
+                    disabled: busy,
+                    onclick: move |_| {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.retarget_edge(&toggle_id, &toggle_to, toggle_kind), Ok(true))
+                        };
+                        if changed {
+                            emit(&toggle_change, state);
+                        }
+                    },
+                    "{toggle_text}"
+                }
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    r#type: "button",
+                    aria_label: "{remove_label}",
+                    disabled: busy,
+                    onclick: move |_| {
+                        let changed = {
+                            let mut editor = state.write();
+                            matches!(editor.remove_edge(&remove_id), Ok(true))
+                        };
+                        if changed {
+                            emit(&remove_change, state);
+                        }
+                    },
+                    "Remove"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn GraphEditor(
+    document: GraphDocumentView,
+    can_edit: bool,
+    preview_width: u32,
+    on_change: Option<EventHandler<GraphDocumentView>>,
+) -> Element {
+    let mut state = use_signal(|| GraphEditorState::new(document.clone(), can_edit, preview_width));
+    let mut xy_drag = use_signal(|| None::<GraphDrag>);
+    let reorder_drag = use_signal(|| None::<String>);
+    let mut rename_text = use_signal(String::new);
+    use_effect(move || {
+        let label = {
+            let snapshot = state.read();
+            snapshot
+                .selected_node()
+                .and_then(|id| snapshot.document().node(id))
+                .map(|node| node.label.clone().unwrap_or_default())
+                .unwrap_or_default()
+        };
+        if rename_text.peek().as_str() != label.as_str() {
+            rename_text.set(label);
+        }
+    });
+    let snapshot = state.read();
+    let editable = snapshot.can_edit();
+    let breakpoint = snapshot.breakpoint();
+    let width = snapshot.width();
+    let pending = snapshot.has_pending();
+    let can_undo = snapshot.can_undo();
+    let can_redo = snapshot.can_redo();
+    let shown_error = snapshot
+        .error()
+        .cloned()
+        .or_else(|| snapshot.validation().err());
+    let link_source = snapshot.link_source().map(|source| source.to_owned());
+    let selected_edge = snapshot.selected_edge().map(|edge| edge.to_owned());
+    let selected_node_id = snapshot.selected_node().map(|id| id.to_owned());
+    let mut nodes = snapshot.document().nodes.clone();
+    let edges = snapshot.document().edges.clone();
+    drop(snapshot);
+    nodes.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
+    let last = nodes.len().saturating_sub(1);
+    let mut positions: HashMap<String, (u32, u32)> = HashMap::new();
+    for node in &nodes {
+        positions.insert(node.id.clone(), (node.x, node.y));
+    }
+    let drag_session = { xy_drag.read().clone() };
+    if let Some(session) = drag_session.as_ref() {
+        positions.insert(session.id.clone(), session.point());
+    }
+    let undo_change = on_change.clone();
+    let redo_change = on_change.clone();
+    let accept_change = on_change.clone();
+    let discard_change = on_change.clone();
+    let add_change = on_change.clone();
+    let add_approval_change = on_change.clone();
+    let rename_change = on_change.clone();
+    let rename_clear_change = on_change.clone();
+    let root_undo_change = on_change.clone();
+    let root_redo_change = on_change.clone();
+    let root_delete_change = on_change.clone();
+    let rename_commit_id = selected_node_id.clone();
+    let rename_clear_id = selected_node_id.clone();
+    let rename_input_id = selected_node_id.clone();
+    rsx! {
+        div {
+            class: "graph-editor",
+            role: "region",
+            aria_label: "Graph editor",
+            onkeydown: move |evt| {
+                match shortcut_action(&evt.key(), evt.modifiers()) {
+                    Some(GraphShortcut::Undo) => {
+                        evt.prevent_default();
+                        let changed = state.write().undo();
+                        if changed {
+                            emit(&root_undo_change, state);
+                            focus_selected(state);
+                        }
+                    }
+                    Some(GraphShortcut::Redo) => {
+                        evt.prevent_default();
+                        let changed = state.write().redo();
+                        if changed {
+                            emit(&root_redo_change, state);
+                            focus_selected(state);
+                        }
+                    }
+                    Some(GraphShortcut::Delete) => {
+                        evt.prevent_default();
+                        let target_node = state
+                            .read()
+                            .selected_node()
+                            .map(|id| id.to_owned());
+                        let target_edge = state
+                            .read()
+                            .selected_edge()
+                            .map(|id| id.to_owned());
+                        let changed = if let Some(node_id) = target_node {
+                            let mut editor = state.write();
+                            matches!(editor.remove_node(&node_id), Ok(true))
+                        } else if let Some(edge_id) = target_edge {
+                            let mut editor = state.write();
+                            matches!(editor.remove_edge(&edge_id), Ok(true))
+                        } else {
+                            false
+                        };
+                        if changed {
+                            emit(&root_delete_change, state);
+                            focus_selected(state);
+                        }
+                    }
+                    None => {
+                        if evt.key() == Key::Named(NamedKey::Escape) {
+                            state.write().cancel_link();
+                            xy_drag.set(None);
+                        }
+                    }
+                }
+            },
+            div { class: "graph-editor-bar",
+                span { class: "fx-muted", "Preview" }
+                for breakpoint_item in [
+                    GraphBreakpoint::Compact,
+                    GraphBreakpoint::Medium,
+                    GraphBreakpoint::Wide,
+                ] {
+                    {
+                        let pressed = if breakpoint_item == breakpoint {
+                            "true"
+                        } else {
+                            "false"
+                        };
+                        let breakpoint_label = breakpoint_item.label();
+                        let breakpoint_note = format!("{breakpoint_label} preview");
+                        rsx! {
+                            button {
+                                key: "{breakpoint_label}",
+                                class: "fx-btn fx-btn-ghost",
+                                r#type: "button",
+                                aria_label: "{breakpoint_note}",
+                                aria_pressed: "{pressed}",
+                                onclick: move |_| {
+                                    state.write().set_breakpoint(breakpoint_item);
+                                },
+                                "{breakpoint_label}"
+                            }
+                        }
+                    }
+                }
+                span { class: "fx-muted", "{width}px" }
+                if !editable {
+                    span { class: "fx-muted", "Read-only" }
+                }
+                if editable {
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        r#type: "button",
+                        disabled: !can_undo,
+                        onclick: move |_| {
+                            let changed = state.write().undo();
+                            if changed {
+                                emit(&undo_change, state);
+                            }
+                        },
+                        "Undo"
+                    }
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        r#type: "button",
+                        disabled: !can_redo,
+                        onclick: move |_| {
+                            let changed = state.write().redo();
+                            if changed {
+                                emit(&redo_change, state);
+                            }
+                        },
+                        "Redo"
+                    }
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        r#type: "button",
+                        disabled: pending,
+                        onclick: move |_| {
+                            let new_id = state.read().next_node_id();
+                            let added = state.write().add_node(&new_id, GraphNodeKind::Task);
+                            if let Ok(created_id) = added {
+                                emit(&add_change, state);
+                                focus_id(&format!("graph-node-{created_id}"));
+                            }
+                        },
+                        "Add task"
+                    }
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        r#type: "button",
+                        disabled: pending,
+                        onclick: move |_| {
+                            let new_id = state.read().next_node_id();
+                            let added = state.write().add_node(&new_id, GraphNodeKind::Approval);
+                            if let Ok(created_id) = added {
+                                emit(&add_approval_change, state);
+                                focus_id(&format!("graph-node-{created_id}"));
+                            }
+                        },
+                        "Add approval"
+                    }
+                    if pending {
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let changed = state.write().accept();
+                                if changed {
+                                    emit(&accept_change, state);
+                                }
+                            },
+                            "Accept"
+                        }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let changed = state.write().rollback();
+                                if changed {
+                                    emit(&discard_change, state);
+                                }
+                            },
+                            "Discard"
+                        }
+                    }
+                }
+            }
+            if let Some(message) = shown_error.as_ref() {
+                p { class: "fx-error", role: "alert", "{message}" }
+            }
+            if let Some(source) = link_source.as_ref() {
+                p {
+                    class: "fx-muted",
+                    role: "status",
+                    "Linking from {source}. Choose a target node or press Escape to cancel."
+                }
+            }
+            if editable {
+                p {
+                    class: "fx-muted",
+                    "Drag a node on the canvas to move it. Press Enter on a node to start or finish a link. Arrow keys reorder the focused node. Ctrl+Z undoes, Ctrl+Shift+Z redoes, Delete removes the selected node or connection. Escape cancels linking."
+                }
+            }
+            if editable {
+                if let Some(selected_id) = selected_node_id.as_ref() {
+                    div { class: "graph-editor-rename",
+                        label { class: "fx-muted", "Label for {selected_id}" }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            aria_label: "Node label for {selected_id}",
+                            value: "{rename_text.read()}",
+                            oninput: move |evt| {
+                                rename_text.set(evt.value());
+                            },
+                            onkeydown: move |evt| {
+                                evt.stop_propagation();
+                                if evt.key() == Key::Named(NamedKey::Enter) {
+                                    evt.prevent_default();
+                                    if let Some(commit_id) = rename_input_id.as_ref() {
+                                        let label = rename_text.read().clone();
+                                        let changed = {
+                                            let mut editor = state.write();
+                                            matches!(editor.rename_node(commit_id, Some(&label)), Ok(true))
+                                        };
+                                        if changed {
+                                            emit(&rename_change, state);
+                                            focus_id(&format!("graph-node-{commit_id}"));
+                                        }
+                                    }
+                                }
+                            },
+                        }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            disabled: pending,
+                            onclick: move |_| {
+                                if let Some(commit_id) = rename_commit_id.as_ref() {
+                                    let label = rename_text.read().clone();
+                                    let changed = {
+                                        let mut editor = state.write();
+                                        matches!(editor.rename_node(commit_id, Some(&label)), Ok(true))
+                                    };
+                                    if changed {
+                                        emit(&rename_change, state);
+                                        focus_id(&format!("graph-node-{commit_id}"));
+                                    }
+                                }
+                            },
+                            "Rename"
+                        }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            disabled: pending,
+                            onclick: move |_| {
+                                if let Some(clear_id) = rename_clear_id.as_ref() {
+                                    let changed = {
+                                        let mut editor = state.write();
+                                        matches!(editor.rename_node(clear_id, None), Ok(true))
+                                    };
+                                    if changed {
+                                        emit(&rename_clear_change, state);
+                                        focus_id(&format!("graph-node-{clear_id}"));
+                                    }
+                                }
+                            },
+                            "Clear label"
+                        }
+                    }
+                }
+            }
+            if nodes.is_empty() {
+                p { class: "fx-muted", "No nodes to show" }
+            }
+            if breakpoint == GraphBreakpoint::Compact {
+                div {
+                    class: "graph-editor-nodes",
+                    style: "display:flex;flex-direction:column;gap:0.5rem;",
+                    for node in &nodes {
+                        {
+                            node_tile(node.clone(), "", state, xy_drag, on_change.clone())
+                        }
+                    }
+                }
+            } else {
+                div {
+                    id: "graph-editor-canvas",
+                    class: "graph-editor-canvas-wrap",
+                    style: "position:relative;",
+                    div {
+                        aria_hidden: "true",
+                    svg {
+                        class: "graph-editor-edges",
+                        view_box: "0 0 1000 1000",
+                        preserve_aspect_ratio: "none",
+                        style: "display:block;width:100%;height:auto;",
+                        for edge in &edges {
+                            {
+                                let from_pos = positions.get(&edge.from).copied().unwrap_or((500, 500));
+                                let to_pos = positions.get(&edge.to).copied().unwrap_or((500, 500));
+                                let edge_key = edge.id.clone();
+                                let edge_class = if edge.kind == GraphEdgeKind::Back {
+                                    "graph-editor-edge graph-editor-edge-back"
+                                } else {
+                                    "graph-editor-edge graph-editor-edge-next"
+                                };
+                                rsx! {
+                                    line {
+                                        key: "line-{edge_key}",
+                                        x1: "{from_pos.0}",
+                                        y1: "{from_pos.1}",
+                                        x2: "{to_pos.0}",
+                                        y2: "{to_pos.1}",
+                                        class: "{edge_class}",
+                                        stroke: "currentColor",
+                                        stroke_width: "2",
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+                    for node in &nodes {
+                        {
+                            let (display_x, display_y) = positions
+                                .get(&node.id)
+                                .copied()
+                                .unwrap_or((node.x, node.y));
+                            let node_style = format!(
+                                "position:absolute;left:{}%;top:{}%;transform:translate(-50%,-50%);",
+                                display_x / 10,
+                                display_y / 10
+                            );
+                            node_tile(node.clone(), &node_style, state, xy_drag, on_change.clone())
+                        }
+                    }
+                }
+            }
+            div { class: "graph-editor-order", role: "region", aria_label: "Node order",
+                p { class: "fx-muted", "Node order" }
+                for (position, node) in nodes.iter().enumerate() {
+                    {
+                        order_row(node.clone(), position, last, state, reorder_drag, on_change.clone())
+                    }
+                }
+            }
+            div { class: "graph-editor-edges-panel", role: "region", aria_label: "Connections",
+                p { class: "fx-muted", "Connections" }
+                if edges.is_empty() {
+                    p { class: "fx-muted", "No connections" }
+                }
+                for edge in &edges {
+                    {
+                        let is_selected = selected_edge.as_deref() == Some(edge.id.as_str());
+                        edge_row(edge.clone(), is_selected, editable, pending, state, on_change.clone())
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(id: &str, kind: GraphNodeKind, order: u32) -> GraphNodeView {
+        GraphNodeView::new(id, kind, order, 100 + order * 100, 500)
+    }
+
+    fn e(id: &str, from: &str, to: &str) -> GraphEdgeView {
+        GraphEdgeView::new(id, from, to, GraphEdgeKind::Next)
+    }
+
+    fn cfg(text: &str) -> Option<String> {
+        Some(text.to_owned())
+    }
+
+    fn chain() -> GraphDocumentView {
+        GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                n("a", GraphNodeKind::Task, 1),
+                n("b", GraphNodeKind::Task, 2),
+                n("e", GraphNodeKind::End, 3),
+            ],
+            vec![e("e1", "s", "a"), e("e2", "a", "b"), e("e3", "b", "e")],
+        )
+    }
+
+    fn branch() -> GraphDocumentView {
+        let mut gate = n("c", GraphNodeKind::Condition, 1);
+        gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                gate,
+                n("a", GraphNodeKind::Task, 2),
+                n("b", GraphNodeKind::Task, 3),
+                n("e", GraphNodeKind::End, 4),
+            ],
+            vec![
+                e("e1", "s", "c"),
+                e("e2", "c", "a"),
+                e("e3", "c", "b"),
+                e("e4", "a", "e"),
+                e("e5", "b", "e"),
+            ],
+        )
+    }
+
+    fn looped() -> GraphDocumentView {
+        let mut gate = n("c", GraphNodeKind::Condition, 1);
+        gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        let mut iteration = n("l", GraphNodeKind::Loop, 3);
+        iteration.config = cfg("{\"maxIterations\":3}");
+        GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                gate,
+                n("t", GraphNodeKind::Task, 2),
+                iteration,
+                n("e", GraphNodeKind::End, 4),
+            ],
+            vec![
+                e("e1", "s", "c"),
+                e("e2", "c", "t"),
+                GraphEdgeView::new("e3", "t", "l", GraphEdgeKind::Back),
+                e("e4", "c", "l"),
+                e("e5", "l", "e"),
+            ],
+        )
+    }
+
+    fn state(document: GraphDocumentView) -> GraphEditorState {
+        GraphEditorState::new(document, true, 1600)
+    }
+
+    #[test]
+    fn valid_documents_pass_and_wire_kinds_match_the_contract() {
+        assert_eq!(chain().validate(), Ok(()));
+        assert_eq!(branch().validate(), Ok(()));
+        assert_eq!(looped().validate(), Ok(()));
+        assert_eq!(GraphNodeKind::Condition.wire(), "condition");
+        assert_eq!(GraphNodeKind::from_wire("loop"), Some(GraphNodeKind::Loop));
+        assert_eq!(GraphNodeKind::from_wire("bogus"), None);
+        assert_eq!(GraphEdgeKind::Back.wire(), "back");
+        assert_eq!(GraphEdgeKind::from_wire("next"), Some(GraphEdgeKind::Next));
+        let wire = looped().wire();
+        assert_eq!(wire.schema_version, GRAPH_SCHEMA_VERSION);
+        assert_eq!(wire.nodes[3].kind, GraphNodeKind::Loop);
+        assert_eq!(wire.edges[2].kind, GraphEdgeKind::Back);
+    }
+
+    #[test]
+    fn locked_editor_blocks_every_edit_and_clears_link_state() {
+        let mut locked = GraphEditorState::new(chain(), false, 1600);
+        assert_eq!(
+            locked.connect("s", "b", GraphEdgeKind::Next),
+            Err(GraphEditError::Locked)
+        );
+        assert_eq!(
+            locked.move_node_by("a", MoveDir::Later),
+            Err(GraphEditError::Locked)
+        );
+        assert_eq!(locked.remove_edge("e1"), Err(GraphEditError::Locked));
+        assert_eq!(
+            locked.retarget_edge("e1", "b", GraphEdgeKind::Next),
+            Err(GraphEditError::Locked)
+        );
+        assert_eq!(locked.begin_link("a"), Err(GraphEditError::Locked));
+        assert_eq!(
+            locked.move_node_xy("a", 10, 10),
+            Err(GraphEditError::Locked)
+        );
+        assert_eq!(locked.document().edges.len(), 3);
+        assert!(!locked.has_pending());
+        assert!(!locked.is_dirty());
+        let mut editor = state(chain());
+        assert!(editor.select_node("a"));
+        assert_eq!(editor.begin_link("a"), Ok(true));
+        editor.set_can_edit(false);
+        assert_eq!(editor.selected_node(), None);
+        assert_eq!(editor.link_source(), None);
+        assert_eq!(
+            editor.connect("a", "e", GraphEdgeKind::Next),
+            Err(GraphEditError::Locked)
+        );
+    }
+
+    #[test]
+    fn link_flow_completes_clears_and_keeps_source_on_rejection() {
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.complete_link("e", GraphEdgeKind::Next),
+            Err(GraphEditError::NoLinkSource)
+        );
+        assert_eq!(editor.begin_link("c"), Ok(true));
+        assert_eq!(editor.link_source(), Some("c"));
+        assert_eq!(editor.begin_link("c"), Ok(true));
+        assert_eq!(editor.link_source(), None);
+        assert_eq!(editor.begin_link("c"), Ok(true));
+        assert_eq!(
+            editor.complete_link("e", GraphEdgeKind::Next),
+            Ok("edge-1".to_owned())
+        );
+        assert_eq!(editor.link_source(), None);
+        assert!(editor.has_pending());
+        assert_eq!(editor.document().edges.len(), 6);
+        assert!(editor.document().edge("edge-1").is_some());
+        assert!(editor.accept());
+        let mut rejected = state(chain());
+        assert_eq!(rejected.begin_link("s"), Ok(true));
+        assert_eq!(
+            rejected.complete_link("b", GraphEdgeKind::Next),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::PortMismatch("s".to_owned())
+            ))
+        );
+        assert_eq!(rejected.link_source(), Some("s"));
+        assert_eq!(rejected.document().edges.len(), 3);
+        assert!(!rejected.has_pending());
+        assert!(rejected.cancel_link());
+        assert!(!rejected.cancel_link());
+    }
+
+    #[test]
+    fn invalid_edges_are_rejected_without_touching_the_document() {
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.connect("c", "a", GraphEdgeKind::Next),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::DuplicateLink(
+                    "c".to_owned(),
+                    "a".to_owned(),
+                    GraphEdgeKind::Next,
+                )
+            ))
+        );
+        assert_eq!(
+            editor.connect("a", "a", GraphEdgeKind::Next),
+            Err(GraphEditError::Rejected(GraphValidationError::SelfEdge(
+                "edge-1".to_owned()
+            )))
+        );
+        assert_eq!(
+            editor.connect("ghost", "a", GraphEdgeKind::Next),
+            Err(GraphEditError::UnknownNode("ghost".to_owned()))
+        );
+        assert_eq!(
+            editor.connect("a", "ghost", GraphEdgeKind::Next),
+            Err(GraphEditError::UnknownNode("ghost".to_owned()))
+        );
+        assert_eq!(editor.document().edges.len(), 5);
+        assert!(!editor.has_pending());
+        assert!(!editor.can_undo());
+        assert_eq!(
+            editor.error(),
+            Some(&GraphValidationError::SelfEdge("edge-1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn remove_edge_rejects_breaking_moves_and_accepts_safe_ones() {
+        let mut breaking = state(chain());
+        assert_eq!(
+            breaking.remove_edge("e2"),
+            Err(GraphEditError::Rejected(GraphValidationError::Unreachable(
+                "b".to_owned()
+            )))
+        );
+        assert_eq!(breaking.document().edges.len(), 3);
+        assert!(!breaking.has_pending());
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.connect("c", "e", GraphEdgeKind::Next),
+            Ok("edge-1".to_owned())
+        );
+        assert!(editor.accept());
+        assert_eq!(editor.document().edges.len(), 6);
+        assert_eq!(editor.remove_edge("edge-1"), Ok(true));
+        assert!(editor.has_pending());
+        assert!(editor.accept());
+        assert_eq!(editor.document().edges.len(), 5);
+        assert_eq!(
+            editor.remove_edge("ghost"),
+            Err(GraphEditError::UnknownEdge("ghost".to_owned()))
+        );
+    }
+
+    #[test]
+    fn retarget_edge_is_atomic_and_validates_kind_and_target() {
+        let mut gate = n("c", GraphNodeKind::Condition, 1);
+        gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        let two_ends = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                gate,
+                n("a", GraphNodeKind::Task, 2),
+                n("b", GraphNodeKind::Task, 3),
+                n("e1", GraphNodeKind::End, 4),
+                n("e2", GraphNodeKind::End, 5),
+            ],
+            vec![
+                e("w1", "s", "c"),
+                e("w2", "c", "a"),
+                e("w3", "c", "b"),
+                e("w4", "c", "e2"),
+                e("w5", "a", "e1"),
+                e("w6", "b", "e1"),
+            ],
+        );
+        assert_eq!(two_ends.validate(), Ok(()));
+        let mut editor = state(two_ends);
+        assert_eq!(
+            editor.retarget_edge("w6", "e2", GraphEdgeKind::Next),
+            Ok(true)
+        );
+        assert_eq!(editor.document().edge("w6").unwrap().to, "e2");
+        assert!(editor.accept());
+        assert_eq!(
+            editor.retarget_edge("ghost", "e2", GraphEdgeKind::Next),
+            Err(GraphEditError::UnknownEdge("ghost".to_owned()))
+        );
+        assert_eq!(
+            editor.retarget_edge("w6", "ghost", GraphEdgeKind::Next),
+            Err(GraphEditError::UnknownNode("ghost".to_owned()))
+        );
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.retarget_edge("e1", "c", GraphEdgeKind::Back),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::BackTargetNotLoop("e1".to_owned())
+            ))
+        );
+        assert_eq!(
+            editor.document().edge("e1").unwrap().kind,
+            GraphEdgeKind::Next
+        );
+        assert!(!editor.has_pending());
+    }
+
+    #[test]
+    fn reorder_waits_for_owner_decision_and_rolls_back_on_reject() {
+        let mut editor = state(chain());
+        assert_eq!(editor.move_node_by("b", MoveDir::Earlier), Ok(true));
+        assert_eq!(editor.order(), vec!["s", "b", "a", "e"]);
+        assert!(editor.has_pending());
+        assert!(editor.is_dirty());
+        assert_eq!(
+            editor.move_node_by("a", MoveDir::Later),
+            Err(GraphEditError::Pending)
+        );
+        assert_eq!(editor.drag_to("a", 0), Err(GraphEditError::Pending));
+        assert_eq!(editor.begin_link("a"), Err(GraphEditError::Pending));
+        assert!(!editor.redo());
+        assert!(editor.accept());
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.drag_to("e", 0), Ok(true));
+        assert_eq!(editor.order(), vec!["e", "s", "b", "a"]);
+        let reason = GraphValidationError::PortMismatch("owner".to_owned());
+        assert!(editor.reject(reason.clone()));
+        assert_eq!(editor.order(), vec!["s", "b", "a", "e"]);
+        assert_eq!(editor.error(), Some(&reason));
+        assert!(!editor.has_pending());
+        assert!(editor.can_undo());
+        assert!(editor.undo());
+        assert_eq!(editor.order(), vec!["s", "a", "b", "e"]);
+        assert!(!editor.reject(reason));
+        assert!(!editor.rollback());
+    }
+
+    #[test]
+    fn reorder_bounds_are_noops_and_index_clamps() {
+        let mut editor = state(chain());
+        assert_eq!(editor.move_node_by("s", MoveDir::Earlier), Ok(false));
+        assert_eq!(editor.move_node_by("e", MoveDir::Later), Ok(false));
+        assert_eq!(editor.drag_to("s", 0), Ok(false));
+        assert_eq!(
+            editor.move_node_by("ghost", MoveDir::First),
+            Err(GraphEditError::UnknownNode("ghost".to_owned()))
+        );
+        assert_eq!(editor.order(), vec!["s", "a", "b", "e"]);
+        assert!(!editor.has_pending());
+        assert_eq!(editor.drag_to("s", 99), Ok(true));
+        assert_eq!(editor.order(), vec!["a", "b", "e", "s"]);
+        assert!(editor.accept());
+        assert_eq!(editor.move_node_by("s", MoveDir::First), Ok(true));
+        assert_eq!(editor.order(), vec!["s", "a", "b", "e"]);
+    }
+
+    #[test]
+    fn move_xy_validates_canvas_bounds() {
+        let mut editor = state(chain());
+        assert_eq!(editor.move_node_xy("a", 900, 900), Ok(true));
+        assert_eq!(editor.document().node("a").unwrap().x, 900);
+        assert!(editor.accept());
+        assert_eq!(
+            editor.move_node_xy("a", GRAPH_CANVAS_MAX + 1, 0),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::PositionOutOfBounds("a".to_owned())
+            ))
+        );
+        assert_eq!(editor.document().node("a").unwrap().x, 900);
+        assert!(!editor.has_pending());
+        assert_eq!(
+            editor.move_node_xy("ghost", 0, 0),
+            Err(GraphEditError::UnknownNode("ghost".to_owned()))
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_walk_accepted_edge_history() {
+        let mut editor = state(branch());
+        assert!(!editor.undo());
+        assert!(!editor.redo());
+        assert_eq!(
+            editor.connect("c", "e", GraphEdgeKind::Next),
+            Ok("edge-1".to_owned())
+        );
+        assert!(editor.accept());
+        assert_eq!(editor.document().edges.len(), 6);
+        assert!(!editor.is_dirty());
+        assert!(editor.undo());
+        assert_eq!(editor.document().edges.len(), 5);
+        assert!(editor.is_dirty());
+        assert!(editor.can_redo());
+        assert!(editor.redo());
+        assert_eq!(editor.document().edges.len(), 6);
+        assert!(editor.undo());
+        assert_eq!(editor.move_node_by("b", MoveDir::Earlier), Ok(true));
+        assert!(editor.accept());
+        assert!(!editor.can_redo());
+        assert!(!editor.redo());
+        assert_eq!(editor.order(), vec!["s", "c", "b", "a", "e"]);
+    }
+
+    #[test]
+    fn pending_edit_blocks_redo_and_undo_rolls_it_back() {
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.connect("c", "e", GraphEdgeKind::Next),
+            Ok("edge-1".to_owned())
+        );
+        assert!(editor.accept());
+        assert!(editor.undo());
+        assert_eq!(editor.move_node_by("a", MoveDir::Earlier), Ok(true));
+        assert!(editor.has_pending());
+        assert!(!editor.can_redo());
+        assert!(!editor.redo());
+        assert!(editor.undo());
+        assert_eq!(editor.order(), vec!["s", "c", "a", "b", "e"]);
+        assert_eq!(editor.document().edges.len(), 5);
+        assert!(!editor.has_pending());
+    }
+
+    #[test]
+    fn validation_rejects_malformed_documents() {
+        let mut versioned = branch();
+        versioned.schema_version = 2;
+        assert_eq!(
+            versioned.validate(),
+            Err(GraphValidationError::UnsupportedVersion(2))
+        );
+        let mut duplicate = branch();
+        duplicate.nodes.push(n("a", GraphNodeKind::Approval, 9));
+        assert_eq!(
+            duplicate.validate(),
+            Err(GraphValidationError::DuplicateNode("a".to_owned()))
+        );
+        let mut invalid_id = branch();
+        invalid_id.nodes[2].id = "a b".to_owned();
+        assert_eq!(
+            invalid_id.validate(),
+            Err(GraphValidationError::InvalidId("a b".to_owned()))
+        );
+        let mut dangling = branch();
+        dangling.edges.push(e("e9", "c", "ghost"));
+        assert_eq!(
+            dangling.validate(),
+            Err(GraphValidationError::UnknownNode("ghost".to_owned()))
+        );
+        let mut self_edge = branch();
+        self_edge.edges.push(e("e9", "a", "a"));
+        assert_eq!(
+            self_edge.validate(),
+            Err(GraphValidationError::SelfEdge("e9".to_owned()))
+        );
+        let mut end_source = branch();
+        end_source.edges.push(e("e9", "e", "a"));
+        assert_eq!(
+            end_source.validate(),
+            Err(GraphValidationError::EndSource("e9".to_owned()))
+        );
+        let mut start_target = branch();
+        start_target.edges.push(e("e9", "a", "s"));
+        assert_eq!(
+            start_target.validate(),
+            Err(GraphValidationError::StartTarget("e9".to_owned()))
+        );
+        let mut back_edge = branch();
+        back_edge
+            .edges
+            .push(GraphEdgeView::new("e9", "c", "a", GraphEdgeKind::Back));
+        assert_eq!(
+            back_edge.validate(),
+            Err(GraphValidationError::BackTargetNotLoop("e9".to_owned()))
+        );
+        let mut duplicate_edge = branch();
+        duplicate_edge.edges.push(e("e1", "c", "e"));
+        assert_eq!(
+            duplicate_edge.validate(),
+            Err(GraphValidationError::DuplicateEdge("e1".to_owned()))
+        );
+        let mut two_starts = branch();
+        two_starts.nodes[3].kind = GraphNodeKind::Start;
+        assert_eq!(
+            two_starts.validate(),
+            Err(GraphValidationError::StartCount(2))
+        );
+        let mut no_end = branch();
+        no_end.nodes[4].kind = GraphNodeKind::Task;
+        assert_eq!(no_end.validate(), Err(GraphValidationError::MissingEnd));
+        let mut isolated = branch();
+        isolated.nodes.push(n("z", GraphNodeKind::Task, 9));
+        assert_eq!(
+            isolated.validate(),
+            Err(GraphValidationError::Unreachable("z".to_owned()))
+        );
+        let mut dead_end = branch();
+        dead_end.edges.retain(|edge| edge.id != "e5");
+        assert_eq!(
+            dead_end.validate(),
+            Err(GraphValidationError::NoPathToEnd("b".to_owned()))
+        );
+        let mut extra_out = branch();
+        extra_out.edges.push(e("e9", "a", "b"));
+        assert_eq!(
+            extra_out.validate(),
+            Err(GraphValidationError::PortMismatch("a".to_owned()))
+        );
+        let mut start_config = branch();
+        start_config.nodes[0].config = cfg("{}");
+        assert_eq!(
+            start_config.validate(),
+            Err(GraphValidationError::InvalidConfig("s".to_owned()))
+        );
+        let mut missing_config = branch();
+        missing_config.nodes[1].config = None;
+        assert_eq!(
+            missing_config.validate(),
+            Err(GraphValidationError::InvalidConfig("c".to_owned()))
+        );
+        let mut outside = branch();
+        outside.nodes[2].x = GRAPH_CANVAS_MAX + 1;
+        assert_eq!(
+            outside.validate(),
+            Err(GraphValidationError::PositionOutOfBounds("a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn validation_rejects_a_next_cycle() {
+        let mut gate = n("c", GraphNodeKind::Condition, 1);
+        gate.config = cfg("{\"conditionId\":\"route-1\"}");
+        let mut cycle_gate = n("b", GraphNodeKind::Condition, 3);
+        cycle_gate.config = cfg("{\"conditionId\":\"route-2\"}");
+        let document = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                gate,
+                n("a", GraphNodeKind::Task, 2),
+                cycle_gate,
+                n("e", GraphNodeKind::End, 4),
+            ],
+            vec![
+                e("e1", "s", "c"),
+                e("e2", "c", "a"),
+                e("e3", "c", "e"),
+                e("e4", "a", "b"),
+                e("e5", "b", "a"),
+                e("e6", "b", "e"),
+            ],
+        );
+        assert_eq!(document.validate(), Err(GraphValidationError::NextCycle));
+    }
+
+    #[test]
+    fn breakpoints_follow_width_and_drive_preview_width() {
+        assert_eq!(
+            graph_breakpoint_for_width(WIDE_MIN_WIDTH),
+            GraphBreakpoint::Wide
+        );
+        assert_eq!(
+            graph_breakpoint_for_width(WIDE_MIN_WIDTH - 1),
+            GraphBreakpoint::Medium
+        );
+        assert_eq!(
+            graph_breakpoint_for_width(MEDIUM_MIN_WIDTH),
+            GraphBreakpoint::Medium
+        );
+        assert_eq!(
+            graph_breakpoint_for_width(MEDIUM_MIN_WIDTH - 1),
+            GraphBreakpoint::Compact
+        );
+        assert_eq!(graph_breakpoint_for_width(0), GraphBreakpoint::Compact);
+        let mut editor = state(chain());
+        assert_eq!(editor.breakpoint(), GraphBreakpoint::Wide);
+        editor.set_breakpoint(GraphBreakpoint::Compact);
+        assert_eq!(editor.width(), MEDIUM_MIN_WIDTH - 1);
+        assert_eq!(editor.breakpoint(), GraphBreakpoint::Compact);
+        editor.set_width(WIDE_MIN_WIDTH + 400);
+        assert_eq!(editor.breakpoint(), GraphBreakpoint::Wide);
+    }
+
+    #[test]
+    fn sync_replaces_base_and_revert_restores_it() {
+        let mut editor = state(branch());
+        assert!(editor.select_node("c"));
+        assert_eq!(
+            editor.connect("c", "e", GraphEdgeKind::Next),
+            Ok("edge-1".to_owned())
+        );
+        assert!(editor.accept());
+        editor.sync(chain());
+        assert_eq!(editor.order(), vec!["s", "a", "b", "e"]);
+        assert_eq!(editor.selected_node(), None);
+        assert!(!editor.is_dirty());
+        assert!(!editor.has_pending());
+        assert!(!editor.can_undo());
+        assert!(!editor.can_redo());
+        assert_eq!(editor.begin_link("a"), Ok(true));
+        assert_eq!(editor.move_node_by("b", MoveDir::First), Ok(true));
+        assert!(editor.revert());
+        assert_eq!(editor.order(), vec!["s", "a", "b", "e"]);
+        assert_eq!(editor.link_source(), None);
+        assert!(!editor.has_pending());
+        assert!(!editor.can_undo());
+        assert!(!editor.revert());
+    }
+
+    #[test]
+    fn history_is_capped_at_max_entries() {
+        let mut editor = state(chain());
+        for step in 0..(GRAPH_MAX_HISTORY as u32 + 5) {
+            let dir = if step % 2 == 0 {
+                MoveDir::Later
+            } else {
+                MoveDir::Earlier
+            };
+            assert_eq!(editor.move_node_by("a", dir), Ok(true));
+            assert!(editor.accept());
+        }
+        let mut undos = 0usize;
+        while editor.undo() {
+            undos += 1;
+        }
+        assert_eq!(undos, GRAPH_MAX_HISTORY);
+    }
+
+    #[test]
+    fn wire_round_trip_preserves_contract_fields_and_assigns_layout() {
+        let mut document = branch();
+        document.nodes[2].label = Some("Review".to_owned());
+        document.nodes[2].config = cfg("{\"stepId\":\"review\"}");
+        let wire = document.wire();
+        let restored = GraphDocumentView::from_wire(wire.clone()).expect("valid wire");
+        assert_eq!(restored.validate(), Ok(()));
+        assert_eq!(restored.wire(), wire);
+        assert_eq!(restored.node("a").unwrap().label.as_deref(), Some("Review"));
+        assert!(restored.node("s").unwrap().x < restored.node("c").unwrap().x);
+        assert!(restored.node("c").unwrap().x < restored.node("a").unwrap().x);
+        let mut bad = wire;
+        bad.nodes.push(GraphWireNode {
+            id: "a".to_owned(),
+            kind: GraphNodeKind::Approval,
+            label: None,
+            config: None,
+        });
+        assert_eq!(
+            GraphDocumentView::from_wire(bad),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::DuplicateNode("a".to_owned())
+            ))
+        );
+    }
+
+    #[test]
+    fn layout_places_unreached_nodes_after_the_deepest_layer() {
+        let mut document = chain();
+        document.nodes.push(n("z", GraphNodeKind::Task, 9));
+        let placed = graph_layout(&document.nodes, &document.edges);
+        assert_eq!(placed.len(), 5);
+        let x_of = |id: &str| placed.iter().find(|(found, _, _)| found == id).unwrap().1;
+        assert!(x_of("s") < x_of("a"));
+        assert!(x_of("a") < x_of("b"));
+        assert!(x_of("b") < x_of("e"));
+        assert!(x_of("e") < x_of("z"));
+    }
+
+    #[test]
+    fn add_node_splices_selected_edge_and_selects_new_node() {
+        let mut editor = state(branch());
+        assert!(editor.select_node("c"));
+        assert_eq!(
+            editor.add_node("n1", GraphNodeKind::Task),
+            Ok("n1".to_owned())
+        );
+        assert!(editor.has_pending());
+        assert_eq!(editor.document().nodes.len(), 6);
+        assert_eq!(editor.document().edges.len(), 6);
+        assert_eq!(editor.selected_node(), Some("n1"));
+        let created = editor.document().node("n1").unwrap();
+        assert_eq!(created.kind, GraphNodeKind::Task);
+        assert_eq!((created.x, created.y), (250, 500));
+        assert!(editor.document().edge("edge-1").is_some());
+        assert!(editor.accept());
+        assert_eq!(editor.document().validate(), Ok(()));
+        assert_eq!(editor.next_node_id(), "node-1");
+        assert!(editor.undo());
+        assert!(editor.document().node("n1").is_none());
+        assert_eq!(editor.selected_node(), None);
+        assert_eq!(editor.document().edges.len(), 5);
+    }
+
+    #[test]
+    fn add_node_without_selection_splices_the_start_edge() {
+        let mut editor = state(chain());
+        assert_eq!(editor.next_node_id(), "node-1");
+        assert_eq!(
+            editor.add_node("node-1", GraphNodeKind::Approval),
+            Ok("node-1".to_owned())
+        );
+        assert_eq!(editor.next_node_id(), "node-2");
+        assert!(editor.accept());
+        assert_eq!(editor.document().validate(), Ok(()));
+        let created = editor.document().node("node-1").unwrap();
+        assert_eq!(created.kind, GraphNodeKind::Approval);
+        assert_eq!(editor.document().edges.len(), 4);
+    }
+
+    #[test]
+    fn insert_node_on_edge_uses_the_named_edge() {
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.insert_node_on_edge("e4", "n9", GraphNodeKind::Approval),
+            Ok("n9".to_owned())
+        );
+        assert!(editor.accept());
+        assert_eq!(editor.document().validate(), Ok(()));
+        assert_eq!(editor.selected_node(), Some("n9"));
+        assert_eq!(
+            editor.insert_node_on_edge("ghost", "n10", GraphNodeKind::Task),
+            Err(GraphEditError::UnknownEdge("ghost".to_owned()))
+        );
+    }
+
+    #[test]
+    fn node_creation_rejects_invalid_kinds_ids_and_permissions() {
+        let mut end_editor = state(chain());
+        assert_eq!(
+            end_editor.add_node("new-end", GraphNodeKind::End),
+            Err(GraphEditError::Rejected(GraphValidationError::EndSource(
+                "edge-2".to_owned()
+            )))
+        );
+        assert!(end_editor.document().node("new-end").is_none());
+        assert!(!end_editor.has_pending());
+        let mut condition_editor = state(branch());
+        assert!(condition_editor.select_node("c"));
+        assert_eq!(
+            condition_editor.add_node("gate", GraphNodeKind::Condition),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::PortMismatch("gate".to_owned())
+            ))
+        );
+        assert!(condition_editor.document().node("gate").is_none());
+        let mut start_editor = state(chain());
+        assert_eq!(
+            start_editor.add_node("other-start", GraphNodeKind::Start),
+            Err(GraphEditError::Rejected(GraphValidationError::StartCount(
+                2
+            )))
+        );
+        let mut duplicate_editor = state(chain());
+        assert_eq!(
+            duplicate_editor.add_node("a", GraphNodeKind::Task),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::DuplicateNode("a".to_owned())
+            ))
+        );
+        let mut invalid_editor = state(chain());
+        assert_eq!(
+            invalid_editor.add_node("a b", GraphNodeKind::Task),
+            Err(GraphEditError::Rejected(GraphValidationError::InvalidId(
+                "a b".to_owned()
+            )))
+        );
+        let mut locked = GraphEditorState::new(chain(), false, 1600);
+        assert_eq!(
+            locked.add_node("n1", GraphNodeKind::Task),
+            Err(GraphEditError::Locked)
+        );
+        assert_eq!(
+            locked.insert_node_on_edge("e1", "n1", GraphNodeKind::Task),
+            Err(GraphEditError::Locked)
+        );
+        let mut pending = state(chain());
+        assert_eq!(pending.move_node_xy("a", 300, 500), Ok(true));
+        assert_eq!(
+            pending.add_node("n1", GraphNodeKind::Task),
+            Err(GraphEditError::Pending)
+        );
+        let bare = GraphDocumentView::new(
+            vec![
+                n("s", GraphNodeKind::Start, 0),
+                n("e", GraphNodeKind::End, 1),
+            ],
+            Vec::new(),
+        );
+        let mut anchorless = state(bare);
+        assert_eq!(
+            anchorless.add_node("n1", GraphNodeKind::Task),
+            Err(GraphEditError::NoAnchorEdge)
+        );
+    }
+
+    #[test]
+    fn node_creation_stops_at_max_nodes() {
+        let mut nodes = vec![n("s", GraphNodeKind::Start, 0)];
+        for index in 0..510usize {
+            let mut task = n(
+                &format!("t{index}"),
+                GraphNodeKind::Task,
+                (index + 1) as u32,
+            );
+            task.x = 500;
+            task.y = 500;
+            nodes.push(task);
+        }
+        let mut end = n("e", GraphNodeKind::End, 511);
+        end.x = 500;
+        end.y = 500;
+        nodes.push(end);
+        let mut edges = vec![e("w0", "s", "t0")];
+        for index in 0..509usize {
+            edges.push(e(
+                &format!("w{}", index + 1),
+                &format!("t{index}"),
+                &format!("t{}", index + 1),
+            ));
+        }
+        edges.push(e("w510", "t509", "e"));
+        let document = GraphDocumentView::new(nodes, edges);
+        assert_eq!(document.validate(), Ok(()));
+        let mut editor = state(document);
+        assert_eq!(
+            editor.add_node("overflow", GraphNodeKind::Task),
+            Err(GraphEditError::Rejected(GraphValidationError::TooManyNodes))
+        );
+        assert_eq!(editor.document().nodes.len(), GRAPH_MAX_NODES);
+        assert!(!editor.has_pending());
+    }
+
+    #[test]
+    fn rename_node_sets_clears_and_bounds_labels() {
+        let mut editor = state(chain());
+        assert!(editor.select_node("a"));
+        assert_eq!(editor.rename_node("a", Some("Review")), Ok(true));
+        assert!(editor.has_pending());
+        assert_eq!(editor.selected_node(), Some("a"));
+        assert!(editor.accept());
+        assert_eq!(
+            editor.document().node("a").unwrap().label.as_deref(),
+            Some("Review")
+        );
+        assert_eq!(editor.rename_node("a", Some("Review")), Ok(false));
+        assert!(!editor.has_pending());
+        assert_eq!(
+            editor.rename_node("a", Some("")),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::InvalidLabel("a".to_owned())
+            ))
+        );
+        let long_label = "x".repeat(GRAPH_MAX_LABEL_CHARS + 1);
+        assert_eq!(
+            editor.rename_node("a", Some(&long_label)),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::InvalidLabel("a".to_owned())
+            ))
+        );
+        assert_eq!(
+            editor.document().node("a").unwrap().label.as_deref(),
+            Some("Review")
+        );
+        assert_eq!(editor.rename_node("a", None), Ok(true));
+        assert!(editor.accept());
+        assert_eq!(editor.document().node("a").unwrap().label, None);
+        assert_eq!(editor.selected_node(), Some("a"));
+        assert_eq!(
+            editor.rename_node("ghost", Some("Review")),
+            Err(GraphEditError::UnknownNode("ghost".to_owned()))
+        );
+        let mut locked = GraphEditorState::new(chain(), false, 1600);
+        assert_eq!(
+            locked.rename_node("a", Some("Review")),
+            Err(GraphEditError::Locked)
+        );
+        let mut pending = state(chain());
+        assert_eq!(pending.rename_node("a", Some("Review")), Ok(true));
+        assert_eq!(
+            pending.rename_node("a", Some("Other")),
+            Err(GraphEditError::Pending)
+        );
+    }
+
+    #[test]
+    fn remove_node_shortcuts_chain_and_moves_focus_to_predecessor() {
+        let mut editor = state(chain());
+        assert!(editor.select_node("a"));
+        assert_eq!(editor.remove_node("a"), Ok(true));
+        assert!(editor.has_pending());
+        assert!(editor.document().node("a").is_none());
+        assert_eq!(editor.document().edges.len(), 2);
+        assert!(
+            editor
+                .document()
+                .edges
+                .iter()
+                .any(|edge| edge.from == "s" && edge.to == "b" && edge.kind == GraphEdgeKind::Next)
+        );
+        assert_eq!(editor.selected_node(), Some("s"));
+        assert!(editor.accept());
+        assert_eq!(editor.document().validate(), Ok(()));
+        assert!(editor.undo());
+        assert!(editor.document().node("a").is_some());
+        assert_eq!(
+            editor.remove_node("ghost"),
+            Err(GraphEditError::UnknownNode("ghost".to_owned()))
+        );
+    }
+
+    #[test]
+    fn remove_node_without_shortcut_is_rejected_without_touching_document() {
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.remove_node("c"),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::PortMismatch("s".to_owned())
+            ))
+        );
+        assert!(editor.document().node("c").is_some());
+        assert_eq!(editor.document().edges.len(), 5);
+        assert!(!editor.has_pending());
+        let mut start_editor = state(chain());
+        assert_eq!(
+            start_editor.remove_node("s"),
+            Err(GraphEditError::Rejected(GraphValidationError::StartCount(
+                0
+            )))
+        );
+        let mut end_editor = state(chain());
+        assert_eq!(
+            end_editor.remove_node("e"),
+            Err(GraphEditError::Rejected(GraphValidationError::MissingEnd))
+        );
+        let mut locked = GraphEditorState::new(chain(), false, 1600);
+        assert_eq!(locked.remove_node("a"), Err(GraphEditError::Locked));
+        let mut pending = state(chain());
+        assert_eq!(pending.move_node_xy("a", 300, 500), Ok(true));
+        assert_eq!(pending.remove_node("a"), Err(GraphEditError::Pending));
+    }
+
+    #[test]
+    fn remove_node_rewires_loop_entry_and_exit() {
+        let mut editor = state(looped());
+        assert_eq!(editor.remove_node("l"), Ok(true));
+        assert!(editor.accept());
+        assert_eq!(editor.document().validate(), Ok(()));
+        assert_eq!(editor.document().nodes.len(), 4);
+        assert_eq!(editor.document().edges.len(), 4);
+        assert_eq!(editor.selected_node(), Some("t"));
+        let mut task_editor = state(looped());
+        assert_eq!(
+            task_editor.remove_node("t"),
+            Err(GraphEditError::Rejected(
+                GraphValidationError::PortMismatch("c".to_owned())
+            ))
+        );
+        assert!(task_editor.document().node("t").is_some());
+        assert!(!task_editor.has_pending());
+    }
+
+    #[test]
+    fn pointer_drag_points_scale_and_clamp_to_canvas() {
+        assert_eq!(
+            clamped_drag_point((500.0, 500.0), (100.0, 0.0), 500.0),
+            (700.0, 500.0)
+        );
+        assert_eq!(
+            clamped_drag_point((500.0, 500.0), (-10_000.0, 0.0), 500.0),
+            (0.0, 500.0)
+        );
+        assert_eq!(
+            clamped_drag_point((500.0, 500.0), (0.0, 10_000.0), 250.0),
+            (500.0, 1000.0)
+        );
+        assert_eq!(
+            clamped_drag_point((10.0, 10.0), (5.0, 5.0), 0.0),
+            (10.0, 10.0)
+        );
+        assert_eq!(
+            clamped_drag_point((500.0, 500.0), (f64::NAN, 0.0), 500.0),
+            (500.0, 500.0)
+        );
+        let mut drag = GraphDrag {
+            id: "a".to_owned(),
+            pointer_id: 7,
+            last_x: 100.0,
+            last_y: 100.0,
+            x: 500.4,
+            y: 500.5,
+            canvas_px: 1000.0,
+        };
+        assert_eq!(drag.point(), (500, 501));
+        drag.apply_move(150.0, 90.0);
+        assert_eq!(drag.point(), (550, 491));
+        drag.apply_move(1150.0, 90.0);
+        assert_eq!(drag.point(), (1000, 491));
+        let target = clamped_drag_point((500.0, 500.0), (200.0, -100.0), 1000.0);
+        let mut editor = state(chain());
+        assert_eq!(
+            editor.move_node_xy("a", canvas_unit(target.0), canvas_unit(target.1)),
+            Ok(true)
+        );
+        let node = editor.document().node("a").unwrap();
+        assert_eq!((node.x, node.y), (700, 400));
+    }
+
+    #[test]
+    fn shortcut_keys_map_to_undo_redo_and_delete() {
+        let key_z = Key::Character("z".to_owned());
+        let key_upper_z = Key::Character("Z".to_owned());
+        let key_y = Key::Character("y".to_owned());
+        assert_eq!(
+            shortcut_action(&key_z, Modifiers::CONTROL),
+            Some(GraphShortcut::Undo)
+        );
+        assert_eq!(
+            shortcut_action(&key_z, Modifiers::META),
+            Some(GraphShortcut::Undo)
+        );
+        assert_eq!(
+            shortcut_action(&key_z, Modifiers::CONTROL | Modifiers::SHIFT),
+            Some(GraphShortcut::Redo)
+        );
+        assert_eq!(
+            shortcut_action(&key_upper_z, Modifiers::CONTROL | Modifiers::SHIFT),
+            Some(GraphShortcut::Redo)
+        );
+        assert_eq!(
+            shortcut_action(&key_y, Modifiers::CONTROL),
+            Some(GraphShortcut::Redo)
+        );
+        assert_eq!(shortcut_action(&key_z, Modifiers::empty()), None);
+        assert_eq!(
+            shortcut_action(&Key::Named(NamedKey::Delete), Modifiers::empty()),
+            Some(GraphShortcut::Delete)
+        );
+        assert_eq!(
+            shortcut_action(&Key::Named(NamedKey::Backspace), Modifiers::empty()),
+            Some(GraphShortcut::Delete)
+        );
+        assert_eq!(
+            shortcut_action(&Key::Named(NamedKey::Enter), Modifiers::CONTROL),
+            None
+        );
+    }
+
+    #[test]
+    fn keyboard_undo_walks_node_creation_history() {
+        let mut editor = state(chain());
+        assert_eq!(
+            editor.add_node("node-1", GraphNodeKind::Task),
+            Ok("node-1".to_owned())
+        );
+        assert!(editor.accept());
+        assert_eq!(editor.rename_node("node-1", Some("Step")), Ok(true));
+        assert!(editor.accept());
+        assert!(editor.undo());
+        assert_eq!(editor.document().node("node-1").unwrap().label, None);
+        assert!(editor.undo());
+        assert!(editor.document().node("node-1").is_none());
+        assert!(editor.redo());
+        assert!(editor.document().node("node-1").is_some());
+    }
+}
