@@ -9992,6 +9992,14 @@ impl PartialEq for QualityPort {
     }
 }
 
+fn quality_origin(base: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(origin) = location_origin().filter(|value| value != "null") {
+        return Some(origin);
+    }
+    origin_of(base)
+}
+
 fn live_quality_port(
     held: Option<erpx_client::Context>,
     user_id: Option<String>,
@@ -10033,7 +10041,8 @@ fn live_quality_port(
     if let Some(user_id) = user_id {
         http = http.with_context_user(user_id);
     }
-    let config = erpx_quality_product_ui::route_config(&base, &slug, None)
+    let origin = quality_origin(&base);
+    let config = erpx_quality_product_ui::route_config(&base, &slug, origin.as_deref())
         .unwrap_or_else(|| erpx_quality_product_ui::Config::new(base, slug));
     QualityPort(Arc::new(http), config)
 }
@@ -22243,7 +22252,8 @@ mod tests {
         let end = rest.find("fn QualityPanel").expect("quality panel");
         let body = &rest[..end];
         assert!(body.contains(".with_context_user(user_id)"));
-        assert!(body.contains("route_config(&base, &slug, None)"));
+        assert!(body.contains("route_config(&base, &slug, origin.as_deref())"));
+        assert!(body.contains("quality_origin(&base)"));
         assert!(source.contains("live_quality_port(held_now.clone(), quality_user_now)"));
         let init_start = source
             .find("let mut quality_port = use_signal")
@@ -22253,6 +22263,27 @@ mod tests {
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn quality_origin_derives_scheme_and_authority_from_the_base() {
+        assert_eq!(
+            quality_origin("https://acme.example.test:8443/api/v1").as_deref(),
+            Some("https://acme.example.test:8443")
+        );
+        assert_eq!(
+            quality_origin("http://127.0.0.1:3100").as_deref(),
+            Some("http://127.0.0.1:3100")
+        );
+        assert_eq!(quality_origin(""), None);
+        assert_eq!(quality_origin("ftp://acme.example.test"), None);
+        assert_eq!(quality_origin("https://user@acme.example.test"), None);
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn quality_origin(").expect("quality origin");
+        let rest = &source[start..];
+        let end = rest.find("fn live_quality_port(").expect("quality port");
+        let body = &rest[..end];
+        assert!(body.contains("location_origin()"));
     }
 
     #[test]
