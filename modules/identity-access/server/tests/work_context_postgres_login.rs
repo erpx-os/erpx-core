@@ -230,3 +230,126 @@ async fn expired_selection_or_assignment_never_passes_login_time_checks() {
     })
     .await;
 }
+#[tokio::test]
+async fn expired_session_and_foreign_tenant_deny_at_postgres_login() {
+    fixture::with_database(2, |pool| async move {
+        let now = now(&pool).await;
+        seed(
+            &pool,
+            now,
+            "branch",
+            Some("branch"),
+            now - 1000,
+            now + 3600000,
+            now + 3600000,
+        )
+        .await;
+        let baseline = inspect(&pool, now, &request(now)).await.unwrap();
+        assert_eq!(baseline.assignment().scope_kind, WorkScopeKind::Branch);
+        for session_expires_at in [now, now - 1] {
+            let mut expired_session = request(now);
+            expired_session.session_expires_at = session_expires_at;
+            let result = inspect(&pool, now, &expired_session).await;
+            assert_eq!(code(&result), "SESSION_EXPIRED");
+        }
+        let mut foreign_holding = request(now);
+        foreign_holding.holding_id = HoldingId::new("h999").unwrap();
+        let foreign_holding_result = inspect(&pool, now, &foreign_holding).await;
+        assert_eq!(code(&foreign_holding_result), "WORKSPACE_NOT_FOUND");
+        let mut foreign_company = request(now);
+        foreign_company.company_id = CompanyId::new("foreign").unwrap();
+        let foreign_company_result = inspect(&pool, now, &foreign_company).await;
+        assert_eq!(code(&foreign_company_result), "WORKSPACE_NOT_FOUND");
+        let mut foreign_user = request(now);
+        foreign_user.user_id = UserId::new("other").unwrap();
+        let foreign_user_result = inspect(&pool, now, &foreign_user).await;
+        assert_eq!(code(&foreign_user_result), "WORK_ROLE_REQUIRED");
+        let mut foreign_session = request(now);
+        foreign_session.session_id = RecordId::new("other-session").unwrap();
+        let foreign_session_result = inspect(&pool, now, &foreign_session).await;
+        assert_eq!(code(&foreign_session_result), "WORK_ROLE_REQUIRED");
+        sqlx::query(
+            "INSERT INTO iam_revoked_sessions(session_id,company_id,user_id,revoked_at) VALUES('session','company','user',$1)",
+        )
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let revoked_session = inspect(&pool, now, &request(now)).await;
+        assert_eq!(code(&revoked_session), "SESSION_REVOKED");
+        sqlx::query("DELETE FROM iam_revoked_sessions WHERE session_id='session'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE assignments SET revoked_at=$1 WHERE id='grant'")
+            .bind(now)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let revoked_assignment = inspect(&pool, now, &request(now)).await;
+        assert_eq!(code(&revoked_assignment), "WORK_ROLE_UNAVAILABLE");
+        sqlx::query("UPDATE assignments SET revoked_at=NULL WHERE id='grant'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE iam_roles SET published_revision=2 WHERE id='custom_rust_context'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let department_only_role = inspect(&pool, now, &request(now)).await;
+        assert_eq!(code(&department_only_role), "ROLE_UNAVAILABLE");
+    })
+    .await;
+}
+#[tokio::test]
+async fn department_scoped_assignment_passes_its_department_and_denies_elsewhere() {
+    fixture::with_database(2, |pool| async move {
+        let now = now(&pool).await;
+        seed(
+            &pool,
+            now,
+            "department",
+            Some("department"),
+            now - 1000,
+            now + 3600000,
+            now + 3600000,
+        )
+        .await;
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('other-department','department','sales','Sales','branch','company','branch','active');").execute(pool.raw()).await.unwrap();
+        let department = inspect(&pool, now, &request(now)).await.unwrap();
+        assert_eq!(department.assignment().scope_kind, WorkScopeKind::Department);
+        assert_eq!(
+            department.workspace().department_slug.as_deref(),
+            Some("engineering")
+        );
+        assert_eq!(department.role_revision(), 1);
+        let mut other_department = request(now);
+        other_department.department_slug = Some("sales".into());
+        let foreign_department = inspect(&pool, now, &other_department).await;
+        assert_eq!(code(&foreign_department), "WORK_ROLE_UNAVAILABLE");
+        let mut branch_only = request(now);
+        branch_only.department_slug = None;
+        let branch_only_result = inspect(&pool, now, &branch_only).await;
+        assert_eq!(code(&branch_only_result), "WORK_ROLE_UNAVAILABLE");
+        let mut company_request = request(now);
+        company_request.branch_slug = None;
+        company_request.department_slug = None;
+        let company = inspect(&pool, now, &company_request).await;
+        assert_eq!(code(&company), "WORK_ROLE_UNAVAILABLE");
+        sqlx::query("UPDATE assignments SET scope_node_id=NULL WHERE id='grant'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let no_node = inspect(&pool, now, &request(now)).await;
+        assert_eq!(code(&no_node), "WORK_ROLE_UNAVAILABLE");
+        sqlx::query(
+            "UPDATE assignments SET scope_node_id='department',company_id='foreign' WHERE id='grant'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let foreign_company = inspect(&pool, now, &request(now)).await;
+        assert_eq!(code(&foreign_company), "WORK_ROLE_UNAVAILABLE");
+    })
+    .await;
+}
