@@ -587,6 +587,11 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1133_graph_dispatch.sql", include_str!("../../../../../../migrations/postgres/holding-write/1133_graph_dispatch.sql")),
     ("1135_graph_branch.sql", include_str!("../../../../../../migrations/postgres/holding-write/1135_graph_branch.sql")),
     ("1136_graph_join.sql", include_str!("../../../../../../migrations/postgres/holding-write/1136_graph_join.sql")),
+    ("1137_workspace_collection.sql", include_str!("../../../../../../migrations/postgres/holding-write/1137_workspace_collection.sql")),
+    ("1138_graph_branch_steps.sql", include_str!("../../../../../../migrations/postgres/holding-write/1138_graph_branch_steps.sql")),
+    ("1139_workspace_query_permission.sql", include_str!("../../../../../../migrations/postgres/holding-write/1139_workspace_query_permission.sql")),
+    ("1140_workspace_submission_permission.sql", include_str!("../../../../../../migrations/postgres/holding-write/1140_workspace_submission_permission.sql")),
+    ("1141_graph_subflow_steps.sql", include_str!("../../../../../../migrations/postgres/holding-write/1141_graph_subflow_steps.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),
