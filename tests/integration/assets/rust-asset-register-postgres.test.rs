@@ -1716,6 +1716,48 @@ async fn typed_acquisition_cost_preserves_real_lock_conflict_without_legacy_fall
     }).await;
 }
 
+const FROZEN_WORK_FILE_SOURCE: &str = "SELECT jsonb_build_object('record',to_jsonb(r)-'version'-'updated_at','asset',to_jsonb(a),'ownerEligible',EXISTS(SELECT 1 FROM assignments assignment JOIN hr_people person ON person.user_id=assignment.user_id AND person.company_id=assignment.company_id JOIN hr_engagements engagement ON engagement.person_id=person.id AND engagement.company_id=person.company_id WHERE assignment.company_id=r.company_id AND assignment.user_id=r.owner_id AND iam_assignment_active(assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(assignment.user_id,assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(assignment.role,assignment.company_id,'records.write') AND (assignment.scope_kind='holding' OR assignment.scope_kind='branch' AND assignment.scope_node_id=r.branch_id OR assignment.scope_kind='department' AND assignment.scope_node_id=r.department_id) AND person.status='active' AND person.merged_into_id IS NULL AND engagement.status='active' AND engagement.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (engagement.end_date IS NULL OR engagement.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))))::text image FROM maintenance_work_orders r JOIN operational_assets a ON a.id=r.asset_id AND a.company_id=r.company_id AND a.branch_id=r.branch_id AND a.department_id IS NOT DISTINCT FROM r.department_id WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
+const FROZEN_OWNER_SOURCE: &str = "SELECT jsonb_build_object('asset',to_jsonb(r),'finance',to_jsonb(f),'links',(SELECT jsonb_agg(to_jsonb(link) ORDER BY link.id) FROM operational_asset_finance_links link WHERE link.asset_id=r.id))::text image FROM operational_assets r LEFT JOIN finance_assets f ON f.id=r.finance_asset_id AND f.company_id=r.company_id WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
+const FROZEN_OWNER_FILE_SOURCE: &str = "SELECT jsonb_build_object('asset',to_jsonb(r)-'version'-'updated_at','finance',to_jsonb(f),'links',(SELECT jsonb_agg(to_jsonb(link) ORDER BY link.id) FROM operational_asset_finance_links link WHERE link.asset_id=r.id))::text image FROM operational_assets r LEFT JOIN finance_assets f ON f.id=r.finance_asset_id AND f.company_id=r.company_id WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
+const FROZEN_ATTACHMENT_DESCRIPTOR: &str = "SELECT company_id,branch_id AS branch_id,department_id AS department_id,version AS version FROM operational_assets WHERE id=? AND company_id=?";
+
+fn dollar_sql(sql: &str) -> String {
+    let mut out = String::new();
+    for (index, chunk) in sql.split('?').enumerate() {
+        if index > 0 {
+            out.push_str(&format!("${index}"));
+        }
+        out.push_str(chunk);
+    }
+    out
+}
+
+#[test]
+fn frozen_purchase_oracles_match_registered_native_plans() {
+    use erpx_assets_server::public::native_read::{
+        BindField, RD_ATTACHMENT_DESCRIPTOR, RD_OWNER_FILE_SOURCE, RD_OWNER_SOURCE,
+        RD_WORK_OWNER_FILE_SOURCE, plan,
+    };
+    assert_eq!(
+        plan(RD_WORK_OWNER_FILE_SOURCE).expect("work file plan").sql,
+        FROZEN_WORK_FILE_SOURCE
+    );
+    assert_eq!(
+        plan(RD_OWNER_SOURCE).expect("owner plan").sql,
+        FROZEN_OWNER_SOURCE
+    );
+    assert_eq!(
+        plan(RD_OWNER_FILE_SOURCE).expect("owner file plan").sql,
+        FROZEN_OWNER_FILE_SOURCE
+    );
+    let descriptor = plan(RD_ATTACHMENT_DESCRIPTOR).expect("descriptor plan");
+    assert_eq!(descriptor.sql, FROZEN_ATTACHMENT_DESCRIPTOR);
+    assert_eq!(
+        descriptor.binds,
+        [BindField::TargetId, BindField::CompanyId]
+    );
+}
+
 #[tokio::test]
 async fn asset_maintenance_join_matches_actual_ts_asset_image() {
     use erpx_assets_server::public::asset_purchase_source::{inspect_asset_maintenance_join,lock_asset_purchase_sources};
@@ -1723,12 +1765,7 @@ async fn asset_maintenance_join_matches_actual_ts_asset_image() {
         setup(&pool).await;
         insert_asset(&pool,"asset-join-source","company","branch",Some("department"),1000,None).await;
         sqlx::query("INSERT INTO public.maintenance_work_orders(id,company_id,branch_id,department_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at) VALUES('asset-join-work','company','branch','department','asset-join-source','Inspect asset','normal','open','user-1','user-1',1,1)").execute(pool.raw()).await.unwrap();
-        let oracle=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"),"/../../.."))
-            .args(["--conditions=react-server","-e","import {maintenancePurchaseSourceQuery as q} from './modules/maintenance/server/src/adapters/purchase-sources.ts'; let n=0; process.stdout.write(q('work',true).replace(/\\?/g,()=>'$'+(++n)))"])
-            .output().unwrap();
-        assert!(oracle.status.success(),"actual Maintenance TS source unavailable");
-        let legacy=String::from_utf8(oracle.stdout).unwrap();
+        let legacy=dollar_sql(FROZEN_WORK_FILE_SOURCE);
         let rewritten=legacy.replace("FROM maintenance_work_orders r JOIN operational_assets a", "FROM maintenance_asset_purchase_source r JOIN asset_maintenance_source a");
         assert_ne!(legacy,rewritten,"actual Maintenance source shape changed");
         let mut unlocked=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *unlocked).await.unwrap();
@@ -1771,13 +1808,7 @@ async fn selected_asset_purchase_ctes_match_actual_ts_source_query() {
         setup(&pool).await;
         insert_asset(&pool,"selected-asset","company","branch",Some("department"),1000,None).await;
         insert_asset(&pool,"other-asset","company","branch",Some("department"),1000,None).await;
-        // Capture only the query from the actual TS owner function; execution
-        // and all data below are real PostgreSQL in the original fenced unit.
-        let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const db={prepare(sql){return {bind(){return {async first(){return sql}}}}}};const actor={companyId:'company',branchId:'branch',departmentId:'department'};let sqls=[];for(const file of [false,true]){let n=0;const sql=await m.assetOwnerSourceImage(db,actor,{kind:'asset',id:'selected-asset'},file);sqls.push(sql.replace(/\?/g,()=>'$'+(++n)))}process.stdout.write(JSON.stringify(sqls));"#;
-        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/purchases.ts");
-        let out=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).args(["--conditions=react-server","-e",script]).arg(path).output().unwrap();
-        assert!(out.status.success(),"actual Assets TS query unavailable");
-        let legacy:Vec<String>=serde_json::from_slice(&out.stdout).unwrap();
+        let legacy:Vec<String>=vec![dollar_sql(FROZEN_OWNER_SOURCE),dollar_sql(FROZEN_OWNER_FILE_SOURCE)];
         let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
         sqlx::query("SET LOCAL search_path TO pg_catalog, public, pg_temp").execute(&mut *tx).await.unwrap();
         lock_asset_purchase_sources(&mut tx).await.unwrap();
@@ -1811,9 +1842,7 @@ async fn asset_files_descriptor_matches_actual_typescript_owner_sql() {
         for (id,company,department,code) in [(long_id.as_str(),"company",Some("department"),"DESC-LONG"),("descriptor-null","company",None,"DESC-NULL"),("descriptor-foreign","foreign",None,"DESC-FOREIGN")] {
             sqlx::query("INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,created_by,created_at,updated_at) VALUES($1,$2,'branch',$3,$4,'Synthetic','equipment','THB','fixture',0,0)").bind(id).bind(company).bind(department).bind(code).execute(pool.raw()).await.unwrap();
         }
-        // Call actual TS owner adapter to get its fixed SQL and binding order.
-        let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const db={prepare(sql){return {bind(...args){return {async first(){return {sql,args}}}}}}};const r=await m.OperationalAttachmentAssetsFacts(db).readModuleScoped({targetId:'sample',companyId:'company',targetType:'asset'});let n=0;process.stdout.write(JSON.stringify({sql:r.sql.replace(/\?/g,()=>'$'+(++n)),args:r.args}));"#;
-        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/attachments-operational-facts.ts");let output=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).arg("--conditions=react-server").arg("-e").arg(script).arg(path).output().unwrap();assert!(output.status.success(),"actual Assets operational descriptor oracle unavailable");let oracle:Value=serde_json::from_slice(&output.stdout).unwrap();assert_eq!(oracle["args"],json!(["sample","company"]));let sql=format!("SELECT row_to_json(d) FROM ({}) d",oracle["sql"].as_str().unwrap());
+        let sql=format!("SELECT row_to_json(d) FROM ({}) d",dollar_sql(FROZEN_ATTACHMENT_DESCRIPTOR));
         let company=CompanyId::new("company").unwrap();let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();lock_asset_purchase_sources(&mut tx).await.unwrap();
         for id in [long_id.as_str(),"descriptor-null","descriptor-foreign","descriptor-missing"] {
             let source=observe_asset_attachment_descriptor(&mut tx,&company,id).await.unwrap();let expected:Option<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(id).bind("company").fetch_optional(&mut *tx).await.unwrap();

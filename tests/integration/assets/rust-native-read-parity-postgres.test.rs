@@ -343,9 +343,12 @@ async fn field_service_and_package_reads_match_native_rows_on_one_transaction() 
         parity(
             &mut tx,
             FROZEN_FS_ROWS,
-            &[],
+            &["company"],
             plans::RD_FS_ASSET_SOURCE_ROWS,
-            &ReadScope::default(),
+            &ReadScope {
+                company_id: Some("company"),
+                ..ReadScope::default()
+            },
         )
         .await;
         parity(
@@ -362,18 +365,24 @@ async fn field_service_and_package_reads_match_native_rows_on_one_transaction() 
         .await;
         parity(
             &mut tx,
-            asset_sources!(),
-            &[],
+            concat!(asset_sources!(), " WHERE asset.company_id=?"),
+            &["company"],
             plans::RD_PKG_ASSET_SOURCES,
-            &ReadScope::default(),
+            &ReadScope {
+                company_id: Some("company"),
+                ..ReadScope::default()
+            },
         )
         .await;
         parity(
             &mut tx,
-            links!(),
-            &[],
+            "SELECT link.* FROM operational_asset_finance_links link JOIN operational_assets asset ON asset.id=link.asset_id WHERE asset.company_id=?",
+            &["company"],
             plans::RD_PKG_LINKS,
-            &ReadScope::default(),
+            &ReadScope {
+                company_id: Some("company"),
+                ..ReadScope::default()
+            },
         )
         .await;
         let obligation_scope = |base| ReadScope {
