@@ -2302,6 +2302,51 @@ fn http_list_posts_parse_page() {
 }
 
 #[test]
+fn http_list_posts_parse_public_list_envelope() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":2,"appreciated":true,"followed":false,"createdAt":10}],"hasMore":true,"nextCursor":"cur2","context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_posts(None)).expect("page");
+    assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+    assert_eq!(page.items.len(), 1);
+    let post = &page.items[0];
+    assert_eq!(post.id, "post1");
+    assert_eq!(post.body, "Hello");
+    assert_eq!(post.author_name, "Ada");
+    assert_eq!(post.created_at, 10);
+}
+
+#[test]
+fn http_list_posts_parse_public_list_last_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":2,"appreciated":true,"followed":false,"createdAt":10}],"hasMore":false,"nextCursor":null,"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_posts(None)).expect("page");
+    assert_eq!(page.next_cursor, None);
+    assert_eq!(page.items.len(), 1);
+}
+
+#[test]
+fn http_list_posts_rejects_malformed_public_list_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":2,"appreciated":true,"followed":false,"createdAt":10}],"nextCursor":null,"context":{}}"#,
+    );
+    let port = http(rec);
+    run(port.list_posts(None)).expect_err("missing root hasMore must fail");
+    let rec = Rec::new(
+        200,
+        r#"{"data":[],"hasMore":true,"nextCursor":null,"context":{}}"#,
+    );
+    let port = http(rec);
+    run(port.list_posts(None)).expect_err("inconsistent public page must fail");
+}
+
+#[test]
 fn http_list_notices_parse_array() {
     let rec = Rec::new(
         200,

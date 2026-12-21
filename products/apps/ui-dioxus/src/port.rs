@@ -5401,11 +5401,24 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         Box::pin(async move {
             let suffix = format!("/feed{}", cursor_suffix(cursor));
             let reply = self.get(&suffix)?;
-            let data = data_of(&reply.body)?;
-            let rows = data
-                .get("items")
-                .and_then(Value::as_array)
-                .ok_or_else(|| AppsError::Unavailable("missing post items".into()))?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| AppsError::Unavailable(error.to_string()))?;
+            let data = root
+                .get("data")
+                .cloned()
+                .ok_or_else(|| AppsError::Unavailable("missing data envelope".into()))?;
+            let (rows, next_cursor) = match &data {
+                Value::Array(values) => (values.clone(), cursor_of(&root)?),
+                _ => {
+                    let rows = data
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| AppsError::Unavailable("missing post items".into()))?
+                        .clone();
+                    let next_cursor = cursor_of(&data)?;
+                    (rows, next_cursor)
+                }
+            };
             let items = rows
                 .iter()
                 .map(|row| {
@@ -5413,10 +5426,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                         .ok_or_else(|| AppsError::Unavailable("malformed post row".into()))
                 })
                 .collect::<Result<Vec<Post>, AppsError>>()?;
-            Ok(PostPage {
-                items,
-                next_cursor: cursor_of(&data)?,
-            })
+            Ok(PostPage { items, next_cursor })
         })
     }
 
