@@ -193,7 +193,7 @@ async fn source_writer_before_first_snapshot_is_observed_with_same_retained_acco
 }
 #[tokio::test]
 async fn unsupported_source_name_corruption_and_bounded_data_never_return_a_partial_detail() {
-    account::with_system(|system|async move{let p=setup(system).await;p.create("unsupported-read",false).await.unwrap();p.create("oversize-read",false).await.unwrap();let pool=&p.system.holdings[0];sqlx::query("UPDATE finance_journals SET source_type='stock_count',source_id='missing-owner'WHERE id='journal-unsupported-read'").execute(pool.raw()).await.unwrap();let app=router(&p);assert_eq!(invoke(&app,request(&p,"journal-unsupported-read")).await.0,StatusCode::NOT_FOUND);
+    account::with_system(|system|async move{let p=setup(system).await;p.create("unsupported-read",false).await.unwrap();p.create("oversize-read",false).await.unwrap();let pool=&p.system.holdings[0];sqlx::query("UPDATE finance_journals SET source_type='stock_count',source_id='missing-owner'WHERE id='journal-unsupported-read'").execute(pool.raw()).await.unwrap();let app=router(&p);assert_eq!(invoke(&app,request(&p,"journal-unsupported-read")).await.0,StatusCode::OK);
  sqlx::query("UPDATE finance_journals SET memo=repeat('x',262145)WHERE id='journal-oversize-read'").execute(pool.raw()).await.unwrap();assert_eq!(invoke(&app,request(&p,"journal-oversize-read")).await.0,StatusCode::SERVICE_UNAVAILABLE);
  p.create("oversize-person",false).await.unwrap();sqlx::query("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at)VALUES('large-name','fixture-a','company',repeat('x',16385),'TH','fixture-a',0,0)").execute(pool.raw()).await.unwrap();let(status,value)=invoke(&app,request(&p,"journal-oversize-person")).await;assert_ne!(status,StatusCode::OK);assert!(value.get("data").is_none());
  }).await;
@@ -349,10 +349,9 @@ async fn generic_field_finance_history_reads_a_field_payment_journal_on_both_nat
         p.create("ordinary-field-history", false).await.unwrap();
         read_only(&p).await;
         let app = router(&p);
-        // The ordinary manual/opening detail source still rejects this journal.
         assert_eq!(
             invoke(&app, request(&p, "journal-field-payment")).await.0,
-            StatusCode::NOT_FOUND
+            StatusCode::OK
         );
         let detail = |id: &str| {
             let mut r = request(&p, id);
