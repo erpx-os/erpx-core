@@ -3,7 +3,7 @@ use crate::domain::field_sharing::{
     CommandReceipt, CommandStatus, DecidePair, DetachApproval, DetachClearance, DetachWorkItem,
     FieldAccessGrant, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
     InstallationPair, PairAppGrant, PairDirection, ProposePair, PublicationRegistry,
-    RevocationScope, SharingDecision, TransportReply, admit_field_write, admits,
+    ReceiptOutcome, RevocationScope, SharingDecision, TransportReply, admit_field_write, admits,
     app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch, assess_freshness,
     caller_binding_required, command_payload_hash_targeted, cross_company_forbidden,
     decide_field_sharing,
@@ -1361,19 +1361,16 @@ where
         .load_command_intent(command_id)
         .await?
         .ok_or_else(transport_command_not_found)?;
-    let pair = repository
+    let _pair = repository
         .load_pair(intent.pair_id.as_str())
         .await?
         .ok_or_else(pair_not_found)?;
-    let policies = repository.load_policies(pair.id.as_str()).await?;
-    let tombstones = repository
-        .load_revocation_tombstones(pair.id.as_str())
-        .await?;
-    let held = require_intent_current(&pair, &intent, &policies, &tombstones, now);
-    let held_code = held.err().map(|error| error.code.to_owned());
     if let Some(receipt) = repository.load_command_receipt(command_id).await? {
+        let matches = receipt_matches(&intent, &receipt);
         let mut outcome = receipt_outcome(&intent, receipt);
-        outcome.held = held_code;
+        outcome.held = verify_held_current(repository, &intent, now)
+            .await?
+            .or_else(|| (!matches).then(|| transport_invalid().code.to_owned()));
         return Ok(PairVerifyPrepare::Done(outcome));
     }
     Ok(PairVerifyPrepare::Ready(PreparedPairVerify { intent }))
@@ -1426,6 +1423,45 @@ where
     Ok(None)
 }
 
+async fn persist_scoped_conflicted_receipt<R>(
+    repository: &mut R,
+    intent: &CommandIntent,
+    now: i64,
+) -> Result<(), R::Error>
+where
+    R: PairCommandRepository,
+{
+    if repository
+        .load_command_receipt(&intent.command_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let stored = repository.load_command_intent(&intent.command_id).await?;
+    if !stored
+        .as_ref()
+        .is_some_and(|row| intent_identity_matches(row, intent))
+    {
+        return Ok(());
+    }
+    let receipt = CommandReceipt {
+        command_id: intent.command_id.clone(),
+        pair_id: intent.pair_id.clone(),
+        package_id: intent.package_id.clone(),
+        kind: intent.kind.clone(),
+        payload_hash: intent.payload_hash.clone(),
+        outcome: ReceiptOutcome::Conflicted,
+        reason: Some("PAIR_COMMAND_CONFLICTED".to_owned()),
+        recorded_at: now,
+        checked_at: now,
+    };
+    if receipt.validate().is_err() {
+        return Ok(());
+    }
+    repository.save_command_receipt(&receipt).await
+}
+
 pub async fn finalize_verify_pair_command<R>(
     repository: &mut R,
     prepared: PreparedPairVerify,
@@ -1439,6 +1475,7 @@ where
     match lookup {
         PairCommandLookup::Found(mut receipt) => {
             if !receipt_matches(&intent, &receipt) {
+                persist_scoped_conflicted_receipt(repository, &intent, now).await?;
                 let mut outcome = conflicted_outcome(&intent, Some(receipt));
                 outcome.held = verify_held_current(repository, &intent, now).await?;
                 Ok(outcome)
@@ -1769,6 +1806,7 @@ where
         ))),
         PairCommandLookup::Found(mut receipt) => {
             if !receipt_matches(&intent, &receipt) {
+                persist_scoped_conflicted_receipt(repository, &intent, now).await?;
                 let outcome = conflicted_outcome(&intent, Some(receipt));
                 let held = verify_held_current(repository, &intent, now)
                     .await?
@@ -1964,6 +2002,7 @@ where
         }
         TransportReply::Receipt(receipt) => {
             if !receipt_matches(&intent, &receipt) {
+                persist_scoped_conflicted_receipt(repository, &intent, now).await?;
                 let outcome = conflicted_outcome(&intent, Some(receipt));
                 let held = verify_held_current(repository, &intent, now)
                     .await?
@@ -2009,7 +2048,8 @@ where
     R: PairCommandRepository,
     T: PairCommandTransport<Error = R::Error>,
 {
-    match prepare_replay_lookup(repository, pair_id, command_id, now).await? {
+    let prepare_now = replay_elapsed_now(now, started);
+    match prepare_replay_lookup(repository, pair_id, command_id, prepare_now).await? {
         PairReplayPrepare::Done(outcome) => Ok(outcome),
         PairReplayPrepare::Lookup(prepared) => {
             let lookup = lookup_prepared_replay(transport, &prepared).await;
@@ -4120,7 +4160,16 @@ mod tests {
             outcome.receipt.as_ref().unwrap().payload_hash,
             foreign.payload_hash
         );
-        assert!(repo.receipts.is_empty());
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].payload_hash, intent.payload_hash);
+        assert_eq!(repo.receipts[0].pair_id, intent.pair_id);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(
+            repo.receipts[0].reason.as_deref(),
+            Some("PAIR_COMMAND_CONFLICTED")
+        );
+        assert_eq!(repo.receipts[0].recorded_at, 300);
+        assert_eq!(repo.receipts[0].checked_at, 300);
         assert_eq!(transport.sent.len(), 0);
     }
 
@@ -5588,7 +5637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verify_remote_receipt_with_mismatched_pair_is_conflicted_and_not_persisted() {
+    async fn verify_remote_receipt_with_mismatched_pair_is_conflicted_and_scoped_persisted() {
         let mut repo = cmd_repo();
         let intent = cmd_intent(1500, Some(210));
         repo.intents = vec![intent.clone()];
@@ -5601,9 +5650,193 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.status, CommandStatus::Conflicted);
         assert_ne!(outcome.status, CommandStatus::Confirmed);
-        assert!(outcome.receipt.is_some());
-        assert!(repo.receipts.is_empty());
+        assert_eq!(
+            outcome.receipt.as_ref().unwrap().pair_id.as_str(),
+            "pair-2"
+        );
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].pair_id, intent.pair_id);
+        assert_eq!(repo.receipts[0].payload_hash, intent.payload_hash);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(
+            repo.receipts[0].reason.as_deref(),
+            Some("PAIR_COMMAND_CONFLICTED")
+        );
+        assert_eq!(repo.receipts[0].recorded_at, 400);
+        assert_eq!(repo.receipts[0].checked_at, 400);
         assert_eq!(transport.sent.len(), 0);
+        let mut repeat_transport = FakeTransport::new(FakeMode::Confirm);
+        let repeated = verify_pair_command(&mut repo, &mut repeat_transport, "cmd-0001", 500)
+            .await
+            .unwrap();
+        assert_eq!(repeated.status, CommandStatus::Conflicted);
+        assert_eq!(
+            repeated.receipt.as_ref().unwrap().payload_hash,
+            intent.payload_hash
+        );
+        assert_eq!(repeat_transport.lookups, 0);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn verify_finalize_preserves_canonical_receipt_on_remote_mismatch() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Denied)];
+        let prepared = PreparedPairVerify {
+            intent: intent.clone(),
+        };
+        let mut foreign = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        foreign.payload_hash = "f".repeat(64);
+        let outcome = finalize_verify_pair_command(
+            &mut repo,
+            prepared,
+            PairCommandLookup::Found(foreign),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Denied);
+        assert_eq!(repo.receipts[0].payload_hash, intent.payload_hash);
+        assert_eq!(repo.receipts[0].recorded_at, 250);
+    }
+
+    #[tokio::test]
+    async fn verify_stored_receipt_holds_for_stale_binding_and_mismatch() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        repo.bindings = vec![CommandCallerBinding {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-2").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            branch_id: RecordId::new("branch-1").unwrap(),
+            user_id: UserId::new("user-initiator").unwrap(),
+            submitted_at: 200,
+        }];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("PAIR_CALLER_BINDING_REQUIRED")
+        );
+        assert_eq!(transport.lookups, 0);
+
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.package_id = "other".to_owned();
+        repo.intents = vec![intent];
+        repo.receipts = vec![receipt];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("PAIR_COMMAND_INVALID")
+        );
+        assert_eq!(transport.lookups, 0);
+    }
+
+    #[tokio::test]
+    async fn replay_lookup_remote_mismatch_persists_scoped_conflict() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.pair_id = RecordId::new("pair-2").unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![receipt];
+        let prepared = match prepare_replay_lookup(&mut repo, "pair-1", "cmd-0001", 300)
+            .await
+            .unwrap()
+        {
+            PairReplayPrepare::Lookup(prepared) => prepared,
+            PairReplayPrepare::Done(_) => panic!("expected replay lookup"),
+        };
+        let lookup = lookup_prepared_replay(&mut transport, &prepared).await;
+        let after = finalize_replay_lookup(&mut repo, prepared, lookup, 300)
+            .await
+            .unwrap();
+        match after {
+            PairReplayAfterLookup::Done(outcome) => {
+                assert_eq!(outcome.status, CommandStatus::Conflicted);
+                assert_eq!(
+                    outcome.receipt.as_ref().unwrap().pair_id.as_str(),
+                    "pair-2"
+                );
+                assert!(!outcome.resent);
+            }
+            PairReplayAfterLookup::Send(_) => panic!("expected done replay"),
+        }
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].pair_id, intent.pair_id);
+        assert_eq!(repo.receipts[0].payload_hash, intent.payload_hash);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(repo.receipts[0].recorded_at, 300);
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn replay_send_remote_mismatch_persists_scoped_conflict() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, None);
+        repo.intents = vec![intent.clone()];
+        let mut receipt = cmd_receipt(&intent, ReceiptOutcome::Confirmed);
+        receipt.pair_id = RecordId::new("pair-2").unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![receipt];
+        transport.lookup_miss = true;
+        let prepared_send = replay_send_prepared(&mut repo, &mut transport).await;
+        let reply = send_prepared_replay(&mut transport, &prepared_send).await;
+        let outcome = finalize_replay_send(&mut repo, prepared_send, reply)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Conflicted);
+        assert!(outcome.resent);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].pair_id, intent.pair_id);
+        assert_eq!(repo.receipts[0].payload_hash, intent.payload_hash);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(transport.sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn queued_replay_prepare_uses_elapsed_clock_in_long_batch() {
+        let mut repo = cmd_repo();
+        let mut second = cmd_intent(1500, Some(210));
+        second.command_id = "cmd-0002".to_owned();
+        repo.receipts = vec![cmd_receipt(&second, ReceiptOutcome::Confirmed)];
+        repo.intents = vec![cmd_intent(1500, None), second];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.lookup_delay_ms = 150;
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &["cmd-0001".to_owned(), "cmd-0002".to_owned()],
+            QueuedReplayTrigger::NetworkRecovered,
+            900,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[1].command_id, "cmd-0002");
+        assert_eq!(report.outcomes[1].status, CommandStatus::Confirmed);
+        assert_eq!(
+            report.outcomes[1].held.as_deref(),
+            Some("INSTALLATION_PAIR_EXPIRED")
+        );
+        assert!(!report.outcomes[1].resent);
     }
 
     #[tokio::test]

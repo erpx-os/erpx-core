@@ -287,6 +287,27 @@ fn map_intent(row: &sqlx::postgres::PgRow) -> Result<CommandIntent, FieldSharing
     Ok(intent)
 }
 
+fn intent_identity_matches(stored: &CommandIntent, intent: &CommandIntent) -> bool {
+    stored.command_id == intent.command_id
+        && stored.pair_id == intent.pair_id
+        && stored.company_id == intent.company_id
+        && stored.package_id == intent.package_id
+        && stored.kind == intent.kind
+        && stored.purpose == intent.purpose
+        && stored.payload_hash == intent.payload_hash
+        && stored.target == intent.target
+        && stored.grant_revision == intent.grant_revision
+        && stored.prepared_at == intent.prepared_at
+        && stored.fields == intent.fields
+}
+
+fn restamped(stored: &CommandIntent, intent: &CommandIntent) -> bool {
+    intent_identity_matches(stored, intent)
+        && stored.sent_at.is_some()
+        && intent.sent_at.is_some()
+        && intent.sent_at != stored.sent_at
+}
+
 fn map_caller_binding(
     row: &sqlx::postgres::PgRow,
 ) -> Result<CommandCallerBinding, FieldSharingError> {
@@ -1513,20 +1534,8 @@ impl PairCommandRepository for PgFieldSharing<'_> {
                 return Err(stored_invalid());
             };
             let stored = map_intent(&row)?;
-            let exact = stored.pair_id == intent.pair_id
-                && stored.company_id == intent.company_id
-                && stored.package_id == intent.package_id
-                && stored.kind == intent.kind
-                && stored.purpose == intent.purpose
-                && stored.payload_hash == intent.payload_hash
-                && stored.target == intent.target
-                && stored.grant_revision == intent.grant_revision
-                && stored.prepared_at == intent.prepared_at
-                && stored.fields == intent.fields;
-            let restamped = stored.sent_at.is_some()
-                && intent.sent_at.is_some()
-                && intent.sent_at != stored.sent_at;
-            if !exact && !restamped {
+            let exact = intent_identity_matches(&stored, intent);
+            if !exact && !restamped(&stored, intent) {
                 return Err(command_conflict());
             }
             if exact && stored.sent_at.is_none() {
@@ -1897,7 +1906,27 @@ impl RestoreBarrierRepository for PgFieldSharing<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{QUEUED_COUNT_SQL, QUEUED_PAGE_SQL};
+    use super::{
+        CommandIntent, CompanyId, QUEUED_COUNT_SQL, QUEUED_PAGE_SQL, RecordId,
+        intent_identity_matches, restamped,
+    };
+
+    fn intent(sent_at: Option<i64>) -> CommandIntent {
+        CommandIntent {
+            command_id: "cmd-1".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            purpose: "charge".to_owned(),
+            payload_hash: "a".repeat(64),
+            grant_revision: "b".repeat(64),
+            prepared_at: 100,
+            sent_at,
+            fields: Vec::new(),
+            target: None,
+        }
+    }
 
     #[test]
     fn queued_page_sql_limits_fetch_to_one_deterministic_page() {
@@ -1918,5 +1947,24 @@ mod tests {
         assert!(QUEUED_COUNT_SQL.contains("c.command_id = ANY($2)"));
         assert!(!QUEUED_COUNT_SQL.contains("FOR UPDATE"));
         assert!(!QUEUED_COUNT_SQL.contains("LIMIT"));
+    }
+
+    #[test]
+    fn restamp_requires_matching_identity() {
+        let stored = intent(Some(200));
+        assert!(intent_identity_matches(&stored, &intent(Some(210))));
+        assert!(restamped(&stored, &intent(Some(210))));
+        assert!(!restamped(&stored, &intent(Some(200))));
+        assert!(!restamped(&stored, &intent(None)));
+        assert!(!restamped(&intent(None), &intent(Some(200))));
+    }
+
+    #[test]
+    fn tampered_intent_with_new_stamp_is_not_restamp() {
+        let stored = intent(Some(200));
+        let mut tampered = intent(Some(210));
+        tampered.payload_hash = "c".repeat(64);
+        assert!(!intent_identity_matches(&stored, &tampered));
+        assert!(!restamped(&stored, &tampered));
     }
 }
