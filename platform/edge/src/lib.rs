@@ -58,6 +58,7 @@ pub static HOLDINGS: [Holding; 4] = [
 
 pub const ACCOUNT_HOST: &str = "account-dev-erpx.jesadakorn.com";
 pub const ACCOUNT_ORIGIN: &str = "https://account-dev-erpx.jesadakorn.com";
+pub const ACCOUNT_NATIVE_PATHS: [&str; 2] = ["/account/device-return", "/account/launch"];
 pub const RETIRED_CONSOLE_HOST: &str = "console-dev-erpx.jesadakorn.com";
 pub const PRODUCT_COOKIE: &str = "__Host-erpx-product";
 
@@ -200,6 +201,67 @@ fn sso_start_location(holding: &Holding, next: &str) -> String {
     url.to_string()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NativePath {
+    Exact,
+    NearMiss,
+    Other,
+}
+
+fn normalized(path: &str) -> String {
+    let replaced = path.replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in replaced.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    format!("/{}", segments.join("/"))
+}
+
+fn native_path(path: &str) -> NativePath {
+    if ACCOUNT_NATIVE_PATHS.contains(&path) {
+        return NativePath::Exact;
+    }
+    if ACCOUNT_NATIVE_PATHS
+        .iter()
+        .any(|candidate| path.starts_with(candidate))
+    {
+        return NativePath::NearMiss;
+    }
+    if let Some(decoded_path) = decoded_fully(path) {
+        let plain = normalized(&decoded_path);
+        if ACCOUNT_NATIVE_PATHS.iter().any(|candidate| {
+            decoded_path == *candidate
+                || decoded_path.starts_with(&format!("{candidate}/"))
+                || plain == *candidate
+                || plain.starts_with(&format!("{candidate}/"))
+        }) {
+            return NativePath::NearMiss;
+        }
+    } else {
+        let tolerant = decoded_tolerant(path);
+        if ACCOUNT_NATIVE_PATHS
+            .iter()
+            .any(|candidate| tolerant.starts_with(candidate.as_bytes()))
+        {
+            return NativePath::NearMiss;
+        }
+        let plain = normalized(&String::from_utf8_lossy(&tolerant));
+        if ACCOUNT_NATIVE_PATHS
+            .iter()
+            .any(|candidate| plain == *candidate || plain.starts_with(&format!("{candidate}/")))
+        {
+            return NativePath::NearMiss;
+        }
+    }
+    NativePath::Other
+}
+
 pub fn decide(host: &str, method: Method, path: &str, next: Option<&str>) -> Decision {
     if !path.starts_with('/') {
         return Decision::GenericNotFound;
@@ -216,6 +278,17 @@ pub fn decide(host: &str, method: Method, path: &str, next: Option<&str>) -> Dec
         return Decision::GenericNotFound;
     }
     if host == ACCOUNT_HOST {
+        match native_path(path) {
+            NativePath::Exact => {
+                return if matches!(method, Method::GET | Method::HEAD) {
+                    Decision::ForwardAccount
+                } else {
+                    Decision::MethodNotAllowed
+                };
+            }
+            NativePath::NearMiss => return Decision::GenericNotFound,
+            NativePath::Other => {}
+        }
         return match path {
             "/sso/authorize" if method == Method::GET => Decision::ForwardAccount,
             "/sso/authorize" | "/sso/start" | "/sso/callback" => Decision::GenericNotFound,
@@ -225,6 +298,9 @@ pub fn decide(host: &str, method: Method, path: &str, next: Option<&str>) -> Dec
     let Some(holding) = holding_for(&host) else {
         return Decision::GenericNotFound;
     };
+    if native_path(path) != NativePath::Other {
+        return Decision::GenericNotFound;
+    }
     match path {
         "/login" => {
             if method == Method::GET {
@@ -237,13 +313,13 @@ pub fn decide(host: &str, method: Method, path: &str, next: Option<&str>) -> Dec
             }
         }
         "/sso/start" => {
-            if method == Method::GET {
+            if matches!(method, Method::GET | Method::HEAD) {
                 Decision::ForwardSsoStart {
                     holding,
                     next: sanitize_return(next),
                 }
             } else {
-                Decision::ForwardHolding(holding)
+                Decision::MethodNotAllowed
             }
         }
         "/sso/authorize" => Decision::GenericNotFound,
@@ -284,9 +360,23 @@ fn not_found(method: &Method) -> Response {
     response
 }
 
-fn method_not_allowed() -> Response {
-    let mut response = (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n").into_response();
+fn method_not_allowed(method: &Method, allow: &'static str) -> Response {
+    let mut response = if *method == Method::HEAD {
+        StatusCode::METHOD_NOT_ALLOWED.into_response()
+    } else {
+        (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n").into_response()
+    };
     refusal_headers(&mut response);
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    response
+}
+
+fn head_stripped(method: &Method, mut response: Response) -> Response {
+    if *method == Method::HEAD {
+        *response.body_mut() = axum::body::Body::empty();
+    }
     response
 }
 
@@ -324,7 +414,10 @@ async fn gate(mut request: Request, downstream: Next) -> Response {
     });
     match decide(&host, method.clone(), &path, next_value.as_deref()) {
         Decision::GenericNotFound => not_found(&method),
-        Decision::MethodNotAllowed => method_not_allowed(),
+        Decision::MethodNotAllowed => method_not_allowed(
+            &method,
+            if path == "/login" { "GET" } else { "GET, HEAD" },
+        ),
         Decision::SsoLoginRedirect { location } => redirect(&location),
         Decision::ForwardSsoStart { holding, next } => {
             let location = sso_start_location(holding, &next);
@@ -334,10 +427,10 @@ async fn gate(mut request: Request, downstream: Next) -> Response {
                 .parse()
                 .expect("validated SSO start URI");
             *request.uri_mut() = uri;
-            downstream.run(request).await
+            head_stripped(&method, downstream.run(request).await)
         }
         Decision::ForwardHolding(_) | Decision::ForwardAccount | Decision::ConsoleHealth => {
-            downstream.run(request).await
+            head_stripped(&method, downstream.run(request).await)
         }
     }
 }
@@ -1134,6 +1227,7 @@ async fn forward(State(state): State<Arc<ForwardState>>, mut request: Request) -
     } else {
         request.into_body()
     };
+    let is_head = method == Method::HEAD;
     let exchange_request = UpstreamRequest {
         method,
         path_and_query,
@@ -1181,7 +1275,12 @@ async fn forward(State(state): State<Arc<ForwardState>>, mut request: Request) -
         };
     }
     match state.exchange.call(exchange_request).await {
-        Ok(upstream) => plain_response(upstream.status, &upstream.headers, upstream.body),
+        Ok(mut upstream) => {
+            if is_head {
+                upstream.body = axum::body::Body::empty();
+            }
+            plain_response(upstream.status, &upstream.headers, upstream.body)
+        }
         Err(_) => bad_gateway(),
     }
 }
@@ -1211,6 +1310,7 @@ pub fn proxy_with_identity(exchange: Arc<dyn Exchange>, identity: Option<EdgeIde
 pub enum Route {
     Native,
     Fallback,
+    Rejected,
 }
 
 fn has_product_cookie(headers: &HeaderMap) -> bool {
@@ -1339,16 +1439,30 @@ pub fn select_route_with_identity(
     headers: &HeaderMap,
     activated: bool,
 ) -> Route {
-    let Some(host) = exact_host(host) else {
-        return Route::Fallback;
-    };
-    let Some(holding) = holding_for(&host) else {
-        return Route::Fallback;
-    };
     let path = path_and_query.split('?').next().unwrap_or("");
+    let host = exact_host(host);
+    match native_path(path) {
+        NativePath::Exact => {
+            return if host.as_deref() == Some(ACCOUNT_HOST)
+                && matches!(*method, Method::GET | Method::HEAD)
+            {
+                Route::Native
+            } else {
+                Route::Rejected
+            };
+        }
+        NativePath::NearMiss => return Route::Rejected,
+        NativePath::Other => {}
+    }
+    let Some(host) = host else {
+        return Route::Fallback;
+    };
     if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
         return Route::Fallback;
     }
+    let Some(holding) = holding_for(&host) else {
+        return Route::Fallback;
+    };
     if activated && public_native_shape(method, holding, path_and_query) {
         return Route::Native;
     }
@@ -1539,6 +1653,10 @@ pub fn select_account_recovery_route(host: &str, path_and_query: &str) -> Accoun
     let path = path_and_query.split('?').next().unwrap_or("");
     if ACCOUNT_RECOVERY_PATHS.contains(&path) {
         return AccountRecoveryRoute::Page;
+    }
+    match native_path(path) {
+        NativePath::NearMiss => return AccountRecoveryRoute::Rejected,
+        NativePath::Exact | NativePath::Other => {}
     }
     if ACCOUNT_RECOVERY_PATHS
         .iter()
@@ -1795,11 +1913,11 @@ impl Cutover {
                         .as_ref()
                         .is_some_and(|identity| identity.activated()),
                 );
-                let exchange: &Arc<dyn Exchange> = match route {
-                    Route::Native => &self.native,
-                    Route::Fallback => &self.fallback,
-                };
-                exchange.call(request).await
+                match route {
+                    Route::Native => self.native.call(request).await,
+                    Route::Fallback => self.fallback.call(request).await,
+                    Route::Rejected => Ok(web_refused(&request.method)),
+                }
             }
         }
     }
@@ -1830,11 +1948,11 @@ impl Cutover {
                         .as_ref()
                         .is_some_and(|identity| identity.activated()),
                 );
-                let exchange: &Arc<dyn Exchange> = match route {
-                    Route::Native => &self.native,
-                    Route::Fallback => &self.fallback,
-                };
-                exchange.call_upgrade(request).await
+                match route {
+                    Route::Native => self.native.call_upgrade(request).await,
+                    Route::Fallback => self.fallback.call_upgrade(request).await,
+                    Route::Rejected => Ok(web_refused(&request.method).into()),
+                }
             }
         }
     }
@@ -2171,6 +2289,117 @@ mod tests {
         assert_eq!(sanitize_return(Some("")), "/");
     }
 
+    #[test]
+    fn sso_start_rejects_unsafe_methods_on_holding_hosts() {
+        let holding = &HOLDINGS[0];
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(
+                decide(
+                    holding.host,
+                    method.clone(),
+                    "/sso/start",
+                    Some("//evil.test/x"),
+                ),
+                Decision::ForwardSsoStart {
+                    holding,
+                    next: "/".into(),
+                },
+                "{method}"
+            );
+        }
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::TRACE,
+        ] {
+            assert_eq!(
+                decide(holding.host, method.clone(), "/sso/start", None),
+                Decision::MethodNotAllowed,
+                "{method}"
+            );
+        }
+        for (host, method) in [
+            (ACCOUNT_HOST, Method::GET),
+            (ACCOUNT_HOST, Method::HEAD),
+            (ACCOUNT_HOST, Method::POST),
+            ("evil.test", Method::GET),
+            ("evil.test", Method::POST),
+        ] {
+            assert_eq!(
+                decide(host, method.clone(), "/sso/start", None),
+                Decision::GenericNotFound,
+                "{host} {method}"
+            );
+        }
+    }
+
+    #[test]
+    fn account_native_paths_are_bound_to_the_account_host() {
+        for path in ACCOUNT_NATIVE_PATHS {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    decide(ACCOUNT_HOST, method.clone(), path, None),
+                    Decision::ForwardAccount,
+                    "{method} {path}"
+                );
+            }
+            for method in [
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+                Method::TRACE,
+            ] {
+                assert_eq!(
+                    decide(ACCOUNT_HOST, method.clone(), path, None),
+                    Decision::MethodNotAllowed,
+                    "{method} {path}"
+                );
+            }
+            for host in [HOLDINGS[0].host, RETIRED_CONSOLE_HOST, "unknown.test"] {
+                assert_eq!(
+                    decide(host, Method::GET, path, None),
+                    Decision::GenericNotFound,
+                    "{host} {path}"
+                );
+            }
+        }
+        for path in [
+            "/%61ccount/device-return",
+            "/account/device-return/",
+            "/account/device-return/extra",
+            "/account/device-returnx",
+            "/account//device-return",
+            "/account/%64evice-return",
+            "/account%2fdevice-return",
+            "/account/./device-return",
+            "/account/launch/",
+            "/account/launch/%2e%2e/secret",
+            "/account/launch%zz",
+            "/account\\device-return",
+        ] {
+            for host in [ACCOUNT_HOST, HOLDINGS[0].host] {
+                assert_eq!(
+                    decide(host, Method::GET, path, None),
+                    Decision::GenericNotFound,
+                    "{host} {path}"
+                );
+            }
+        }
+        assert_eq!(
+            decide(ACCOUNT_HOST, Method::GET, "/account", None),
+            Decision::ForwardAccount
+        );
+        assert_eq!(
+            decide(HOLDINGS[0].host, Method::GET, "/account", None),
+            Decision::ForwardHolding(&HOLDINGS[0])
+        );
+    }
+
     #[tokio::test]
     async fn router_forwards_registered_and_refuses_retired() {
         let (status, _, body) = call(Method::GET, "acme.jesadakorn.com", "/").await;
@@ -2223,6 +2452,30 @@ mod tests {
         )
         .await;
         assert_eq!((status, body.as_str()), (StatusCode::OK, "/"));
+
+        let (status, headers, body) = call(
+            Method::POST,
+            "northstar.jesadakorn.com",
+            "/sso/start?next=%2Fholdings%2Fnorthstar%2Fhome",
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n")
+        );
+        assert_eq!(
+            headers[header::CACHE_CONTROL].to_str().unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(headers[header::ALLOW].to_str().unwrap(), "GET, HEAD");
+        let (status, headers, _) = call(
+            Method::POST,
+            "northstar.jesadakorn.com",
+            "/login?next=%2Fholdings%2Fnorthstar%2Fhome",
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(headers[header::ALLOW].to_str().unwrap(), "GET");
     }
 
     async fn echo(request: axum::extract::Request) -> Response {
@@ -3206,6 +3459,105 @@ mod tests {
                 Route::Fallback,
                 "{host} {path}"
             );
+        }
+    }
+
+    #[test]
+    fn cutover_selects_native_for_account_native_paths_on_account_host() {
+        let unauthed = cookie_headers(&[]);
+        for path in ACCOUNT_NATIVE_PATHS {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(ACCOUNT_HOST, &method, path, &unauthed, false),
+                    Route::Native,
+                    "{method} {path}"
+                );
+            }
+            for method in [
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ] {
+                assert_eq!(
+                    select_route_with_identity(ACCOUNT_HOST, &method, path, &unauthed, false),
+                    Route::Rejected,
+                    "{method} {path}"
+                );
+            }
+            assert_eq!(
+                select_route_with_identity(
+                    ACCOUNT_HOST,
+                    &Method::GET,
+                    &format!("{path}?next=%2Fsecurity"),
+                    &unauthed,
+                    false,
+                ),
+                Route::Native,
+                "{path}"
+            );
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                AccountRecoveryRoute::Legacy,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_route_with_identity(
+                "ACCOUNT-DEV-ERPX.JESADAKORN.COM:443",
+                &Method::GET,
+                "/account/launch",
+                &unauthed,
+                false,
+            ),
+            Route::Native
+        );
+        for (host, path) in [
+            (HOLDINGS[0].host, "/account/device-return"),
+            (HOLDINGS[0].host, "/account/launch"),
+            (RETIRED_CONSOLE_HOST, "/account/launch"),
+            ("unknown.test", "/account/launch"),
+            (ACCOUNT_HOST, "/account/device-return/"),
+            (ACCOUNT_HOST, "/account/device-return/extra"),
+            (ACCOUNT_HOST, "/account/device-returnx"),
+            (ACCOUNT_HOST, "/account/launch/"),
+            (ACCOUNT_HOST, "/%61ccount/device-return"),
+            (ACCOUNT_HOST, "/account/%64evice-return"),
+            (ACCOUNT_HOST, "/account//device-return"),
+        ] {
+            assert_eq!(
+                select_route_with_identity(host, &Method::GET, path, &unauthed, false),
+                Route::Rejected,
+                "{host} {path}"
+            );
+        }
+        for path in [
+            "/account/device-return/",
+            "/account/device-returnx",
+            "/%61ccount/device-return",
+            "/account/launch/%2e%2e/secret",
+            "/account/launch%zz",
+            "/account//launch",
+            "/account/./launch",
+            "/account\\launch",
+            "/account/%2e/launch",
+            "/x/../account/launch",
+        ] {
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                AccountRecoveryRoute::Rejected,
+                "{path}"
+            );
+        }
+        for host in ["", ":8443", "account-dev-erpx.jesadakorn.com,evil.test"] {
+            for path in ["/account/launch", "/account/device-return", "/account/launch/"] {
+                assert_eq!(
+                    select_route_with_identity(host, &Method::GET, path, &unauthed, false),
+                    Route::Rejected,
+                    "{host} {path}"
+                );
+            }
         }
     }
 
@@ -4299,6 +4651,328 @@ mod tests {
         assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
         assert_eq!(native_calls.load(Ordering::SeqCst), 0);
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn account_native_paths_reach_native_not_web_or_fallback() {
+        let web_calls = Arc::new(AtomicUsize::new(0));
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover_web_recovery(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+            Arc::new(PageStub {
+                calls: web_calls.clone(),
+                paths: Arc::new(std::sync::Mutex::new(Vec::new())),
+                referers: Arc::new(std::sync::Mutex::new(Vec::new())),
+                cookies: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        );
+        for uri in [
+            "/account/device-return?app=finance&next=%2F",
+            "/account/launch?next=%2Fsecurity",
+        ] {
+            let (status, _, body) =
+                call_web(router.clone(), Method::GET, ACCOUNT_HOST, uri, None).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{uri}");
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
+        for method in [Method::POST, Method::PUT] {
+            let (status, _, body) = call_web(
+                router.clone(),
+                method.clone(),
+                ACCOUNT_HOST,
+                "/account/launch?next=%2Fsecurity",
+                None,
+            )
+            .await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n"),
+                "{method}"
+            );
+        }
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            HOLDINGS[0].host,
+            "/account/device-return?app=finance&next=%2F",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not Found\n"));
+        for uri in [
+            "/account/device-return/",
+            "/%61ccount/device-return?app=finance",
+        ] {
+            let (status, _, body) =
+                call_web(router.clone(), Method::GET, ACCOUNT_HOST, uri, None).await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::NOT_FOUND, "Not Found\n"),
+                "{uri}"
+            );
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn account_native_binding_holds_without_web_recovery() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/account/device-return?app=finance&next=%2F",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::HEAD,
+            ACCOUNT_HOST,
+            "/account/launch?next=%2Fsecurity",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, ""));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::POST,
+            ACCOUNT_HOST,
+            "/account/launch?next=%2Fsecurity",
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n")
+        );
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        for (host, uri) in [
+            (ACCOUNT_HOST, "/%61ccount/device-return?app=finance"),
+            (ACCOUNT_HOST, "/account/device-return/"),
+            (ACCOUNT_HOST, "/account//device-return"),
+            (ACCOUNT_HOST, "/account/launch/%2e%2e/secret"),
+            (HOLDINGS[0].host, "/account/device-return?app=finance"),
+            (HOLDINGS[0].host, "/%61ccount/device-return"),
+            (HOLDINGS[0].host, "/account/launch/"),
+        ] {
+            let (status, _, body) =
+                call_web(router.clone(), Method::GET, host, uri, None).await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::NOT_FOUND, "Not Found\n"),
+                "{host} {uri}"
+            );
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        let (status, _, body) =
+            call_web(router.clone(), Method::GET, HOLDINGS[0].host, "/", None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn account_native_decide_and_selector_agree() {
+        let unauthed = cookie_headers(&[]);
+        for path in ACCOUNT_NATIVE_PATHS {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    decide(ACCOUNT_HOST, method.clone(), path, None),
+                    Decision::ForwardAccount,
+                    "{method} {path}"
+                );
+                assert_eq!(
+                    select_route_with_identity(ACCOUNT_HOST, &method, path, &unauthed, false),
+                    Route::Native,
+                    "{method} {path}"
+                );
+            }
+            for method in [
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+                Method::TRACE,
+            ] {
+                assert_eq!(
+                    decide(ACCOUNT_HOST, method.clone(), path, None),
+                    Decision::MethodNotAllowed,
+                    "{method} {path}"
+                );
+                assert_eq!(
+                    select_route_with_identity(ACCOUNT_HOST, &method, path, &unauthed, false),
+                    Route::Rejected,
+                    "{method} {path}"
+                );
+            }
+            for host in [HOLDINGS[0].host, RETIRED_CONSOLE_HOST, "unknown.test"] {
+                for method in [Method::GET, Method::HEAD, Method::POST] {
+                    assert_eq!(
+                        decide(host, method.clone(), path, None),
+                        Decision::GenericNotFound,
+                        "{host} {method} {path}"
+                    );
+                    assert_eq!(
+                        select_route_with_identity(host, &method, path, &unauthed, false),
+                        Route::Rejected,
+                        "{host} {method} {path}"
+                    );
+                }
+            }
+        }
+        for path in [
+            "/account/device-return/",
+            "/account/device-return/extra",
+            "/account/device-returnx",
+            "/account/launch/",
+            "/%61ccount/device-return",
+            "/account/%64evice-return",
+            "/account//device-return",
+            "/account/launch/%2e%2e/secret",
+            "/account/launch%zz",
+        ] {
+            for method in [Method::GET, Method::HEAD, Method::POST] {
+                assert_eq!(
+                    decide(ACCOUNT_HOST, method.clone(), path, None),
+                    Decision::GenericNotFound,
+                    "{method} {path}"
+                );
+                assert_eq!(
+                    select_route_with_identity(ACCOUNT_HOST, &method, path, &unauthed, false),
+                    Route::Rejected,
+                    "{method} {path}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn account_native_head_no_body_writes_never_fall_back() {
+        let web_calls = Arc::new(AtomicUsize::new(0));
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover_web_recovery(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+            Arc::new(PageStub {
+                calls: web_calls.clone(),
+                paths: Arc::new(std::sync::Mutex::new(Vec::new())),
+                referers: Arc::new(std::sync::Mutex::new(Vec::new())),
+                cookies: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        );
+        for path in ACCOUNT_NATIVE_PATHS {
+            let (status, _, body) =
+                call_web(router.clone(), Method::GET, ACCOUNT_HOST, path, None).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{path}");
+            let (status, _, body) =
+                call_web(router.clone(), Method::HEAD, ACCOUNT_HOST, path, None).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, ""), "{path}");
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ] {
+            for path in ACCOUNT_NATIVE_PATHS {
+                let (status, headers, body) =
+                    call_web(router.clone(), method.clone(), ACCOUNT_HOST, path, None).await;
+                assert_eq!(
+                    (status, body.as_str()),
+                    (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n"),
+                    "{method} {path}"
+                );
+                assert_eq!(
+                    headers[header::ALLOW].to_str().unwrap(),
+                    "GET, HEAD",
+                    "{method} {path}"
+                );
+            }
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
+        for host in [HOLDINGS[0].host, RETIRED_CONSOLE_HOST, "unknown.test"] {
+            for path in ACCOUNT_NATIVE_PATHS {
+                let (status, _, body) =
+                    call_web(router.clone(), Method::GET, host, path, None).await;
+                assert_eq!(
+                    (status, body.as_str()),
+                    (StatusCode::NOT_FOUND, "Not Found\n"),
+                    "{host} {path}"
+                );
+                let (status, _, body) =
+                    call_web(router.clone(), Method::HEAD, host, path, None).await;
+                assert_eq!(
+                    (status, body.as_str()),
+                    (StatusCode::NOT_FOUND, ""),
+                    "{host} {path}"
+                );
+            }
+        }
+        for uri in [
+            "/account/device-return/",
+            "/account/device-return/extra",
+            "/account/device-returnx",
+            "/account/launch/",
+            "/%61ccount/device-return?app=finance",
+            "/account/%64evice-return?app=finance",
+            "/account//device-return?app=finance",
+            "/account/launch/%2e%2e/secret?next=%2Fsecurity",
+        ] {
+            let (status, _, body) =
+                call_web(router.clone(), Method::GET, ACCOUNT_HOST, uri, None).await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::NOT_FOUND, "Not Found\n"),
+                "{uri}"
+            );
+            let (status, _, body) =
+                call_web(router.clone(), Method::HEAD, ACCOUNT_HOST, uri, None).await;
+            assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, ""), "{uri}");
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
