@@ -3431,7 +3431,7 @@ fn http_collab_create_relation_shape_and_conflict() {
 
 fn w_job(status: &str, version: i64) -> String {
     format!(
-        r#"{{"data":{{"order":{{"id":"job1","version":{version},"status":"{status}","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":0}},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":true,"billing":null}},"context":{{}}}}"#
+        r#"{{"data":{{"order":{{"id":"job1","version":{version},"status":"{status}","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":0}},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":true,"billing":null}},"context":{{"companyId":"co1"}}}}"#
     )
 }
 
