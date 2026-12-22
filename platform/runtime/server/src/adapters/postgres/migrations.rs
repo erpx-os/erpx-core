@@ -593,6 +593,7 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1140_workspace_submission_permission.sql", include_str!("../../../../../../migrations/postgres/holding-write/1140_workspace_submission_permission.sql")),
     ("1141_graph_subflow_steps.sql", include_str!("../../../../../../migrations/postgres/holding-write/1141_graph_subflow_steps.sql")),
     ("1142_workspace_activation_grant_privileges.sql", include_str!("../../../../../../migrations/postgres/holding-write/1142_workspace_activation_grant_privileges.sql")),
+    ("1143_crm_vip_reward_grants.sql", include_str!("../../../../../../migrations/postgres/holding-write/1143_crm_vip_reward_grants.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),

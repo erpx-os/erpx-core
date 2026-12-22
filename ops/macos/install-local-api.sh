@@ -447,9 +447,11 @@ grant_jobs() {
     printf 'GRANT SELECT ON erpx_migrations TO %s;\n' "$(qi "$2")"
     printf '%s\n' "SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.workspace_document_activation_grants FROM %I', :'gjrole') WHERE to_regclass('public.workspace_document_activation_grants') IS NOT NULL \gexec"
     printf '%s\n' "SELECT format('REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.workspace_document_activation_grants FROM %I', :'gjrole') WHERE to_regclass('public.workspace_document_activation_grants') IS NOT NULL \gexec"
+    printf '%s\n' "SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN ON public.crm_vip_reward_grants FROM %I', :'gjrole') WHERE to_regclass('public.crm_vip_reward_grants') IS NOT NULL \gexec"
+    printf '%s\n' "SELECT format('REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.crm_vip_reward_grants FROM %I', :'gjrole') WHERE to_regclass('public.crm_vip_reward_grants') IS NOT NULL \gexec"
     printf 'COMMIT;\n'
   } | psql --no-psqlrc -h "$SOCK" -p "$DBPORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 -v gjrole="$2" >/dev/null || return 1
-  printf 'GRANTED: jobs grants for %s on %s (CONNECT, USAGE, DML on tables/sequences, SELECT erpx_migrations; activation-grant privileges revoked when present)\n' "$2" "$1"
+  printf 'GRANTED: jobs grants for %s on %s (CONNECT, USAGE, DML on tables/sequences, SELECT erpx_migrations; activation-grant and crm-vip-reward-grant privileges revoked when present)\n' "$2" "$1"
 }
 
 grant_jobs_all() {
@@ -553,7 +555,19 @@ if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
           *"to_regclass('public.workspace_document_activation_grants') IS NOT NULL"*) ;;
           *) return 1 ;;
         esac
-        [ "$(printf '%s\n' "$st_sql" | grep -cF '\gexec')" = "2" ] || return 1
+        case "$st_sql" in
+          *"REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN ON public.crm_vip_reward_grants FROM %I"*) ;;
+          *) return 1 ;;
+        esac
+        case "$st_sql" in
+          *"REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.crm_vip_reward_grants FROM %I"*) ;;
+          *) return 1 ;;
+        esac
+        case "$st_sql" in
+          *"to_regclass('public.crm_vip_reward_grants') IS NOT NULL"*) ;;
+          *) return 1 ;;
+        esac
+        [ "$(printf '%s\n' "$st_sql" | grep -cF '\gexec')" = "4" ] || return 1
         ;;
     esac
     return 0
