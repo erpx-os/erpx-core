@@ -7,8 +7,10 @@ use crate::port::{
     AffectedField, DECISIONS, DEFAULT_SYNTHETIC_ROWS, GenerateInput, GenerationRecord,
     MenuDefinition, MenuEditorError, MenuEditorPort, MenuField, PermissionImpact,
     PermissionImpactChange, PermissionImpactInput, PublishGate, PublishInput, REVIEW_DECISIONS,
-    ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow, WorkspaceSubmissionInput,
-    definition_value, parse_definition,
+    ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow, WorkspaceDocument,
+    WorkspaceDraftProvenance, WorkspaceGenerateInput, WorkspaceGenerationRecord, WorkspaceNode,
+    WorkspacePropValue, WorkspaceSubmissionInput, definition_value, parse_definition,
+    parse_workspace_document,
 };
 
 const CSS: &str = ".me-root{font-family:system-ui,sans-serif;max-width:56rem;margin:0 auto;padding:1rem;display:grid;gap:1rem}.me-card{border:1px solid #d4d4d8;border-radius:.5rem;padding:1rem;display:grid;gap:.75rem}.me-field{display:grid;gap:.25rem}.me-label{font-weight:600}.me-input{padding:.4rem;border:1px solid #a1a1aa;border-radius:.375rem}.me-area{min-height:7rem}.me-btn{padding:.5rem 1rem;border-radius:.375rem;border:1px solid #18181b;background:#18181b;color:#fff;cursor:pointer}.me-btn-ghost{background:#fff;color:#18181b}.me-btn[disabled]{opacity:.5;cursor:default}.me-error{color:#b91c1c}.me-muted{color:#52525b}.me-row{display:flex;justify-content:space-between;gap:1rem;border-top:1px solid #e4e4e7;padding:.5rem 0}.me-actions{display:flex;gap:.5rem;flex-wrap:wrap}h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0}.me-drawer{position:fixed;top:0;right:0;height:100dvh;width:min(28rem,100vw);background:#fff;border-left:1px solid #d4d4d8;overflow-y:auto;padding:1rem;z-index:20;display:grid;gap:.75rem;align-content:start;box-shadow:-.5rem 0 1.5rem rgba(0,0,0,.18)}";
@@ -28,6 +30,22 @@ pub struct SubmissionRowLine {
     pub id: i64,
     pub head: String,
     pub values: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspacePageRow {
+    pub id: String,
+    pub title: String,
+    pub route: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceNodeRow {
+    pub page_id: String,
+    pub id: String,
+    pub component: String,
+    pub detail: String,
 }
 
 pub enum View<'a, T> {
@@ -110,6 +128,24 @@ pub fn protected_core_definition(definition: &MenuDefinition) -> bool {
 
 fn core_bound_value(value: &serde_json::Value) -> bool {
     definition_value(value).is_some_and(|d| protected_core_definition(&d))
+}
+
+fn workspace_node_protected(node: &WorkspaceNode) -> bool {
+    core_reference(&node.component)
+        || node.field.as_deref().is_some_and(core_reference)
+        || node.props.iter().any(|(name, value)| {
+            core_reference(name)
+                || matches!(value, WorkspacePropValue::Text(text) if core_reference(text))
+        })
+        || node.children.iter().any(workspace_node_protected)
+}
+
+pub fn workspace_protected(document: &WorkspaceDocument) -> bool {
+    core_reference(&document.menu_id)
+        || document.pages.iter().any(|page| {
+            core_reference(&page.route.replace('/', "."))
+                || page.children.iter().any(workspace_node_protected)
+        })
 }
 
 pub fn workspace_target(workspace: &str, form: &str) -> Option<(String, String)> {
@@ -217,6 +253,84 @@ pub fn funding_line(record: &GenerationRecord) -> String {
         "Funding {} · {} · {} · {} input tokens · {} output tokens",
         record.funding, record.provider, record.model, record.input_tokens, record.output_tokens
     )
+}
+
+pub fn workspace_definition_line(document: &WorkspaceDocument) -> String {
+    format!(
+        "{} · v{} · {} · menu {} · {} pages",
+        document.title,
+        document.version,
+        document.state,
+        document.menu_id,
+        document.pages.len()
+    )
+}
+
+pub fn workspace_provenance_line(provenance: &WorkspaceDraftProvenance) -> String {
+    format!(
+        "Funding {} · {} · {} · {} · snapshot {} · menu v{} · source v{}",
+        provenance.funding,
+        provenance.provider,
+        provenance.model,
+        provenance.feature,
+        provenance.snapshot_id,
+        provenance.menu_version,
+        provenance.source_version
+    )
+}
+
+fn workspace_node_count(nodes: &[WorkspaceNode]) -> usize {
+    nodes
+        .iter()
+        .map(|node| 1 + workspace_node_count(&node.children))
+        .sum()
+}
+
+pub fn workspace_page_rows(document: &WorkspaceDocument) -> Vec<WorkspacePageRow> {
+    document
+        .pages
+        .iter()
+        .map(|page| WorkspacePageRow {
+            id: page.id.clone(),
+            title: page.title.clone(),
+            route: page.route.clone(),
+            detail: format!("{} nodes", workspace_node_count(&page.children)),
+        })
+        .collect()
+}
+
+fn workspace_collect_nodes(
+    page_id: &str,
+    nodes: &[WorkspaceNode],
+    rows: &mut Vec<WorkspaceNodeRow>,
+) {
+    for node in nodes {
+        let mut parts = Vec::new();
+        if let Some(field) = &node.field {
+            parts.push(format!("field {field}"));
+        }
+        if let Some(label) = &node.label {
+            parts.push(label.clone());
+        }
+        if let Some(text) = &node.text {
+            parts.push(text.clone());
+        }
+        rows.push(WorkspaceNodeRow {
+            page_id: page_id.to_owned(),
+            id: node.id.clone(),
+            component: node.component.clone(),
+            detail: parts.join(" · "),
+        });
+        workspace_collect_nodes(page_id, &node.children, rows);
+    }
+}
+
+pub fn workspace_node_rows(document: &WorkspaceDocument) -> Vec<WorkspaceNodeRow> {
+    let mut rows = Vec::new();
+    for page in &document.pages {
+        workspace_collect_nodes(&page.id, &page.children, &mut rows);
+    }
+    rows
 }
 
 pub fn gate_line(gate: &PublishGate) -> String {
@@ -585,6 +699,58 @@ pub fn generate_ready(instruction: &str, count_text: &str) -> bool {
         && parse_count(count_text).is_ok()
 }
 
+fn published_menu(value: &serde_json::Value) -> Result<MenuDefinition, MenuEditorError> {
+    let menu = parse_definition(value)?;
+    if menu.state != "published" {
+        return Err(MenuEditorError::Invalid(
+            "Load the published supplementary menu definition before generating a workspace draft."
+                .to_owned(),
+        ));
+    }
+    if protected_core_definition(&menu) {
+        return Err(MenuEditorError::Invalid(CORE_BINDING_TEXT.to_owned()));
+    }
+    Ok(menu)
+}
+
+pub fn workspace_input(
+    source_json: &str,
+    workspace_json: &str,
+    instruction: &str,
+    count_text: &str,
+) -> Result<WorkspaceGenerateInput, String> {
+    let source: serde_json::Value = serde_json::from_str(source_json)
+        .map_err(|_| "Source menu definition is not valid JSON.".to_owned())?;
+    if core_bound_value(&source) {
+        return Err(CORE_BINDING_TEXT.to_owned());
+    }
+    let menu = published_menu(&source).map_err(|error| error_line(&error))?;
+    let workspace_draft: serde_json::Value = serde_json::from_str(workspace_json)
+        .map_err(|_| "Supplementary workspace draft is not valid JSON.".to_owned())?;
+    parse_workspace_document(&workspace_draft, &menu).map_err(|error| error_line(&error))?;
+    let synthetic_row_count = parse_count(count_text)?;
+    if !generate_ready(instruction, count_text) {
+        return Err(
+            "Provide a bounded generation instruction of at most 4000 characters.".to_owned(),
+        );
+    }
+    Ok(WorkspaceGenerateInput {
+        source,
+        workspace_draft,
+        instruction: instruction.trim().to_owned(),
+        synthetic_row_count,
+    })
+}
+
+pub fn workspace_ready(
+    source_json: &str,
+    workspace_json: &str,
+    instruction: &str,
+    count_text: &str,
+) -> bool {
+    workspace_input(source_json, workspace_json, instruction, count_text).is_ok()
+}
+
 pub fn decision_options(review: bool) -> &'static [&'static str] {
     if review {
         &REVIEW_DECISIONS
@@ -660,10 +826,15 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let mut problem = use_signal(String::new);
     let mut gen_uncertain = use_signal(|| false);
     let mut pub_uncertain = use_signal(|| false);
+    let mut workspace_json = use_signal(String::new);
+    let mut ws_intent = use_signal(|| None::<WorkspaceGenerateInput>);
+    let mut ws_generated = use_signal(|| None::<WorkspaceGenerationRecord>);
+    let mut ws_uncertain = use_signal(|| false);
     let mut live_port = use_signal(|| port.clone());
     let mut applied_port = use_signal(|| port.clone());
     let mut gen_stamp = use_signal(|| 0u64);
     let mut pub_stamp = use_signal(|| 0u64);
+    let mut ws_stamp = use_signal(|| 0u64);
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
@@ -739,6 +910,38 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         Some(Err(_)) => {}
         None => {}
     });
+    let ws_result = use_resource(move || async move {
+        let fetch = *ws_stamp.read();
+        let p = live_port.read().clone();
+        match ws_intent.read().clone() {
+            Some(input) => (fetch, p.generate_workspace(&input).await.map(Some)),
+            None => (fetch, Ok(None)),
+        }
+    });
+    use_effect(move || match scoped(ws_result.read().as_ref(), *ws_stamp.read()) {
+        Some(Ok(Some(record))) if ws_intent.read().is_some() => {
+            ws_generated.set(Some(record.clone()));
+            problem.set(String::new());
+            ws_uncertain.set(false);
+            ws_intent.set(None);
+        }
+        Some(Ok(Some(_))) => {}
+        Some(Ok(None)) => {
+            if ws_intent.read().is_some() {
+                ws_intent.set(None);
+            }
+        }
+        Some(Err(error)) if ws_intent.read().is_some() => {
+            problem.set(error_line(error));
+            if outcome_unknown(error) {
+                ws_uncertain.set(true);
+            }
+            ws_generated.set(None);
+            ws_intent.set(None);
+        }
+        Some(Err(_)) => {}
+        None => {}
+    });
     use_effect(move || {
         if Arc::ptr_eq(&applied_port.read().clone(), &live_port.read().clone()) {
             return;
@@ -748,6 +951,8 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         gen_stamp.set(next);
         let next = *pub_stamp.read() + 1;
         pub_stamp.set(next);
+        let next = *ws_stamp.read() + 1;
+        ws_stamp.set(next);
         intent.set(None);
         generated.set(None);
         gate.set(None);
@@ -757,13 +962,21 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         gen_uncertain.set(false);
         pub_uncertain.set(false);
         pub_intent.set(None);
+        ws_intent.set(None);
+        ws_generated.set(None);
+        ws_uncertain.set(false);
         let mut r = gen_result;
         r.restart();
         let mut r = pub_result;
         r.restart();
+        let mut r = ws_result;
+        r.restart();
     });
     let submit = Callback::new(move |_: MouseEvent| {
         if !mutation_ready(*gen_uncertain.read(), intent.read().is_some()) {
+            return;
+        }
+        if ws_intent.read().is_some() {
             return;
         }
         let source: serde_json::Value = match serde_json::from_str(&source_json.read()) {
@@ -906,6 +1119,34 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         let mut r = pub_result;
         r.restart();
     });
+    let workspace_submit = Callback::new(move |_: MouseEvent| {
+        if !mutation_ready(*ws_uncertain.read(), ws_intent.read().is_some()) {
+            return;
+        }
+        if intent.read().is_some() {
+            return;
+        }
+        let input = match workspace_input(
+            &source_json.read(),
+            &workspace_json.read(),
+            &instruction.read(),
+            &count_text.read(),
+        ) {
+            Ok(input) => input,
+            Err(message) => {
+                problem.set(message);
+                ws_generated.set(None);
+                return;
+            }
+        };
+        problem.set(String::new());
+        ws_generated.set(None);
+        ws_intent.set(Some(input));
+        let next = *ws_stamp.read() + 1;
+        ws_stamp.set(next);
+        let mut r = ws_result;
+        r.restart();
+    });
     let source_now = source_json.read().clone();
     let instruction_now = instruction.read().clone();
     let count_now = count_text.read().clone();
@@ -919,6 +1160,10 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let gen_blocked = *gen_uncertain.read();
     let pub_blocked = *pub_uncertain.read();
     let ready_now = generate_ready(&instruction_now, &count_now) && !source_now.trim().is_empty();
+    let workspace_now = workspace_json.read().clone();
+    let ws_generated_now = ws_generated.read().clone();
+    let ws_busy = ws_intent.read().is_some() && ws_result.read().is_none();
+    let ws_blocked = *ws_uncertain.read();
     rsx! {
         div { class: "me-card",
             h2 { "Generate a supplementary menu draft" }
@@ -946,6 +1191,16 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     }
                 }
             }
+            if ws_blocked {
+                div { class: "me-actions",
+                    p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
+                    button {
+                        class: "me-btn me-btn-ghost",
+                        onclick: move |_| ws_uncertain.set(false),
+                        "I verified it was not recorded"
+                    }
+                }
+            }
             div { class: "me-field",
                 label { class: "me-label", r#for: "me-source", "Source menu definition JSON" }
                 textarea {
@@ -953,7 +1208,7 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     class: "me-input me-area",
                     placeholder: "Supplementary menu definition JSON",
                     value: "{source_now}",
-                    disabled: gen_busy,
+                    disabled: gen_busy || ws_busy,
                     oninput: move |evt| {
                         source_json.set(evt.value());
                         if generated.read().is_some() {
@@ -961,6 +1216,11 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                             gate.set(None);
                             version_text.set(String::new());
                         }
+                        if ws_generated.read().is_some() {
+                            ws_generated.set(None);
+                        }
+                        let next = *ws_stamp.read() + 1;
+                        ws_stamp.set(next);
                     },
                 }
             }
@@ -971,8 +1231,15 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     class: "me-input",
                     placeholder: "Describe the supplementary menu draft to generate",
                     value: "{instruction_now}",
-                    disabled: gen_busy,
-                    oninput: move |evt| instruction.set(evt.value()),
+                    disabled: gen_busy || ws_busy,
+                    oninput: move |evt| {
+                        instruction.set(evt.value());
+                        if ws_generated.read().is_some() {
+                            ws_generated.set(None);
+                        }
+                        let next = *ws_stamp.read() + 1;
+                        ws_stamp.set(next);
+                    },
                 }
             }
             div { class: "me-field",
@@ -984,16 +1251,50 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     min: "0",
                     max: "100",
                     value: "{count_now}",
-                    disabled: gen_busy,
-                    oninput: move |evt| count_text.set(evt.value()),
+                    disabled: gen_busy || ws_busy,
+                    oninput: move |evt| {
+                        count_text.set(evt.value());
+                        if ws_generated.read().is_some() {
+                            ws_generated.set(None);
+                        }
+                        let next = *ws_stamp.read() + 1;
+                        ws_stamp.set(next);
+                    },
                 }
             }
             div { class: "me-actions",
                 button {
                     class: "me-btn",
-                    disabled: gen_busy || gen_blocked || !ready_now,
+                    disabled: gen_busy || ws_busy || gen_blocked || !ready_now,
                     onclick: submit,
                     if gen_busy { "Generating…" } else { "Generate draft" }
+                }
+            }
+            div { class: "me-field",
+                label { class: "me-label", r#for: "me-workspace-draft", "Supplementary workspace draft JSON" }
+                textarea {
+                    id: "me-workspace-draft",
+                    class: "me-input me-area",
+                    placeholder: "Supplementary workspace draft JSON bound to the published source menu",
+                    value: "{workspace_now}",
+                    disabled: gen_busy || ws_busy,
+                    oninput: move |evt| {
+                        workspace_json.set(evt.value());
+                        if ws_generated.read().is_some() {
+                            ws_generated.set(None);
+                        }
+                        let next = *ws_stamp.read() + 1;
+                        ws_stamp.set(next);
+                    },
+                }
+            }
+            p { class: "me-muted", "Generation uses the published source menu above and returns a draft only. It does not publish." }
+            div { class: "me-actions",
+                button {
+                    class: "me-btn",
+                    disabled: gen_busy || ws_busy || ws_blocked,
+                    onclick: workspace_submit,
+                    if ws_busy { "Generating workspace…" } else { "Generate workspace draft" }
                 }
             }
             if let Some(record) = &generated_now {
@@ -1044,6 +1345,30 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     }
                     if pub_busy {
                         p { class: "me-muted", "Publishing…" }
+                    }
+                }
+            }
+            if let Some(record) = &ws_generated_now {
+                if workspace_protected(&record.draft.definition) {
+                    p { class: "me-error", role: "alert", "{CORE_BINDING_TEXT}" }
+                }
+                if !workspace_protected(&record.draft.definition) {
+                    div { class: "me-card",
+                        p { "{workspace_provenance_line(&record.draft.provenance)}" }
+                        p { class: "me-muted", "{workspace_definition_line(&record.draft.definition)}" }
+                        for row in workspace_page_rows(&record.draft.definition) {
+                            div { class: "me-row", key: "{row.id}",
+                                span { "{row.title}" }
+                                span { class: "me-muted", "{row.id} · {row.route} · {row.detail}" }
+                            }
+                        }
+                        for row in workspace_node_rows(&record.draft.definition) {
+                            div { class: "me-row", key: "{row.id}",
+                                span { "{row.component}" }
+                                span { class: "me-muted", "{row.page_id} · {row.id} · {row.detail}" }
+                            }
+                        }
+                        p { class: "me-muted", "Draft preview only — review before any separate publish step." }
                     }
                 }
             }
@@ -2746,6 +3071,9 @@ mod tests {
         let text = format!("{mutations:?}");
         assert!(text.contains("Supplementary menu editor"));
         assert!(text.contains("Generate a supplementary menu draft"));
+        assert!(text.contains("Supplementary workspace draft JSON"));
+        assert!(text.contains("Generate workspace draft"));
+        assert!(text.contains("does not publish"));
         assert!(text.contains("Pending menu review"));
         assert!(text.contains("Menu permission impact"));
         assert!(text.contains("Menu submissions"));
@@ -3056,6 +3384,178 @@ mod tests {
             target.as_ref(),
             &(erpx_client::legal_wire::SAFE_INT + 1).to_string()
         ));
+    }
+
+    fn published_source_json() -> String {
+        serde_json::json!({
+            "id": "shift-record",
+            "companyId": "company",
+            "title": "Shift record",
+            "version": 3,
+            "state": "published",
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"},
+                {"name": "amount", "label": "Amount", "kind": "money", "audience": ["managers"], "extensionField": "shift.amount"}
+            ]
+        })
+        .to_string()
+    }
+
+    fn workspace_value() -> serde_json::Value {
+        serde_json::json!({
+            "id": "shift-workspace",
+            "companyId": "company",
+            "title": "Shift workspace",
+            "version": 1,
+            "state": "draft",
+            "menuId": "shift-record",
+            "pages": [{
+                "id": "shift-page",
+                "title": "Shift page",
+                "route": "shift-record",
+                "children": [
+                    {"id": "shift-heading", "component": "heading", "text": "Shift details", "children": [
+                        {"id": "shift-hint", "component": "hint", "text": "Fill the note"}
+                    ]},
+                    {"id": "shift-note", "component": "text_input", "field": "note", "label": "Note"}
+                ]
+            }]
+        })
+    }
+
+    fn workspace_fixture() -> WorkspaceDocument {
+        let mut menu = definition();
+        menu.state = "published".to_owned();
+        crate::port::parse_workspace_document(&workspace_value(), &menu).expect("workspace fixture")
+    }
+
+    #[test]
+    fn workspace_input_requires_published_menu_and_valid_schema() {
+        let published = published_source_json();
+        let workspace = workspace_value().to_string();
+        let input = workspace_input(&published, &workspace, " Draft workspace ", "2")
+            .expect("valid workspace generation input");
+        assert_eq!(input.instruction, "Draft workspace");
+        assert_eq!(input.synthetic_row_count, Some(2));
+        assert_eq!(input.source["id"].as_str(), Some("shift-record"));
+        assert_eq!(input.workspace_draft["id"].as_str(), Some("shift-workspace"));
+        let body = crate::port::workspace_generate_body(&input).expect("workspace body");
+        assert_eq!(body["syntheticRowCount"].as_i64(), Some(2));
+        assert_eq!(body["workspaceDraft"]["id"].as_str(), Some("shift-workspace"));
+        assert!(body.get("values").is_none());
+        assert!(body.get("extensionValues").is_none());
+        assert!(workspace_ready(&published, &workspace, "Draft", "2"));
+        let draft_source = published.replace("published", "draft");
+        let rejected = workspace_input(&draft_source, &workspace, "Draft", "2")
+            .expect_err("draft menu rejected");
+        assert!(rejected.contains("published supplementary menu"), "{rejected}");
+        assert!(!workspace_ready(&draft_source, &workspace, "Draft", "2"));
+        assert!(
+            workspace_input(&published, "{", "Draft", "2")
+                .expect_err("invalid workspace JSON")
+                .contains("not valid JSON")
+        );
+        let mut scripted = workspace_value();
+        scripted["pages"][0]["children"][0]["text"] =
+            serde_json::json!("<script>alert(1)</script>");
+        assert!(workspace_input(&published, &scripted.to_string(), "Draft", "2").is_err());
+        let mut mismatched = workspace_value();
+        mismatched["menuId"] = serde_json::json!("other-menu");
+        assert!(
+            workspace_input(&published, &mismatched.to_string(), "Draft", "2")
+                .expect_err("mismatched menu rejected")
+                .contains("only to its own Company menu")
+        );
+        let core_source = published.replace("ext_shift_records", "core.records");
+        assert!(
+            workspace_input(&core_source, &workspace, "Draft", "2")
+                .expect_err("Core-bound source rejected")
+                .contains("never a Core screen")
+        );
+        assert!(workspace_input(&published, &workspace, "  ", "2").is_err());
+        assert!(
+            workspace_input(&published, &workspace, "Draft", "101")
+                .expect_err("oversized count rejected")
+                .contains("between 0 and 100")
+        );
+        assert!(!workspace_ready(&published, &workspace, "", "2"));
+    }
+
+    #[test]
+    fn workspace_preview_lines_come_from_draft_only() {
+        let document = workspace_fixture();
+        assert_eq!(
+            workspace_definition_line(&document),
+            "Shift workspace · v1 · draft · menu shift-record · 1 pages"
+        );
+        let provenance = WorkspaceDraftProvenance {
+            snapshot_id: "snap-ws-1".to_owned(),
+            funding: "local".to_owned(),
+            provider: "prov".to_owned(),
+            model: "m1".to_owned(),
+            feature: "workspace-generation".to_owned(),
+            connection_id: None,
+            revision: 3,
+            settings_version: 1,
+            source_version: 3,
+            menu_version: 3,
+        };
+        assert_eq!(
+            workspace_provenance_line(&provenance),
+            "Funding local · prov · m1 · workspace-generation · snapshot snap-ws-1 · menu v3 · source v3"
+        );
+        let pages = workspace_page_rows(&document);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].id, "shift-page");
+        assert_eq!(pages[0].route, "shift-record");
+        assert_eq!(pages[0].detail, "3 nodes");
+        let nodes = workspace_node_rows(&document);
+        let ids: Vec<&str> = nodes.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["shift-heading", "shift-hint", "shift-note"]);
+        assert_eq!(nodes[0].detail, "Shift details");
+        assert_eq!(nodes[2].component, "text_input");
+        assert_eq!(nodes[2].detail, "field note · Note");
+        let joined = format!(
+            "{} {} {}",
+            workspace_definition_line(&document),
+            pages[0].title,
+            nodes
+                .iter()
+                .map(|row| format!("{} {}", row.component, row.detail))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        for fabricated in ["companyId", "actorId", "extensionField", "\"values\""] {
+            assert!(!joined.contains(fabricated), "fabricated {fabricated}");
+        }
+        assert!(!workspace_protected(&document));
+        let mut core_component = document.clone();
+        core_component.pages[0].children[0].component = "core.heading".to_owned();
+        assert!(workspace_protected(&core_component));
+        let mut core_menu = document;
+        core_menu.menu_id = "core.menu".to_owned();
+        assert!(workspace_protected(&core_menu));
+    }
+
+    #[test]
+    fn workspace_stale_completion_is_discarded() {
+        let done: Option<(u64, Result<Option<WorkspaceGenerationRecord>, MenuEditorError>)> =
+            Some((1, Ok(None)));
+        assert!(matches!(scoped(done.as_ref(), 1), Some(Ok(inner)) if inner.is_none()));
+        assert!(matches!(scoped(done.as_ref(), 2), None));
+        let failed: Option<(u64, Result<Option<WorkspaceGenerationRecord>, MenuEditorError>)> =
+            Some((1, Err(MenuEditorError::Unavailable("down".to_owned()))));
+        assert!(matches!(scoped(failed.as_ref(), 1), Some(Err(_))));
+        assert!(matches!(scoped(failed.as_ref(), 2), None));
+        let denied = MenuEditorError::Forbidden("denied".to_owned());
+        assert!(!outcome_unknown(&denied));
+        assert!(!retryable(&denied));
+        assert!(outcome_unknown(&MenuEditorError::Unavailable(
+            "down".to_owned()
+        )));
+        assert!(!mutation_ready(true, false));
+        assert!(mutation_ready(false, false));
     }
 
     #[derive(Clone, PartialEq)]
