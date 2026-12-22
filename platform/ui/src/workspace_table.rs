@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use dioxus::prelude::*;
@@ -597,13 +597,70 @@ fn grant_scope(grant: &TableGrant) -> String {
     out
 }
 
-fn scope_hash(grant: &TableGrant) -> u64 {
+fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in grant_scope(grant).bytes() {
-        hash ^= u64::from(byte);
+    for byte in bytes {
+        hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+fn scope_hash(grant: &TableGrant) -> u64 {
+    let mut out = grant_scope(grant);
+    out.push_str(if grant.valid { "1;" } else { "0;" });
+    out.push_str(&grant.permissions.len().to_string());
+    out.push(';');
+    for permission in &grant.permissions {
+        out.push_str(&permission.len().to_string());
+        out.push(':');
+        out.push_str(permission);
+    }
+    hash_bytes(out.as_bytes())
+}
+
+fn view_hash(filters: &[TableFilter], sort: Option<&TableSort>) -> u64 {
+    let mut out = String::new();
+    match sort {
+        None => out.push_str("-1:"),
+        Some(sort) => {
+            push_scope_field(&mut out, Some(&sort.column));
+            out.push_str(match sort.dir {
+                SortDir::Asc => "asc;",
+                SortDir::Desc => "desc;",
+            });
+        }
+    }
+    out.push_str(&filters.len().to_string());
+    out.push(';');
+    for filter in filters {
+        let text = format!("{filter:?}");
+        out.push_str(&text.len().to_string());
+        out.push(':');
+        out.push_str(&text);
+    }
+    hash_bytes(out.as_bytes())
+}
+
+fn source_epoch(columns: &[TableColumn], rows: &[TableRow]) -> u64 {
+    let mut out = String::new();
+    out.push_str(&columns.len().to_string());
+    out.push(';');
+    for column in columns {
+        let text = format!("{column:?}");
+        out.push_str(&text.len().to_string());
+        out.push(':');
+        out.push_str(&text);
+    }
+    out.push_str(&rows.len().to_string());
+    out.push(';');
+    for row in rows {
+        let text = format!("{row:?}");
+        out.push_str(&text.len().to_string());
+        out.push(':');
+        out.push_str(&text);
+    }
+    hash_bytes(out.as_bytes())
 }
 
 pub fn page_size_ok(size: usize) -> usize {
@@ -724,6 +781,7 @@ pub struct TableCursor {
     pub page: usize,
     pub page_size: usize,
     pub scope: u64,
+    pub identity: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,6 +834,7 @@ impl TableState {
             grant: grant.clone(),
             page_size,
         };
+        let epoch = source_epoch(&columns, &rows);
         Ok(Self {
             columns,
             rows,
@@ -786,7 +845,7 @@ impl TableState {
             page_size,
             breakpoint: WorkspaceBreakpoint::Wide,
             revision: 0,
-            query_epoch: 0,
+            query_epoch: epoch,
             source,
         })
     }
@@ -1176,6 +1235,7 @@ impl TableState {
             page: self.clamped_page(now_ms),
             page_size: self.page_size,
             scope: scope_hash(&self.grant),
+            identity: view_hash(&self.filters, self.sort.as_ref()),
         }
     }
 
@@ -1188,7 +1248,9 @@ impl TableState {
             || cursor.epoch != self.query_epoch
             || cursor.page_size != self.page_size
             || cursor.scope != scope_hash(&self.grant)
+            || cursor.identity != view_hash(&self.filters, self.sort.as_ref())
         {
+            self.page = 0;
             return Err(TableError::StaleCursor);
         }
         self.page = cursor.page.min(self.last_page(now_ms));
@@ -1307,6 +1369,34 @@ impl TableState {
             out.push('\n');
         }
         Ok(out)
+    }
+
+    pub fn refresh_for_epoch(
+        &mut self,
+        epoch: u64,
+        columns: Vec<TableColumn>,
+        rows: Vec<TableRow>,
+        grant: TableGrant,
+        now_ms: i64,
+    ) -> Result<TableRefreshReport, TableError> {
+        let pending_live = match (grant.expires_at, self.grant.expires_at) {
+            (None, None) => true,
+            (Some(pending), Some(current)) => pending <= current,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+        };
+        if epoch != self.query_epoch
+            || grant.valid != self.grant.valid
+            || !pending_live
+            || grant_scope(&grant) != grant_scope(&self.grant)
+            || !grant
+                .permissions
+                .iter()
+                .all(|permission| self.grant.has(permission))
+        {
+            return Err(TableError::StaleCursor);
+        }
+        self.refresh(columns, rows, grant, now_ms)
     }
 
     pub fn refresh(
@@ -1436,6 +1526,25 @@ fn filter_text(filter: Option<&TableFilter>) -> String {
     }
 }
 
+fn number_input(raw: &str) -> Option<i64> {
+    raw.trim().parse().ok()
+}
+
+fn number_display(
+    stored: Option<&(Vec<String>, String)>,
+    stamp: &[String],
+    filter: Option<&TableFilter>,
+) -> String {
+    match stored {
+        Some((at, raw)) if at.as_slice() == stamp => raw.clone(),
+        _ => filter_text(filter),
+    }
+}
+
+fn owner_key(dom_id: &str, grant: &TableGrant) -> String {
+    format!("{dom_id}|{}", grant_scope(grant))
+}
+
 fn page_key(key: &Key) -> Option<TablePageKey> {
     match key {
         Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => Some(TablePageKey::Prev),
@@ -1467,6 +1576,20 @@ fn displayed_sort(table: &TableState, now_ms: i64) -> Option<&TableSort> {
     table.sort().filter(|sort| table.sort_ok(sort, now_ms))
 }
 
+fn sync_owner(
+    owner: &mut String,
+    state: &mut Option<TableState>,
+    key: &str,
+    fresh: impl FnOnce() -> Option<TableState>,
+) -> bool {
+    if owner.as_str() == key {
+        return false;
+    }
+    *owner = key.to_owned();
+    *state = fresh();
+    true
+}
+
 #[component]
 pub fn WorkspaceTable(
     dom_id: String,
@@ -1479,12 +1602,44 @@ pub fn WorkspaceTable(
     now_ms: i64,
     on_export: Option<EventHandler<String>>,
     on_row: Option<EventHandler<String>>,
+    on_revoked: Option<EventHandler<Vec<String>>>,
 ) -> Element {
     let now_ms = dispatch_now(now_ms);
     let size = page_size as usize;
+    let key = owner_key(&dom_id, &grant);
     let probe_error = TableState::new(columns.clone(), rows.clone(), grant.clone(), size).err();
     let mut state =
         use_signal(|| TableState::new(columns.clone(), rows.clone(), grant.clone(), size).ok());
+    let mut owner = use_signal(|| key.clone());
+    let num_raw = use_signal(|| BTreeMap::<String, (Vec<String>, String)>::new());
+    let mut revoked: Vec<String> = Vec::new();
+    if owner.peek().as_str() != key.as_str() {
+        let mut owner_ref = owner.write();
+        let mut state_ref = state.write();
+        let before = state_ref.as_ref().map_or_else(Vec::new, |current| {
+            current
+                .rows()
+                .iter()
+                .filter(|row| current.grant().allows(row.permission.as_deref()))
+                .map(|row| row.id.clone())
+                .collect()
+        });
+        let reset = sync_owner(
+            &mut owner_ref,
+            &mut state_ref,
+            &key,
+            || TableState::new(columns.clone(), rows.clone(), grant.clone(), size).ok(),
+        );
+        if reset {
+            let after = state_ref
+                .as_ref()
+                .map_or_else(Vec::new, |current| current.visible_ids(now_ms));
+            revoked = before
+                .into_iter()
+                .filter(|id| !after.iter().any(|kept| kept == id))
+                .collect();
+        }
+    }
     if state.peek().is_none() {
         *state.write() = TableState::new(columns.clone(), rows.clone(), grant.clone(), size).ok();
     }
@@ -1498,11 +1653,20 @@ pub fn WorkspaceTable(
         let mut guard = state.write();
         if let Some(current) = guard.as_mut() {
             if !current.matches_source(&columns, &rows, &grant, size, now_ms) {
-                let _ = current.refresh(columns.clone(), rows.clone(), grant.clone(), now_ms);
+                if let Ok(report) =
+                    current.refresh(columns.clone(), rows.clone(), grant.clone(), now_ms)
+                {
+                    revoked.extend(report.revoked_rows);
+                }
             }
             current.set_breakpoint(breakpoint);
             current.set_page_size(size, now_ms);
             current.clamp_page(now_ms);
+        }
+    }
+    if !revoked.is_empty() {
+        if let Some(handler) = &on_revoked {
+            handler.call(revoked);
         }
     }
     let dom_ok = dom_id_ok(&dom_id);
@@ -1535,7 +1699,8 @@ pub fn WorkspaceTable(
                 }
             } else {
                 table_view(
-                    &dom_id, &title, &table, state, breakpoint, now_ms, on_export, on_row,
+                    &dom_id, &title, &table, state, num_raw, breakpoint, now_ms, on_export,
+                    on_row,
                 )
             }
         }
@@ -1548,6 +1713,7 @@ fn table_view(
     title: &str,
     table: &TableState,
     state: Signal<Option<TableState>>,
+    num_raw: Signal<BTreeMap<String, (Vec<String>, String)>>,
     breakpoint: WorkspaceBreakpoint,
     now_ms: i64,
     on_export: Option<EventHandler<String>>,
@@ -1557,6 +1723,20 @@ fn table_view(
     let active_sort = displayed_sort(table, now_ms);
     let rows_now = table.page_rows(now_ms);
     let stamp = table.stamp();
+    drop(num_raw.read());
+    let mut num_display: BTreeMap<String, String> = BTreeMap::new();
+    for column in &shown {
+        if column.kind == ColumnKind::Number {
+            num_display.insert(
+                column.id.clone(),
+                number_display(
+                    num_raw.peek().get(&column.id),
+                    &stamp,
+                    table.filter(&column.id),
+                ),
+            );
+        }
+    }
     let total = table.total(now_ms);
     let pages = table.page_count(now_ms).max(1);
     let page_now = table.clamped_page(now_ms).saturating_add(1);
@@ -1593,13 +1773,22 @@ fn table_view(
                                 let cid = column.id.clone();
                                 let label = column.label.clone();
                                 let input_id = format!("{dom_id}-filter-{cid}");
-                                let current = filter_text(table.filter(&cid));
                                 let kind = column.kind;
+                                let current = if kind == ColumnKind::Number {
+                                    num_display
+                                        .get(&cid)
+                                        .cloned()
+                                        .unwrap_or_else(|| filter_text(table.filter(&cid)))
+                                } else {
+                                    filter_text(table.filter(&cid))
+                                };
                                 let text_stamp = stamp.clone();
                                 let mut text_state = state;
                                 let text_id = cid.clone();
                                 let num_stamp = stamp.clone();
                                 let mut num_state = state;
+                                let mut num_text_state = num_raw;
+                                let num_text_stamp = stamp.clone();
                                 let num_id = cid.clone();
                                 let any_stamp = stamp.clone();
                                 let mut any_state = state;
@@ -1622,7 +1811,12 @@ fn table_view(
                                 };
                                 rsx! {
                                     div { key: "filter-{cid}", class: "fx-field",
-                                        label { class: "fx-label", r#for: "{input_id}", "{label}" }
+                                        if kind != ColumnKind::Boolean {
+                                            label { class: "fx-label", r#for: "{input_id}", "{label}" }
+                                        }
+                                        if kind == ColumnKind::Boolean {
+                                            span { class: "fx-label", "{label}" }
+                                        }
                                         if kind == ColumnKind::Text {
                                             input {
                                                 id: "{input_id}",
@@ -1659,11 +1853,19 @@ fn table_view(
                                                         return;
                                                     }
                                                     let raw = evt.value();
+                                                    let parsed = number_input(&raw);
+                                                    if raw.trim().is_empty() {
+                                                        num_text_state.write().remove(&num_id);
+                                                    } else {
+                                                        num_text_state
+                                                            .write()
+                                                            .insert(num_id.clone(), (num_text_stamp.clone(), raw.clone()));
+                                                    }
                                                     let mut guard = num_state.write();
                                                     if let Some(t) = guard.as_mut() {
                                                         if raw.trim().is_empty() {
                                                             t.clear_filter(&num_id);
-                                                        } else if let Ok(parsed) = raw.trim().parse::<i64>() {
+                                                        } else if let Some(parsed) = parsed {
                                                             let _ = t.set_filter(TableFilter::number(num_id.clone(), parsed), dispatch_now(now_ms));
                                                         }
                                                     }
@@ -3073,6 +3275,170 @@ mod tests {
     }
 
     #[test]
+    fn stale_cursor_and_response_do_not_cross_bindings_at_same_scope() {
+        let acme = grant(&["payroll.read"]).scope_key("co-acme");
+        let other_rows = vec![TableRow::new("r9")
+            .value("name", FieldValueView::Text("Other".to_owned()))
+            .value("amount", FieldValueView::Number(99))];
+        let mut pending = TableState::new(columns(), rows(), acme.clone(), 2).unwrap();
+        pending
+            .set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        assert_eq!(pending.set_page(1, NOW), 1);
+        let pending_epoch = pending.query_epoch();
+        let pending_cursor = pending.cursor(NOW);
+        let mut bound =
+            TableState::new(columns(), other_rows, acme.clone(), 2).unwrap();
+        bound
+            .set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        assert_ne!(bound.query_epoch(), pending_epoch);
+        assert_eq!(
+            bound.goto_cursor(&pending_cursor, NOW),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(bound.page(), 0);
+        assert_eq!(
+            bound.refresh_for_epoch(pending_epoch, columns(), rows(), acme, NOW),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(ids(&bound.rows()), vec!["r9".to_owned()]);
+    }
+
+    #[test]
+    fn stale_cursor_restore_clamps_page_after_last_rows_vanish() {
+        let timed = TableGrant::live_until(vec!["payroll.read".to_owned()], NOW + 1_000);
+        let mut table = TableState::new(columns(), rows(), timed, 2).unwrap();
+        assert_eq!(table.set_page(1, NOW), 1);
+        let cursor = table.cursor(NOW);
+        assert_eq!(
+            table.goto_cursor(&cursor, NOW + 2_000),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(table.page(), 0);
+        assert_eq!(table.page(), table.clamped_page(NOW + 2_000));
+        assert!(table.page_rows(NOW + 2_000).is_empty());
+    }
+
+    #[test]
+    fn stale_epoch_result_is_rejected_before_replacing_rows() {
+        let mut table = state();
+        assert_eq!(table.set_page(1, NOW), 1);
+        let epoch = table.query_epoch();
+        let cursor = table.cursor(NOW);
+        table
+            .set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        let filter_epoch = table.query_epoch();
+        table.set_sort("amount", SortDir::Desc, NOW).unwrap();
+        assert_eq!(table.page(), 0);
+        assert_eq!(ids(&table.page_rows(NOW)), vec!["r2", "r3"]);
+        let revision = table.revision();
+        let stale_rows = vec![rows().remove(1)];
+        assert_eq!(
+            table.refresh_for_epoch(
+                epoch,
+                columns(),
+                stale_rows.clone(),
+                grant(&["payroll.read"]),
+                NOW
+            ),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(
+            table.refresh_for_epoch(
+                filter_epoch,
+                columns(),
+                stale_rows.clone(),
+                grant(&["payroll.read"]),
+                NOW
+            ),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(table.revision(), revision);
+        assert_eq!(table.page(), 0);
+        assert_eq!(ids(&table.rows()), vec!["r2", "r1", "r3"]);
+        assert_eq!(ids(&table.page_rows(NOW)), vec!["r2", "r3"]);
+        assert_eq!(table.goto_cursor(&cursor, NOW), Err(TableError::StaleCursor));
+        let accepted_cursor = table.cursor(NOW);
+        let report = table
+            .refresh_for_epoch(
+                table.query_epoch(),
+                columns(),
+                stale_rows,
+                grant(&["payroll.read"]),
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(report.visible_rows, vec!["r1".to_owned()]);
+        assert_eq!(ids(&table.page_rows(NOW)), vec!["r1"]);
+        assert_eq!(
+            table.goto_cursor(&accepted_cursor, NOW),
+            Err(TableError::StaleCursor)
+        );
+    }
+
+    #[test]
+    fn pending_page_result_bound_to_current_grant_after_tenant_or_role_switch() {
+        let acme = grant(&["payroll.read"]).scope_key("co-acme");
+        let mut pending_state = TableState::new(columns(), rows(), acme.clone(), 2).unwrap();
+        assert_eq!(pending_state.set_page(1, NOW), 1);
+        let pending_epoch = pending_state.query_epoch();
+        let pending_cursor = pending_state.cursor(NOW);
+        let other_rows = vec![TableRow::new("r9")
+            .value("name", FieldValueView::Text("Other".to_owned()))
+            .value("amount", FieldValueView::Number(99))];
+        let mut fresh_other = TableState::new(
+            columns(),
+            other_rows.clone(),
+            grant(&["payroll.read"]).scope_key("co-other"),
+            2,
+        )
+        .unwrap();
+        assert_ne!(fresh_other.query_epoch(), pending_epoch);
+        assert_eq!(
+            fresh_other.refresh_for_epoch(pending_epoch, columns(), rows(), acme.clone(), NOW),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(fresh_other.revision(), 0);
+        assert_eq!(ids(&fresh_other.page_rows(NOW)), vec!["r9"]);
+        assert_eq!(
+            fresh_other.goto_cursor(&pending_cursor, NOW),
+            Err(TableError::StaleCursor)
+        );
+        let mut narrowed = TableState::new(columns(), rows(), grant(&[]), 2).unwrap();
+        assert_ne!(narrowed.query_epoch(), pending_epoch);
+        assert_eq!(
+            narrowed.refresh_for_epoch(
+                pending_epoch,
+                columns(),
+                rows(),
+                grant(&["payroll.read"]),
+                NOW
+            ),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(ids(&narrowed.rows()), vec!["r2", "r1", "r3"]);
+        assert!(
+            narrowed
+                .displayed_columns(NOW)
+                .iter()
+                .all(|column| column.id != "salary")
+        );
+        let accepted = fresh_other
+            .refresh_for_epoch(
+                fresh_other.query_epoch(),
+                columns(),
+                other_rows,
+                grant(&["payroll.read"]).scope_key("co-other"),
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(accepted.visible_rows, vec!["r9".to_owned()]);
+        assert_eq!(ids(&fresh_other.page_rows(NOW)), vec!["r9"]);
+    }
+
+    #[test]
     fn grant_renewal_keeps_page_and_cursor() {
         let timed = TableGrant::live_until(vec!["payroll.read".to_owned()], NOW + 60_000);
         let mut table = TableState::new(columns(), rows(), timed, 2).unwrap();
@@ -3295,7 +3661,8 @@ mod tests {
             timed.goto_cursor(&timed_cursor, NOW + 1_000),
             Err(TableError::StaleCursor)
         );
-        assert_eq!(timed.page(), 1);
+        assert_eq!(timed.page(), timed.clamped_page(NOW + 1_000));
+        assert_eq!(timed.page(), 0);
         let slug_company = |slug: &str| {
             let work = erpx_client::WorkContext::new(
                 true,
@@ -3368,6 +3735,76 @@ mod tests {
     }
 
     #[test]
+    fn cursor_denied_when_filter_or_sort_identity_differs_at_same_epoch() {
+        let mut source = state();
+        source
+            .set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        assert_eq!(source.set_page(1, NOW), 1);
+        let cursor = source.cursor(NOW);
+        let mut twin = state();
+        twin.set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        assert_eq!(twin.query_epoch(), cursor.epoch);
+        assert_eq!(twin.goto_cursor(&cursor, NOW), Ok(1));
+        let mut sorted = state();
+        sorted.set_sort("amount", SortDir::Asc, NOW).unwrap();
+        assert_eq!(sorted.query_epoch(), cursor.epoch);
+        assert_eq!(
+            sorted.goto_cursor(&cursor, NOW),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(sorted.page(), 0);
+        let mut other_filter = state();
+        other_filter
+            .set_filter(TableFilter::text("name", "alp"), NOW)
+            .unwrap();
+        assert_eq!(other_filter.query_epoch(), cursor.epoch);
+        assert_eq!(
+            other_filter.goto_cursor(&cursor, NOW),
+            Err(TableError::StaleCursor)
+        );
+        let mut descending = state();
+        descending.set_sort("amount", SortDir::Desc, NOW).unwrap();
+        assert_eq!(descending.set_page(1, NOW), 1);
+        let sort_cursor = descending.cursor(NOW);
+        let mut ascending = state();
+        ascending.set_sort("amount", SortDir::Asc, NOW).unwrap();
+        assert_eq!(ascending.query_epoch(), sort_cursor.epoch);
+        assert_eq!(
+            ascending.goto_cursor(&sort_cursor, NOW),
+            Err(TableError::StaleCursor)
+        );
+        assert_eq!(ascending.page(), 0);
+    }
+
+    #[test]
+    fn permission_change_denies_cursor_and_denied_goto_returns_to_first_page() {
+        let mut table = state();
+        assert_eq!(table.set_page(1, NOW), 1);
+        let cursor = table.cursor(NOW);
+        let widened = grant(&["payroll.read", "unused.read"]);
+        table.refresh(columns(), rows(), widened, NOW).unwrap();
+        assert_eq!(table.page(), 1);
+        assert_eq!(table.goto_cursor(&cursor, NOW), Err(TableError::StaleCursor));
+        assert_eq!(table.page(), 0);
+        assert_eq!(ids(&table.page_rows(NOW)), vec!["r2", "r1"]);
+        assert_eq!(table.goto_cursor(&table.cursor(NOW), NOW), Ok(0));
+        let mut source = state();
+        source
+            .set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        assert_eq!(source.set_page(1, NOW), 1);
+        let foreign = source.cursor(NOW);
+        let mut sorted = state();
+        sorted.set_sort("amount", SortDir::Asc, NOW).unwrap();
+        assert_eq!(sorted.set_page(1, NOW), 1);
+        assert_eq!(sorted.goto_cursor(&foreign, NOW), Err(TableError::StaleCursor));
+        assert_eq!(sorted.page(), 0);
+        assert_eq!(ids(&sorted.page_rows(NOW)), vec!["r1", "r3"]);
+    }
+
+    #[test]
     fn denied_sort_is_hidden_from_indicators() {
         let mut table = state();
         table.set_sort("salary", SortDir::Asc, NOW).unwrap();
@@ -3389,5 +3826,240 @@ mod tests {
         assert_eq!(displayed_sort(&hidden, NOW), None);
         hidden.sort = Some(TableSort::asc("salary"));
         assert_eq!(displayed_sort(&hidden, NOW), Some(&TableSort::asc("salary")));
+    }
+
+    #[test]
+    fn identity_change_discards_previous_filter_sort_page_and_cursor() {
+        let mut table = state();
+        table
+            .set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        table.set_sort("amount", SortDir::Asc, NOW).unwrap();
+        assert_eq!(table.set_page(1, NOW), 1);
+        let cursor = table.cursor(NOW);
+        let mut owner = "tbl-old".to_owned();
+        let mut slot = Some(table);
+        assert!(!sync_owner(&mut owner, &mut slot, "tbl-old", || Some(state())));
+        let kept = slot.as_ref().unwrap();
+        assert_eq!(kept.filters().len(), 1);
+        assert_eq!(kept.sort(), Some(&TableSort::asc("amount")));
+        assert_eq!(kept.page(), 1);
+        assert!(sync_owner(&mut owner, &mut slot, "tbl-new", || Some(state())));
+        assert_eq!(owner, "tbl-new");
+        let fresh = slot.as_ref().unwrap();
+        assert!(fresh.filters().is_empty());
+        assert_eq!(fresh.sort(), None);
+        assert_eq!(fresh.page(), 0);
+        assert_eq!(fresh.query_epoch(), state().query_epoch());
+        let mut stale = fresh.clone();
+        assert_eq!(stale.goto_cursor(&cursor, NOW), Err(TableError::StaleCursor));
+        assert!(!sync_owner(&mut owner, &mut slot, "tbl-new", || Some(state())));
+        assert_eq!(slot.as_ref().unwrap().page(), 0);
+    }
+
+    #[test]
+    fn same_dom_id_with_new_grant_scope_resets_table_state() {
+        let mut table = state();
+        table
+            .set_filter(TableFilter::text("name", "a"), NOW)
+            .unwrap();
+        table.set_sort("amount", SortDir::Asc, NOW).unwrap();
+        assert_eq!(table.set_page(1, NOW), 1);
+        let acme = grant(&["payroll.read"]).scope_key("co-acme");
+        let mut owner = owner_key("tbl", &acme);
+        let mut slot = Some(table);
+        let renewed = TableGrant::live_until(vec!["payroll.read".to_owned()], NOW + 60_000)
+            .scope_key("co-acme");
+        assert!(!sync_owner(
+            &mut owner,
+            &mut slot,
+            &owner_key("tbl", &renewed),
+            || Some(state())
+        ));
+        let kept = slot.as_ref().unwrap();
+        assert_eq!(kept.filters().len(), 1);
+        assert_eq!(kept.sort(), Some(&TableSort::asc("amount")));
+        assert_eq!(kept.page(), 1);
+        let other = grant(&["payroll.read"]).scope_key("co-other");
+        assert_ne!(owner_key("tbl", &acme), owner_key("tbl", &other));
+        assert!(sync_owner(
+            &mut owner,
+            &mut slot,
+            &owner_key("tbl", &other),
+            || Some(state())
+        ));
+        let fresh = slot.as_ref().unwrap();
+        assert!(fresh.filters().is_empty());
+        assert_eq!(fresh.sort(), None);
+        assert_eq!(fresh.page(), 0);
+        assert_eq!(fresh.query_epoch(), state().query_epoch());
+    }
+
+    #[test]
+    fn negative_number_input_is_held_raw_until_parseable() {
+        assert_eq!(number_input("-"), None);
+        assert_eq!(number_input(""), None);
+        assert_eq!(number_input("-5"), Some(-5));
+        assert_eq!(number_input(" -5 "), Some(-5));
+        let stamp = vec!["s1".to_owned()];
+        let held = Some((stamp.clone(), "-".to_owned()));
+        let filter = Some(TableFilter::number("amount", 5));
+        assert_eq!(
+            number_display(held.as_ref(), &stamp, filter.as_ref()),
+            "-"
+        );
+        let stale = vec!["s2".to_owned()];
+        assert_eq!(
+            number_display(held.as_ref(), &stale, filter.as_ref()),
+            "5"
+        );
+        assert_eq!(number_display(None, &stamp, filter.as_ref()), "5");
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct TableSwitchPayload {
+        columns: Vec<TableColumn>,
+        rows: Vec<TableRow>,
+        grant: TableGrant,
+        width: u32,
+        page_size: u32,
+        now_ms: i64,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct TableSwitchProps {
+        held: std::rc::Rc<std::cell::RefCell<Option<Signal<TableSwitchPayload>>>>,
+        initial: TableSwitchPayload,
+        rows_log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        revoked_log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    fn table_switch_root(props: TableSwitchProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        *props.held.borrow_mut() = Some(current);
+        let payload = current.read().clone();
+        let rows_log = props.rows_log.clone();
+        let on_row = Some(EventHandler::new(move |id: String| {
+            rows_log.borrow_mut().push(id);
+        }));
+        let revoked_log = props.revoked_log.clone();
+        let on_revoked = Some(EventHandler::new(move |ids: Vec<String>| {
+            revoked_log.borrow_mut().extend(ids);
+        }));
+        rsx! {
+            WorkspaceTable {
+                dom_id: "tbl",
+                title: "Roster",
+                columns: payload.columns,
+                rows: payload.rows,
+                grant: payload.grant,
+                width: payload.width,
+                page_size: payload.page_size,
+                now_ms: payload.now_ms,
+                on_export: None,
+                on_row: on_row,
+                on_revoked: on_revoked,
+            }
+        }
+    }
+
+    #[test]
+    fn mounted_smaller_permitted_set_resets_page_and_revokes_selection() {
+        use crate::graph_editor::render_harness::{held, Live};
+        let rows_log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let revoked_log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let held = held();
+        let mut live = Live::start(
+            table_switch_root,
+            TableSwitchProps {
+                held: held.clone(),
+                initial: TableSwitchPayload {
+                    columns: columns(),
+                    rows: rows(),
+                    grant: grant(&["payroll.read"]),
+                    width: 1400,
+                    page_size: 2,
+                    now_ms: NOW,
+                },
+                rows_log: rows_log.clone(),
+                revoked_log: revoked_log.clone(),
+            },
+            held,
+        );
+        assert!(live.text().contains("Salary"));
+        assert!(live.text().contains("Note"));
+        assert!(!live.text().contains("Secret"));
+        live.click("View");
+        assert_eq!(*rows_log.borrow(), vec!["r2".to_owned()]);
+        live.click("Next");
+        assert!(live.text().contains("Gamma"));
+        live.click("View");
+        assert_eq!(*rows_log.borrow(), vec!["r2".to_owned(), "r3".to_owned()]);
+        live.set(TableSwitchPayload {
+            columns: columns(),
+            rows: vec![rows()[1].clone()],
+            grant: grant(&["payroll.read"]),
+            width: 1400,
+            page_size: 2,
+            now_ms: NOW,
+        });
+        let text = live.text();
+        assert!(text.contains("Page 1 of 1"), "{text}");
+        assert!(text.contains("alpha"), "{text}");
+        assert!(!text.contains("Gamma"), "{text}");
+        assert!(!text.contains("Beta"), "{text}");
+        assert_eq!(
+            *revoked_log.borrow(),
+            vec!["r2".to_owned(), "r3".to_owned()]
+        );
+        assert!(live.button_disabled("Next"));
+        live.click("View");
+        assert_eq!(
+            *rows_log.borrow(),
+            vec!["r2".to_owned(), "r3".to_owned(), "r1".to_owned()]
+        );
+        live.set(TableSwitchPayload {
+            columns: columns(),
+            rows: rows(),
+            grant: grant(&[]),
+            width: 1400,
+            page_size: 2,
+            now_ms: NOW,
+        });
+        assert!(!live.text().contains("Salary"));
+        live.set(TableSwitchPayload {
+            columns: columns(),
+            rows: rows(),
+            grant: grant(&["payroll.read"]),
+            width: 500,
+            page_size: 2,
+            now_ms: NOW,
+        });
+        let text = live.text();
+        assert!(!text.contains("Note"), "{text}");
+        assert!(text.contains("Salary"), "{text}");
+        assert!(text.contains("alpha"), "{text}");
+        live.click("Next");
+        assert!(live.text().contains("Gamma"));
+        live.set(TableSwitchPayload {
+            columns: columns(),
+            rows: vec![rows()[1].clone()],
+            grant: grant(&["payroll.read"]).scope_key("co-other"),
+            width: 500,
+            page_size: 2,
+            now_ms: NOW,
+        });
+        let text = live.text();
+        assert!(text.contains("Page 1 of 1"), "{text}");
+        assert!(!text.contains("Gamma"), "{text}");
+        assert_eq!(
+            *revoked_log.borrow(),
+            vec![
+                "r2".to_owned(),
+                "r3".to_owned(),
+                "r2".to_owned(),
+                "r3".to_owned()
+            ]
+        );
     }
 }
