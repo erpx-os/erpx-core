@@ -2,7 +2,8 @@
 //! composition supplies the current authority result and readable mention labels.
 use crate::adapters::social_upload_files::SocialUploadFilesPort;
 use crate::domain::social::{
-    Audience, CommentSnapshot, CommentState, FeedCursor, Mention, MentionKind, OwnerPlan,
+    Audience, CommentSnapshot, CommentState, FeedCursor, FollowTarget, Mention, MentionKind,
+    OwnerPlan,
     PostSnapshot, PostState, Receipt, SocialActor, can_read_post, hashtags, normalize_tags,
     plan_receipt, post_not_found, require_published_post, story_conflict,
 };
@@ -64,9 +65,34 @@ fn conflict() -> Error {
 
 fn audience(raw: Option<&str>, branch: Option<&str>) -> Result<Audience, Error> {
     match raw {
-        Some("company") | None if branch.is_none() => Ok(Audience::Holding),
+        Some("company") => Ok(Audience::Holding),
+        None if branch.is_none() => Ok(Audience::Holding),
         Some("branch") | Some("department") | None => Ok(Audience::Branch),
         _ => Err(changed()),
+    }
+}
+
+fn feed_audience(
+    raw: Option<&str>,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> &'static str {
+    match audience(raw, branch) {
+        Ok(Audience::Holding) => {
+            if raw.is_none() && department.is_some() {
+                "Branch"
+            } else {
+                "Holding"
+            }
+        }
+        Ok(Audience::Branch) => "Branch",
+        Err(_) => {
+            if raw == Some("company") {
+                "Holding"
+            } else {
+                "Branch"
+            }
+        }
     }
 }
 
@@ -124,14 +150,19 @@ pub async fn read_post(
         .zip(linked_id)
         .zip(linked_label)
         .map(|((module, id), label)| crate::domain::social::LinkedRecord { module, id, label });
+    let branch_id: Option<String> = row.try_get(4)?;
+    let audience = audience(
+        row.try_get::<Option<String>, _>(6)?.as_deref(),
+        branch_id.as_deref(),
+    )?;
     Ok(Some(PostSnapshot {
         id: row.try_get(0)?,
         author_id: row.try_get(1)?,
         author_name: row.try_get(2)?,
         company_id: row.try_get(3)?,
-        branch_id: row.try_get(4)?,
+        branch_id,
         department_id: row.try_get(5)?,
-        audience: audience(row.try_get::<Option<String>, _>(6)?.as_deref(), None)?,
+        audience,
         body: row.try_get(7)?,
         version: row.try_get(8)?,
         state: PostState::parse(&row.try_get::<String, _>(9)?)?,
@@ -384,7 +415,8 @@ const FEED_PAGE_SQL: &str = "SELECT p.id,p.kind,p.author_id,p.author_name,p.body
            (SELECT count(*) FROM social_comments c WHERE c.post_id=p.id AND c.state='published') comment_count,
            EXISTS(SELECT 1 FROM social_reactions r WHERE r.post_id=p.id AND r.principal_id=$2 AND r.kind='appreciate') appreciated,
            EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=$2 AND f.target_type='post' AND f.target_id=p.id) followed,
-           COALESCE((SELECT string_agg(tag,',' ORDER BY tag) FROM social_post_topics pt WHERE pt.post_id=p.id),'') topic_list
+           COALESCE((SELECT string_agg(tag,',' ORDER BY tag) FROM social_post_topics pt WHERE pt.post_id=p.id),'') topic_list,
+           p.audience_kind,p.department_id
          FROM social_posts p
          WHERE p.company_id=$1 AND p.state='published'
            AND (p.audience_kind='company' OR ($3::text IS NOT NULL AND p.branch_id=$3) OR ($4::text IS NOT NULL AND p.department_id=$4) OR (p.branch_id IS NULL AND p.department_id IS NULL AND p.author_id=$2))
@@ -436,6 +468,12 @@ async fn read_feed_page_inner(
         let linked_id: Option<String> = row.try_get(7)?;
         let linked_label: Option<String> = row.try_get(8)?;
         let topic_list: String = row.try_get(15)?;
+        let branch_id: Option<String> = row.try_get(5)?;
+        let audience = feed_audience(
+            row.try_get::<Option<String>, _>(16)?.as_deref(),
+            branch_id.as_deref(),
+            row.try_get::<Option<String>, _>(17)?.as_deref(),
+        );
         let comments = comments(c, &id).await?;
         posts.push(FeedPost {
             id: id.clone(),
@@ -443,12 +481,8 @@ async fn read_feed_page_inner(
             author_id: row.try_get(2)?,
             author_name: row.try_get(3)?,
             body: row.try_get(4)?,
-            audience: if row.try_get::<Option<String>, _>(5)?.is_some() {
-                "Branch"
-            } else {
-                "Holding"
-            },
-            branch_id: row.try_get(5)?,
+            audience,
+            branch_id,
             linked_record: linked_module
                 .zip(linked_id)
                 .zip(linked_label)
@@ -800,6 +834,17 @@ pub async fn read_comment_page(
     Ok((page, next))
 }
 
+async fn require_post_readable(
+    c: &mut PgConnection,
+    actor: &SocialActor,
+    post_id: &str,
+) -> Result<(), Error> {
+    let post = read_post(c, &CompanyId::new(actor.company_id.clone())?, post_id)
+        .await?
+        .ok_or_else(|| Error::from(post_not_found()))?;
+    require_published_post(actor, &post).map_err(Error::from)
+}
+
 /// Stage only Social-owned rows in the caller's retained transaction. The
 /// Files owner port performs the canceled-draft attachment revocation and
 /// upload-intent expiry; this module never writes Files tables.
@@ -921,6 +966,7 @@ pub async fn apply_plan(
             parent_comment_id,
             comment_upload_id,
         } => {
+            require_post_readable(c, actor, post_id).await?;
             sqlx::query(
                 "INSERT INTO social_comments(id,post_id,author_id,author_name,body,state,last_command_id,created_at,updated_at,version,mentions_json,parent_comment_id,comment_upload_draft_id) VALUES($1,$2,$3,$4,$5,'published',$6,$7,$7,1,$8,$9,$10)",
             )
@@ -995,6 +1041,7 @@ pub async fn apply_plan(
             tags,
             mentions: mention_rows,
         } => {
+            require_post_readable(c, actor, post_id).await?;
             let changed_rows = sqlx::query(
                 "UPDATE social_comments SET body=$1,mentions_json=$2,version=version+1,updated_at=$3,last_command_id=$4 WHERE id=$5 AND post_id=$6 AND author_id=$7 AND state='published' AND version=$8 AND rich_content_json IS NULL",
             )
@@ -1035,6 +1082,7 @@ pub async fn apply_plan(
             post_id,
             expected_version,
         } => {
+            require_post_readable(c, actor, post_id).await?;
             let changed_rows = sqlx::query(
                 "UPDATE social_comments SET state='tombstoned',version=version+1,updated_at=$1,last_command_id=$2 WHERE id=$3 AND post_id=$4 AND state='published' AND version=$5",
             )
@@ -1056,6 +1104,7 @@ pub async fn apply_plan(
             version: _,
             active,
         } => {
+            require_post_readable(c, actor, post_id).await?;
             if *active {
                 sqlx::query(
                     "INSERT INTO social_reactions(post_id,principal_id,kind,created_at) VALUES($1,$2,'appreciate',$3) ON CONFLICT DO NOTHING",
@@ -1082,6 +1131,9 @@ pub async fn apply_plan(
             version: _,
             active,
         } => {
+            if *target == FollowTarget::Post {
+                require_post_readable(c, actor, target_id).await?;
+            }
             if *active {
                 sqlx::query(
                     "INSERT INTO social_follows(principal_id,target_type,target_id,created_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
@@ -1110,6 +1162,7 @@ pub async fn apply_plan(
             reporter_id,
             reason,
         } => {
+            require_post_readable(c, actor, post_id).await?;
             sqlx::query(
                 "INSERT INTO social_reports(id,post_id,reporter_id,reason,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(post_id,reporter_id) DO UPDATE SET reason=excluded.reason",
             )
@@ -1176,6 +1229,7 @@ pub async fn apply_plan(
             mentions: mention_rows,
             edit_upload_id,
         } => {
+            require_post_readable(c, actor, id).await?;
             let prior = sqlx::query(
                 "SELECT body,content_json,rich_content_json,mentions_json FROM social_posts WHERE id=$1 AND company_id=$2",
             )
@@ -1254,6 +1308,7 @@ pub async fn apply_plan(
             id,
             expected_version,
         } => {
+            require_post_readable(c, actor, id).await?;
             let prior = sqlx::query(
                 "SELECT body,content_json,rich_content_json,mentions_json FROM social_posts WHERE id=$1 AND company_id=$2",
             )
@@ -1373,6 +1428,7 @@ pub async fn apply_plan(
             Ok(expected.clone())
         }
         OwnerPlan::ModeratePost { id, version } => {
+            require_post_readable(c, actor, id).await?;
             let updated = sqlx::query(
                 "UPDATE social_posts SET state='moderated',version=version+1,updated_at=$1 WHERE id=$2 AND company_id=$3 AND version=$4",
             )
@@ -1396,6 +1452,12 @@ pub async fn apply_plan(
             edit_post_id,
             edit_post_version,
         } => {
+            if let Some(post_id) = comment_parent_post_id {
+                require_post_readable(c, actor, post_id).await?;
+            }
+            if let Some(post_id) = edit_post_id {
+                require_post_readable(c, actor, post_id).await?;
+            }
             sqlx::query(
                 "INSERT INTO social_post_drafts(id,author_id,company_id,branch_id,body,created_at,updated_at,comment_parent_post_id,edit_post_id,edit_post_version) VALUES($1,$2,$3,$4,'',$5,$5,$6,$7,$8)",
             )
@@ -1735,6 +1797,8 @@ mod tests {
     #[test]
     fn audience_and_mentions_round_trip_from_stored_json() {
         assert_eq!(audience(Some("company"), None).unwrap(), Audience::Holding);
+        assert_eq!(audience(Some("company"), Some("b")).unwrap(), Audience::Holding);
+        assert_eq!(feed_audience(Some("company"), Some("b"), None), "Holding");
         assert_eq!(
             audience(Some("branch"), Some("b")).unwrap(),
             Audience::Branch
@@ -1746,6 +1810,52 @@ mod tests {
         let rows = mention_rows(r#"[{"kind":"person","targetId":"user","label":"User"}]"#).unwrap();
         assert_eq!(rows[0].kind, MentionKind::Person);
         assert_eq!(rows[0].label, "User");
+    }
+
+    #[test]
+    fn department_post_lists_as_branch_like_detail_without_widening() {
+        assert_eq!(
+            audience(Some("department"), None).unwrap(),
+            Audience::Branch
+        );
+        assert_eq!(
+            feed_audience(Some("department"), None, Some("department-1")),
+            "Branch"
+        );
+        assert_eq!(
+            feed_audience(Some("department"), Some("branch-1"), Some("department-1")),
+            "Branch"
+        );
+        for (kind, branch, department, expected) in [
+            (Some("company"), None, None, "Holding"),
+            (Some("company"), None, Some("department-1"), "Holding"),
+            (Some("branch"), Some("branch-1"), None, "Branch"),
+            (Some("branch"), None, None, "Branch"),
+            (Some("department"), None, Some("department-1"), "Branch"),
+            (None, None, None, "Holding"),
+        ] {
+            let detail = match audience(kind, None).unwrap() {
+                Audience::Holding => "Holding",
+                Audience::Branch => "Branch",
+            };
+            assert_eq!(detail, expected, "{kind:?}");
+            assert_eq!(
+                feed_audience(kind, branch, department),
+                expected,
+                "{kind:?}"
+            );
+        }
+        assert_eq!(feed_audience(None, None, Some("department-1")), "Branch");
+        assert_eq!(
+            feed_audience(Some("participants"), None, Some("department-1")),
+            "Branch"
+        );
+        assert_eq!(feed_audience(Some("team"), None, None), "Branch");
+        assert_eq!(feed_audience(Some("project"), None, None), "Branch");
+        assert!(FEED_PAGE_SQL.contains("p.audience_kind,p.department_id"));
+        assert!(FEED_PAGE_SQL.contains(
+            "(p.audience_kind='company' OR ($3::text IS NOT NULL AND p.branch_id=$3) OR ($4::text IS NOT NULL AND p.department_id=$4) OR (p.branch_id IS NULL AND p.department_id IS NULL AND p.author_id=$2))"
+        ));
     }
 
     #[test]

@@ -600,6 +600,65 @@ pub struct TechnologyOrganizationWorkspace {
     pub levels: Vec<TechnologyOrganizationLevel>,
 }
 
+fn can_read_directory(iam_read: bool, scope_kind: &str) -> bool {
+    iam_read && !matches!(scope_kind, "branch" | "department")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrganizationIndexRecord {
+    pub company_id: String,
+    pub actor_id: String,
+    pub can_manage: bool,
+    pub can_move_people: bool,
+    pub can_read_directory: bool,
+    pub engagement_ids: Vec<String>,
+    pub position_ids: Vec<String>,
+    pub node_ids: Vec<String>,
+    pub level_ids: Vec<String>,
+}
+
+pub fn organization_index_record(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    company_id: &str,
+) -> Result<OrganizationIndexRecord, AdminError> {
+    if company_id.is_empty() || company_id != workspace.company_id {
+        return Err(AdminError::NotFound);
+    }
+    company_check(
+        Some(company_id),
+        workspace
+            .people
+            .iter()
+            .map(|row| row.company_id.as_str())
+            .chain(
+                workspace
+                    .positions
+                    .iter()
+                    .map(|row| row.company_id.as_str()),
+            ),
+        "company mismatch in technology organization",
+    )?;
+    Ok(OrganizationIndexRecord {
+        company_id: workspace.company_id.clone(),
+        actor_id: workspace.actor_id.clone(),
+        can_manage: workspace.can_manage,
+        can_move_people: workspace.can_move_people,
+        can_read_directory: can_read_directory(
+            access.iam_read,
+            access.scope_kind.as_deref().unwrap_or("holding"),
+        ),
+        engagement_ids: workspace
+            .people
+            .iter()
+            .map(|row| row.engagement_id.clone())
+            .collect(),
+        position_ids: workspace.positions.iter().map(|row| row.id.clone()).collect(),
+        node_ids: workspace.nodes.iter().map(|row| row.id.clone()).collect(),
+        level_ids: workspace.levels.iter().map(|row| row.id.clone()).collect(),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvisioningDraft {
     pub engagement_ids: Vec<String>,
@@ -10241,6 +10300,47 @@ mod tests {
             )
         );
         assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn organization_index_record_binds_tenant_and_directory_scope() {
+        let (port, _) = org_port(org_body("co1", "co1", "u-1"));
+        let mut workspace =
+            run(port.get_technology_organization()).expect("technology organization");
+        let read = Access {
+            iam_read: true,
+            scope_kind: Some("holding".into()),
+            ..Access::none()
+        };
+        let got = organization_index_record(&workspace, &read, "co1").expect("org index");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.actor_id, "u-1");
+        assert!(got.can_manage);
+        assert!(!got.can_move_people);
+        assert!(got.can_read_directory);
+        assert_eq!(got.engagement_ids, vec!["eng-1".to_owned()]);
+        assert_eq!(got.position_ids, vec!["pos-1".to_owned()]);
+        assert_eq!(got.node_ids, vec!["co1".to_owned()]);
+        assert_eq!(got.level_ids, vec!["lvl-6".to_owned()]);
+        workspace.people[0].engagement_id = "changed".into();
+        assert_eq!(got.engagement_ids, vec!["eng-1".to_owned()]);
+        let got_none =
+            organization_index_record(&workspace, &Access::none(), "co1").expect("org index");
+        assert!(!got_none.can_read_directory);
+        assert_eq!(
+            organization_index_record(&workspace, &read, "co2").expect_err("foreign company"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            organization_index_record(&workspace, &read, "").expect_err("empty company"),
+            AdminError::NotFound
+        );
+        workspace.people.clear();
+        workspace.positions[0].company_id = "co2".into();
+        assert_eq!(
+            organization_index_record(&workspace, &read, "co1").expect_err("foreign row"),
+            AdminError::Unavailable("company mismatch in technology organization".into())
+        );
     }
 
     #[test]

@@ -750,6 +750,10 @@ impl<T: Transport> HttpInbox<T> {
             Ok(response) if response.status == 200 || response.status == 503 => {
                 evaluate_probe_typed(&response)
             }
+            Ok(response) if response.status == 401 || response.status == 403 => (
+                ClientProbe::blocked(format!("server unavailable: http {}", response.status)),
+                ProbeOutcome::Denied,
+            ),
             Ok(response) => (
                 ClientProbe::blocked(format!("server unavailable: http {}", response.status)),
                 ProbeOutcome::Unavailable,
@@ -1607,7 +1611,9 @@ fn evaluate_probe_typed(response: &TransportResponse) -> (ClientProbe, ProbeOutc
         );
     }
     let probe = evaluate_probe(response);
-    let outcome = if response.status != 200 && response.status != 503 {
+    let outcome = if response.status == 401 || response.status == 403 {
+        ProbeOutcome::Denied
+    } else if response.status != 200 && response.status != 503 {
         ProbeOutcome::Unavailable
     } else if probe.allows_writes() {
         ProbeOutcome::Allowed
@@ -4828,6 +4834,170 @@ mod tests {
             ProbeOutcome::Allowed,
         );
         assert_eq!(inbox.gate(), Ok(()));
+    }
+
+    #[test]
+    fn forbidden_health_probe_is_denied_and_transient_health_stays_unavailable() {
+        let forbidden = TransportResponse {
+            status: 403,
+            body: String::new(),
+        };
+        let (seq, calls) = Seq::new(vec![forbidden]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        assert!(inbox.bootstrap().unwrap().is_none());
+        assert!(
+            inbox
+                .probe()
+                .is_some_and(|probe| probe.reason.ends_with("http 403"))
+        );
+        assert!(!inbox.session_expired());
+        let error = inbox.gate().unwrap_err();
+        assert!(error.to_string().contains("http 403"), "{error}");
+        assert_eq!(calls.borrow().len(), 1);
+
+        let boom = TransportResponse {
+            status: 500,
+            body: String::new(),
+        };
+        let (seq, calls) = Seq::new(vec![boom]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        assert!(inbox.bootstrap().unwrap().is_none());
+        assert_eq!(inbox.probe(), None);
+        assert_eq!(inbox.gate(), Ok(()));
+        assert_eq!(calls.borrow().len(), 1);
+    }
+
+    #[test]
+    fn forbidden_fresh_health_blocks_complete_without_queueing() {
+        let forbidden = TransportResponse {
+            status: 403,
+            body: String::new(),
+        };
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A), forbidden]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("server unavailable: http 403"), "{error}");
+        assert!(inbox.pending.is_empty());
+        assert!(!inbox.items()[0].done);
+        assert!(!inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(calls.borrow().len(), 5);
+    }
+
+    #[test]
+    fn forbidden_fresh_health_blocks_flush_and_retry_without_posting() {
+        let forbidden = TransportResponse {
+            status: 403,
+            body: String::new(),
+        };
+        let boom = TransportResponse {
+            status: 500,
+            body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            boom,
+            forbidden,
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(error.to_string().contains("http 403"), "{error}");
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+        assert!(!inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+
+        let retry = inbox.retry_pending(1).unwrap_err();
+        assert!(retry.to_string().contains("http 403"), "{retry}");
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+    }
+
+    #[test]
+    fn forbidden_health_blocks_refresh_load_more_and_preference_without_posting() {
+        let forbidden = TransportResponse {
+            status: 403,
+            body: String::new(),
+        };
+        let forbidden_again = TransportResponse {
+            status: 403,
+            body: String::new(),
+        };
+        let boom = TransportResponse {
+            status: 500,
+            body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            boom,
+            forbidden,
+            forbidden_again,
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let error = inbox.refresh().unwrap_err();
+        assert!(error.to_string().contains("http 403"), "{error}");
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+        assert!(!inbox.session_expired());
+        assert!(
+            inbox
+                .probe()
+                .is_some_and(|probe| probe.reason.ends_with("http 403"))
+        );
+
+        let error = inbox.load_more().unwrap_err();
+        assert!(error.to_string().contains("http 403"), "{error}");
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 8);
+
+        let (seq, calls) = Seq::new(vec![TransportResponse {
+            status: 403,
+            body: String::new(),
+        }]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
+        assert!(error.to_string().contains("http 403"), "{error}");
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(!inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+        assert!(
+            inbox
+                .probe()
+                .is_some_and(|probe| probe.reason.ends_with("http 403"))
+        );
     }
 
     #[test]

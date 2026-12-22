@@ -225,6 +225,42 @@ pub struct InboxNotificationQuery {
     pub limit: usize,
 }
 
+pub struct NoticesPage {
+    pub items: Vec<Value>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+fn notice_limit(limit: usize) -> usize {
+    limit.clamp(1, 100)
+}
+
+fn shape_notices(rows: Vec<Value>, limit: usize) -> NoticesPage {
+    let limit = notice_limit(limit);
+    let has_more = rows.len() > limit;
+    let mut items = rows;
+    items.truncate(limit);
+    let next_cursor = if has_more {
+        items.last().and_then(|item| {
+            Some(
+                InboxCursor {
+                    at: item["created_at"].as_i64()?,
+                    id: item["id"].as_str()?.to_owned(),
+                }
+                .encode(),
+            )
+        })
+    } else {
+        None
+    };
+    let has_more = has_more && next_cursor.is_some();
+    NoticesPage {
+        items,
+        next_cursor,
+        has_more,
+    }
+}
+
 pub struct PgInboxUnit<'c> {
     connection: &'c mut PgConnection,
     scope: InboxScope,
@@ -668,21 +704,31 @@ impl<'c> PgInboxUnit<'c> {
             .map_err(Into::into)
     }
 
-    /// Notices sent by the current user, matching the retained TypeScript read.
-    pub async fn notices(&mut self) -> Result<Vec<Value>, Error> {
+    pub async fn notices_page(
+        &mut self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<NoticesPage, Error> {
         self.verify().await?;
+        let limit = notice_limit(limit);
+        let cursor = cursor.map(InboxCursor::decode).transpose()?;
         let rows = sqlx::query(
             "SELECT n.id,n.title,n.recipient_count::bigint,n.created_at,\
                (SELECT count(*)::bigint FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id \
                 WHERE e.company_id=n.company_id AND e.event_key='notice:'||n.id) delivered_count \
              FROM inbox_notices n WHERE n.company_id=$1 AND n.sender_user_id=$2 \
-             ORDER BY n.created_at DESC,n.id DESC LIMIT 50",
+             AND ($3::bigint IS NULL OR (n.created_at,n.id)<($3,$4)) \
+             ORDER BY n.created_at DESC,n.id DESC LIMIT $5",
         )
         .bind(self.scope.company_id.as_str())
         .bind(self.scope.user_id.as_str())
+        .bind(cursor.as_ref().map(|cursor| cursor.at))
+        .bind(cursor.as_ref().map(|cursor| cursor.id.as_str()))
+        .bind((limit + 1) as i64)
         .fetch_all(&mut *self.connection)
         .await?;
-        rows.into_iter()
+        let rows = rows
+            .into_iter()
             .map(|row| {
                 Ok(serde_json::json!({
                     "id": row.try_get::<String, _>(0)?,
@@ -692,8 +738,23 @@ impl<'c> PgInboxUnit<'c> {
                     "delivered_count": row.try_get::<i64, _>(4)?,
                 }))
             })
-            .collect::<Result<Vec<_>, sqlx::Error>>()
-            .map_err(Into::into)
+            .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        Ok(shape_notices(rows, limit))
+    }
+
+    pub async fn notices(&mut self) -> Result<Vec<Value>, Error> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = self.notices_page(cursor.as_deref(), 100).await?;
+            let done = !page.has_more;
+            out.extend(page.items);
+            cursor = page.next_cursor;
+            if done {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     pub async fn notice(&mut self, id: &str) -> Result<Option<Value>, Error> {
@@ -828,5 +889,51 @@ mod tests {
     fn scope_requires_current_identifiers() {
         assert!(InboxScope::new("company", "user", "assignment", 1).is_ok());
         assert!(InboxScope::new("company", "", "assignment", 1).is_err());
+    }
+
+    #[test]
+    fn notice_pages_beyond_fifty_without_truncation() {
+        assert_eq!(notice_limit(0), 1);
+        assert_eq!(notice_limit(1), 1);
+        assert_eq!(notice_limit(50), 50);
+        assert_eq!(notice_limit(100), 100);
+        assert_eq!(notice_limit(101), 100);
+        assert_eq!(notice_limit(usize::MAX), 100);
+        let rows: Vec<Value> = (0..51)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("notice-{index:02}"),
+                    "created_at": 5_100_i64 - index,
+                    "title": "t",
+                    "accepted_count": 1,
+                    "delivered_count": 1,
+                })
+            })
+            .collect();
+        let first = shape_notices(rows[..51].to_vec(), 50);
+        assert_eq!(first.items.len(), 50);
+        assert!(first.has_more);
+        assert_eq!(
+            InboxCursor::decode(first.next_cursor.as_deref().unwrap()).unwrap(),
+            InboxCursor {
+                at: 5_100 - 49,
+                id: "notice-49".into(),
+            }
+        );
+        assert_eq!(first.items[0]["id"], "notice-00");
+        assert_eq!(first.items[49]["id"], "notice-49");
+        let second = shape_notices(rows[50..].to_vec(), 50);
+        assert_eq!(second.items.len(), 1);
+        assert!(!second.has_more);
+        assert_eq!(second.next_cursor, None);
+        assert_eq!(second.items[0]["id"], "notice-50");
+        let exact = shape_notices(rows[..50].to_vec(), 50);
+        assert_eq!(exact.items.len(), 50);
+        assert!(!exact.has_more);
+        assert_eq!(exact.next_cursor, None);
+        let empty = shape_notices(Vec::new(), 50);
+        assert!(empty.items.is_empty());
+        assert!(!empty.has_more);
+        assert_eq!(empty.next_cursor, None);
     }
 }

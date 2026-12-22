@@ -110,6 +110,44 @@ impl Product {
             _ => None,
         }
     }
+
+    pub fn from_section(section: &str) -> Option<Self> {
+        match section {
+            "finance" => Some(Product::Finance),
+            "sales" => Some(Product::Sales),
+            "crm" => Some(Product::Crm),
+            "support" => Some(Product::Support),
+            "procurement" => Some(Product::Supply),
+            "quality" => Some(Product::Quality),
+            "legal" => Some(Product::Legal),
+            "identity_access" => Some(Product::It),
+            "customer_360" => Some(Product::Customer),
+            "assets" => Some(Product::Assets),
+            "manufacturing" => Some(Product::Manufacturing),
+            "projects" => Some(Product::Projects),
+            "learning" => Some(Product::Learn),
+            "talent" => Some(Product::Recruit),
+            "field_service" => Some(Product::Service),
+            "agent" => Some(Product::Agent),
+            "collaboration" => Some(Product::Apps),
+            "pms" => Some(Product::Pms),
+            "pos" => Some(Product::Pos),
+            "benefits" => Some(Product::People),
+            "customer_authority" => Some(Product::Sales),
+            "marketing" => Some(Product::Sales),
+            "manage_erpx" => Some(Product::Admin),
+            "ecommerce" => Some(Product::Sales),
+            "inventory" => Some(Product::Supply),
+            "maintenance" => Some(Product::Assets),
+            "planning" => Some(Product::Manufacturing),
+            "brand" => Some(Product::Admin),
+            "commercial" => Some(Product::Admin),
+            "platform_administration" => Some(Product::Admin),
+            "organization" => Some(Product::Admin),
+            "operations" => Some(Product::Admin),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,12 +206,12 @@ pub fn selection() -> Selection {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         let explicit = if let Some(raw) = arg_product(&args) {
-            match raw.and_then(|value| Product::from_slug(&value)) {
+            match raw.and_then(|value| product_from_name(&value)) {
                 Some(product) => Ok(Some(product)),
                 None => Err("--product"),
             }
         } else if let Some(value) = setting("ERPX_STANDALONE_PRODUCT") {
-            match Product::from_slug(&value) {
+            match product_from_name(&value) {
                 Some(product) => Ok(Some(product)),
                 None => Err("ERPX_STANDALONE_PRODUCT"),
             }
@@ -190,9 +228,61 @@ pub fn selection() -> Selection {
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
+fn product_from_name(value: &str) -> Option<Product> {
+    Product::from_slug(value).or_else(|| Product::from_section(value))
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
 #[allow(dead_code)]
 pub fn product_from_setting(value: &str) -> Option<Product> {
-    Product::from_slug(value)
+    product_from_name(value)
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub fn section_route(product: Product, name: &str) -> Option<String> {
+    let destination = matches!(
+        (product, name),
+        (Product::People, "benefits")
+            | (Product::Sales, "customer_authority" | "marketing" | "ecommerce")
+            | (Product::Supply, "inventory")
+            | (Product::Assets, "maintenance")
+            | (Product::Manufacturing, "planning")
+            | (
+                Product::Admin,
+                "manage_erpx" | "brand" | "commercial" | "platform_administration"
+                    | "organization" | "operations"
+            )
+    );
+    if destination {
+        Some(format!("/?product={name}"))
+    } else {
+        None
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn section_route_from(product: Product, args: &[String], value: Option<&str>) -> Option<String> {
+    if let Some(raw) = arg_product(args) {
+        return raw.and_then(|name| section_route(product, &name));
+    }
+    value.and_then(|name| section_route(product, name))
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub fn standalone_section_route(product: Product) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let args: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        section_route_from(product, &args, setting("ERPX_STANDALONE_PRODUCT").as_deref())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = product;
+        None
+    }
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -222,20 +312,45 @@ pub fn product_from_saved(contents: &str) -> Option<Product> {
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn search_has_product(search: &str) -> bool {
-    search
-        .trim_start_matches('?')
-        .split('&')
-        .any(|pair| pair.starts_with("product="))
+    search.trim_start_matches('?').split('&').any(|pair| {
+        let key = pair.split_once('=').map(|(key, _)| key).unwrap_or(pair);
+        pair == "product"
+            || pair.starts_with("product=")
+            || decode_part(key).as_deref() == Some("product")
+    })
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn section_from_search(search: &str) -> Option<String> {
+    let mut count = 0;
+    let mut section = None;
+    for pair in search.trim_start_matches('?').split('&') {
+        if pair == "product" {
+            count += 1;
+            section = None;
+        } else if let Some(value) = pair.strip_prefix("product=") {
+            count += 1;
+            section = decode_part(value);
+        } else if decode_part(pair.split_once('=').map(|(key, _)| key).unwrap_or(pair))
+            .as_deref()
+            == Some("product")
+        {
+            count += 1;
+            section = None;
+        }
+    }
+    if count == 1 {
+        section
+    } else {
+        None
+    }
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
 pub fn product_from_search(search: &str) -> Option<Product> {
-    for pair in search.trim_start_matches('?').split('&') {
-        if let Some(value) = pair.strip_prefix("product=") {
-            return decode_part(value).and_then(|value| Product::from_slug(&value));
-        }
-    }
-    None
+    section_from_search(search).and_then(|value| {
+        Product::from_slug(&value).or_else(|| Product::from_section(&value))
+    })
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -279,6 +394,284 @@ pub fn booking_directory_path(path: &str) -> bool {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+fn holding_slug_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn holding_scope_ok(scope: &[&str], people: bool) -> bool {
+    let core = match scope.last() {
+        Some(&"@record") => &scope[..scope.len() - 1],
+        _ => scope,
+    };
+    let id_ok = |id: &str| {
+        if people {
+            decode_part(id).is_some_and(|value| {
+                !value.is_empty()
+                    && value.len() <= 180
+                    && value.trim() == value
+                    && value != "."
+                    && value != ".."
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                    })
+            })
+        } else {
+            holding_slug_ok(id)
+        }
+    };
+    match core {
+        [] => true,
+        ["branches", id] => id_ok(id),
+        ["departments", id] => id_ok(id),
+        ["branches", branch, "departments", department] => id_ok(branch) && id_ok(department),
+        _ => false,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn people_benefits_entry_path(path: &str, raw: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 5 || parts[0] != "" || parts[1] != "holdings" || !holding_slug_ok(parts[2]) {
+        return false;
+    }
+    let Some(org) = parts
+        .iter()
+        .rposition(|part| *part == "people-organization")
+        .filter(|org| *org >= 3)
+    else {
+        return false;
+    };
+    if parts.get(org + 1) != Some(&"benefits") || !holding_scope_ok(&parts[3..org], true) {
+        return false;
+    }
+    if !record_section_query_ok(raw, &["overview"]) {
+        return false;
+    }
+    let segment_ok = |segment: &str, reserved: &[&str]| {
+        decode_part(segment).is_some_and(|value| {
+            !value.is_empty()
+                && value.len() <= 180
+                && value.trim() == value
+                && !matches!(value.as_str(), "." | "..")
+                && !reserved.contains(&value.as_str())
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                })
+        })
+    };
+    match &parts[org + 2..] {
+        [] | ["plans"] | ["enrollments"] | ["mine"] => true,
+        ["records", "benefit_plan", id] => segment_ok(id, &[]),
+        ["records", "benefit_plan", id, "overview"] => segment_ok(id, &[]),
+        [id] => segment_ok(id, &["enrollments", "mine", "plans", "records"]),
+        [id, "overview"] => segment_ok(id, &["enrollments", "mine", "plans", "records"]),
+        _ => false,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn sales_marketing_entry_path(path: &str, raw: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[0] != "" || parts[1] != "holdings" || !holding_slug_ok(parts[2])
+    {
+        return false;
+    }
+    let Some(root) = (3..parts.len()).find(|&index| {
+        parts[index] == "customers-sales" && holding_scope_ok(&parts[3..index], false)
+    }) else {
+        return false;
+    };
+    if root > 3 && parts[root - 1] == "@record" {
+        return false;
+    }
+    if parts[root + 1..] != ["marketing"] {
+        return false;
+    }
+    let rest = raw.strip_prefix(path).unwrap_or_default();
+    !rest.split(['?', '#', '&', ';']).any(|pair| {
+        let key = pair.split('=').next().unwrap_or_default();
+        decode_part(key).is_none_or(|key| key.eq_ignore_ascii_case("recordsection"))
+    })
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn sales_marketing_campaign_sources_entry_path(path: &str, raw: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[0] != "" || parts[1] != "holdings" || !holding_slug_ok(parts[2])
+    {
+        return false;
+    }
+    let Some(root) = (3..parts.len()).find(|&index| {
+        parts[index] == "customers-sales" && holding_scope_ok(&parts[3..index], false)
+    }) else {
+        return false;
+    };
+    if root <= 3 || parts[root - 1] != "@record" {
+        return false;
+    }
+    let tail = &parts[root + 1..];
+    if tail.len() < 4
+        || tail.len() > 5
+        || tail[0] != "marketing"
+        || tail[1] != "records"
+        || tail[2] != "marketing_campaign_sources"
+        || (tail.len() == 5 && tail[4] != "overview")
+    {
+        return false;
+    }
+    let id = tail[3];
+    if id.is_empty()
+        || matches!(id, "." | "..")
+        || id.contains('%')
+        || id.trim() != id
+        || id.chars().count() > 200
+        || id.contains('\\')
+        || id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return false;
+    }
+    let rest = raw.strip_prefix(path).unwrap_or_default();
+    if rest.split(['?', '#', '&', ';']).any(|pair| {
+        let key = pair.split('=').next().unwrap_or_default();
+        decode_part(key).is_none_or(|key| key.eq_ignore_ascii_case("recordsection"))
+    }) {
+        return false;
+    }
+    let query = rest.split('#').next().unwrap_or_default();
+    let query = query.strip_prefix('?').unwrap_or(query);
+    if query.is_empty() {
+        return true;
+    }
+    let mut seen_source = false;
+    for pair in query.split('&') {
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let Some(key) = decode_part(raw_key) else {
+            return false;
+        };
+        if !key.eq_ignore_ascii_case("source") {
+            continue;
+        }
+        if key != "source" || seen_source {
+            return false;
+        }
+        seen_source = true;
+        let Some(value) = decode_part(raw_value) else {
+            return false;
+        };
+        if value.chars().count() > 180 || value.chars().any(char::is_control) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn organization_id_ok(text: &str) -> bool {
+    text.trim() == text
+        && !text.is_empty()
+        && text.len() <= 180
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn admin_organization_entry_path(path: &str, raw: &str) -> bool {
+    if !erpx_ui::valid_return_path(raw) || !erpx_ui::safe_nav_href(raw) {
+        return false;
+    }
+    let parts: Vec<&str> = booking_stripped_path(path).split('/').collect();
+    if parts.first() != Some(&"")
+        || parts.get(1) != Some(&"holdings")
+        || !parts.get(2).is_some_and(|slug| holding_slug_ok(slug))
+    {
+        return false;
+    }
+    let mut rest = &parts[3..];
+    if rest.first() == Some(&"branches") {
+        if !rest.get(1).is_some_and(|id| organization_id_ok(id)) {
+            return false;
+        }
+        rest = &rest[2..];
+        if rest.first() == Some(&"departments") {
+            if !rest.get(1).is_some_and(|id| organization_id_ok(id)) {
+                return false;
+            }
+            rest = &rest[2..];
+        }
+    } else if rest.first() == Some(&"departments") {
+        if !rest.get(1).is_some_and(|id| organization_id_ok(id)) {
+            return false;
+        }
+        rest = &rest[2..];
+    }
+    if rest.len() != 5 && rest.len() != 6 {
+        return false;
+    }
+    if rest[0] != "administration" || rest[1] != "technology" || rest[2] != "organization" {
+        return false;
+    }
+    if !matches!(
+        rest[3],
+        "position" | "company" | "branch" | "level" | "person" | "team"
+    ) {
+        return false;
+    }
+    if !organization_id_ok(rest[4]) {
+        return false;
+    }
+    rest.len() == 5 || matches!(rest[5], "policies" | "directory" | "delivery")
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn admin_organization_index_path(path: &str, raw: &str) -> bool {
+    if !erpx_ui::valid_return_path(raw) || !erpx_ui::safe_nav_href(raw) {
+        return false;
+    }
+    let parts: Vec<&str> = booking_stripped_path(path).split('/').collect();
+    if parts.first() != Some(&"")
+        || parts.get(1) != Some(&"holdings")
+        || !parts.get(2).is_some_and(|slug| holding_slug_ok(slug))
+    {
+        return false;
+    }
+    let mut rest = &parts[3..];
+    if rest.first() == Some(&"branches") {
+        if !rest.get(1).is_some_and(|id| organization_id_ok(id)) {
+            return false;
+        }
+        rest = &rest[2..];
+        if rest.first() == Some(&"departments") {
+            if !rest.get(1).is_some_and(|id| organization_id_ok(id)) {
+                return false;
+            }
+            rest = &rest[2..];
+        }
+    } else if rest.first() == Some(&"departments") {
+        if !rest.get(1).is_some_and(|id| organization_id_ok(id)) {
+            return false;
+        }
+        rest = &rest[2..];
+    }
+    if rest.len() != 3 && rest.len() != 4 {
+        return false;
+    }
+    if rest[0] != "administration" || rest[1] != "technology" || rest[2] != "organization" {
+        return false;
+    }
+    rest.len() == 3
+        || matches!(
+            rest[3],
+            "position" | "company" | "department" | "branch" | "level" | "person" | "team"
+        )
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&str>) -> Selection {
     if path.is_some_and(booking_entry_path) {
         return match booking_host_ok(host) {
@@ -310,6 +703,53 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
             return Selection::Product(Product::Apps);
         }
         return Selection::None;
+    }
+    let raw = path.map(|path| {
+        if search.is_empty() || search.starts_with(['?', '#']) {
+            format!("{path}{search}")
+        } else {
+            format!("{path}?{search}")
+        }
+    });
+    let benefits_root = matches!(path, Some("" | "/"))
+        && raw
+            .as_deref()
+            .is_some_and(|raw| record_section_query_ok(raw, &["overview"]));
+    if section_from_search(search).as_deref() == Some("benefits")
+        && !benefits_root
+        && !path.is_some_and(|path| {
+            raw.as_deref()
+                .is_some_and(|raw| people_benefits_entry_path(path, raw))
+        })
+    {
+        return Selection::Invalid("?product=");
+    }
+    if section_from_search(search).as_deref() == Some("marketing")
+        && !matches!(path, Some("" | "/"))
+        && !path.is_some_and(|path| {
+            raw.as_deref().is_some_and(|raw| {
+                sales_marketing_entry_path(path, raw)
+                    || sales_marketing_campaign_sources_entry_path(path, raw)
+            })
+        })
+    {
+        return Selection::Invalid("?product=");
+    }
+    if section_from_search(search).as_deref() == Some("organization")
+        && !matches!(path, Some("" | "/" | "/product-entry"))
+        && !path.is_some_and(|path| {
+            raw.as_deref().is_some_and(|raw| {
+                admin_organization_entry_path(path, raw)
+                    || admin_organization_index_path(path, raw)
+            })
+        })
+    {
+        return Selection::Invalid("?product=");
+    }
+    if section_from_search(search).as_deref() == Some("operations")
+        && !matches!(path, Some("" | "/" | "/product-entry"))
+    {
+        return Selection::Invalid("?product=");
     }
     resolve(
         match product_from_search(search) {
@@ -1438,7 +1878,8 @@ mod tests {
         normalize_slug, probe_incompatible, product_from_saved, product_from_search,
         product_from_setting, record_section_from_raw, record_section_query_ok,
         recovery_route_from_args, recovery_route_from_path, reset_link_from,
-        reset_token_from, resolve, resolve_context, selection_from_search_path, selector_slot,
+        reset_token_from, resolve, resolve_context, section_from_search, section_route, section_route_from,
+        selection_from_search_path, selector_slot,
         slug_for_host,
         slug_unsupported, valid_company_selector, valid_host,
         valid_slug, visible_ascii,
@@ -2207,11 +2648,16 @@ mod tests {
     }
 
     #[test]
-    fn product_from_search_first_value_wins_and_decodes() {
+    fn product_from_search_rejects_duplicates_and_decodes() {
+        assert_eq!(product_from_search("?product=finance&product=sales"), None);
         assert_eq!(
-            product_from_search("?product=finance&product=sales"),
-            Some(Product::Finance)
+            product_from_search("?product=finance&product=finance"),
+            None
         );
+        assert_eq!(product_from_search("?product=&product=finance"), None);
+        assert_eq!(product_from_search("?product=finance&product="), None);
+        assert_eq!(product_from_search("?product&product=finance"), None);
+        assert_eq!(product_from_search("?product"), None);
         assert_eq!(product_from_search("?product=%70os"), Some(Product::Pos));
         assert_eq!(product_from_search("?product=%zz"), None);
     }
@@ -2609,6 +3055,66 @@ mod tests {
         assert_eq!(product_from_setting("%66inance"), None);
         assert_eq!(product_from_setting("bogus"), None);
         assert_eq!(product_from_setting(""), None);
+    }
+
+    #[test]
+    fn product_from_setting_accepts_supported_sections_and_denies_unknown() {
+        let sections = [
+            ("finance", Product::Finance),
+            ("sales", Product::Sales),
+            ("crm", Product::Crm),
+            ("support", Product::Support),
+            ("procurement", Product::Supply),
+            ("quality", Product::Quality),
+            ("legal", Product::Legal),
+            ("identity_access", Product::It),
+            ("customer_360", Product::Customer),
+            ("assets", Product::Assets),
+            ("manufacturing", Product::Manufacturing),
+            ("projects", Product::Projects),
+            ("learning", Product::Learn),
+            ("talent", Product::Recruit),
+            ("field_service", Product::Service),
+            ("agent", Product::Agent),
+            ("collaboration", Product::Apps),
+            ("pms", Product::Pms),
+            ("pos", Product::Pos),
+            ("benefits", Product::People),
+            ("customer_authority", Product::Sales),
+            ("marketing", Product::Sales),
+            ("manage_erpx", Product::Admin),
+            ("ecommerce", Product::Sales),
+            ("inventory", Product::Supply),
+            ("maintenance", Product::Assets),
+            ("planning", Product::Manufacturing),
+            ("brand", Product::Admin),
+            ("commercial", Product::Admin),
+            ("platform_administration", Product::Admin),
+            ("organization", Product::Admin),
+            ("operations", Product::Admin),
+        ];
+        assert_eq!(sections.len(), 32);
+        for (value, expected) in sections {
+            assert_eq!(product_from_setting(value), Some(expected), "{value}");
+            assert_eq!(product_from_setting(value), Product::from_section(value), "{value}");
+        }
+        assert_eq!(product_from_setting("it"), Some(Product::It));
+        assert_eq!(product_from_setting("people"), Some(Product::People));
+        assert_eq!(product_from_setting("supply"), Some(Product::Supply));
+        assert_eq!(product_from_setting("learn"), Some(Product::Learn));
+        assert_eq!(product_from_setting("recruit"), Some(Product::Recruit));
+        assert_eq!(product_from_setting("service"), Some(Product::Service));
+        assert_eq!(product_from_setting("apps"), Some(Product::Apps));
+        assert_eq!(product_from_setting("customer"), Some(Product::Customer));
+        assert_eq!(product_from_setting("admin"), Some(Product::Admin));
+        assert_eq!(product_from_setting("forms"), Some(Product::Forms));
+        assert_eq!(product_from_setting("booking"), Some(Product::Booking));
+        assert_eq!(product_from_setting("Benefits"), None);
+        assert_eq!(product_from_setting("procurement "), None);
+        assert_eq!(product_from_setting("bogus"), None);
+        assert_eq!(product_from_setting(""), None);
+        assert_eq!(product_from_saved("benefits\n"), None);
+        assert_eq!(product_from_saved("procurement\n"), None);
     }
 
     #[test]
@@ -3245,5 +3751,749 @@ mod tests {
             assert_eq!(record_section_from_raw(raw, allowed), Err(()), "{raw}");
             assert!(!record_section_query_ok(raw, allowed), "{raw}");
         }
+    }
+
+    #[test]
+    fn product_from_search_accepts_supported_sections_and_preserves_slugs() {
+        let supported = [
+            ("finance", Product::Finance),
+            ("sales", Product::Sales),
+            ("crm", Product::Crm),
+            ("support", Product::Support),
+            ("procurement", Product::Supply),
+            ("quality", Product::Quality),
+            ("legal", Product::Legal),
+            ("identity_access", Product::It),
+            ("customer_360", Product::Customer),
+            ("assets", Product::Assets),
+            ("manufacturing", Product::Manufacturing),
+            ("projects", Product::Projects),
+            ("learning", Product::Learn),
+            ("talent", Product::Recruit),
+            ("field_service", Product::Service),
+            ("agent", Product::Agent),
+            ("collaboration", Product::Apps),
+            ("pms", Product::Pms),
+            ("pos", Product::Pos),
+            ("benefits", Product::People),
+            ("customer_authority", Product::Sales),
+            ("marketing", Product::Sales),
+            ("manage_erpx", Product::Admin),
+            ("ecommerce", Product::Sales),
+            ("inventory", Product::Supply),
+            ("maintenance", Product::Assets),
+            ("planning", Product::Manufacturing),
+            ("brand", Product::Admin),
+            ("commercial", Product::Admin),
+            ("platform_administration", Product::Admin),
+            ("operations", Product::Admin),
+            ("organization", Product::Admin),
+        ];
+        assert_eq!(supported.len(), 32);
+        for (section, product) in supported {
+            assert_eq!(Product::from_section(section), Some(product), "{section}");
+            assert_eq!(
+                product_from_search(&format!("?product={section}")),
+                Some(product),
+                "{section}"
+            );
+            assert_eq!(
+                product_from_search(&format!("?product={}", product.slug())),
+                Some(product),
+                "{section}"
+            );
+        }
+        assert_eq!(Product::from_slug("procurement"), None);
+        assert_eq!(Product::from_slug("identity_access"), None);
+        assert_eq!(Product::from_slug("customer_360"), None);
+        assert_eq!(Product::from_slug("learning"), None);
+        assert_eq!(Product::from_slug("talent"), None);
+        assert_eq!(Product::from_slug("field_service"), None);
+        assert_eq!(Product::from_slug("collaboration"), None);
+        assert_eq!(Product::from_slug("benefits"), None);
+        assert_eq!(Product::from_slug("ecommerce"), None);
+        assert_eq!(Product::from_slug("inventory"), None);
+        assert_eq!(Product::from_slug("maintenance"), None);
+        assert_eq!(Product::from_slug("planning"), None);
+        assert_eq!(Product::from_slug("brand"), None);
+        assert_eq!(Product::from_slug("commercial"), None);
+        assert_eq!(Product::from_slug("platform_administration"), None);
+        assert_eq!(Product::from_slug("customer_authority"), None);
+        assert_eq!(Product::from_slug("marketing"), None);
+        assert_eq!(Product::from_slug("manage_erpx"), None);
+        assert_eq!(Product::from_slug("operations"), None);
+        assert_eq!(Product::from_slug("organization"), None);
+    }
+
+    #[test]
+    fn product_from_search_denies_uncovered_sections_and_unknown_ids() {
+        let uncovered: [&str; 0] = [];
+        assert_eq!(uncovered.len(), 0);
+        for section in uncovered {
+            assert_eq!(Product::from_section(section), None, "{section}");
+            assert_eq!(
+                product_from_search(&format!("?product={section}")),
+                None,
+                "{section}"
+            );
+        }
+        for search in [
+            "?product=Identity_Access",
+            "?product=PROCUREMENT",
+            "?product=Customer_360",
+            "?product=customer360",
+            "?product=identity-access",
+            "?product=field-service",
+            "?product=inventories",
+            "?product=Brand",
+            "?product=BRAND",
+            "?product=Commercial",
+            "?product=commercials",
+            "?product=Ecommerce",
+            "?product=ecommerces",
+            "?product=Inventory",
+            "?product=Maintenance",
+            "?product=maintenances",
+            "?product=Planning",
+            "?product=planning&product=planning",
+            "?product=Platform_Administration",
+            "?product=platform-administration",
+            "?product=Customer_Authority",
+            "?product=customer_authority&product=customer_authority",
+            "?product=Marketing",
+            "?product=marketing&product=marketing",
+            "?product=Manage_Erpx",
+            "?product=MANAGE_ERPX",
+            "?product=manage-erpx",
+            "?product=manage_erpx&product=manage_erpx",
+            "?product=Organization",
+            "?product=organizations",
+            "?product=organization&product=organization",
+            "?product=finance&prod%75ct=sales",
+            "?prod%75ct=finance",
+            "?product=benefits&prod%75ct=benefits",
+            "?product=Operations",
+            "?product=OPERATIONS",
+            "?product=operations%20",
+            "?product=operations&product=operations",
+            "?product=finance%20",
+        ] {
+            assert_eq!(product_from_search(search), None, "{search:?}");
+        }
+        assert_eq!(section_from_search("?product=finance"), Some("finance".to_owned()));
+        assert_eq!(section_from_search("?product=%65commerce"), Some("ecommerce".to_owned()));
+        assert_eq!(section_from_search("?product=Brand"), Some("Brand".to_owned()));
+        assert_eq!(section_from_search("?product=finance&product=sales"), None);
+        assert_eq!(section_from_search("?product&product=finance"), None);
+        assert_eq!(section_from_search("?product"), None);
+        assert_eq!(section_from_search("?product="), Some(String::new()));
+        assert_eq!(section_from_search("?product=%zz"), None);
+        assert_eq!(section_from_search("?company=evil&role=admin"), None);
+        assert_eq!(section_from_search("?prod%75ct=finance"), None);
+        assert_eq!(
+            section_from_search("?product=finance&prod%75ct=sales"),
+            None
+        );
+    }
+
+    #[test]
+    fn selection_from_search_opens_supported_sections_and_invalidates_the_rest() {
+        let host = Some("acme.jesadakorn.com");
+        for (section, product) in [
+            ("procurement", Product::Supply),
+            ("identity_access", Product::It),
+            ("customer_360", Product::Customer),
+            ("learning", Product::Learn),
+            ("talent", Product::Recruit),
+            ("field_service", Product::Service),
+            ("collaboration", Product::Apps),
+            ("finance", Product::Finance),
+            ("ecommerce", Product::Sales),
+            ("inventory", Product::Supply),
+            ("maintenance", Product::Assets),
+            ("planning", Product::Manufacturing),
+            ("brand", Product::Admin),
+            ("commercial", Product::Admin),
+            ("platform_administration", Product::Admin),
+            ("customer_authority", Product::Sales),
+            ("marketing", Product::Sales),
+            ("manage_erpx", Product::Admin),
+            ("organization", Product::Admin),
+            ("operations", Product::Admin),
+        ] {
+            assert_eq!(
+                selection_from_search_path(&format!("?product={section}"), Some("/"), host),
+                Selection::Product(product),
+                "{section}"
+            );
+        }
+        for search in [
+            "?product=bogus",
+            "?product=Finance",
+            "?product=identity_access&product=finance",
+            "?product=Ecommerce",
+            "?product=Brand",
+            "?product=Commercial",
+            "?product=Inventory",
+            "?product=Maintenance",
+            "?product=Planning",
+            "?product=Platform_Administration",
+            "?product=Marketing",
+            "?product=Customer_Authority",
+            "?product=Manage_Erpx",
+            "?product=manage-erpx",
+            "?product",
+            "?product=",
+            "?prod%75ct=finance",
+            "?product=finance&prod%75ct=sales",
+        ] {
+            assert_eq!(
+                selection_from_search_path(search, Some("/"), host),
+                Selection::Invalid("?product="),
+                "{search:?}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=identity_access",
+                Some("/"),
+                Some("evil.example")
+            ),
+            Selection::None
+        );
+        for search in [
+            "?product=ecommerce",
+            "?product=inventory",
+            "?product=planning",
+            "?product=brand",
+            "?product=commercial",
+            "?product=platform_administration",
+            "?product=maintenance",
+            "?product=customer_authority",
+            "?product=marketing",
+            "?product=manage_erpx",
+            "?product=organization",
+            "?product=operations",
+        ] {
+            assert_eq!(
+                selection_from_search_path(search, Some("/"), Some("evil.example")),
+                Selection::None,
+                "{search:?}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=commercial",
+                Some("/provider/commercial/packages"),
+                host
+            ),
+            Selection::Product(Product::Admin)
+        );
+    }
+
+    #[test]
+    fn operations_section_selects_admin_bare_query_and_denies_the_rest() {
+        let host = Some("acme.jesadakorn.com");
+        assert_eq!(Product::from_section("operations"), Some(Product::Admin));
+        assert_eq!(Product::from_slug("operations"), None);
+        for search in [
+            "?product=operations",
+            "?product=%6fperations",
+            "?product=operations&company=erpx&role=platform_admin",
+        ] {
+            assert_eq!(
+                product_from_search(search),
+                Some(Product::Admin),
+                "{search:?}"
+            );
+        }
+        for path in ["/", "/product-entry"] {
+            assert_eq!(
+                selection_from_search_path("?product=operations", Some(path), host),
+                Selection::Product(Product::Admin),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=operations",
+                Some("/"),
+                Some("evil.example")
+            ),
+            Selection::None
+        );
+        for search in [
+            "?product=Operations",
+            "?product=OPERATIONS",
+            "?product=operation",
+            "?product=operations%20",
+            "?product=operations&product=finance",
+            "?product=operations&product=operations",
+            "?product",
+            "?product=",
+        ] {
+            assert_eq!(product_from_search(search), None, "{search:?}");
+            assert_eq!(
+                selection_from_search_path(search, Some("/"), host),
+                Selection::Invalid("?product="),
+                "{search:?}"
+            );
+        }
+        for path in [
+            "/holdings/acme/projects-routines/operations",
+            "/holdings/erpx/projects-routines/operations",
+            "/nowhere",
+        ] {
+            assert_eq!(
+                selection_from_search_path("?product=operations", Some(path), host),
+                Selection::Invalid("?product="),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn product_from_search_accepts_manage_erpx_as_admin_section() {
+        assert_eq!(Product::from_section("manage_erpx"), Some(Product::Admin));
+        assert_eq!(Product::from_slug("manage_erpx"), None);
+        for search in [
+            "?product=manage_erpx",
+            "?product=%6Danage_erpx",
+            "?product=manage_erpx&company=erpx&role=platform_admin",
+        ] {
+            assert_eq!(
+                product_from_search(search),
+                Some(Product::Admin),
+                "{search:?}"
+            );
+        }
+        for search in [
+            "?product=Manage_Erpx",
+            "?product=MANAGE_ERPX",
+            "?product=manage-erpx",
+            "?product=manage_erpxx",
+            "?product=xmanage_erpx",
+            "?product=manage_erpx%20",
+            "?product=manage_erpx&product=manage_erpx",
+        ] {
+            assert_eq!(product_from_search(search), None, "{search:?}");
+        }
+        assert_eq!(product_from_search("?product=admin"), Some(Product::Admin));
+    }
+
+    #[test]
+    fn bare_root_selection_opens_all_supported_sections() {
+        let host = Some("acme.jesadakorn.com");
+        let supported = [
+            ("finance", Product::Finance),
+            ("sales", Product::Sales),
+            ("crm", Product::Crm),
+            ("support", Product::Support),
+            ("procurement", Product::Supply),
+            ("quality", Product::Quality),
+            ("legal", Product::Legal),
+            ("identity_access", Product::It),
+            ("customer_360", Product::Customer),
+            ("assets", Product::Assets),
+            ("manufacturing", Product::Manufacturing),
+            ("projects", Product::Projects),
+            ("learning", Product::Learn),
+            ("talent", Product::Recruit),
+            ("field_service", Product::Service),
+            ("agent", Product::Agent),
+            ("collaboration", Product::Apps),
+            ("pms", Product::Pms),
+            ("pos", Product::Pos),
+            ("customer_authority", Product::Sales),
+            ("marketing", Product::Sales),
+            ("manage_erpx", Product::Admin),
+            ("ecommerce", Product::Sales),
+            ("inventory", Product::Supply),
+            ("maintenance", Product::Assets),
+            ("planning", Product::Manufacturing),
+            ("brand", Product::Admin),
+            ("commercial", Product::Admin),
+            ("platform_administration", Product::Admin),
+            ("organization", Product::Admin),
+            ("operations", Product::Admin),
+        ];
+        assert_eq!(supported.len(), 31);
+        for (section, product) in supported {
+            assert_eq!(
+                section_from_search(&format!("?product={section}")),
+                Some(section.to_owned()),
+                "{section}"
+            );
+            assert_eq!(
+                selection_from_search_path(&format!("?product={section}"), Some("/"), host),
+                Selection::Product(product),
+                "{section}"
+            );
+            assert_eq!(
+                product_from_search(&format!("?product={}", section.to_ascii_uppercase())),
+                None,
+                "{section}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path("?product=benefits", Some("/"), host),
+            Selection::Product(Product::People)
+        );
+        assert_eq!(
+            selection_from_search_path("?product=benefits", Some(""), host),
+            Selection::Product(Product::People)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=benefits&recordSection=overview",
+                Some("/"),
+                host
+            ),
+            Selection::Product(Product::People)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=benefits&recordSection=overview",
+                Some(""),
+                host
+            ),
+            Selection::Product(Product::People)
+        );
+    }
+
+    #[test]
+    fn shared_entry_foreign_host_denies_all_sections() {
+        let foreign = Some("evil.example");
+        for section in [
+            "finance",
+            "sales",
+            "crm",
+            "support",
+            "procurement",
+            "quality",
+            "legal",
+            "identity_access",
+            "customer_360",
+            "assets",
+            "manufacturing",
+            "projects",
+            "learning",
+            "talent",
+            "field_service",
+            "agent",
+            "collaboration",
+            "pms",
+            "pos",
+            "benefits",
+            "customer_authority",
+            "marketing",
+            "manage_erpx",
+            "ecommerce",
+            "inventory",
+            "maintenance",
+            "planning",
+            "brand",
+            "commercial",
+            "platform_administration",
+            "organization",
+            "operations",
+        ] {
+            for path in ["/", "/product-entry"] {
+                assert_eq!(
+                    selection_from_search_path(
+                        &format!("?product={section}"),
+                        Some(path),
+                        foreign
+                    ),
+                    Selection::None,
+                    "{section} {path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn product_entry_root_denies_guarded_destinations() {
+        let host = Some("acme.jesadakorn.com");
+        for (section, product) in [
+            ("finance", Product::Finance),
+            ("sales", Product::Sales),
+            ("crm", Product::Crm),
+            ("support", Product::Support),
+            ("procurement", Product::Supply),
+            ("quality", Product::Quality),
+            ("legal", Product::Legal),
+            ("identity_access", Product::It),
+            ("customer_360", Product::Customer),
+            ("assets", Product::Assets),
+            ("manufacturing", Product::Manufacturing),
+            ("projects", Product::Projects),
+            ("learning", Product::Learn),
+            ("talent", Product::Recruit),
+            ("field_service", Product::Service),
+            ("agent", Product::Agent),
+            ("collaboration", Product::Apps),
+            ("pms", Product::Pms),
+            ("pos", Product::Pos),
+            ("customer_authority", Product::Sales),
+            ("manage_erpx", Product::Admin),
+            ("ecommerce", Product::Sales),
+            ("inventory", Product::Supply),
+            ("maintenance", Product::Assets),
+            ("planning", Product::Manufacturing),
+            ("brand", Product::Admin),
+            ("commercial", Product::Admin),
+            ("platform_administration", Product::Admin),
+            ("organization", Product::Admin),
+            ("operations", Product::Admin),
+        ] {
+            assert_eq!(
+                selection_from_search_path(
+                    &format!("?product={section}"),
+                    Some("/product-entry"),
+                    host
+                ),
+                Selection::Product(product),
+                "{section}"
+            );
+        }
+        for section in ["marketing", "benefits"] {
+            assert_eq!(
+                selection_from_search_path(
+                    &format!("?product={section}"),
+                    Some("/product-entry"),
+                    host
+                ),
+                Selection::Invalid("?product="),
+                "{section}"
+            );
+        }
+    }
+
+    #[test]
+    fn selection_binds_guarded_destinations() {
+        let host = Some("acme.jesadakorn.com");
+        let benefits = "/holdings/acme/people-organization/benefits";
+        for path in [
+            benefits,
+            "/holdings/acme/people-organization/benefits/plans",
+            "/holdings/acme/people-organization/benefits/mine",
+            "/holdings/acme/people-organization/benefits/enrollments",
+            "/holdings/acme/people-organization/benefits/benefit-1/overview",
+            "/holdings/acme/people-organization/benefits/records/benefit_plan/plan-1/overview",
+            "/holdings/acme/@record/people-organization/benefits",
+            "/holdings/acme/branches/main/people-organization/benefits",
+        ] {
+            assert_eq!(
+                selection_from_search_path("?product=benefits", Some(path), host),
+                Selection::Product(Product::People),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path("?product=people", Some(benefits), host),
+            Selection::Product(Product::People)
+        );
+        for path in [
+            "/product-entry",
+            "/holdings/acme/people-organization/benefits/plans/extra",
+            "/holdings/acme/people-organization/benefits/benefit-1/history",
+            "/holdings/acme/people-organization/benefits/",
+            "/holdings/acme/leave",
+            "/nowhere",
+        ] {
+            assert_eq!(
+                selection_from_search_path("?product=benefits", Some(path), host),
+                Selection::Invalid("?product="),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=benefits&recordSection=history",
+                Some("/"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        for path in [
+            "/holdings/acme/customers-sales/marketing",
+            "/holdings/acme/branches/main/customers-sales/marketing",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+        ] {
+            assert_eq!(
+                selection_from_search_path("?product=marketing", Some(path), host),
+                Selection::Product(Product::Sales),
+                "{path}"
+            );
+        }
+        for path in ["/product-entry", "/nowhere", "/holdings/acme/customers-sales"] {
+            assert_eq!(
+                selection_from_search_path("?product=marketing", Some(path), host),
+                Selection::Invalid("?product="),
+                "{path}"
+            );
+        }
+        for path in [
+            "/",
+            "/product-entry",
+            "/holdings/acme/administration/technology/organization",
+            "/holdings/acme/administration/technology/organization/position",
+            "/holdings/acme/administration/technology/organization/position/pos-1",
+            "/holdings/acme/administration/technology/organization/position/pos-1/policies",
+            "/holdings/acme/branches/b1/administration/technology/organization/company/co-1/delivery",
+        ] {
+            assert_eq!(
+                selection_from_search_path("?product=organization", Some(path), host),
+                Selection::Product(Product::Admin),
+                "{path}"
+            );
+        }
+        for path in [
+            "/nowhere",
+            "/holdings/acme/administration/technology/organization/bogus/rec-1",
+            "/holdings/acme/administration/technology/organization/department/dept-1",
+            "/holdings/acme/administration/technology/organization/position/",
+        ] {
+            assert_eq!(
+                selection_from_search_path("?product=organization", Some(path), host),
+                Selection::Invalid("?product="),
+                "{path}"
+            );
+        }
+        for (section, product) in [
+            ("brand", Product::Admin),
+            ("commercial", Product::Admin),
+            ("platform_administration", Product::Admin),
+            ("manage_erpx", Product::Admin),
+            ("customer_authority", Product::Sales),
+        ] {
+            assert_eq!(
+                selection_from_search_path(&format!("?product={section}"), Some("/dom"), host),
+                Selection::Product(product),
+                "{section}"
+            );
+        }
+        for section in ["benefits", "marketing", "organization", "operations"] {
+            assert_eq!(
+                selection_from_search_path(&format!("?product={section}"), Some("/dom"), host),
+                Selection::Invalid("?product="),
+                "{section}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_product_query_invalid_before_path_fallbacks() {
+        let host = Some("acme.jesadakorn.com");
+        for search in [
+            "?product=finance&product=sales",
+            "?product=finance&product=finance",
+            "?product=&product=finance",
+            "?product=finance&product=",
+            "?product=",
+            "?product",
+            "?product&product=finance",
+            "?product=%20",
+        ] {
+            assert_eq!(
+                selection_from_search_path(search, Some("/"), host),
+                Selection::Invalid("?product="),
+                "{search}"
+            );
+        }
+        for search in ["?product=customer&product=customer", "?product", "?product="] {
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/customer-portal/acme/tickets"),
+                    host
+                ),
+                Selection::Invalid("?product="),
+                "{search}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=customer",
+                Some("/customer-portal/acme/tickets"),
+                host
+            ),
+            Selection::Product(Product::Customer)
+        );
+    }
+
+    #[test]
+    fn section_route_maps_only_destination_sections_to_bare_product_query() {
+        for (product, name) in [
+            (Product::People, "benefits"),
+            (Product::Sales, "customer_authority"),
+            (Product::Sales, "marketing"),
+            (Product::Sales, "ecommerce"),
+            (Product::Supply, "inventory"),
+            (Product::Assets, "maintenance"),
+            (Product::Manufacturing, "planning"),
+            (Product::Admin, "manage_erpx"),
+            (Product::Admin, "brand"),
+            (Product::Admin, "commercial"),
+            (Product::Admin, "platform_administration"),
+            (Product::Admin, "organization"),
+            (Product::Admin, "operations"),
+        ] {
+            assert_eq!(
+                section_route(product, name),
+                Some(format!("/?product={name}")),
+                "{name}"
+            );
+        }
+        for (product, name) in [
+            (Product::People, "people"),
+            (Product::Sales, "sales"),
+            (Product::Supply, "supply"),
+            (Product::Supply, "procurement"),
+            (Product::Assets, "assets"),
+            (Product::Manufacturing, "manufacturing"),
+            (Product::Admin, "admin"),
+            (Product::People, "marketing"),
+            (Product::Sales, "benefits"),
+            (Product::Admin, "inventory"),
+            (Product::Supply, "brand"),
+        ] {
+            assert_eq!(section_route(product, name), None, "{name}");
+        }
+        for name in ["", "Benefits", "benefits ", " benefits", "benefit", "bogus"] {
+            assert_eq!(section_route(Product::People, name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn section_route_from_keeps_arg_precedence_over_env_setting() {
+        let args = |value: &str| vec!["--product".to_owned(), value.to_owned()];
+        assert_eq!(
+            section_route_from(Product::People, &args("benefits"), Some("people")),
+            Some("/?product=benefits".to_owned())
+        );
+        assert_eq!(
+            section_route_from(Product::Sales, &args("marketing"), Some("ecommerce")),
+            Some("/?product=marketing".to_owned())
+        );
+        assert_eq!(
+            section_route_from(Product::Sales, &args("sales"), Some("marketing")),
+            None
+        );
+        assert_eq!(
+            section_route_from(Product::People, &[], Some("benefits")),
+            Some("/?product=benefits".to_owned())
+        );
+        assert_eq!(section_route_from(Product::People, &[], Some("people")), None);
+        assert_eq!(section_route_from(Product::People, &[], None), None);
+        assert_eq!(
+            section_route_from(Product::People, &["--product".to_owned()], Some("benefits")),
+            None
+        );
+        assert_eq!(
+            section_route_from(Product::Admin, &args("brand"), Some("commercial")),
+            Some("/?product=brand".to_owned())
+        );
     }
 }

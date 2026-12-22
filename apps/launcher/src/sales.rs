@@ -9,7 +9,10 @@ use erpx_sales_product_ui::{
     SalesReturns, SalesToday, ServiceCatalogue,
 };
 
-use erpx_sales_product_ui::screens::{EcommerceCartRecord, EcommerceListingRecord};
+use erpx_sales_product_ui::screens::{
+    EcommerceCartRecord, EcommerceList, EcommerceListingRecord, SalesCampaignSourcesRecord,
+    SalesCustomerIdentityReviews, SalesMarketing,
+};
 
 use crate::select::{Gate, gate};
 
@@ -78,6 +81,7 @@ enum Screen {
     Followups,
     Followup,
     Customers,
+    CustomerIdentityReviews,
     Customer,
     Returns,
     Settlement,
@@ -90,12 +94,15 @@ enum Screen {
     NotificationSettings,
     SalesPipeline,
     SalesReports,
+    CampaignSources,
+    Marketing,
     EcommerceListing,
     EcommerceCart,
+    EcommerceList,
 }
 
 impl Screen {
-    fn all() -> [Screen; 25] {
+    fn all() -> [Screen; 29] {
         [
             Screen::Home,
             Screen::Quotes,
@@ -108,6 +115,7 @@ impl Screen {
             Screen::Followups,
             Screen::Followup,
             Screen::Customers,
+            Screen::CustomerIdentityReviews,
             Screen::Customer,
             Screen::Returns,
             Screen::Settlement,
@@ -120,8 +128,11 @@ impl Screen {
             Screen::NotificationSettings,
             Screen::SalesPipeline,
             Screen::SalesReports,
+            Screen::CampaignSources,
+            Screen::Marketing,
             Screen::EcommerceListing,
             Screen::EcommerceCart,
+            Screen::EcommerceList,
         ]
     }
 
@@ -138,6 +149,7 @@ impl Screen {
             Screen::Followups => "sal-followups",
             Screen::Followup => "sal-followup",
             Screen::Customers => "sal-customers",
+            Screen::CustomerIdentityReviews => "sal-customer-identity-reviews",
             Screen::Customer => "sal-customer",
             Screen::Returns => "sal-returns",
             Screen::Settlement => "sal-settlement",
@@ -150,8 +162,11 @@ impl Screen {
             Screen::NotificationSettings => "sal-notifications",
             Screen::SalesPipeline => "sal-pipeline",
             Screen::SalesReports => "sal-reports",
+            Screen::CampaignSources => "sal-campaign-sources",
+            Screen::Marketing => "sal-marketing",
             Screen::EcommerceListing => "sal-ecommerce-listing",
             Screen::EcommerceCart => "sal-ecommerce-cart",
+            Screen::EcommerceList => "sal-ecommerce-list",
         }
     }
 
@@ -168,6 +183,7 @@ impl Screen {
             Screen::Followups => "Follow-ups",
             Screen::Followup => "Follow-up",
             Screen::Customers => "Customers",
+            Screen::CustomerIdentityReviews => "Customer identity reviews",
             Screen::Customer => "Customer",
             Screen::Returns => "Returns",
             Screen::Settlement => "Invoice settlement",
@@ -180,8 +196,11 @@ impl Screen {
             Screen::NotificationSettings => "Notifications",
             Screen::SalesPipeline => "Pipeline",
             Screen::SalesReports => "Reports",
+            Screen::CampaignSources => "Campaign sources",
+            Screen::Marketing => "Marketing",
             Screen::EcommerceListing => "Ecommerce listing",
             Screen::EcommerceCart => "Ecommerce cart",
+            Screen::EcommerceList => "Ecommerce carts",
         }
     }
 }
@@ -282,28 +301,19 @@ fn path_slug(raw: &str) -> Option<String> {
         if let Some(root) = customers_sales_at(&parts) {
             if parts.get(root + 1) == Some(&"customers")
                 && parts.get(root + 2) == Some(&"reviews")
-                && parts.get(root + 3) == Some(&"duplicates")
+                && (parts.get(root + 3) == Some(&"duplicates")
+                || parts.get(root + 3) == Some(&"identity"))
             {
                 return slug_ok(parts[2]).then(|| parts[2].to_owned());
             }
         }
     }
-    if parts.len() >= 5
-        && parts[0].is_empty()
-        && parts[1] == "holdings"
-        && parts[3] == "customers-sales"
-        && parts[4] == "marketing"
-    {
-        return slug_ok(parts[2]).then(|| parts[2].to_owned());
-    }
-    if parts.len() >= 6
-        && parts[0].is_empty()
-        && parts[1] == "holdings"
-        && parts[3] == "@record"
-        && parts[4] == "customers-sales"
-        && parts[5] == "marketing"
-    {
-        return slug_ok(parts[2]).then(|| parts[2].to_owned());
+    if parts.len() >= 5 && parts[0].is_empty() && parts[1] == "holdings" {
+        if let Some(root) = customers_sales_at(&parts) {
+            if parts.get(root + 1) == Some(&"marketing") {
+                return slug_ok(parts[2]).then(|| parts[2].to_owned());
+            }
+        }
     }
     if parts.len() < 3 || !parts[0].is_empty() || parts[1] != "sales" {
         return None;
@@ -331,6 +341,7 @@ enum Link {
     EcommerceListing(String),
     EcommerceCart(String),
     Customer(String, String),
+    CampaignSources(String, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,15 +412,40 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         {
             return entry_for_holding_duplicate_review(path, slug, &raw[path.len()..]);
         }
-        if parts.len() > 4 && parts[3] == "customers-sales" && parts[4] == "marketing" {
-            return entry_for_holding_marketing(path, slug, &raw[path.len()..]);
-        }
-        if parts.len() > 5
-            && parts[3] == "@record"
-            && parts[4] == "customers-sales"
-            && parts[5] == "marketing"
+        if parts
+            .iter()
+            .position(|segment| *segment == "customers-sales")
+            .and_then(|root| parts.get(root + 1))
+            .is_some_and(|segment| *segment == "customers")
+            && parts
+                .iter()
+                .position(|segment| *segment == "customers-sales")
+                .and_then(|root| parts.get(root + 2))
+                .is_some_and(|segment| *segment == "reviews")
+            && parts
+                .iter()
+                .position(|segment| *segment == "customers-sales")
+                .and_then(|root| parts.get(root + 3))
+                .is_some_and(|segment| *segment == "identity")
         {
-            return entry_for_holding_marketing(path, slug, &raw[path.len()..]);
+            return entry_for_holding_identity_review(path, slug, &raw[path.len()..]);
+        }
+        if let Some(root) = customers_sales_at(&parts) {
+            if parts.get(root + 1) == Some(&"marketing") {
+                return entry_for_holding_marketing(path, slug, &raw[path.len()..]);
+            }
+        }
+        if parts
+            .windows(3)
+            .any(|window| matches!(window, ["customers", "reviews", "identity"]))
+        {
+            return entry_for_holding_identity_review(path, slug, &raw[path.len()..]);
+        }
+        if parts
+            .windows(3)
+            .any(|window| matches!(window, ["customers", "reviews", "access"]))
+        {
+            return Entry::Unavailable;
         }
         return entry_for_holding_quote(path, slug, &raw[path.len()..]);
     }
@@ -456,6 +492,27 @@ fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
+fn launch_pct(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_val(*bytes.get(index + 1)?)?;
+            let low = hex_val(*bytes.get(index + 2)?)?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else if bytes[index] == b'+' {
+            out.push(b' ');
+            index += 1;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn pct_decode(key: &str) -> Vec<u8> {
     let bytes = key.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -489,7 +546,26 @@ fn pct_decode(key: &str) -> Vec<u8> {
 fn section_key_ambiguous(rest: &str) -> bool {
     rest.split(['?', '#', '&', ';'])
         .filter_map(|pair| pair.split('=').next())
-        .any(|key| pct_decode(key).eq_ignore_ascii_case(b"recordsection"))
+        .any(|key| {
+            let bytes = key.as_bytes();
+            let malformed = bytes.iter().enumerate().any(|(index, byte)| {
+                if *byte != b'%' {
+                    return false;
+                }
+                match (bytes.get(index + 1), bytes.get(index + 2)) {
+                    (Some(high), Some(low)) => {
+                        hex_val(*high).is_none() || hex_val(*low).is_none()
+                    }
+                    _ => true,
+                }
+            });
+            let decoded = pct_decode(key);
+            let start = decoded
+                .iter()
+                .position(|byte| *byte > b' ')
+                .unwrap_or(decoded.len());
+            malformed || decoded[start..].eq_ignore_ascii_case(b"recordsection")
+        })
 }
 
 fn entry_for_holding_quote(path: &str, slug: &str, rest: &str) -> Entry {
@@ -556,7 +632,14 @@ fn entry_for_holding_ecommerce(path: &str, slug: &str, rest: &str) -> Entry {
         return Entry::Nav;
     }
     if parts.len() == root_at + 1 {
-        return Entry::Nav;
+        if section_key_ambiguous(rest) {
+            return Entry::Unavailable;
+        }
+        return if root > 3 && parts[root - 1] == "@record" {
+            Entry::Nav
+        } else {
+            Entry::List(Screen::EcommerceList)
+        };
     }
     let records_at = root_at + 1;
     if parts[records_at] != "records" {
@@ -588,6 +671,78 @@ fn entry_for_holding_ecommerce(path: &str, slug: &str, rest: &str) -> Entry {
     } else {
         Entry::Link(Link::EcommerceCart(id.to_owned()))
     }
+}
+
+fn sales_section_value(raw: &str) -> Option<String> {
+    let head = raw.split('#').next().unwrap_or_default();
+    let query = head.split_once('?').map(|(_, query)| query)?;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if launch_pct(key).as_deref() == Some("product") {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(launch_pct(value)?);
+        }
+    }
+    found
+}
+
+fn ecommerce_product_route(slug: &str, raw: Option<&str>) -> Option<String> {
+    if !slug_ok(slug) {
+        return None;
+    }
+    let raw = raw?;
+    if sales_section_value(raw).as_deref() != Some("ecommerce") {
+        return None;
+    }
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.is_empty() || path == "/" || entry_for(slug, Some(raw.to_owned())) == Entry::Nav {
+        return Some(format!("/holdings/{slug}/customers-sales/ecommerce"));
+    }
+    None
+}
+
+fn marketing_product_route(slug: &str, raw: Option<&str>) -> Option<String> {
+    if !slug_ok(slug) {
+        return None;
+    }
+    let raw = raw?;
+    if sales_section_value(raw).as_deref() != Some("marketing") {
+        return None;
+    }
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.is_empty() || path == "/" || entry_for(slug, Some(raw.to_owned())) == Entry::Nav {
+        return Some(format!("/holdings/{slug}/customers-sales/marketing"));
+    }
+    None
+}
+
+fn customer_authority_product_route(slug: &str, raw: Option<&str>) -> Option<String> {
+    if !slug_ok(slug) {
+        return None;
+    }
+    let raw = raw?;
+    if sales_section_value(raw).as_deref() != Some("customer_authority") {
+        return None;
+    }
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path
+        .split('/')
+        .any(|segment| segment == "reviews" || segment.contains('%'))
+    {
+        return None;
+    }
+    if path.is_empty() || path == "/" || entry_for(slug, Some(raw.to_owned())) == Entry::Nav {
+        return Some(format!(
+            "/holdings/{slug}/customers-sales/customers/reviews/identity"
+        ));
+    }
+    None
 }
 
 fn entry_for_holding_customer(path: &str, slug: &str, rest: &str) -> Entry {
@@ -660,17 +815,86 @@ fn entry_for_holding_duplicate_review(path: &str, slug: &str, rest: &str) -> Ent
     Entry::List(Screen::Customers)
 }
 
+fn entry_for_holding_identity_review(path: &str, slug: &str, rest: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[1] != "holdings" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let Some(root) = customers_sales_at(&parts) else {
+        return Entry::Unavailable;
+    };
+    let root_at = root + 1;
+    if parts.get(root_at) != Some(&"customers")
+        || parts.get(root_at + 1) != Some(&"reviews")
+        || parts.get(root_at + 2) != Some(&"identity")
+    {
+        return Entry::Unavailable;
+    }
+    if section_key_ambiguous(rest) {
+        return Entry::Unavailable;
+    }
+    let id_at = root_at + 3;
+    if parts.len() == id_at {
+        return if root > 3 && parts[root - 1] == "@record" {
+            Entry::Nav
+        } else {
+            Entry::List(Screen::CustomerIdentityReviews)
+        };
+    }
+    if parts.len() > id_at + 2 {
+        return Entry::Unavailable;
+    }
+    let id = parts[id_at];
+    if id.contains('%') || id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    if parts.len() == id_at + 2 && parts[id_at + 1] != "overview" {
+        return Entry::Unavailable;
+    }
+    Entry::Unavailable
+}
+
+fn preset_pairs(rest: &str, names: &[&str]) -> Option<Vec<Option<String>>> {
+    let query = rest.split('#').next().unwrap_or_default();
+    let query = query.strip_prefix('?').unwrap_or(query);
+    let mut slots: Vec<Option<String>> = vec![None; names.len()];
+    let mut seen: Vec<bool> = vec![false; names.len()];
+    if query.is_empty() {
+        return Some(slots);
+    }
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        let key = launch_pct(raw_key)?;
+        let Some(target) = names.iter().position(|name| key.eq_ignore_ascii_case(name)) else {
+            continue;
+        };
+        if key != names[target] || seen[target] {
+            return None;
+        }
+        seen[target] = true;
+        slots[target] = Some(launch_pct(raw_value)?);
+    }
+    Some(slots)
+}
+
 fn entry_for_holding_marketing(path: &str, slug: &str, rest: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
-    let at_record = parts.len() > 3 && parts[3] == "@record";
-    let shift = if at_record { 1 } else { 0 };
-    if parts.len() < 4 + shift || parts[1] != "holdings" || parts[3 + shift] != "customers-sales" {
+    if parts.len() < 4 || parts[1] != "holdings" {
         return Entry::Nav;
     }
+    let Some(root) = customers_sales_at(&parts) else {
+        return Entry::Nav;
+    };
     if parts[2] != slug {
         return Entry::Unavailable;
     }
-    let root_at = 4 + shift;
+    let root_at = root + 1;
     if parts.len() == root_at {
         return Entry::Nav;
     }
@@ -678,9 +902,43 @@ fn entry_for_holding_marketing(path: &str, slug: &str, rest: &str) -> Entry {
         return Entry::Nav;
     }
     if parts.len() == root_at + 1 {
-        return Entry::Nav;
+        if section_key_ambiguous(rest) {
+            return Entry::Unavailable;
+        }
+        return if root > 3 && parts[root - 1] == "@record" {
+            Entry::Nav
+        } else {
+            Entry::List(Screen::Marketing)
+        };
     }
     let id_at = root_at + 1;
+    if parts[id_at] == "records" && parts.get(id_at + 1) == Some(&"marketing_campaign_sources") {
+        if section_key_ambiguous(rest) {
+            return Entry::Unavailable;
+        }
+        let mc_id_at = id_at + 2;
+        if parts.len() < mc_id_at + 1 || parts.len() > mc_id_at + 2 {
+            return Entry::Unavailable;
+        }
+        let id = parts[mc_id_at];
+        if id.contains('%') || matches!(id, "." | "..") || id.trim() != id || !id_ok(id) {
+            return Entry::Unavailable;
+        }
+        if parts.len() == mc_id_at + 2 && parts[mc_id_at + 1] != "overview" {
+            return Entry::Unavailable;
+        }
+        if root > 3 && parts[root - 1] == "@record" {
+            let source = match preset_pairs(rest, &["source"]) {
+                Some(slots) => slots[0].clone().unwrap_or_default(),
+                None => return Entry::Unavailable,
+            };
+            if source.chars().count() > 180 || source.chars().any(char::is_control) {
+                return Entry::Unavailable;
+            }
+            return Entry::Link(Link::CampaignSources(id.to_owned(), source));
+        }
+        return Entry::Nav;
+    }
     let section_at = id_at + 1;
     if parts.len() > section_at + 1 || section_key_ambiguous(rest) {
         return Entry::Unavailable;
@@ -714,6 +972,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::EcommerceListing(_) => Screen::EcommerceListing,
                 Link::EcommerceCart(_) => Screen::EcommerceCart,
                 Link::Customer(..) => Screen::Customer,
+                Link::CampaignSources(..) => Screen::CampaignSources,
             },
             Some(link.clone()),
         )),
@@ -737,7 +996,10 @@ fn raw_route(slug: &str) -> Option<String> {
         if let Some(route) = crate::select::setting("ERPX_SALES_ROUTE") {
             return Some(route);
         }
-        synthesized_route(slug)
+        if let Some(route) = synthesized_route(slug) {
+            return Some(route);
+        }
+        crate::select::standalone_section_route(crate::select::Product::Sales)
     }
 }
 
@@ -973,6 +1235,26 @@ fn EcommerceCartView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn EcommerceListView(port: Port, slug: String) -> Element {
+    EcommerceList(port.0, slug)
+}
+
+#[component]
+fn CampaignSourcesRecordView(port: Port, slug: String, id: String, source: String) -> Element {
+    SalesCampaignSourcesRecord(port.0, slug, id, source, "overview".to_owned())
+}
+
+#[component]
+fn MarketingView(port: Port, slug: String) -> Element {
+    SalesMarketing(port.0, slug)
+}
+
+#[component]
+fn CustomerIdentityReviewsView(port: Port, slug: String) -> Element {
+    SalesCustomerIdentityReviews(port.0, slug)
+}
+
+#[component]
 pub fn SalesStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let _seen_route = route_tick;
@@ -1070,7 +1352,10 @@ pub fn SalesStandalone() -> Element {
     let mut tenant = tenant_key(&context);
     stamp(&mut tenant, scope.user.as_deref().unwrap_or_default());
     stamp(&mut tenant, &slug);
-    let entry = entry_for(&slug, raw);
+    let routed = customer_authority_product_route(&slug, raw.as_deref())
+        .or_else(|| marketing_product_route(&slug, raw.as_deref()))
+        .or_else(|| ecommerce_product_route(&slug, raw.as_deref()));
+    let entry = entry_for(&slug, routed.or(raw));
     rsx! {
         SalesBody { key: "{tenant}", port: Port(port), slug: slug, entry: entry }
     }
@@ -1088,6 +1373,7 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
         Entry::Link(Link::EcommerceListing(_)) => Screen::EcommerceListing,
         Entry::Link(Link::EcommerceCart(_)) => Screen::EcommerceCart,
         Entry::Link(Link::Customer(..)) => Screen::Customer,
+        Entry::Link(Link::CampaignSources(..)) => Screen::CampaignSources,
         Entry::List(list) => *list,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
@@ -1127,6 +1413,10 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
         Entry::Link(Link::Customer(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
+    let linked_campaigns = match &entry {
+        Entry::Link(Link::CampaignSources(id, source)) => Some((id.clone(), source.clone())),
+        _ => None,
+    };
     let mut screen = use_signal(|| linked_screen);
     let mut quote_text = use_signal(|| linked_quote.clone().unwrap_or_default());
     let mut quote_id = use_signal(|| linked_quote.clone());
@@ -1152,6 +1442,12 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
         linked_customer
             .clone()
             .map_or_else(|| "overview".to_owned(), |(_, section)| section)
+    });
+    let mut campaigns_id = use_signal(|| linked_campaigns.clone().map(|(id, _)| id));
+    let mut campaigns_source = use_signal(|| {
+        linked_campaigns
+            .clone()
+            .map_or_else(String::new, |(_, source)| source)
     });
     let mut seen_entry = use_signal(|| entry.clone());
     let effect_entry = entry.clone();
@@ -1199,6 +1495,10 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
                         customer_id.set(Some(id));
                         customer_section.set(section);
                     }
+                    Some(Link::CampaignSources(id, source)) => {
+                        campaigns_id.set(Some(id));
+                        campaigns_source.set(source);
+                    }
                     None => {}
                 }
             }
@@ -1216,6 +1516,8 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
     let open_cart = cart_id.read().clone();
     let open_customer = customer_id.read().clone();
     let open_section = customer_section.read().clone();
+    let open_campaigns = campaigns_id.read().clone();
+    let open_campaigns_source = campaigns_source.read().clone();
     let view = port.clone();
     if entry == Entry::Unavailable {
         return rsx! {
@@ -1367,6 +1669,28 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
                 SalesReportsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::CampaignSources => rsx! {
+            if let Some(id) = &open_campaigns {
+                div { key: "sal-campaign-sources-{id}-{open_campaigns_source}",
+                    CampaignSourcesRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), source: open_campaigns_source.clone() }
+                }
+            } else {
+                section { class: "sal-card", aria_label: "Campaign sources record unavailable",
+                    h2 { class: "sal-h2", "Campaign sources unavailable" }
+                    p { class: "sal-muted", "Open a campaign sources record from a marketing link." }
+                }
+            }
+        },
+        Screen::Marketing => rsx! {
+            div { key: "{active.key()}",
+                MarketingView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::CustomerIdentityReviews => rsx! {
+            div { key: "{active.key()}",
+                CustomerIdentityReviewsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
         Screen::EcommerceListing => rsx! {
             { lookup("Ecommerce listing", "Open ecommerce listing", listing_text, listing_id) }
             if let Some(id) = &open_listing {
@@ -1381,6 +1705,11 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
                 div { key: "sal-ecommerce-cart-{id}",
                     EcommerceCartView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
+            }
+        },
+        Screen::EcommerceList => rsx! {
+            div { key: "{active.key()}",
+                EcommerceListView { port: view.clone(), slug: slug.clone() }
             }
         },
     };
@@ -1404,14 +1733,16 @@ fn SalesBody(port: Port, slug: String, entry: Entry) -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, HttpSalesPort, Link, Port, SalesBody, Screen, clean_id, entry_for, follow,
-        gate, holding_slug, id_ok, path_slug, port_scope, slug_ok, tenant_key,
+        Entry, Gate, HttpSalesPort, Link, Port, SalesBody, Screen, clean_id,
+        ecommerce_product_route, entry_for, follow, gate, holding_slug, id_ok,
+        customer_authority_product_route, marketing_product_route, path_slug, port_scope,
+        slug_ok, tenant_key,
     };
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 25);
+        assert_eq!(all.len(), 29);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -1783,7 +2114,7 @@ mod tests {
         );
         assert_eq!(
             entry_for("acme", Some("/holdings/acme/customers-sales/ecommerce".to_owned())),
-            Entry::Nav
+            Entry::List(Screen::EcommerceList)
         );
         assert_eq!(path_slug(listing).as_deref(), Some("acme"));
         assert_eq!(path_slug(cart).as_deref(), Some("acme"));
@@ -1807,7 +2138,71 @@ mod tests {
         );
         assert_eq!(follow(&listing_entry, &listing_entry), None);
         let nav = entry_for("acme", Some("/holdings/acme/customers-sales/ecommerce".to_owned()));
-        assert_eq!(follow(&cart_entry, &nav), Some((Screen::Home, None)));
+        assert_eq!(
+            follow(&cart_entry, &nav),
+            Some((Screen::EcommerceList, None))
+        );
+    }
+
+    #[test]
+    fn ecommerce_section_opens_ecommerce_list_and_denies_foreign_or_unknown() {
+        let route = ecommerce_product_route("acme", Some("/?product=ecommerce"));
+        assert_eq!(
+            route.as_deref(),
+            Some("/holdings/acme/customers-sales/ecommerce")
+        );
+        assert_eq!(
+            ecommerce_product_route("acme", Some("/?product=%65commerce")).as_deref(),
+            route.as_deref()
+        );
+        let entry = entry_for("acme", route.clone());
+        assert_eq!(entry, Entry::List(Screen::EcommerceList));
+        assert_eq!(
+            follow(&Entry::Nav, &entry),
+            Some((Screen::EcommerceList, None))
+        );
+        assert_eq!(ecommerce_product_route("acme", Some("/?product=sales")), None);
+        assert_eq!(
+            entry_for("acme", Some("/?product=sales".to_owned())),
+            Entry::Nav
+        );
+        for raw in [
+            "/?product=Ecommerce",
+            "/?product=ecommerces",
+            "/?product=ecommerce&product=ecommerce",
+            "/?product",
+            "/?product=",
+            "/?product=bogus",
+            "/?company=evil&role=admin",
+        ] {
+            assert_eq!(ecommerce_product_route("acme", Some(raw)), None, "{raw:?}");
+        }
+        assert_eq!(ecommerce_product_route("", Some("/?product=ecommerce")), None);
+        assert_eq!(
+            ecommerce_product_route("ACME", Some("/?product=ecommerce")),
+            None
+        );
+        assert_eq!(entry_for("other", route.clone()), Entry::Unavailable);
+        let foreign = "/holdings/other/customers-sales/ecommerce?product=ecommerce";
+        assert_eq!(ecommerce_product_route("acme", Some(foreign)), None);
+        assert_eq!(
+            entry_for("acme", Some(foreign.to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            ecommerce_product_route(
+                "acme",
+                Some("/holdings/acme/customers-sales/ecommerce?product=ecommerce")
+            ),
+            None
+        );
+        let listing =
+            "/holdings/acme/customers-sales/ecommerce/records/ecommerce_listing/lst-1/overview?product=ecommerce";
+        assert_eq!(ecommerce_product_route("acme", Some(listing)), None);
+        assert_eq!(
+            entry_for("acme", Some(listing.to_owned())),
+            Entry::Link(Link::EcommerceListing("lst-1".to_owned()))
+        );
     }
 
     #[test]
@@ -2147,8 +2542,11 @@ mod tests {
             "acme",
             Some("/holdings/acme/branches/main/customers-sales/ecommerce".to_owned()),
         );
-        assert_eq!(scoped_nav, Entry::Nav);
-        assert_eq!(follow(&want, &scoped_nav), Some((Screen::Home, None)));
+        assert_eq!(scoped_nav, Entry::List(Screen::EcommerceList));
+        assert_eq!(
+            follow(&want, &scoped_nav),
+            Some((Screen::EcommerceList, None))
+        );
         for raw in [
             "/holdings/other/branches/main/customers-sales/ecommerce/records/ecommerce_cart/cart-1/overview",
             "/holdings/other/departments/ops/@record/customers-sales/ecommerce/records/ecommerce_cart/cart-1/overview",
@@ -2234,8 +2632,11 @@ mod tests {
             "acme",
             Some("/holdings/acme/departments/ops/customers-sales/ecommerce".to_owned()),
         );
-        assert_eq!(scoped_nav, Entry::Nav);
-        assert_eq!(follow(&want, &scoped_nav), Some((Screen::Home, None)));
+        assert_eq!(scoped_nav, Entry::List(Screen::EcommerceList));
+        assert_eq!(
+            follow(&want, &scoped_nav),
+            Some((Screen::EcommerceList, None))
+        );
         for raw in [
             "/holdings/other/branches/main/customers-sales/ecommerce/records/ecommerce_listing/lst-1/overview",
             "/holdings/other/departments/ops/@record/customers-sales/ecommerce/records/ecommerce_listing/lst-1/overview",
@@ -2701,8 +3102,21 @@ mod tests {
 
     #[test]
     fn marketing_links_are_boundary_validated_and_never_open_a_sales_record() {
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/marketing".to_owned())
+            ),
+            Entry::List(Screen::Marketing)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/marketing?recordSection=overview".to_owned())
+            ),
+            Entry::Unavailable
+        );
         for raw in [
-            "/holdings/acme/customers-sales/marketing",
             "/holdings/acme/customers-sales/marketing/cand-1",
             "/holdings/acme/customers-sales/marketing/cand-1/overview",
             "/holdings/acme/customers-sales/marketing/cand-1/overview?tab=lines&x=1",
@@ -2799,6 +3213,422 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn customer_authority_section_opens_identity_reviews_and_denies_foreign_or_unknown() {
+        let route = customer_authority_product_route("acme", Some("/?product=customer_authority"));
+        assert_eq!(
+            route.as_deref(),
+            Some("/holdings/acme/customers-sales/customers/reviews/identity")
+        );
+        assert_eq!(
+            customer_authority_product_route("acme", Some("/?product=customer%5Fauthority"))
+                .as_deref(),
+            route.as_deref()
+        );
+        let entry = entry_for("acme", route.clone());
+        assert_eq!(entry, Entry::List(Screen::CustomerIdentityReviews));
+        assert_eq!(
+            follow(&Entry::Nav, &entry),
+            Some((Screen::CustomerIdentityReviews, None))
+        );
+        assert_eq!(
+            customer_authority_product_route("acme", Some("/?product=sales")),
+            None
+        );
+        assert_eq!(
+            entry_for("acme", Some("/?product=sales".to_owned())),
+            Entry::Nav
+        );
+        for raw in [
+            "/?product=Customer_Authority",
+            "/?product=customer_authoritys",
+            "/?product=customer_authority&product=customer_authority",
+            "/?product",
+            "/?product=",
+            "/?product=bogus",
+            "/?company=evil&role=admin",
+        ] {
+            assert_eq!(
+                customer_authority_product_route("acme", Some(raw)),
+                None,
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            customer_authority_product_route("", Some("/?product=customer_authority")),
+            None
+        );
+        assert_eq!(
+            customer_authority_product_route("ACME", Some("/?product=customer_authority")),
+            None
+        );
+        assert_eq!(entry_for("other", route.clone()), Entry::Unavailable);
+        let foreign =
+            "/holdings/other/customers-sales/customers/reviews/identity?product=customer_authority";
+        assert_eq!(customer_authority_product_route("acme", Some(foreign)), None);
+        assert_eq!(
+            entry_for("acme", Some(foreign.to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            customer_authority_product_route(
+                "acme",
+                Some(
+                    "/holdings/acme/customers-sales/customers/reviews/identity?product=customer_authority"
+                )
+            ),
+            None
+        );
+        let detail =
+            "/holdings/acme/customers-sales/customers/reviews/identity/id-1/overview?product=customer_authority";
+        assert_eq!(customer_authority_product_route("acme", Some(detail)), None);
+        assert_eq!(entry_for("acme", Some(detail.to_owned())), Entry::Unavailable);
+        for raw in [
+            "/holdings/acme/customers/reviews/identity",
+            "/holdings/acme/customers-sales/bogus/customers/reviews/identity",
+            "/holdings/acme/customers-sales/customers-sales/customers/reviews/identity/id-1/overview",
+            "/holdings/acme/customers-sales/customers/reviews/access/acc-1/overview",
+            "/holdings/acme/customers-sales/customers/reviews/identity?recordSection%zz=history",
+            "/holdings/acme/customers-sales/customers/reviews/identity?%zz=1",
+            "/holdings/acme/customers-sales/customers/reviews/identity?%20recordSection=history",
+            "/holdings/acme/customers-sales/customers/reviews/identity?recordSection%20=history",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            customer_authority_product_route(
+                "acme",
+                Some(
+                    "/holdings/acme/customers-sales/customers/reviews/ident%69ty?product=customer_authority"
+                )
+            ),
+            None
+        );
+        assert_eq!(
+            customer_authority_product_route(
+                "acme",
+                Some(
+                    "/holdings/acme/customers-sales/customers/reviews/access/acc-1/overview?product=customer_authority"
+                )
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn marketing_section_opens_marketing_landing_and_denies_foreign_or_unknown() {
+        let route = marketing_product_route("acme", Some("/?product=marketing"));
+        assert_eq!(
+            route.as_deref(),
+            Some("/holdings/acme/customers-sales/marketing")
+        );
+        assert_eq!(
+            marketing_product_route("acme", Some("/?product=%6Darketing")).as_deref(),
+            route.as_deref()
+        );
+        let entry = entry_for("acme", route.clone());
+        assert_eq!(entry, Entry::List(Screen::Marketing));
+        assert_eq!(
+            follow(&Entry::Nav, &entry),
+            Some((Screen::Marketing, None))
+        );
+        for raw in [
+            "/holdings/acme/customers-sales/marketing",
+            "/holdings/acme/customers-sales/marketing?product=marketing",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::List(Screen::Marketing),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/@record/customers-sales/marketing",
+            "/holdings/acme/customers-sales/marketing/cand-1/overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        assert_eq!(marketing_product_route("acme", Some("/?product=sales")), None);
+        assert_eq!(
+            entry_for("acme", Some("/?product=sales".to_owned())),
+            Entry::Nav
+        );
+        for raw in [
+            "/?product=Marketing",
+            "/?product=marketings",
+            "/?product=marketing&product=marketing",
+            "/?product",
+            "/?product=",
+            "/?product=bogus",
+            "/?company=evil&role=admin",
+        ] {
+            assert_eq!(marketing_product_route("acme", Some(raw)), None, "{raw:?}");
+        }
+        assert_eq!(marketing_product_route("", Some("/?product=marketing")), None);
+        assert_eq!(
+            marketing_product_route("ACME", Some("/?product=marketing")),
+            None
+        );
+        assert_eq!(entry_for("other", route.clone()), Entry::Unavailable);
+        let foreign = "/holdings/other/customers-sales/marketing?product=marketing";
+        assert_eq!(marketing_product_route("acme", Some(foreign)), None);
+        assert_eq!(
+            entry_for("acme", Some(foreign.to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            marketing_product_route(
+                "acme",
+                Some("/holdings/acme/customers-sales/marketing?product=marketing")
+            ),
+            None
+        );
+        let record =
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?product=marketing";
+        assert_eq!(marketing_product_route("acme", Some(record)), None);
+    }
+
+    #[test]
+    fn marketing_campaign_sources_canonical_links_open_the_index_and_record_slot_opens_the_record()
+    {
+        for raw in [
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=form",
+            "/holdings/acme/branches/main/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+            "/holdings/acme/departments/ops/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+            assert_eq!(path_slug(raw).as_deref(), Some("acme"), "{raw}");
+            assert_eq!(
+                holding_slug("", Some(raw)),
+                Some("acme".to_owned()),
+                "{raw}"
+            );
+        }
+        let record = Entry::Link(Link::CampaignSources("camp-1".to_owned(), String::new()));
+        for raw in [
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1",
+            "/holdings/acme/branches/main/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+            "/holdings/acme/departments/ops/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+            "/holdings/acme/branches/main/departments/ops/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), record, "{raw}");
+            assert_eq!(path_slug(raw).as_deref(), Some("acme"), "{raw}");
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=form"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::CampaignSources("camp-1".to_owned(), "form".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?%73ource=form"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::CampaignSources("camp-1".to_owned(), "form".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source%20=form"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::CampaignSources("camp-1".to_owned(), String::new()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source+=form"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::CampaignSources("camp-1".to_owned(), String::new()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=Spring+launch"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::CampaignSources(
+                "camp-1".to_owned(),
+                "Spring launch".to_owned()
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=Spring%20launch"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::CampaignSources(
+                "camp-1".to_owned(),
+                "Spring launch".to_owned()
+            ))
+        );
+        let long_source = "s".repeat(180);
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source={long_source}"
+                ))
+            ),
+            Entry::Link(Link::CampaignSources("camp-1".to_owned(), long_source))
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &record),
+            Some((Screen::CampaignSources, Some(record_link(&record))))
+        );
+    }
+
+    #[test]
+    fn marketing_campaign_sources_links_fail_closed_on_bad_section_id_or_source() {
+        for raw in [
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/history",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/bogus",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/Overview",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/history",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/bogus",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview/extra",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/has space/overview",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp%2D1/overview",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?recordSection=overview",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?recordSection=overview",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=a&source=b",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?SOURCE=form",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=a&%73ource=b",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=%01",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=%zz",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source=%2",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?%zz=form",
+            "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?recordSection%zz=history",
+            "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?recordSection%zz=history",
+            "/holdings/other/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+            "/holdings/other/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/customers-sales/marketing/records/marketing_campaign_sources/{}/overview",
+                    "x".repeat(201)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview?source={}",
+                    "s".repeat(181)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            holding_slug(
+                "acme",
+                Some("/holdings/other/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview")
+            ),
+            None
+        );
+        let bad = entry_for(
+            "acme",
+            Some(
+                "/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/history"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(follow(&Entry::Nav, &bad), None);
+    }
+
+    fn record_link(entry: &Entry) -> Link {
+        match entry {
+            Entry::Link(link) => link.clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn standalone_mounts_campaign_sources_behind_the_gate() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("CampaignSourcesRecordView {").expect("mounted view");
+        assert!(gate_at < at, "CampaignSourcesRecordView must mount behind the gate");
+        assert_eq!(Screen::CampaignSources.key(), "sal-campaign-sources");
+        assert_eq!(Screen::CampaignSources.label(), "Campaign sources");
+        assert!(Screen::all().contains(&Screen::CampaignSources));
+        assert!(source.contains("SalesCampaignSourcesRecord(port.0, slug, id, source"));
+    }
+
+    #[test]
+    fn standalone_mounts_marketing_landing_behind_the_gate() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("MarketingView {").expect("mounted view");
+        assert!(gate_at < at, "MarketingView must mount behind the gate");
+        assert_eq!(Screen::Marketing.key(), "sal-marketing");
+        assert_eq!(Screen::Marketing.label(), "Marketing");
+        assert!(Screen::all().contains(&Screen::Marketing));
+        assert!(source.contains("SalesMarketing(port.0, slug)"));
+    }
+
+    #[test]
+    fn standalone_mounts_customer_identity_reviews_behind_the_gate() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("CustomerIdentityReviewsView {").expect("mounted view");
+        assert!(gate_at < at, "CustomerIdentityReviewsView must mount behind the gate");
+        assert_eq!(Screen::CustomerIdentityReviews.key(), "sal-customer-identity-reviews");
+        assert_eq!(Screen::CustomerIdentityReviews.label(), "Customer identity reviews");
+        assert!(Screen::all().contains(&Screen::CustomerIdentityReviews));
+        assert!(source.contains("SalesCustomerIdentityReviews(port.0, slug)"));
     }
 
     #[test]
@@ -3250,7 +4080,7 @@ mod tests {
             .find("crate::select::use_route_tick()")
             .expect("shared route tick hook");
         let gate_at = mount.find("Gate::Open").expect("gate");
-        let entry_at = mount.find("entry_for(&slug, raw)").expect("entry");
+        let entry_at = mount.find("entry_for(&slug, routed.or(raw))").expect("entry");
         assert!(hook_at < gate_at && gate_at < entry_at);
         assert!(mount.contains("let _seen_route = route_tick;"));
         let first = entry_for("acme", Some("/sales/acme/quote/q1".to_owned()));
@@ -3704,5 +4534,50 @@ mod tests {
             "{urls:?}"
         );
         assert!(urls.iter().all(|url| !url.contains("acme")), "{urls:?}");
+    }
+
+    #[test]
+    fn standalone_section_routes_open_owner_screens_behind_existing_gates() {
+        let raw = crate::select::section_route(crate::select::Product::Sales, "marketing");
+        assert_eq!(raw.as_deref(), Some("/?product=marketing"));
+        let routed = super::marketing_product_route("acme", raw.as_deref());
+        assert_eq!(
+            routed.as_deref(),
+            Some("/holdings/acme/customers-sales/marketing")
+        );
+        assert_eq!(
+            super::entry_for("acme", routed),
+            super::Entry::List(super::Screen::Marketing)
+        );
+        assert_eq!(super::marketing_product_route("", raw.as_deref()), None);
+        let raw = crate::select::section_route(crate::select::Product::Sales, "ecommerce");
+        assert_eq!(raw.as_deref(), Some("/?product=ecommerce"));
+        let routed = super::ecommerce_product_route("acme", raw.as_deref());
+        assert_eq!(
+            routed.as_deref(),
+            Some("/holdings/acme/customers-sales/ecommerce")
+        );
+        assert_eq!(
+            super::entry_for("acme", routed),
+            super::Entry::List(super::Screen::EcommerceList)
+        );
+        let raw =
+            crate::select::section_route(crate::select::Product::Sales, "customer_authority");
+        assert_eq!(raw.as_deref(), Some("/?product=customer_authority"));
+        let routed = super::customer_authority_product_route("acme", raw.as_deref());
+        assert_eq!(
+            routed.as_deref(),
+            Some("/holdings/acme/customers-sales/customers/reviews/identity")
+        );
+        assert_eq!(
+            super::entry_for("acme", routed),
+            super::Entry::List(super::Screen::CustomerIdentityReviews)
+        );
+        assert_eq!(
+            crate::select::section_route(crate::select::Product::Sales, "sales"),
+            None
+        );
+        let source = include_str!("sales.rs");
+        assert!(source.contains("standalone_section_route(crate::select::Product::Sales)"));
     }
 }

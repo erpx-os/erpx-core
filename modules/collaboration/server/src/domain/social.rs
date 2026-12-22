@@ -990,7 +990,10 @@ pub fn can_read_post(actor: &SocialActor, post: &PostSnapshot) -> bool {
         && match post.audience {
             Audience::Holding => true,
             Audience::Branch => {
-                post.branch_id == actor.branch_id
+                post.branch_id
+                    .as_deref()
+                    .zip(actor.branch_id.as_deref())
+                    .is_some_and(|(post, actor)| post == actor)
                     || post.department_id
                         .as_deref()
                         .zip(actor.department_id.as_deref())
@@ -1314,6 +1317,56 @@ mod tests {
         assert!(!can_read_post(&actor, &other));
         other.author_id = "user".into();
         assert!(can_read_post(&actor, &other));
+    }
+
+    #[test]
+    fn department_post_is_denied_without_branch_or_department() {
+        let mut actor = SocialActor {
+            user_id: "user".into(),
+            display_name: "User".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            can_share_company: false,
+            can_moderate: false,
+            can_hide_posts: false,
+        };
+        let post = PostSnapshot {
+            id: "post".into(),
+            author_id: "other".into(),
+            author_name: "Other".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: Some("dept".into()),
+            audience: Audience::Branch,
+            body: "Body".into(),
+            version: 1,
+            state: PostState::Published,
+            topics: vec![],
+            mentions: vec![],
+            linked_record: None,
+            content_json: None,
+            rich_content_json: None,
+            created_at: 1,
+        };
+        assert!(!can_read_post(&actor, &post));
+        assert_eq!(
+            require_published_post(&actor, &post).unwrap_err().code,
+            "POST_NOT_FOUND"
+        );
+        actor.department_id = Some("dept".into());
+        assert!(can_read_post(&actor, &post));
+        actor.department_id = Some("other".into());
+        assert!(!can_read_post(&actor, &post));
+        actor.branch_id = Some("branch".into());
+        actor.department_id = None;
+        assert!(!can_read_post(&actor, &post));
+        let mut own = post.clone();
+        own.department_id = None;
+        own.author_id = "user".into();
+        assert!(can_read_post(&actor, &own));
+        own.author_id = "other".into();
+        assert!(!can_read_post(&actor, &own));
     }
 
     #[test]

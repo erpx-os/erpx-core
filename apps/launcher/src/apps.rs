@@ -2922,4 +2922,105 @@ mod screen_tests {
         assert!(hook < gate_at);
         assert!(!mount.contains("watch_popstate"));
     }
+
+    #[test]
+    fn product_search_selects_supported_sections_and_denies_the_rest() {
+        use crate::select::{Product, product_from_search};
+        let supported = [
+            ("finance", Product::Finance),
+            ("sales", Product::Sales),
+            ("crm", Product::Crm),
+            ("support", Product::Support),
+            ("procurement", Product::Supply),
+            ("quality", Product::Quality),
+            ("legal", Product::Legal),
+            ("identity_access", Product::It),
+            ("customer_360", Product::Customer),
+            ("assets", Product::Assets),
+            ("manufacturing", Product::Manufacturing),
+            ("projects", Product::Projects),
+            ("learning", Product::Learn),
+            ("talent", Product::Recruit),
+            ("field_service", Product::Service),
+            ("agent", Product::Agent),
+            ("collaboration", Product::Apps),
+            ("pms", Product::Pms),
+            ("pos", Product::Pos),
+            ("benefits", Product::People),
+            ("customer_authority", Product::Sales),
+            ("marketing", Product::Sales),
+            ("manage_erpx", Product::Admin),
+            ("ecommerce", Product::Sales),
+            ("inventory", Product::Supply),
+            ("maintenance", Product::Assets),
+            ("planning", Product::Manufacturing),
+            ("brand", Product::Admin),
+            ("commercial", Product::Admin),
+            ("platform_administration", Product::Admin),
+            ("organization", Product::Admin),
+            ("operations", Product::Admin),
+        ];
+        let uncovered: [&str; 0] = [];
+        assert_eq!(supported.len() + uncovered.len(), 32);
+        for (section, product) in supported {
+            assert_eq!(
+                product_from_search(&format!("?product={section}")),
+                Some(product),
+                "{section}"
+            );
+            assert_eq!(
+                product_from_search(&format!("?product={}", product.slug())),
+                Some(product),
+                "{section}"
+            );
+        }
+        for section in uncovered {
+            assert_eq!(
+                product_from_search(&format!("?product={section}")),
+                None,
+                "{section}"
+            );
+        }
+        for search in [
+            "?product=Identity_Access",
+            "?product=PROCUREMENT",
+            "?product=customer360",
+            "?product=identity-access",
+            "?product=field-service",
+            "?product=Brand",
+            "?product=Commercial",
+            "?product=commercials",
+            "?product=Ecommerce",
+            "?product=ecommerces",
+            "?product=Inventory",
+            "?product=inventories",
+            "?product=Maintenance",
+            "?product=maintenances",
+            "?product=Planning",
+            "?product=planning&product=planning",
+            "?product=Platform_Administration",
+            "?product=platform-administration",
+            "?product=Customer_Authority",
+            "?product=customer_authority&product=customer_authority",
+            "?product=Marketing",
+            "?product=marketing&product=marketing",
+            "?product=Manage_Erpx",
+            "?product=manage-erpx",
+            "?product=manage_erpx&product=manage_erpx",
+            "?product=Organization",
+            "?product=organizations",
+            "?product=organization&product=organization",
+            "?product=Operations",
+            "?product=operations%20",
+            "?product=operations&product=operations",
+            "?product=finance&prod%75ct=sales",
+            "?prod%75ct=finance",
+            "?product=identity_access&product=finance",
+            "?product",
+            "?product=",
+            "?company=evil&role=admin",
+        ] {
+            assert_eq!(product_from_search(search), None, "{search:?}");
+        }
+    }
 }

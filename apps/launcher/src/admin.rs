@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_admin_product_ui::{
-    screens::AssignmentRecordSection, screens::CommercialPackagesScreen,
-    screens::DirectoryObjectsScreen, screens::IamWorkspaceScreen, screens::PositionRecord,
-    AdminEntry, AdminPort, HttpAdminPort, RecordKind,
+    screens::AssignmentRecordSection, screens::BrandWorkspaceScreen,
+    screens::CommercialPackagesScreen, screens::DirectoryObjectsScreen,
+    screens::IamWorkspaceScreen, screens::OperationsSection, screens::OrganizationWorkspaceScreen,
+    screens::PositionRecord, AdminEntry, AdminPort, HttpAdminPort, RecordKind,
 };
 
 use crate::select::{Gate, gate};
@@ -35,14 +36,198 @@ enum Entry {
     Assignment(String, String),
     Position(String, String),
     ProviderPackages,
+    PlatformOperations,
+    ManageErpx,
+    Organization,
+    Operations,
+    Brand,
     DirectoryObjects,
     Accounts,
     IamGroups,
     Unavailable,
 }
 
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn pct_strict(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_value(*bytes.get(index + 1)?)?;
+            let low = hex_value(*bytes.get(index + 2)?)?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn admin_section_root(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/product-entry" | "/dom" | "/dom/" | "/blitz" | "/blitz/"
+            | "/dom/product-entry" | "/blitz/product-entry"
+    )
+}
+
+fn platform_operations_entry(raw: &str) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((path, query)) = head.split_once('?') else {
+        return false;
+    };
+    if !admin_section_root(path) {
+        return false;
+    }
+    let mut count = 0;
+    let mut value = None;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            value = None;
+        } else if let Some(product) = pair.strip_prefix("product=") {
+            count += 1;
+            value = pct_strict(product);
+        }
+    }
+    count == 1 && value.as_deref() == Some("platform_administration")
+}
+
+fn manage_erpx_entry(raw: &str) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((path, query)) = head.split_once('?') else {
+        return false;
+    };
+    if !admin_section_root(path) {
+        return false;
+    }
+    let mut count = 0;
+    let mut value = None;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            value = None;
+        } else if let Some(product) = pair.strip_prefix("product=") {
+            count += 1;
+            value = pct_strict(product);
+        }
+    }
+    count == 1 && value.as_deref() == Some("manage_erpx")
+}
+
+fn operations_entry(raw: &str) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((path, query)) = head.split_once('?') else {
+        return false;
+    };
+    if !admin_section_root(path) {
+        return false;
+    }
+    let mut count = 0;
+    let mut value = None;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            value = None;
+        } else if let Some(product) = pair.strip_prefix("product=") {
+            count += 1;
+            value = pct_strict(product);
+        }
+    }
+    count == 1 && value.as_deref() == Some("operations")
+}
+
+fn organization_entry(raw: &str) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((path, query)) = head.split_once('?') else {
+        return false;
+    };
+    if !admin_section_root(path) {
+        return false;
+    }
+    let mut count = 0;
+    let mut value = None;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            value = None;
+        } else if let Some(product) = pair.strip_prefix("product=") {
+            count += 1;
+            value = pct_strict(product);
+        }
+    }
+    count == 1 && value.as_deref() == Some("organization")
+}
+
+fn brand_entry(raw: &str) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((path, query)) = head.split_once('?') else {
+        return false;
+    };
+    if !admin_section_root(path) {
+        return false;
+    }
+    let mut count = 0;
+    let mut value = None;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            value = None;
+        } else if let Some(product) = pair.strip_prefix("product=") {
+            count += 1;
+            value = pct_strict(product);
+        } else if pct_strict(pair.split_once('=').map(|(key, _)| key).unwrap_or(pair))
+            .as_deref()
+            == Some("product")
+        {
+            count += 1;
+            value = None;
+        }
+    }
+    count == 1 && value.as_deref() == Some("brand")
+}
+
 fn kind_ok(kind: &str) -> bool {
     RecordKind::parse(kind).is_some() || matches!(kind, "agent" | "agent_catalog")
+}
+
+fn commercial_entry(raw: &str) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((path, query)) = head.split_once('?') else {
+        return false;
+    };
+    if !admin_section_root(path) {
+        return false;
+    }
+    let mut count = 0;
+    let mut value = None;
+    for pair in query.trim_start_matches('?').split('&') {
+        if pair == "product" {
+            count += 1;
+            value = None;
+        } else if let Some(product) = pair.strip_prefix("product=") {
+            count += 1;
+            value = pct_strict(product);
+        } else if pct_strict(pair.split_once('=').map(|(key, _)| key).unwrap_or(pair))
+            .as_deref()
+            == Some("product")
+        {
+            count += 1;
+            value = None;
+        }
+    }
+    count == 1 && value.as_deref() == Some("commercial")
 }
 
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
@@ -50,6 +235,14 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let commercial_section = commercial_entry(&raw);
+    if commercial_section {
+        return if slug.is_empty() {
+            Entry::Unavailable
+        } else {
+            Entry::ProviderPackages
+        };
+    }
     if path.starts_with("/holdings/") {
         return entry_for_holding(path, slug);
     }
@@ -58,6 +251,37 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             return Entry::ProviderPackages;
         }
         return Entry::Unavailable;
+    }
+    if platform_operations_entry(&raw) {
+        return if slug == "erpx" {
+            Entry::PlatformOperations
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if manage_erpx_entry(&raw) {
+        return if slug == "erpx" {
+            Entry::ManageErpx
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if organization_entry(&raw) {
+        return if slug.is_empty() {
+            Entry::Unavailable
+        } else {
+            Entry::Organization
+        };
+    }
+    if operations_entry(&raw) {
+        return if slug == "erpx" {
+            Entry::Operations
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if !slug.is_empty() && brand_entry(&raw) {
+        return Entry::Brand;
     }
     if !path.starts_with("/admin/") {
         return Entry::Nav;
@@ -83,6 +307,60 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
 
 fn entry_for_holding(path: &str, slug: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() >= 4
+        && parts[1] == "holdings"
+        && parts[2] == "erpx"
+        && parts[3] == "erpx-management"
+        && slug == "erpx"
+        && (parts.len() == 4 || (parts.len() == 5 && parts[4].is_empty()))
+    {
+        return Entry::ManageErpx;
+    }
+    if parts.len() >= 4
+        && parts[1] == "holdings"
+        && parts[3] == "erpx-management"
+        && (parts.len() == 4 || (parts.len() == 5 && parts[4].is_empty()))
+    {
+        return Entry::Unavailable;
+    }
+    let scoped_owner = if parts.len() >= 6
+        && parts[1] == "holdings"
+        && parts[3] == "branches"
+        && parts[4].trim() == parts[4]
+        && id_ok(parts[4])
+        && !matches!(parts[4], "." | "..")
+    {
+        if parts.get(5) == Some(&"departments") {
+            if parts.len() >= 8
+                && parts[6].trim() == parts[6]
+                && id_ok(parts[6])
+                && !matches!(parts[6], "." | "..")
+            {
+                Some(7usize)
+            } else {
+                None
+            }
+        } else {
+            Some(5usize)
+        }
+    } else if parts.len() >= 6
+        && parts[1] == "holdings"
+        && parts[3] == "departments"
+        && parts[4].trim() == parts[4]
+        && id_ok(parts[4])
+        && !matches!(parts[4], "." | "..")
+    {
+        Some(5usize)
+    } else {
+        None
+    };
+    if scoped_owner.is_some_and(|owner| {
+        parts.get(owner) == Some(&"erpx-management")
+            && (parts.len() == owner + 1
+                || (parts.len() == owner + 2 && parts[owner + 1].is_empty()))
+    }) {
+        return Entry::Unavailable;
+    }
     if parts.len() >= 5
         && parts[1] == "holdings"
         && parts[3] == "erpx-management"
@@ -136,7 +414,7 @@ fn entry_for_holding(path: &str, slug: &str) -> Entry {
             return Entry::Unavailable;
         }
         if parts.len() == 7 {
-            return Entry::Nav;
+            return Entry::Organization;
         }
         if parts.len() > 9 {
             return Entry::Unavailable;
@@ -158,6 +436,62 @@ fn entry_for_holding(path: &str, slug: &str) -> Entry {
             "policies"
         };
         return Entry::Position(id.to_owned(), section.to_owned());
+    }
+    if parts.len() >= 5
+        && parts[1] == "holdings"
+        && parts[3] == "administration"
+        && parts[4] == "brand"
+    {
+        if slug.is_empty() || parts[2] != slug {
+            return Entry::Unavailable;
+        }
+        if parts.len() == 5 {
+            return Entry::Brand;
+        }
+        if parts.len() == 6 && parts[5].is_empty() {
+            return Entry::Unavailable;
+        }
+    }
+    if parts.len() >= 6
+        && parts[1] == "holdings"
+        && parts[3] == "administration"
+        && parts[4] == "technology"
+        && parts[5] == "organization"
+    {
+        if parts.len() == 6 {
+            return if slug.is_empty() || parts[2] != slug {
+                Entry::Unavailable
+            } else {
+                Entry::Organization
+            };
+        }
+        if parts.len() == 7 && parts[6].is_empty() {
+            return Entry::Unavailable;
+        }
+        if parts.len() == 7
+            && matches!(
+                parts[6],
+                "company" | "department" | "branch" | "level" | "person" | "team"
+            )
+        {
+            return if slug.is_empty() || parts[2] != slug {
+                Entry::Unavailable
+            } else {
+                Entry::Organization
+            };
+        }
+        if parts.len() == 7 && parts[6] == "unassigned" {
+            return Entry::Unavailable;
+        }
+        if parts.len() == 8
+            && parts[7].is_empty()
+            && matches!(
+                parts[6],
+                "company" | "department" | "branch" | "level" | "person" | "team" | "unassigned"
+            )
+        {
+            return Entry::Unavailable;
+        }
     }
     if parts.len() >= 7
         && parts[1] == "holdings"
@@ -221,7 +555,10 @@ fn raw_route(slug: &str) -> Option<String> {
         if let Some(route) = crate::select::setting("ERPX_ADMIN_ROUTE") {
             return Some(route);
         }
-        synthesized_route(slug)
+        if let Some(route) = synthesized_route(slug) {
+            return Some(route);
+        }
+        crate::select::standalone_section_route(crate::select::Product::Admin)
     }
 }
 
@@ -365,6 +702,24 @@ pub fn AdminStandalone() -> Element {
             { CommercialPackagesScreen(port, slug) }
         };
     }
+    if entry == Entry::PlatformOperations
+        || entry == Entry::ManageErpx
+        || entry == Entry::Operations
+    {
+        let mut platform_http = HttpAdminPort::new(
+            stand.base.clone(),
+            stand.slug.clone(),
+            stand.headers.clone(),
+            erpx_ui::live_transport(),
+        );
+        if let Some(user_id) = held_user.clone() {
+            platform_http = platform_http.with_context_user(user_id);
+        }
+        let platform_port: Arc<dyn AdminPort> = Arc::new(platform_http);
+        return rsx! {
+            { OperationsSection(platform_port, slug, None, None) }
+        };
+    }
     if entry == Entry::DirectoryObjects {
         return rsx! {
             { DirectoryObjectsScreen(port, slug) }
@@ -373,6 +728,16 @@ pub fn AdminStandalone() -> Element {
     if entry == Entry::Accounts || entry == Entry::IamGroups {
         return rsx! {
             { IamWorkspaceScreen(port, slug) }
+        };
+    }
+    if entry == Entry::Brand {
+        return rsx! {
+            { BrandWorkspaceScreen(port, slug) }
+        };
+    }
+    if entry == Entry::Organization {
+        return rsx! {
+            { OrganizationWorkspaceScreen(port, slug) }
         };
     }
     if let Entry::Assignment(id, section) = &entry {
@@ -399,6 +764,11 @@ pub fn AdminStandalone() -> Element {
         Entry::Link(kind, id) => (Some(kind), Some(id)),
         Entry::Nav
         | Entry::ProviderPackages
+        | Entry::PlatformOperations
+        | Entry::ManageErpx
+        | Entry::Organization
+        | Entry::Operations
+        | Entry::Brand
         | Entry::DirectoryObjects
         | Entry::Accounts
         | Entry::IamGroups
@@ -522,6 +892,263 @@ mod tests {
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
+    }
+
+    #[test]
+    fn platform_operations_section_opens_only_on_erpx_shared_entry() {
+        for raw in [
+            "/?product=platform_administration",
+            "/product-entry?product=platform_administration",
+            "/?product=platform_administration&tab=health",
+            "/?product=%70latform_administration",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::PlatformOperations,
+                "{raw}"
+            );
+        }
+        for slug in ["acme", "local", ""] {
+            assert_eq!(
+                super::entry_for(slug, Some("/?product=platform_administration".to_owned())),
+                super::Entry::Unavailable,
+                "{slug}"
+            );
+        }
+        for raw in [
+            "/?product=platform_administration&product=platform_administration",
+            "/?product",
+            "/?product=",
+            "/?product=Platform_Administration",
+            "/?product=platform-administration",
+            "/?product=platform_administratio",
+            "/nowhere?product=platform_administration",
+            "/?product=admin",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn standalone_mount_dispatches_platform_operations_to_operations_screen() {
+        let source = include_str!("admin.rs");
+        let start = source.find("pub fn AdminStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(source.contains("screens::OperationsSection"));
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let operations_at = mount
+            .find("Entry::PlatformOperations")
+            .expect("operations branch");
+        let screen_at = mount
+            .find("OperationsSection(platform_port, slug, None, None)")
+            .expect("screen");
+        let view = mount
+            .find("AdminEntry(port, slug, detail_kind, detail_id)")
+            .expect("view");
+        assert!(entry_at < operations_at && operations_at < screen_at && screen_at < view);
+        let branch = &mount[operations_at..screen_at];
+        assert!(branch.contains("HttpAdminPort::new"), "{branch}");
+        assert!(branch.contains(".with_context_user(user_id)"), "{branch}");
+        assert!(!branch.contains(".with_context(context)"), "{branch}");
+        assert!(!branch.contains("OperationsSection(port, slug"), "{branch}");
+    }
+    #[test]
+    fn manage_erpx_section_opens_operations_only_on_erpx_shared_entry() {
+        for raw in [
+            "/?product=manage_erpx",
+            "/product-entry?product=manage_erpx",
+            "/?product=manage_erpx&tab=health",
+            "/?product=%6Danage_erpx",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::ManageErpx,
+                "{raw}"
+            );
+        }
+        for slug in ["acme", "local", ""] {
+            assert_eq!(
+                super::entry_for(slug, Some("/?product=manage_erpx".to_owned())),
+                super::Entry::Unavailable,
+                "{slug}"
+            );
+        }
+        for raw in [
+            "/?product=manage_erpx&product=manage_erpx",
+            "/?product",
+            "/?product=",
+            "/?product=Manage_Erpx",
+            "/?product=manage-erpx",
+            "/?product=manage_erpxx",
+            "/nowhere?product=manage_erpx",
+            "/?product=admin",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn holding_erpx_management_opens_operations_only_in_erpx_holding() {
+        for raw in [
+            "/holdings/erpx/erpx-management",
+            "/holdings/erpx/erpx-management/",
+            "/holdings/erpx/erpx-management?product=manage_erpx",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::ManageErpx,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for("acme", Some("/holdings/acme/erpx-management".to_owned())),
+            super::Entry::Unavailable
+        );
+        assert_eq!(
+            super::entry_for("", Some("/holdings/erpx/erpx-management".to_owned())),
+            super::Entry::Unavailable
+        );
+    }
+    #[test]
+    fn holding_erpx_management_malformed_and_cross_holding_fails_closed() {
+        for raw in [
+            "/holdings/erpx/erpx-management?tab=health",
+            "/holdings/erpx/erpx-management#top",
+            "/holdings/erpx/erpx-management/?product=manage_erpx",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::ManageErpx,
+                "{raw}"
+            );
+        }
+        for (slug, raw) in [
+            ("erpx", "/holdings/acme/erpx-management"),
+            ("erpx", "/holdings/ERPX/erpx-management"),
+            ("ERPX", "/holdings/erpx/erpx-management"),
+            ("erpx", "/holdings//erpx-management"),
+            ("acme", "/holdings/acme/erpx-management?product=manage_erpx"),
+            ("erpx", "/holdings/%65rpx/erpx-management"),
+            ("acme", "/holdings/erpx/branches/main/erpx-management"),
+        ] {
+            assert_eq!(
+                super::entry_for(slug, Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{slug} {raw}"
+            );
+        }
+    }
+    #[test]
+    fn standalone_mount_dispatches_manage_erpx_to_operations_screen() {
+        let source = include_str!("admin.rs");
+        let start = source.find("pub fn AdminStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(source.contains("screens::OperationsSection"));
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let manage_at = mount.find("Entry::ManageErpx").expect("manage branch");
+        let screen_at = mount[manage_at..]
+            .find("OperationsSection(platform_port, slug, None, None)")
+            .map(|at| manage_at + at)
+            .expect("screen");
+        let view = mount
+            .find("AdminEntry(port, slug, detail_kind, detail_id)")
+            .expect("view");
+        assert!(entry_at < manage_at && manage_at < screen_at && screen_at < view);
+        let branch = &mount[manage_at..screen_at];
+        assert!(branch.contains("HttpAdminPort::new"), "{branch}");
+        assert!(branch.contains(".with_context_user(user_id)"), "{branch}");
+        assert!(!branch.contains(".with_context(context)"), "{branch}");
+        assert!(!branch.contains("OperationsSection(port, slug"), "{branch}");
+    }
+    #[test]
+    fn operations_section_opens_only_on_erpx_shared_entry() {
+        for raw in [
+            "/?product=operations",
+            "/product-entry?product=operations",
+            "/?product=operations&tab=health",
+            "/?product=%6fperations",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::Operations,
+                "{raw}"
+            );
+        }
+        for slug in ["acme", "local", ""] {
+            assert_eq!(
+                super::entry_for(slug, Some("/?product=operations".to_owned())),
+                super::Entry::Unavailable,
+                "{slug}"
+            );
+        }
+        for raw in [
+            "/?product=operations&product=operations",
+            "/?product",
+            "/?product=",
+            "/?product=Operations",
+            "/?product=OPERATIONS",
+            "/?product=operation",
+            "/?product=operationsx",
+            "/nowhere?product=operations",
+            "/?product=admin",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/erpx/projects-routines/operations?product=operations",
+            "/holdings/erpx/projects-routines/operations",
+            "/holdings/erpx/projects-routines/operations/op-1/overview?product=operations",
+        ] {
+            assert_ne!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::Operations,
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn standalone_mount_dispatches_operations_to_operations_screen() {
+        let source = include_str!("admin.rs");
+        let start = source.find("pub fn AdminStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(source.contains("screens::OperationsSection"));
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let operations_at = mount.find("Entry::Operations").expect("operations branch");
+        let screen_at = mount[operations_at..]
+            .find("OperationsSection(platform_port, slug, None, None)")
+            .map(|at| operations_at + at)
+            .expect("screen");
+        let view = mount
+            .find("AdminEntry(port, slug, detail_kind, detail_id)")
+            .expect("view");
+        assert!(entry_at < operations_at && operations_at < screen_at && screen_at < view);
+        let branch = &mount[operations_at..screen_at];
+        assert!(branch.contains("HttpAdminPort::new"), "{branch}");
+        assert!(branch.contains(".with_context_user(user_id)"), "{branch}");
+        assert!(!branch.contains(".with_context(context)"), "{branch}");
+        assert!(!branch.contains("OperationsSection(port, slug"), "{branch}");
     }
 
     #[test]
@@ -874,7 +1501,7 @@ mod tests {
         }
         assert_eq!(
             super::entry_for("acme", Some("/holdings/other/erpx-management".to_owned())),
-            super::Entry::Nav
+            super::Entry::Unavailable
         );
         assert_eq!(
             super::entry_for("acme", Some("/admin/acme/iam_assignment/asg-1".to_owned())),
@@ -1061,8 +1688,46 @@ mod tests {
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
         assert!(mount.contains("&stand.headers,"));
-        assert_eq!(mount.matches("HttpAdminPort::new").count(), 1);
+        assert_eq!(mount.matches("HttpAdminPort::new").count(), 2);
         assert_eq!(mount.matches("Arc::new(http)").count(), 1);
+        assert_eq!(mount.matches("Arc::new(platform_http)").count(), 1);
+        assert_eq!(mount.matches(".with_context(context)").count(), 1);
+        assert_eq!(
+            mount.matches("OperationsSection(platform_port, slug, None, None)").count(),
+            1
+        );
+        let platform = super::port_key(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            None,
+            Some("u-1"),
+        );
+        assert_eq!(
+            platform,
+            super::port_key("http://127.0.0.1:3100", "acme", &headers, None, Some("u-1"))
+        );
+        assert_ne!(platform, first);
+        assert_ne!(
+            platform,
+            super::port_key("http://127.0.0.1:3100", "acme", &headers, None, Some("u-2"))
+        );
+        assert_ne!(
+            platform,
+            super::port_key("http://127.0.0.1:3100", "acme", &headers, None, None)
+        );
+        assert_ne!(
+            platform,
+            super::port_key("http://127.0.0.1:3101", "acme", &headers, None, Some("u-1"))
+        );
+        assert_ne!(
+            platform,
+            super::port_key("http://127.0.0.1:3100", "north", &headers, None, Some("u-1"))
+        );
+        assert_ne!(
+            platform,
+            super::port_key("http://127.0.0.1:3100", "acme", &rotated, None, Some("u-1"))
+        );
         assert!(mount.contains("current.0 != key || current.1.is_none()"));
         let memo_at = mount.find("use_signal").expect("memo");
         let signin_at = mount.find("Sign in required").expect("sign in view");
@@ -1129,6 +1794,356 @@ mod tests {
                     .flatten();
             assert_eq!(super::gate(refused), Gate::SignInRequired);
         }
+    }
+
+    #[test]
+    fn holding_brand_workspace_opens_brand_screen_in_matching_holding() {
+        assert_eq!(
+            super::entry_for("acme", Some("/holdings/acme/administration/brand".to_owned())),
+            super::Entry::Brand
+        );
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some("/holdings/acme/administration/brand?product=brand".to_owned())
+            ),
+            super::Entry::Brand
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/?product=brand".to_owned())),
+            super::Entry::Brand
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/product-entry?product=brand".to_owned())),
+            super::Entry::Brand
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/?product=%62rand".to_owned())),
+            super::Entry::Brand,
+            "encoded brand value"
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/?product=br%61nd".to_owned())),
+            super::Entry::Brand,
+            "encoded brand value suffix"
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/product-entry?product=%62rand".to_owned())),
+            super::Entry::Brand,
+            "encoded brand value on product-entry"
+        );
+        let source =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/admin.rs"))
+                .expect("admin source");
+        assert!(source.contains("BrandWorkspaceScreen(port, slug)"));
+        assert!(source.contains("entry == Entry::Brand"));
+    }
+    #[test]
+    fn holding_brand_workspace_fails_closed_on_wrong_holding_or_unknown_section() {
+        for path in [
+            "/holdings/other/administration/brand",
+            "/holdings/ACME/administration/brand",
+            "/holdings//administration/brand",
+            "/holdings/acme/administration/brand/",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(path.to_owned())),
+                super::Entry::Unavailable,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            super::entry_for("", Some("/holdings/acme/administration/brand".to_owned())),
+            super::Entry::Unavailable
+        );
+        assert_eq!(
+            super::entry_for("", Some("/?product=brand".to_owned())),
+            super::Entry::Nav
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/?product=Brand".to_owned())),
+            super::Entry::Nav
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/?product=brand&product=brand".to_owned())),
+            super::Entry::Nav
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/?product=bogus".to_owned())),
+            super::Entry::Nav
+        );
+        assert_eq!(
+            super::entry_for("", Some("/product-entry?product=brand".to_owned())),
+            super::Entry::Nav,
+            "empty slug product-entry"
+        );
+        assert_eq!(
+            super::entry_for("", Some("/?product=%62rand".to_owned())),
+            super::Entry::Nav,
+            "empty slug encoded value"
+        );
+        for raw in [
+            "/?product=brand&product",
+            "/?product&product=brand",
+            "/?product=brand&product=bogus",
+            "/?product=%62rand&product=brand",
+            "/?prod%75ct=brand",
+            "/?%70roduct=brand",
+            "/?product=brand&prod%75ct=brand",
+            "/?prod%75ct=brand&product=brand",
+            "/?prod%75ct=bogus&product=brand",
+            "/?product=brand&%70roduct",
+            "/?prod%75ct=brand&prod%75ct=brand",
+            "/?product=%62rand%2",
+            "/?product=brand%C3",
+            "/?product=brand%",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn commercial_section_opens_provider_packages_via_admin_entry() {
+        for raw in [
+            "/?product=commercial",
+            "/product-entry?product=commercial",
+            "/?product=commercial#overview",
+            "/provider/commercial/packages?product=commercial",
+            "/?product=%63ommercial",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::ProviderPackages,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for("", Some("/?product=commercial".to_owned())),
+            super::Entry::Unavailable
+        );
+        for raw in [
+            "/?product=admin",
+            "/?product=commercial&product=commercial",
+            "/?product=commercials",
+            "/?product=Commercial",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn commercial_native_entry_opens_real_packages_and_fails_closed() {
+        for raw in [
+            "/?product=commercial",
+            "/product-entry?product=commercial",
+            "/dom?product=commercial",
+            "/dom/?product=commercial",
+            "/blitz?product=commercial",
+            "/blitz/?product=commercial",
+            "/dom/product-entry?product=commercial",
+            "/blitz/product-entry?product=commercial",
+            "/?product=%63ommercial",
+            "/?product=commercial#overview",
+            "/?company=evil&product=commercial",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::ProviderPackages,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for("erpx", Some("/?product=commercial".to_owned())),
+            super::Entry::ProviderPackages
+        );
+        for raw in ["/?product=commercial", "/dom?product=commercial"] {
+            assert_eq!(
+                super::entry_for("", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/?product=admin",
+            "/?product=commercials",
+            "/?product=Commercial",
+            "/?product=commercial&product=commercial",
+            "/?product=commercial&prod%75ct=sales",
+            "/?prod%75ct=commercial",
+            "/?product&product=commercial",
+            "/?product=%zz",
+            "/?product=",
+            "/domx?product=commercial",
+            "/blitzx?product=commercial",
+            "/nowhere?product=commercial",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+        let source = include_str!("admin.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("tests")];
+        assert!(production.contains("fn commercial_entry(raw: &str) -> bool"));
+        assert!(production.contains("let commercial_section = commercial_entry(&raw);"));
+        assert!(!production.contains("let commercial_section = false;"));
+        assert!(!production.contains("section_from_search"));
+    }
+    #[test]
+    fn admin_dom_blitz_roots_open_all_six_sections_and_fail_closed_on_unknown() {
+        let roots = [
+            "/dom",
+            "/dom/",
+            "/blitz",
+            "/blitz/",
+            "/dom/product-entry",
+            "/blitz/product-entry",
+        ];
+        for root in roots {
+            assert_eq!(
+                super::entry_for("acme", Some(format!("{root}?product=brand"))),
+                super::Entry::Brand,
+                "{root}"
+            );
+            assert_eq!(
+                super::entry_for("acme", Some(format!("{root}?product=commercial"))),
+                super::Entry::ProviderPackages,
+                "{root}"
+            );
+            assert_eq!(
+                super::entry_for("acme", Some(format!("{root}?product=organization"))),
+                super::Entry::Organization,
+                "{root}"
+            );
+            assert_eq!(
+                super::entry_for(
+                    "erpx",
+                    Some(format!("{root}?product=platform_administration"))
+                ),
+                super::Entry::PlatformOperations,
+                "{root}"
+            );
+            assert_eq!(
+                super::entry_for("erpx", Some(format!("{root}?product=manage_erpx"))),
+                super::Entry::ManageErpx,
+                "{root}"
+            );
+            assert_eq!(
+                super::entry_for("erpx", Some(format!("{root}?product=operations"))),
+                super::Entry::Operations,
+                "{root}"
+            );
+        }
+        for raw in [
+            "/dom?product=platform_administration",
+            "/blitz/product-entry?product=manage_erpx",
+            "/dom/?product=operations",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for("", Some("/dom?product=organization".to_owned())),
+            super::Entry::Unavailable
+        );
+        assert_eq!(
+            super::entry_for("", Some("/blitz/?product=commercial".to_owned())),
+            super::Entry::Unavailable
+        );
+        assert_eq!(
+            super::entry_for("", Some("/dom?product=brand".to_owned())),
+            super::Entry::Nav
+        );
+        for raw in [
+            "/dom?product=bogus",
+            "/blitz/product-entry?product=admin",
+            "/domx?product=brand",
+            "/blitzx?product=commercial",
+            "/nowhere?product=organization",
+            "/dom?product=Brand",
+            "/blitz?product=OPERATIONS",
+            "/dom?product=brand&product=brand",
+            "/blitz?product=commercial&product=commercial",
+            "/dom/product-entry/extra?product=brand",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn organization_bare_query_and_index_open_scoped_workspace_fail_closed() {
+        for raw in [
+            "/?product=organization",
+            "/product-entry?product=organization",
+            "/holdings/acme/administration/technology/organization",
+            "/holdings/acme/administration/technology/organization/position",
+            "/holdings/acme/administration/technology/organization/company",
+            "/holdings/acme/administration/technology/organization/department",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Organization,
+                "{raw}"
+            );
+        }
+        for (slug, raw) in [
+            ("", "/?product=organization"),
+            ("", "/holdings/acme/administration/technology/organization"),
+            (
+                "acme",
+                "/holdings/other/administration/technology/organization",
+            ),
+            (
+                "acme",
+                "/holdings/other/administration/technology/organization/position",
+            ),
+            (
+                "acme",
+                "/holdings/ACME/administration/technology/organization",
+            ),
+            (
+                "acme",
+                "/holdings/acme/administration/technology/organization/unassigned",
+            ),
+            (
+                "acme",
+                "/holdings/acme/administration/technology/organization/",
+            ),
+            (
+                "acme",
+                "/holdings/acme/administration/technology/organization/position/",
+            ),
+        ] {
+            assert_eq!(
+                super::entry_for(slug, Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{slug} {raw}"
+            );
+        }
+        let source = include_str!("admin.rs");
+        let start = source.find("pub fn AdminStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let screen_at = mount
+            .find("OrganizationWorkspaceScreen(port, slug)")
+            .expect("organization screen");
+        assert!(gate_at < screen_at);
+        assert!(source.contains("screens::OrganizationWorkspaceScreen"));
     }
 
     #[test]
@@ -1344,7 +2359,7 @@ mod tests {
                 "acme",
                 Some("/holdings/acme/administration/technology/organization/position".to_owned())
             ),
-            super::Entry::Nav
+            super::Entry::Organization
         );
         for kind in ["branch", "company", "department", "level", "person", "team", "unassigned"] {
             assert_eq!(
@@ -1627,5 +2642,47 @@ mod tests {
             ),
             super::Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn standalone_section_routes_open_admin_screens_behind_existing_gates() {
+        let route = crate::select::section_route(crate::select::Product::Admin, "brand");
+        assert_eq!(route.as_deref(), Some("/?product=brand"));
+        assert_eq!(super::entry_for("acme", route.clone()), super::Entry::Brand);
+        assert_eq!(super::entry_for("", route), super::Entry::Nav);
+        let route = crate::select::section_route(crate::select::Product::Admin, "commercial");
+        assert_eq!(route.as_deref(), Some("/?product=commercial"));
+        assert_eq!(
+            super::entry_for("acme", route.clone()),
+            super::Entry::ProviderPackages
+        );
+        assert_eq!(super::entry_for("", route), super::Entry::Unavailable);
+        let route = crate::select::section_route(crate::select::Product::Admin, "manage_erpx");
+        assert_eq!(super::entry_for("erpx", route.clone()), super::Entry::ManageErpx);
+        assert_eq!(super::entry_for("acme", route), super::Entry::Unavailable);
+        let route =
+            crate::select::section_route(crate::select::Product::Admin, "platform_administration");
+        assert_eq!(
+            super::entry_for("erpx", route.clone()),
+            super::Entry::PlatformOperations
+        );
+        assert_eq!(super::entry_for("acme", route), super::Entry::Unavailable);
+        let route = crate::select::section_route(crate::select::Product::Admin, "organization");
+        assert_eq!(
+            super::entry_for("acme", route.clone()),
+            super::Entry::Organization
+        );
+        assert_eq!(super::entry_for("", route), super::Entry::Unavailable);
+        let route = crate::select::section_route(crate::select::Product::Admin, "operations");
+        assert_eq!(super::entry_for("erpx", route.clone()), super::Entry::Operations);
+        assert_eq!(super::entry_for("acme", route), super::Entry::Unavailable);
+        assert_eq!(
+            crate::select::section_route(crate::select::Product::Admin, "admin"),
+            None
+        );
+        let source = include_str!("admin.rs");
+        assert!(source.contains("standalone_section_route(crate::select::Product::Admin)"));
+        let production = &source[..source.find("#[cfg(test)]").expect("tests")];
+        assert!(!production.contains("let commercial_section = false"));
     }
 }

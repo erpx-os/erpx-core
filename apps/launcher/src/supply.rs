@@ -388,11 +388,60 @@ enum Entry {
     Unavailable,
 }
 
+fn pct(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let digit = |byte: u8| -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = digit(*bytes.get(index + 1)?)?;
+            let lo = digit(*bytes.get(index + 2)?)?;
+            out.push(hi * 16 + lo);
+            index += 3;
+        } else if bytes[index] == b'+' {
+            out.push(b' ');
+            index += 1;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn inventory_product_query(query: Option<&str>) -> bool {
+    let Some(query) = query else {
+        return false;
+    };
+    let mut count = 0;
+    let mut inventory: Option<bool> = None;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            inventory = None;
+        } else if let Some(value) = pair.strip_prefix("product=") {
+            count += 1;
+            inventory = pct(value).map(|value| value == "inventory");
+        }
+    }
+    count == 1 && inventory == Some(true)
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let head = raw.split('#').next().unwrap_or_default();
+    let query = head.split_once('?').map(|(_, query)| query);
     if path.starts_with("/holdings/") {
         let parts: Vec<&str> = path.split('/').collect();
         let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
@@ -409,11 +458,21 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return entry_for_holding_landed_cost(path, slug);
     }
     if !path.starts_with("/supply/") {
+        if !slug.is_empty()
+            && matches!(path, "" | "/" | "/dom" | "/dom/" | "/blitz" | "/blitz/" | "/product-entry" | "/dom/product-entry" | "/blitz/product-entry")
+            && inventory_product_query(query)
+        {
+            return Entry::InventoryQualityHome;
+        }
         return Entry::Nav;
     }
     let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() == 3 && parts[1] == "supply" && parts[2] == slug {
-        return Entry::Nav;
+    if !slug.is_empty() && parts.len() == 3 && parts[1] == "supply" && parts[2] == slug {
+        return if inventory_product_query(query) {
+            Entry::InventoryQualityHome
+        } else {
+            Entry::Nav
+        };
     }
     if (parts.len() != 5 && parts.len() != 6)
         || parts[0] != ""
@@ -559,7 +618,10 @@ fn raw_route(slug: &str) -> Option<String> {
         if let Some(route) = crate::select::setting("ERPX_SUPPLY_ROUTE") {
             return Some(route);
         }
-        synthesized_route(slug)
+        if let Some(route) = synthesized_route(slug) {
+            return Some(route);
+        }
+        crate::select::standalone_section_route(crate::select::Product::Supply)
     }
 }
 
@@ -2014,6 +2076,67 @@ mod screen_tests {
     }
 
     #[test]
+    fn inventory_product_query_opens_inventory_quality_home_from_bare_roots() {
+        for raw in [
+            "/?product=inventory",
+            "?product=inventory",
+            "/product-entry?product=inventory",
+            "/supply/acme?product=inventory",
+            "/?product=%69nventory",
+            "/?x=1&product=inventory",
+            "/holdings/acme/inventory-quality?product=inventory",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::InventoryQualityHome,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for("acme", Some("/?product=inventory".to_owned()))
+            ),
+            Some((Screen::InventoryQualityHome, None))
+        );
+        for raw in [
+            "/?product=supply",
+            "/?product=procurement",
+            "/?product=Inventory",
+            "/?product=inventories",
+            "/?product=inventory&product=inventory",
+            "/?product",
+            "/?product=",
+            "/?product=%69nventory&product=supply",
+            "/nowhere?product=inventory",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        assert_eq!(
+            entry_for("", Some("/?product=inventory".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/other?product=inventory".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/other/inventory-quality?product=inventory".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/supply/acme/product-entry?product=inventory".to_owned())
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
     fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
         assert_eq!(
             entry_for("acme", Some("/supply/other/rfq/rfq-1".to_owned())),
@@ -2917,5 +3040,33 @@ mod screen_tests {
             let next = entry_for("acme", Some(path.to_owned()));
             assert_eq!(follow(&Entry::Nav, &next), Some((screen, Some(link))));
         }
+    }
+
+    #[test]
+    fn standalone_section_route_opens_inventory_home_behind_existing_gates() {
+        let route = crate::select::section_route(crate::select::Product::Supply, "inventory");
+        assert_eq!(route.as_deref(), Some("/?product=inventory"));
+        assert_eq!(
+            super::entry_for("acme", route.clone()),
+            super::Entry::InventoryQualityHome
+        );
+        assert_eq!(
+            super::follow(
+                &super::Entry::Nav,
+                &super::entry_for("acme", route.clone())
+            ),
+            Some((super::Screen::InventoryQualityHome, None))
+        );
+        assert_eq!(super::entry_for("", route), super::Entry::Nav);
+        assert_eq!(
+            crate::select::section_route(crate::select::Product::Supply, "procurement"),
+            None
+        );
+        assert_eq!(
+            super::entry_for("acme", Some("/?product=procurement".to_owned())),
+            super::Entry::Nav
+        );
+        let source = include_str!("supply.rs");
+        assert!(source.contains("standalone_section_route(crate::select::Product::Supply)"));
     }
 }

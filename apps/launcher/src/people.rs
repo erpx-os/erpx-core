@@ -404,6 +404,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         }
         return entry_for_holding_roster(path, slug, &raw);
     }
+    if !slug.is_empty() && matches!(path, "" | "/") {
+        return root_benefits_entry(&raw);
+    }
     if !path.starts_with("/people/") {
         return Entry::Nav;
     }
@@ -580,6 +583,44 @@ fn entry_for_holding_users_access(path: &str, slug: &str, raw: &str) -> Entry {
     Entry::Unavailable
 }
 
+fn root_benefits_entry(raw: &str) -> Entry {
+    let query = raw
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, query)| query);
+    let Some(query) = query else {
+        return Entry::Nav;
+    };
+    let mut found: Option<Option<String>> = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key_raw, value_raw) = pair.split_once('=').unwrap_or((pair, ""));
+        let Some(key) = pct_decode(key_raw) else {
+            return Entry::Unavailable;
+        };
+        if key != "product" {
+            continue;
+        }
+        if found.is_some() {
+            return Entry::Unavailable;
+        }
+        found = Some(pct_decode(value_raw));
+    }
+    match found {
+        Some(Some(value)) if value == "benefits" => {
+            if benefit_query_ok(raw) {
+                Entry::List(Screen::Benefits)
+            } else {
+                Entry::Unavailable
+            }
+        }
+        Some(Some(_)) => Entry::Nav,
+        Some(None) => Entry::Unavailable,
+        None => Entry::Nav,
+    }
+}
+
 fn entry_for_holding_benefits(path: &str, slug: &str, raw: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
     let base = if parts.get(3) == Some(&"@record") && parts.get(4) == Some(&"people-organization") {
@@ -737,7 +778,10 @@ fn raw_route(slug: &str) -> Option<String> {
         if let Some(route) = crate::select::setting("ERPX_PEOPLE_ROUTE") {
             return Some(route);
         }
-        synthesized_route(slug)
+        if let Some(route) = synthesized_route(slug) {
+            return Some(route);
+        }
+        crate::select::standalone_section_route(crate::select::Product::People)
     }
 }
 
@@ -3119,6 +3163,52 @@ mod tests {
     }
 
     #[test]
+    fn holding_benefits_bare_root_query_opens_benefits_list_and_denies_the_rest() {
+        for raw in [
+            "/?product=benefits",
+            "?product=benefits",
+            "/?product=benefit%73",
+            "/?product=benefits&recordSection=overview",
+            "/?product=benefits&company=other",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::List(Screen::Benefits),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/",
+            "",
+            "/?product=people",
+            "/?product=Benefits",
+            "/?product=benefits%20",
+            "/product-entry?product=benefits",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        for raw in [
+            "/?product=benefits&product=benefits",
+            "/?product=benefits&recordSection=history",
+            "/?product=benefits&recordSection=overview&recordSection=overview",
+            "/?product=%zz",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/?product=benefits".to_owned())),
+            Entry::Nav
+        );
+        let root = entry_for("acme", Some("/?product=people".to_owned()));
+        let benefits = entry_for("acme", Some("/?product=benefits".to_owned()));
+        assert_eq!(follow(&root, &benefits), Some((Screen::Benefits, None)));
+    }
+
+    #[test]
     fn holding_benefits_deep_links_wire_typed_screens_and_fail_closed() {
         let index = entry_for(
             "acme",
@@ -3733,5 +3823,29 @@ mod tests {
         assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
+    }
+
+    #[test]
+    fn standalone_section_route_opens_benefits_list_behind_existing_gates() {
+        let route = crate::select::section_route(crate::select::Product::People, "benefits");
+        assert_eq!(route.as_deref(), Some("/?product=benefits"));
+        assert_eq!(
+            super::entry_for("acme", route.clone()),
+            super::Entry::List(super::Screen::Benefits)
+        );
+        assert_eq!(
+            super::follow(
+                &super::Entry::Nav,
+                &super::entry_for("acme", route.clone())
+            ),
+            Some((super::Screen::Benefits, None))
+        );
+        assert_eq!(super::entry_for("", route), super::Entry::Nav);
+        assert_eq!(
+            crate::select::section_route(crate::select::Product::People, "people"),
+            None
+        );
+        let source = include_str!("people.rs");
+        assert!(source.contains("standalone_section_route(crate::select::Product::People)"));
     }
 }

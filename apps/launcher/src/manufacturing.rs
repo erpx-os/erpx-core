@@ -460,6 +460,35 @@ enum Entry {
     Unavailable,
 }
 
+fn planning_product_query(query: Option<&str>) -> bool {
+    let Some(query) = query else {
+        return false;
+    };
+    let mut count = 0;
+    let mut planning = false;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            planning = false;
+        } else if let Some(value) = pair.strip_prefix("product=") {
+            count += 1;
+            planning = decode_id(value).as_deref() == Some("planning");
+        }
+    }
+    count == 1 && planning
+}
+
+fn has_planning_product_pair(query: Option<&str>) -> bool {
+    query.is_some_and(|query| {
+        query.split('&').any(|pair| {
+            pair.strip_prefix("product=")
+                .and_then(decode_id)
+                .as_deref()
+                == Some("planning")
+        })
+    })
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -481,6 +510,14 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return entry_for_holding(path, slug, &raw);
     }
     if !path.starts_with("/manufacturing/") {
+        if !slug.is_empty() && matches!(path, "" | "/" | "/product-entry" | "/dom" | "/dom/" | "/blitz" | "/blitz/" | "/dom/product-entry" | "/blitz/product-entry") {
+            if planning_product_query(query) {
+                return Entry::Link(Link::Planning);
+            }
+            if has_planning_product_pair(query) {
+                return Entry::Unavailable;
+            }
+        }
         return Entry::Nav;
     }
     let parts: Vec<&str> = path.split('/').collect();
@@ -675,7 +712,10 @@ fn raw_route(slug: &str) -> Option<String> {
         if let Some(route) = crate::select::setting("ERPX_MANUFACTURING_ROUTE") {
             return Some(route);
         }
-        synthesized_route(slug)
+        if let Some(route) = synthesized_route(slug) {
+            return Some(route);
+        }
+        crate::select::standalone_section_route(crate::select::Product::Manufacturing)
     }
 }
 
@@ -2890,6 +2930,97 @@ mod tests {
     }
 
     #[test]
+    fn standalone_planning_product_query_opens_scenarios_fail_closed() {
+        for raw in [
+            "/?product=planning",
+            "?product=planning",
+            "/product-entry?product=planning",
+            "/dom?product=planning",
+            "/blitz?product=planning",
+            "/dom/product-entry?product=planning",
+            "/blitz/product-entry?product=planning",
+            "/?product=%70lanning",
+            "/?company=evil&role=admin&product=planning",
+            "/?product=planning&tab=lines",
+            "/?product=planning#top",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Planning),
+                "{raw}"
+            );
+            assert_eq!(
+                entry_screen(&entry_for("acme", Some(raw.to_owned()))),
+                Screen::Scenarios,
+                "{raw}"
+            );
+        }
+        let root = entry_for("acme", Some("/manufacturing/acme".to_owned()));
+        let planning = entry_for("acme", Some("/?product=planning".to_owned()));
+        assert_eq!(
+            follow(&root, &planning),
+            Some((Screen::Scenarios, Some(Link::Planning)))
+        );
+        assert_eq!(follow(&planning, &root), Some((Screen::Home, None)));
+        for raw in [
+            "/?product=manufacturing",
+            "/?product=bogus",
+            "/?product=Planning",
+            "/?product=PLANNING",
+            "/?product=planning%20",
+            "/?product=plan",
+            "/?product=",
+            "/?other=planning",
+            "/",
+            "/product-entry",
+            "/manufacturing/acme?product=planning",
+            "/holdings/other/production/planning",
+        ] {
+            assert_ne!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Planning),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some("/?product=bogus".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/other?product=planning".to_owned())),
+            Entry::Nav
+        );
+        for raw in [
+            "/?product=planning&product=planning",
+            "/?product=planning&product=manufacturing",
+            "/?product&product=planning",
+            "/?product=manufacturing&product=planning",
+            "/product-entry?product=planning&product=planning",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let source = include_str!("manufacturing.rs");
+        let start = source
+            .find("pub fn ManufacturingStandalone")
+            .expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let scenarios_at = mount.find("ScenariosView").expect("scenarios");
+        assert!(gate_at < scenarios_at);
+        assert!(mount.contains("Some(Link::Planning)"));
+        assert_eq!(
+            entry_for("", Some("/?product=planning".to_owned())),
+            Entry::Nav
+        );
+    }
+
+    #[test]
     fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
         assert_eq!(gate(None), Gate::SignInRequired);
         let context =
@@ -4429,6 +4560,25 @@ mod tests {
                 Screen::Recommendation,
                 Some(Link::Recommendation("rec1".to_owned()))
             ))
+        );
+    }
+
+    #[test]
+    fn standalone_section_route_opens_planning_behind_existing_gates() {
+        let route =
+            crate::select::section_route(crate::select::Product::Manufacturing, "planning");
+        assert_eq!(route.as_deref(), Some("/?product=planning"));
+        let entry = super::entry_for("acme", route.clone());
+        assert_eq!(entry, super::Entry::Link(super::Link::Planning));
+        assert_eq!(super::entry_screen(&entry), super::Screen::Scenarios);
+        assert_eq!(super::entry_for("", route), super::Entry::Nav);
+        assert_eq!(
+            crate::select::section_route(crate::select::Product::Manufacturing, "manufacturing"),
+            None
+        );
+        let source = include_str!("manufacturing.rs");
+        assert!(
+            source.contains("standalone_section_route(crate::select::Product::Manufacturing)")
         );
     }
 }

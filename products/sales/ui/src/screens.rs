@@ -10140,6 +10140,141 @@ fn mkc_denied_card() -> Element {
     }
 }
 
+pub fn mc_landing_campaigns<'a>(view: &'a RepView) -> Option<Vec<&'a RepOption>> {
+    if !view.access.marketing {
+        return None;
+    }
+    Some(view.campaigns.iter().collect())
+}
+
+pub fn mc_campaign_href(holding_slug: &str, campaign_id: &str) -> Option<String> {
+    if holding_slug.is_empty()
+        || holding_slug.trim() != holding_slug
+        || holding_slug.contains('/')
+        || holding_slug.contains('\\')
+        || holding_slug.contains('%')
+        || holding_slug
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+        || !mkc_record_ok(campaign_id, "overview")
+    {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{holding_slug}/@record/customers-sales/marketing/records/marketing_campaign_sources/{campaign_id}/overview"
+    ))
+}
+
+fn mc_denied_landing_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Marketing unavailable",
+            h2 { class: "sal-h2", "Marketing unavailable" }
+            p { class: "sal-muted", role: "alert", "{MC_RECORD_DENIED}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesMarketing(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}marketing", scope_key(&holding_slug, &port));
+    rsx! {
+        SalesMarketingBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn SalesMarketingBodyView(port: SalPort, holding_slug: String) -> Element {
+    sales_marketing_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn sales_marketing_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let landing_filters = RepFilters {
+                from: None,
+                to: None,
+                branch_id: None,
+                property_id: None,
+                campaign_id: None,
+                owner_id: None,
+            };
+            p.sales_report(&landing_filters).await
+        }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let got = report.read();
+    let (ready_view, waiting, view_error) = match view((*got).as_ref()) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
+    };
+    let landing = ready_view.as_ref().and_then(mc_landing_campaigns);
+    let denied = ready_view.is_some() && landing.is_none();
+    let rows: Vec<(String, String, Option<String>)> = landing
+        .as_ref()
+        .map(|held| {
+            held.iter()
+                .map(|campaign| {
+                    let title = if campaign.name.trim().is_empty() {
+                        campaign.id.clone()
+                    } else {
+                        campaign.name.clone()
+                    };
+                    (
+                        campaign.id.clone(),
+                        title,
+                        mc_campaign_href(&holding_slug, &campaign.id),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Marketing", &holding_slug)}
+            section { class: "sal-card", aria_label: "Marketing",
+                h2 { class: "sal-h2", "Marketing" }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if denied {
+                    {mc_denied_landing_card()}
+                }
+                if let Some(campaigns) = &landing {
+                    if campaigns.is_empty() {
+                        p { class: "sal-muted", "No campaigns in this scope." }
+                    }
+                    div { class: "sal-rows",
+                        for row in rows.iter() {
+                            div {
+                                key: "{row.0}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.1}" }
+                                    span { class: "sal-row-sub", "{row.0}" }
+                                }
+                                if let Some(href) = row.2.as_ref() {
+                                    a { class: "sal-btn sal-btn-ghost", href: "{href}", "Campaign sources" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SalesMarketingCandidateRecord(
     _port: Arc<dyn SalesPort>,
@@ -27252,5 +27387,98 @@ mod nt_record_tests {
             nt_record(Some(&foreign), "o1"),
             NtRecord::Denied
         ));
+    }
+}
+
+#[cfg(test)]
+mod mc_landing_tests {
+    use super::*;
+
+    fn rep_view(marketing: bool) -> RepView {
+        RepView {
+            from: "2026-01-01".to_owned(),
+            to: "2026-01-31".to_owned(),
+            branch_id: None,
+            property_id: None,
+            campaign_id: Some("camp-1".to_owned()),
+            owner_id: None,
+            access: RepAccess {
+                crm: true,
+                marketing,
+                hotel: false,
+                sales_revenue: true,
+                hotel_revenue: false,
+                costs: false,
+                revision: "r1".to_owned(),
+            },
+            metrics: Vec::new(),
+            definitions: Vec::new(),
+            transitions: Vec::new(),
+            loss_reasons: Vec::new(),
+            outcomes: vec![
+                RepOutcome {
+                    lead_id: "lead-1".to_owned(),
+                    source: "form".to_owned(),
+                    source_id: "cand-1".to_owned(),
+                    state: "won".to_owned(),
+                    available: true,
+                },
+                RepOutcome {
+                    lead_id: "lead-2".to_owned(),
+                    source: "ad".to_owned(),
+                    source_id: "cand-2".to_owned(),
+                    state: "open".to_owned(),
+                    available: false,
+                },
+                RepOutcome {
+                    lead_id: "lead-3".to_owned(),
+                    source: " ".to_owned(),
+                    source_id: "cand-3".to_owned(),
+                    state: "open".to_owned(),
+                    available: false,
+                },
+            ],
+            branches: Vec::new(),
+            properties: Vec::new(),
+            campaigns: vec![RepOption {
+                id: "camp-1".to_owned(),
+                name: "Spring launch".to_owned(),
+            }],
+            owners: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mc_landing_lists_authorized_campaigns_and_denies_without_marketing() {
+        let view = rep_view(true);
+        let campaigns = mc_landing_campaigns(&view).expect("authorised landing campaigns");
+        assert_eq!(campaigns.len(), 1);
+        assert_eq!(campaigns[0].id, "camp-1");
+        assert_eq!(campaigns[0].name, "Spring launch");
+        assert_eq!(
+            mc_campaign_href("acme", "camp-1").as_deref(),
+            Some("/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/camp-1/overview")
+        );
+        assert_eq!(mc_landing_campaigns(&rep_view(false)), None);
+        let mut empty = rep_view(true);
+        empty.campaigns.clear();
+        assert_eq!(mc_landing_campaigns(&empty), Some(Vec::new()));
+        for (slug, id) in [
+            ("", "camp-1"),
+            ("a/b", "camp-1"),
+            ("a b", "camp-1"),
+            ("acme", ""),
+            ("acme", "a/b"),
+            ("acme", "a b"),
+            ("acme", "camp%2D1"),
+        ] {
+            assert_eq!(mc_campaign_href(slug, id), None, "{slug:?} {id:?}");
+        }
+        assert_eq!(mc_campaign_href("acme", &"c".repeat(201)), None);
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn SalesMarketing(port: Arc<dyn SalesPort>, holding_slug: String)"));
+        assert!(source.contains("p.sales_report(&landing_filters).await"));
+        assert!(source.contains("mc_landing_campaigns"));
+        assert!(source.contains("mc_campaign_href(&holding_slug, &campaign.id)"));
     }
 }

@@ -27,12 +27,13 @@ use crate::port::{
     ReadinessReviewState,
     ReadinessRevokeDraft, ReadinessRevokeReceipt, ReadinessScope, ReadinessSubmitDraft,
     ReadinessSubmitReceipt, ReadinessWorkspace, RecordKind, Session, SessionAction, SessionChange,
-    MIGRATION_TRACK, OperationsWorkspace, PlatformDeadLetterRow, PlatformHoldingOp,
+    MIGRATION_TRACK, OrganizationIndexRecord, OperationsWorkspace, PlatformDeadLetterRow, PlatformHoldingOp,
     PlatformProvisionRow, PlatformSlot, ProvisionHoldingDraft, ProvisionHoldingResult,
     RecoverDeadLetterDraft, RecoverDeadLetterResult, RunMigrationDraft, RunMigrationResult,
     TECH_ID_LIMIT, TECH_REASON_LIMIT, TechnologyApplication, TechnologyOperation,
     TechnologyOrganizationPosition, TechnologyOrganizationWorkspace, TechnologyWorkspace,
     VersionAction, VersionChange, invite_date_ok, ops_holding_id_ok,
+    organization_index_record,
     ops_slug_ok, readiness_criterion_permission,
 };
 
@@ -11102,6 +11103,179 @@ fn position_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
     }
 }
 
+pub fn organization_directory_note(can_read_directory: bool) -> Option<String> {
+    if can_read_directory {
+        None
+    } else {
+        Some(
+            "The organization directory needs the iam.read permission in a holding-level scope."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn organization_unit_rows(workspace: &TechnologyOrganizationWorkspace) -> Vec<Row> {
+    workspace
+        .nodes
+        .iter()
+        .map(|node| Row {
+            id: node.id.clone(),
+            title: node.display_name.clone(),
+            sub: join_bits(&[&node.kind, &node.status]),
+            amount: node.slug.clone(),
+        })
+        .collect()
+}
+
+pub fn organization_position_rows(workspace: &TechnologyOrganizationWorkspace) -> Vec<Row> {
+    workspace
+        .positions
+        .iter()
+        .map(|row| Row {
+            id: row.id.clone(),
+            title: row.title.clone(),
+            sub: join_bits(&[
+                &organization_node_name(workspace, Some(&row.company_id)),
+                &organization_node_name(workspace, row.branch_id.as_deref()),
+            ]),
+            amount: if row.active {
+                "Active".to_owned()
+            } else {
+                "Inactive".to_owned()
+            },
+        })
+        .collect()
+}
+
+pub fn organization_level_rows(workspace: &TechnologyOrganizationWorkspace) -> Vec<Row> {
+    workspace
+        .levels
+        .iter()
+        .map(|level| Row {
+            id: level.id.clone(),
+            title: level.name.clone(),
+            sub: level.level_number.to_string(),
+            amount: String::new(),
+        })
+        .collect()
+}
+
+pub fn organization_people_rows(workspace: &TechnologyOrganizationWorkspace) -> Vec<Row> {
+    workspace
+        .people
+        .iter()
+        .map(|person| Row {
+            id: person.engagement_id.clone(),
+            title: person.legal_name.clone(),
+            sub: join_bits(&[&person.status, &person.job_title]),
+            amount: person.level_name.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn organization_index_view(
+    workspace: &TechnologyOrganizationWorkspace,
+    index: &OrganizationIndexRecord,
+) -> Element {
+    let units = organization_unit_rows(workspace);
+    let positions = organization_position_rows(workspace);
+    let levels = organization_level_rows(workspace);
+    let people = organization_people_rows(workspace);
+    rsx! {
+        div {
+            dl { class: "ad-fields",
+                {field("People", &index.engagement_ids.len().to_string())}
+                {field("Positions", &index.position_ids.len().to_string())}
+                {field("Organization units", &index.node_ids.len().to_string())}
+                {field("Levels", &index.level_ids.len().to_string())}
+            }
+            if let Some(note) = organization_directory_note(index.can_read_directory) {
+                p { class: "ad-muted", role: "alert", "{note}" }
+            } else {
+                h2 { class: "ad-h2", "Organization units" }
+                if units.is_empty() {
+                    p { class: "ad-muted", "No organization units are available in this workspace yet." }
+                } else {
+                    {row_list(&units)}
+                }
+                h2 { class: "ad-h2", "Positions" }
+                if positions.is_empty() {
+                    p { class: "ad-muted", "No positions are available in this workspace yet." }
+                } else {
+                    {row_list(&positions)}
+                }
+                h2 { class: "ad-h2", "Levels" }
+                if levels.is_empty() {
+                    p { class: "ad-muted", "No levels are available in this workspace yet." }
+                } else {
+                    {row_list(&levels)}
+                }
+                h2 { class: "ad-h2", "People" }
+                if people.is_empty() {
+                    p { class: "ad-muted", "No people are available in this workspace yet." }
+                } else {
+                    {row_list(&people)}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OrganizationWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}organization",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        OrganizationWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn OrganizationWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    organization_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn organization_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let workspace = p.get_technology_organization().await?;
+            let access = p.access().await?;
+            Ok((workspace, access))
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready((workspace, access)) => {
+            match organization_index_record(workspace, access, &workspace.company_id) {
+                Ok(index) => organization_index_view(workspace, &index),
+                Err(AdminError::NotFound) => not_found("Organization"),
+                Err(AdminError::Forbidden) => rsx! { p { class: "ad-muted", role: "alert", "Your role cannot open this organization workspace." } },
+                Err(error) => fail_block(&error, retry),
+            }
+        }
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Organization", &holding_slug)}
+            section { class: "ad-card", aria_label: "Organization workspace",
+                {body}
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn UsageGroupRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let scope = format!(
@@ -12108,6 +12282,126 @@ mod tests {
         ) -> crate::port::Fut<'a, Option<crate::port::RecordDetail>> {
             Box::pin(async move { Ok(None) })
         }
+    }
+
+    #[test]
+    fn organization_workspace_binds_company_index_and_gates_directory() {
+        let mut workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![crate::port::TechnologyOrganizationPerson {
+                person_id: "p1".into(),
+                user_id: None,
+                legal_name: "Person One".into(),
+                email: None,
+                engagement_id: "e1".into(),
+                engagement_version: 1,
+                person_version: 1,
+                company_id: "co1".into(),
+                branch_id: None,
+                department_id: None,
+                position_id: Some("pos1".into()),
+                manager_person_id: None,
+                level_id: Some("lv1".into()),
+                level_number: Some(2),
+                level_name: Some("Level Two".into()),
+                status: "active".into(),
+                person_status: "active".into(),
+                start_date: "2026-01-01".into(),
+                end_date: None,
+                job_title: "Engineer".into(),
+                issues: Vec::new(),
+            }],
+            positions: vec![crate::port::TechnologyOrganizationPosition {
+                id: "pos1".into(),
+                company_id: "co1".into(),
+                branch_id: None,
+                department_id: None,
+                title: "Engineer".into(),
+                level_id: "lv1".into(),
+                level_number: 2,
+                reports_to_position_id: None,
+                requirements: None,
+                is_ceo: false,
+                roster_required: false,
+                active: true,
+                version: 1,
+            }],
+            nodes: vec![crate::port::TechnologyOrganizationNode {
+                id: "co1".into(),
+                kind: "company".into(),
+                slug: "acme".into(),
+                display_name: "Acme".into(),
+                branch_id: None,
+                status: "active".into(),
+                hierarchy_revision: 1,
+            }],
+            levels: vec![crate::port::TechnologyOrganizationLevel {
+                id: "lv1".into(),
+                name: "Level Two".into(),
+                level_number: 2,
+            }],
+        };
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let index = organization_index_record(&workspace, &read, &workspace.company_id)
+            .expect("bound company index");
+        assert_eq!(index.company_id, "co1");
+        assert!(index.can_read_directory);
+        assert_eq!(index.engagement_ids, vec!["e1".to_owned()]);
+        assert_eq!(index.position_ids, vec!["pos1".to_owned()]);
+        assert_eq!(index.node_ids, vec!["co1".to_owned()]);
+        assert_eq!(index.level_ids, vec!["lv1".to_owned()]);
+        assert_eq!(
+            organization_index_record(&workspace, &read, "co2"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            organization_index_record(&workspace, &read, ""),
+            Err(AdminError::NotFound)
+        );
+        let branched = Access {
+            iam_read: true,
+            scope_kind: Some("branch".into()),
+            ..Access::none()
+        };
+        let scoped = organization_index_record(&workspace, &branched, "co1")
+            .expect("branch scoped index");
+        assert!(!scoped.can_read_directory);
+        assert!(organization_directory_note(false).is_some());
+        assert_eq!(organization_directory_note(true), None);
+        workspace.people[0].company_id = "co2".into();
+        assert!(organization_index_record(&workspace, &read, "co1").is_err());
+        workspace.people[0].company_id = "co1".into();
+        let units = organization_unit_rows(&workspace);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].title, "Acme");
+        let positions = organization_position_rows(&workspace);
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].title, "Engineer");
+        assert_eq!(positions[0].amount, "Active");
+        let levels = organization_level_rows(&workspace);
+        assert_eq!(levels.len(), 1);
+        assert_eq!(levels[0].sub, "2");
+        let people = organization_people_rows(&workspace);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].title, "Person One");
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn organization_workspace_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("organization_index_record(workspace, access, &workspace.company_id)"));
+        assert!(body.contains("organization_index_view(workspace, &index)"));
+        assert!(body.contains("fail_block(error, retry)"));
+        let view = &source[source.find("fn organization_index_view(").unwrap()
+            ..source.find("pub fn OrganizationWorkspaceScreen(").unwrap()];
+        assert!(view.contains("organization_directory_note(index.can_read_directory)"));
+        assert!(view.contains("organization_people_rows(workspace)"));
     }
 
     #[test]

@@ -91,9 +91,105 @@ fn clean_id(text: &str) -> Option<String> {
     id_ok(text).then(|| text.to_owned())
 }
 
+fn pct_decode_once(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = char::from(*bytes.get(index + 1)?).to_digit(16)?;
+            let low = char::from(*bytes.get(index + 2)?).to_digit(16)?;
+            out.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn pct_decode(text: &str) -> Option<String> {
+    let decoded = pct_decode_once(text)?;
+    let out = decoded.as_bytes();
+    let suspect = |byte: u8| {
+        byte <= 0x20 || byte == 0x7f || matches!(byte, b'/' | b'\\' | b'?' | b'#')
+    };
+    let mut scan = 0;
+    while scan + 2 < out.len() {
+        if out[scan] == b'%' {
+            let byte = char::from(out[scan + 1])
+                .to_digit(16)
+                .zip(char::from(out[scan + 2]).to_digit(16))
+                .map(|(high, low)| (high * 16 + low) as u8);
+            if let Some(byte) = byte {
+                let chained = byte == b'%'
+                    && scan + 4 < out.len()
+                    && char::from(out[scan + 3])
+                        .to_digit(16)
+                        .zip(char::from(out[scan + 4]).to_digit(16))
+                        .is_some_and(|(high, low)| suspect((high * 16 + low) as u8));
+                if suspect(byte) || chained {
+                    return None;
+                }
+            }
+        }
+        scan += 1;
+    }
+    Some(decoded)
+}
+
 fn section_query_ok(kind: &str, raw: &str) -> bool {
     let allowed = record_sections(kind);
     record_section_query_ok(raw, &allowed)
+}
+
+fn decode_key(value: &str) -> String {
+    pct_decode(&value.replace('+', " ")).unwrap_or_default()
+}
+
+fn query_param(raw: &str, key: &str) -> Option<String> {
+    let query = raw.split('#').next()?.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if decode_key(name) == key {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pct_decode(value)?);
+        }
+    }
+    found
+}
+
+fn maintenance_product_route(slug: &str, raw: Option<&str>) -> Option<String> {
+    if slug.is_empty()
+        || slug.len() > 128
+        || !slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+    {
+        return None;
+    }
+    let raw = raw?;
+    if query_param(raw, "product").as_deref() != Some("maintenance") {
+        return None;
+    }
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let bare = matches!(
+        path,
+        "" | "/" | "/dom" | "/dom/" | "/blitz" | "/blitz/" | "/product-entry"
+            | "/dom/product-entry" | "/blitz/product-entry"
+    ) || path == format!("/assets/{slug}")
+        || path == format!("/assets/{slug}/product-entry");
+    if !bare {
+        return None;
+    }
+    Some(format!("/holdings/{slug}/services/assets/maintenance"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,7 +337,10 @@ fn raw_route(slug: &str) -> Option<String> {
         if let Some(route) = crate::select::setting("ERPX_ASSETS_ROUTE") {
             return Some(route);
         }
-        synthesized_route(slug)
+        if let Some(route) = synthesized_route(slug) {
+            return Some(route);
+        }
+        crate::select::standalone_section_route(crate::select::Product::Assets)
     }
 }
 
@@ -467,7 +566,11 @@ pub fn AssetsStandalone() -> Element {
         port_memo.set((key.clone(), Some(built)));
     }
     let port = port_memo.read().clone().1.expect("memoized assets port");
-    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
+    let raw_route_value = raw_route(&stand.slug);
+    let entry = entry_for(
+        &stand.slug,
+        maintenance_product_route(&stand.slug, raw_route_value.as_deref()).or(raw_route_value),
+    );
     let slug = stand.slug;
     let linked_screen = match &entry {
         Entry::Link(Link::Asset(_)) => Screen::Asset,
@@ -672,9 +775,73 @@ pub fn AssetsStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, clean_id, entry_for, follow, gate, id_ok, port_key, scope_key,
+        Entry, Gate, Link, Screen, clean_id, entry_for, follow, gate, id_ok,
+        maintenance_product_route, port_key, scope_key,
         section_query_ok, stamp,
     };
+
+    #[test]
+    fn maintenance_section_opens_work_list_and_denies_foreign_or_unknown() {
+        let route = maintenance_product_route("acme", Some("/?product=maintenance"));
+        assert_eq!(
+            route.as_deref(),
+            Some("/holdings/acme/services/assets/maintenance")
+        );
+        let entry = entry_for("acme", route.clone());
+        assert_eq!(entry, Entry::Link(Link::WorkList));
+        assert_eq!(
+            follow(&Entry::Nav, &entry),
+            Some((Screen::Work, Some(Link::WorkList)))
+        );
+        assert_eq!(maintenance_product_route("acme", Some("/?product=assets")), None);
+        assert_eq!(entry_for("acme", Some("/?product=assets".to_owned())), Entry::Nav);
+        for raw in [
+            "/?product=Maintenance",
+            "/?product=maintenances",
+            "/?product=maintenance&product=assets",
+            "/?product",
+            "/?product=",
+            "/?company=evil&role=admin",
+        ] {
+            assert_eq!(maintenance_product_route("acme", Some(raw)), None, "{raw:?}");
+        }
+        assert_eq!(maintenance_product_route("", Some("/?product=maintenance")), None);
+        assert_eq!(
+            entry_for("other", route.clone()),
+            Entry::Unavailable
+        );
+        let foreign = "/holdings/other/services/assets/maintenance?product=maintenance";
+        assert_eq!(maintenance_product_route("acme", Some(foreign)), None);
+        assert_eq!(
+            entry_for("acme", Some(foreign.to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            maintenance_product_route(
+                "acme",
+                Some("/holdings/acme/services/assets/maintenance?product=maintenance")
+            ),
+            None
+        );
+        for raw in [
+            "/nowhere?product=maintenance",
+            "/holdings?product=maintenance",
+            "/assets/other?product=maintenance",
+        ] {
+            assert_eq!(maintenance_product_route("acme", Some(raw)), None, "{raw:?}");
+        }
+        for raw in [
+            "/assets/acme?product=maintenance",
+            "/assets/acme/product-entry?product=maintenance",
+            "/product-entry?product=maintenance",
+        ] {
+            assert_eq!(
+                maintenance_product_route("acme", Some(raw)).as_deref(),
+                Some("/holdings/acme/services/assets/maintenance"),
+                "{raw:?}"
+            );
+        }
+    }
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -1565,5 +1732,29 @@ mod tests {
         let memo_at = mount.find("let mut port_memo = use_signal").expect("memo");
         let built_at = mount.find("Arc::new(http)").expect("built port");
         assert!(gate_at < memo_at && memo_at < built_at);
+    }
+
+    #[test]
+    fn standalone_section_route_opens_maintenance_list_behind_existing_gates() {
+        let raw = crate::select::section_route(crate::select::Product::Assets, "maintenance");
+        assert_eq!(raw.as_deref(), Some("/?product=maintenance"));
+        let routed = super::maintenance_product_route("acme", raw.as_deref());
+        assert_eq!(
+            routed.as_deref(),
+            Some("/holdings/acme/services/assets/maintenance")
+        );
+        let entry = super::entry_for("acme", routed);
+        assert_eq!(entry, super::Entry::Link(super::Link::WorkList));
+        assert_eq!(
+            super::follow(&super::Entry::Nav, &entry),
+            Some((super::Screen::Work, Some(super::Link::WorkList)))
+        );
+        assert_eq!(super::maintenance_product_route("", raw.as_deref()), None);
+        assert_eq!(
+            crate::select::section_route(crate::select::Product::Assets, "assets"),
+            None
+        );
+        let source = include_str!("assets.rs");
+        assert!(source.contains("standalone_section_route(crate::select::Product::Assets)"));
     }
 }
