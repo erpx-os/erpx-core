@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, request, type ClientRequest, type IncomingMessage } from 'node:http';
-import { connect } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import { expect, it } from 'vitest';
 import { appDefinition, appIds } from '@erpx/platform-contracts/apps';
 import { consoleWorkspaceCutoverBlockers } from '../../../scripts/local/console-workspace-cutover';
@@ -2696,3 +2696,96 @@ it('stamps holding usage scope only for billing-authorized owner and branch assi
   expect(stubRun.calls[0]).toEqual({ method: 'GET', scope: 'holding', branch: undefined, url: '/api/v1/holdings/acme/usage', user: 'native-user' });
   expect(stubRun.fetches).toEqual({ assignments: 0, workctx: 0 });
 }, 60_000);
+
+it('compiled gateway rejects cross-holding native requests', async () => {
+  const { startCompiledWorkspaceGateway } = await import('../../../scripts/local/compiled-workspace-gateway');
+  const profileKeys = ['NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE', 'ERPX_NATIVE_ORIGIN_PROFILE'] as const;
+  const savedProfiles = profileKeys.map(key => process.env[key]);
+  for (const key of profileKeys) delete process.env[key];
+  const calls: Array<{ method: string | undefined; url: string | undefined }> = [];
+  const upgrades: Array<{ url: string | undefined }> = [];
+  const upgradeSockets = new Set<Socket>();
+  const backend = createServer((req, res) => {
+    calls.push({ method: req.method, url: req.url });
+    req.resume();
+    req.once('end', () => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true}'); });
+  });
+  backend.on('upgrade', (req, socket) => {
+    upgrades.push({ url: req.url });
+    const backendSocket = socket as unknown as Socket;
+    upgradeSockets.add(backendSocket);
+    backendSocket.once('close', () => upgradeSockets.delete(backendSocket));
+    backendSocket.on('error', () => backendSocket.destroy());
+    backendSocket.once('end', () => backendSocket.destroy());
+    backendSocket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n');
+  });
+  let gateway: Awaited<ReturnType<typeof startCompiledWorkspaceGateway>> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => { backend.once('error', reject); backend.listen(0, '127.0.0.1', resolve); });
+    const apiAddress = backend.address();
+    if (!apiAddress || typeof apiAddress === 'string') throw new Error('BACKEND_PORT_UNAVAILABLE');
+    const probe = createServer();
+    await new Promise<void>((resolve, reject) => { probe.once('error', reject); probe.listen(0, '127.0.0.1', resolve); });
+    const probeAddress = probe.address();
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    if (!probeAddress || typeof probeAddress === 'string') throw new Error('GATEWAY_PORT_UNAVAILABLE');
+    const routing = compiledRouting();
+    const send = (host: string, method: string, path: string, headers: Record<string, string> = {}) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: probeAddress.port, path, method, headers: { Host: host, ...headers }, agent: false }, res => {
+        let body = ''; res.on('data', chunk => body += chunk); res.once('end', () => resolve({ status: res.statusCode!, body }));
+      });
+      req.once('error', reject); req.end(method === 'POST' ? '{"ping":true}' : undefined);
+    });
+    const upgrade = (path: string) => new Promise<string>((resolve, reject) => {
+      const socket = connect(probeAddress.port, '127.0.0.1');
+      upgradeSockets.add(socket);
+      let text = '', settled = false;
+      const timer = setTimeout(() => finish(new Error('UPGRADE_FIXTURE_TIMEOUT')), 5000);
+      function finish(error?: Error, result?: string) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        upgradeSockets.delete(socket);
+        socket.destroy();
+        if (error) reject(error); else resolve(result ?? text);
+      }
+      socket.once('error', error => finish(error));
+      socket.once('connect', () => socket.write(`GET ${path} HTTP/1.1\r\nHost: acme.jesadakorn.com\r\nOrigin: https://acme.jesadakorn.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: fixture-session=1\r\n\r\n`));
+      socket.on('data', chunk => { text += chunk; if (text.includes('\r\n\r\n')) finish(undefined, text); });
+      socket.once('end', () => finish());
+      socket.once('close', () => finish());
+    });
+    gateway = await startCompiledWorkspaceGateway({ ...routing, hosts: { ...routing.hosts, 'acme.jesadakorn.com': 'apps', 'northstar.jesadakorn.com': 'apps' }, api: apiAddress.port }, probeAddress.port);
+    const cookie = { Cookie: 'fixture-session=1' };
+    const crossPaths = [
+      '/api/v1/holdings/northstar/fixture/ping',
+      '/api/v1/holdings/acme/../northstar/fixture/ping',
+      '/api/v1/holdings/acme/%2e%2e/northstar/fixture/ping',
+      '/api/v1/holdings/acme%2f..%2fnorthstar/fixture/ping',
+      '/api/v1/holdings/acme%5c..%5cnorthstar/fixture/ping',
+      '/api/v1/holdings%2fnorthstar%2ffixture%2fping',
+      '/api/v1/holdings/northstar%2ffixture%2fping',
+    ];
+    for (const path of crossPaths) expect((await send('acme.jesadakorn.com', 'GET', path, cookie)).status).toBe(404);
+    expect((await send('acme.jesadakorn.com', 'POST', crossPaths[0]!, cookie)).status).toBe(404);
+    expect(calls).toEqual([]);
+    for (const path of [crossPaths[0]!, crossPaths[2]!, crossPaths[3]!]) expect(await upgrade(path)).toContain('HTTP/1.1 404');
+    expect(calls).toEqual([]);
+    expect(upgrades).toEqual([]);
+    expect(await send('acme.jesadakorn.com', 'GET', '/api/v1/holdings/acme/fixture/ping')).toEqual({ status: 200, body: '{"ok":true}' });
+    expect(calls).toEqual([{ method: 'GET', url: '/api/v1/holdings/acme/fixture/ping' }]);
+    expect(await upgrade('/api/v1/holdings/acme/fixture/ping')).toContain('HTTP/1.1 101');
+    expect(upgrades).toEqual([{ url: '/api/v1/holdings/acme/fixture/ping' }]);
+    expect(calls).toEqual([{ method: 'GET', url: '/api/v1/holdings/acme/fixture/ping' }]);
+  } finally {
+    for (const socket of [...upgradeSockets]) socket.destroy();
+    upgradeSockets.clear();
+    try {
+      await gateway?.close();
+    } finally {
+      backend.closeAllConnections();
+      await new Promise<void>(resolve => backend.close(() => resolve()));
+      profileKeys.forEach((key, index) => { if (savedProfiles[index] === undefined) delete process.env[key]; else process.env[key] = savedProfiles[index]; });
+    }
+  }
+}, 15_000);

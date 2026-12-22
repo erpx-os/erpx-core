@@ -1,11 +1,11 @@
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { PassThrough, type Duplex } from 'node:stream';
 import { hasPortListener } from './port-listeners';
-import { accountNativeRoute, accountNativeTransportOptions, accountSsoRoute, proxyNativeAccount } from './native-account-cutover';
+import { accountGatewayRoute, accountNativeTransportOptions, accountSsoRoute, proxyNativeAccount } from './native-account-cutover';
 import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from './edge-sso-proxy';
 import { appIds } from '@erpx/platform-contracts/apps';
 import { holdingHostForSlug, holdingUiUrl, oasisDemoAccountHost, oasisDemoHolding, parseHoldingRoute } from '@erpx/platform-contracts/holding-hosts';
-import { holdingHostForHost } from '@erpx/platform-runtime-ui/lib/holding-hosts';
+import { holdingHostForHost, holdingPathMatches } from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { proxyOperatorReadiness, readinessPath } from './native-api-proxy';
 import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiError, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, renderedSelectionHeaders, stripInternalHeaders, workspacePreferencePreconditions } from './native-api-proxy';
 import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingMemberProfileViewPath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, oasisDemoNativeRoute, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods, type HoldingNativeWorkspace } from './native-cutover-routes';
@@ -39,6 +39,16 @@ export function validateCompiledRouting(value: CompiledGatewayRouting) {
 function unavailable(response: ServerResponse) {
   if (response.headersSent) {response.destroy();return;}
   response.writeHead(503, {'Cache-Control':'no-store','Content-Type':'text/plain; charset=utf-8'});response.end('Application unavailable.');
+}
+function holdingGuardPath(url: string) {
+  const raw = url.split('?', 1)[0]!;
+  try {
+    const decoded = new URL(raw, 'http://gateway.invalid').pathname
+      .replace(/%2f/gi, '/').replace(/%5c/gi, '/')
+      .split('/').map(segment => { try { return decodeURIComponent(segment); } catch { return segment; } }).join('/')
+      .replace(/\\/g, '/');
+    return new URL(decoded, 'http://gateway.invalid').pathname.replace(/\/{2,}/g, '/');
+  } catch { return raw; }
 }
 type OasisTarget = { status: 404 | 405 | 421; allow?: string } |
   { port: number; native: true; path: string; workspace?: HoldingNativeWorkspace; workContext?: true; workspacePreference?: true } | { port: number; native: false; path: string };
@@ -218,7 +228,7 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
       void proxyEdgeSso({ base: edgeBase, req, res }).catch(() => unavailable(res));
       return;
     }
-    const accountRouteKind = accountNativeRoute(req.url ?? '/');
+    const accountRouteKind = accountGatewayRoute(req.url ?? '/', process.env);
     const holdingSignOut = accountRouteKind === 'auth-write' && req.method === 'POST' &&
       (req.url ?? '/').split('?', 1)[0] === '/api/auth/sign-out' && !!config!.api &&
       config!.hosts[req.headers.host ?? ''] !== undefined && config!.hosts[req.headers.host ?? ''] !== 'account' &&
@@ -448,9 +458,13 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
       }
     }
     if (target.native) {
+      const cutover = holdingSlug && scoped && holdingNativeCutoverPath(scoped.url, holdingSlug, req.method);
+      const hostHolding = holdingHostForHost(req.headers.host);
+      if (hostHolding && !holdingPathMatches(hostHolding.holdingSlug, holdingGuardPath(cutover && scoped ? scoped.url : url))) {
+        return nativeApiError(res, 404, 'NOT_FOUND', 'Not found.');
+      }
       if (holdingSlug && scoped && (isHoldingQualityPath(scoped.url, holdingSlug) ||
           isHoldingAssignmentSelectionPath(scoped.url, holdingSlug)) && respondToHoldingQualityMethod(res, req.method)) return;
-      const cutover = holdingSlug && scoped && holdingNativeCutoverPath(scoped.url, holdingSlug, req.method);
       const priceListWorkspaceNativeRead = cutover === 'native-private-read' && req.method === 'GET' && !!scoped &&
         scoped.url.split('?', 1)[0] === `/api/v1/holdings/${holdingSlug}/sales/price-list-workspace` &&
         holdingHostForHost(req.headers.host)?.holdingSlug === holdingSlug &&
@@ -480,6 +494,12 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
     if (demo) { downstream.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
     const target=selected(req);
     if(!target){downstream.end('HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
+    if(target.native){
+      const hostHolding=holdingHostForHost(req.headers.host);
+      if(hostHolding && !holdingPathMatches(hostHolding.holdingSlug, holdingGuardPath(req.url ?? '/'))){
+        downstream.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;
+      }
+    }
     const waiting=new PassThrough({highWaterMark:64*1024});
     downstream.once('error',()=>downstream.destroy());downstream.once('end',()=>downstream.destroy());
     downstream.once('close',()=>waiting.destroy());waiting.once('error',()=>downstream.destroy());downstream.pipe(waiting);

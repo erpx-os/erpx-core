@@ -12,7 +12,7 @@ import {readContributorActionKey, type ContributorActionApp} from "./contributor
 import { appDefinitions, appDirectory, appForHost, unregisteredDevelopmentProductHost } from "@erpx/platform-contracts/apps";
 import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile} from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile } from "@erpx/platform-contracts/holding-hosts";
-import { accountNativeRoute, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
+import { accountGatewayRoute, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
 import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
@@ -341,7 +341,7 @@ function failed(res: ServerResponse, error: unknown) {
 }
 const server = createServer(async (req, res) => {
   const profile = originProfile();
-  const browserAccount = accountNativeRoute(req.url ?? '/') && browserAccountTransportOptions(environment, options.port);
+  const browserAccount = accountGatewayRoute(req.url ?? '/', environment) && browserAccountTransportOptions(environment, options.port);
   if (browserAccount && req.headers.host === new URL(browserAccount.browserLoopbackOrigin).host) {
     await proxyNativeAccount({ ...browserAccount, req, res }).catch(error => failed(res, error));
     return;
@@ -382,7 +382,7 @@ const server = createServer(async (req, res) => {
     await proxyEdgeSso({ base: edgeBase, req, res }).catch(error => failed(res, error));
     return;
   }
-  const accountRoute = accountNativeRoute(requestUrl);
+  const accountRoute = accountGatewayRoute(requestUrl, environment);
   const holdingPlatformAuthWrite = accountRoute === 'auth-write' && !!nativeBase
     && req.headers.host !== new URL(accountDevelopmentOrigin(profile)).host
     && !!holdingHostForProfile(req.headers.host, profile)
