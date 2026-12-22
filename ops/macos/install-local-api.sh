@@ -31,6 +31,7 @@ warn() { printf 'WARN: %s\n' "$*" >&2; }
 xe() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/[\\&|]/\\&/g'; }
 je() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 sqesc() { printf '%s' "$1" | sed "s/'/''/g"; }
+qi() { printf '"%s"' "$(printf '%s' "$1" | sed 's/"/""/g')"; }
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 adenv() {
   case "$2" in
@@ -433,18 +434,22 @@ has_mig() {
 }
 
 grant_jobs() {
-  psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE \"$1\" TO \"$2\"" >/dev/null || return 1
+  psql --no-psqlrc -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE $(qi "$1") TO $(qi "$2")" >/dev/null || return 1
   if ! has_mig "$1"; then
     printf 'DEFERRED: jobs schema grants on %s for %s (erpx_migrations absent; granted after first server start and on re-run)\n' "$1" "$2"
     return 0
   fi
   {
-    printf 'GRANT USAGE ON SCHEMA public TO "%s";\n' "$2"
-    printf 'GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "%s";\n' "$2"
-    printf 'GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "%s";\n' "$2"
-    printf 'GRANT SELECT ON erpx_migrations TO "%s";\n' "$2"
-  } | psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 >/dev/null || return 1
-  printf 'GRANTED: jobs grants for %s on %s (CONNECT, USAGE, DML on tables/sequences, SELECT erpx_migrations)\n' "$2" "$1"
+    printf 'BEGIN;\n'
+    printf 'GRANT USAGE ON SCHEMA public TO %s;\n' "$(qi "$2")"
+    printf 'GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO %s;\n' "$(qi "$2")"
+    printf 'GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO %s;\n' "$(qi "$2")"
+    printf 'GRANT SELECT ON erpx_migrations TO %s;\n' "$(qi "$2")"
+    printf '%s\n' "SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.workspace_document_activation_grants FROM %I', :'gjrole') WHERE to_regclass('public.workspace_document_activation_grants') IS NOT NULL \gexec"
+    printf '%s\n' "SELECT format('REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.workspace_document_activation_grants FROM %I', :'gjrole') WHERE to_regclass('public.workspace_document_activation_grants') IS NOT NULL \gexec"
+    printf 'COMMIT;\n'
+  } | psql --no-psqlrc -h "$SOCK" -p "$DBPORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 -v gjrole="$2" >/dev/null || return 1
+  printf 'GRANTED: jobs grants for %s on %s (CONNECT, USAGE, DML on tables/sequences, SELECT erpx_migrations; activation-grant privileges revoked when present)\n' "$2" "$1"
 }
 
 grant_jobs_all() {
@@ -531,6 +536,25 @@ if [ "${ERPX_PBK_SELFTEST:-}" = 1 ]; then
       *INSERT*) if [ "$ST_SEED" != 1 ]; then return 1; fi ;;
       *GRANT\ CONNECT*) if [ "$ST_GRANT" != 1 ]; then return 1; fi ;;
       *holding_bindings*|*erpx_migrations*) if [ "$ST_TABLE" = 1 ]; then printf '1\n'; fi ;;
+    esac
+    case "$*" in
+      *gjrole=*)
+        local st_sql=""
+        st_sql="$(cat)"
+        case "$st_sql" in
+          *"REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.workspace_document_activation_grants FROM %I"*) ;;
+          *) return 1 ;;
+        esac
+        case "$st_sql" in
+          *"REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.workspace_document_activation_grants FROM %I"*) ;;
+          *) return 1 ;;
+        esac
+        case "$st_sql" in
+          *"to_regclass('public.workspace_document_activation_grants') IS NOT NULL"*) ;;
+          *) return 1 ;;
+        esac
+        [ "$(printf '%s\n' "$st_sql" | grep -cF '\gexec')" = "2" ] || return 1
+        ;;
     esac
     return 0
   }
