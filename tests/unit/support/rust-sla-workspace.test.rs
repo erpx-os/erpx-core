@@ -10,7 +10,6 @@ use erpx_support_server::public::sla_workspace::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 fn block_on<F: Future>(future: F) -> F::Output {

@@ -448,6 +448,6 @@ mod tests {
         )
         .await;
         assert_eq!(planned_forbidden.0, 403);
-        let _ = server.abort();
+        server.abort();
     }
 }

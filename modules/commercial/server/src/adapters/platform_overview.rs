@@ -76,9 +76,15 @@ fn unavailable(code: &'static str) -> BusinessError {
     )
 }
 
-fn overview_scope(holding_id: &str, company_id: &str) -> Result<(HoldingId, CompanyId), BusinessError> {
+fn overview_scope(
+    holding_id: &str,
+    company_id: &str,
+) -> Result<(HoldingId, CompanyId), BusinessError> {
     if !valid_id(holding_id) || !valid_id(company_id) {
-        return Err(invalid("COMPANY_REQUIRED", "Select one Company and Holding."));
+        return Err(invalid(
+            "COMPANY_REQUIRED",
+            "Select one Company and Holding.",
+        ));
     }
     Ok((HoldingId::new(holding_id)?, CompanyId::new(company_id)?))
 }
@@ -171,9 +177,9 @@ impl PlatformOverviewRead for PgPlatformCompaniesRead {
         let catalogue = match current_package_catalogue() {
             Ok(catalogue) => Arc::new(catalogue),
             Err(_) => {
-                return Box::pin(async move {
-                    Err(unavailable("PLATFORM_OVERVIEW_READ_UNAVAILABLE"))
-                })
+                return Box::pin(
+                    async move { Err(unavailable("PLATFORM_OVERVIEW_READ_UNAVAILABLE")) },
+                );
             }
         };
         let unit = PgUnitOfWork::new(self.pool.clone());
@@ -191,8 +197,12 @@ impl PlatformOverviewRead for PgPlatformCompaniesRead {
                     if exists.is_none() {
                         return Err(PgTransactionError::Business(missing()));
                     }
-                    let mut reader =
-                        PgCompanyPurchaseReader::new(holding, company.clone(), &mut *connection, &catalogue);
+                    let mut reader = PgCompanyPurchaseReader::new(
+                        holding,
+                        company.clone(),
+                        &mut *connection,
+                        &catalogue,
+                    );
                     let overview = company_package_overview(
                         &mut reader,
                         &catalogue,
@@ -201,14 +211,10 @@ impl PlatformOverviewRead for PgPlatformCompaniesRead {
                     )
                     .await
                     .map_err(|error| match error {
-                        PgTransactionError::Business(error) => {
-                            PgTransactionError::Business(error)
-                        }
-                        PgTransactionError::Persistence(_) => {
-                            PgTransactionError::Business(unavailable(
-                                "PLATFORM_OVERVIEW_READ_UNAVAILABLE",
-                            ))
-                        }
+                        PgTransactionError::Business(error) => PgTransactionError::Business(error),
+                        PgTransactionError::Persistence(_) => PgTransactionError::Business(
+                            unavailable("PLATFORM_OVERVIEW_READ_UNAVAILABLE"),
+                        ),
                     })?;
                     serde_json::to_value(overview).map_err(|_| {
                         PgTransactionError::Business(unavailable(
@@ -610,7 +616,12 @@ mod tests {
     #[tokio::test]
     async fn pg_overview_rejects_invalid_tenant_ids_without_a_database_hit() {
         let reader = PgPlatformCompaniesRead::new(lazy_pool(), "Acme".to_owned());
-        for (holding, company) in [("", "c-1"), ("h-1", ""), ("bad holding", "c-1"), ("h-1", "bad/company")] {
+        for (holding, company) in [
+            ("", "c-1"),
+            ("h-1", ""),
+            ("bad holding", "c-1"),
+            ("h-1", "bad/company"),
+        ] {
             let error = futures_block(reader.overview(holding, company));
             assert_eq!(error.code, "COMPANY_REQUIRED", "{holding} {company}");
             assert_eq!(error.kind, FailureKind::InvalidInput, "{holding} {company}");
@@ -633,7 +644,7 @@ mod tests {
         use std::task::{Context, Poll};
         let mut future = Box::pin(future);
         let waker = std::task::Waker::noop();
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(waker);
         match future.as_mut().poll(&mut context) {
             Poll::Ready(Err(error)) => error,
             _other => panic!("expected ready error, got pending/other"),

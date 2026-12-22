@@ -123,7 +123,7 @@ async fn enforced_after_matches_fixed_table_and_preserves_collisions() {
    assert_eq!(result.is_ok(),expected_ok,"{company} {label}");if let Err(PgTransactionError::Business(error))=result {assert_eq!(error.code,expected_code.unwrap(),"{company} {label}");assert_eq!(error.kind,FailureKind::Conflict,"{company} {label}");}tx.rollback().await.unwrap();
   }
   let mut tx=pool.raw().begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();lock_portal_purchase_writer_fence(&mut tx).await.unwrap();let fence=PortalPurchaseFence::bind(&mut tx).await.unwrap();sqlx::query("INSERT INTO command_assertions(command_id,step,ok) VALUES('collision','commercial-purchase-after',1)").execute(&mut *tx).await.unwrap();
-  let error=finish_portal_purchase(&mut tx,PortalPurchaseCheck{fence:Some(&fence),company:&CompanyId::new("active").unwrap(),catalogue:&catalogue,capability:"sales.portal",purpose:CapabilityPurpose::History,mode:PackageEnforcementMode::Enforced},"collision").await.err().expect("duplicate guard must fail");assert!(matches!(error,PgTransactionError::Persistence(ref e) if e.sql_state()==Some("23505")),"unexpected collision result: {error:?}");tx.rollback().await.unwrap();
+  let error=finish_portal_purchase(&mut tx,PortalPurchaseCheck{fence:Some(&fence),company:&CompanyId::new("active").unwrap(),catalogue:&catalogue,capability:"sales.portal",purpose:CapabilityPurpose::History,mode:PackageEnforcementMode::Enforced},"collision").await.expect_err("duplicate guard must fail");assert!(matches!(error,PgTransactionError::Persistence(ref e) if e.sql_state()==Some("23505")),"unexpected collision result: {error:?}");tx.rollback().await.unwrap();
  }).await;
 }
 

@@ -301,7 +301,6 @@ macro_rules! asset_sources {
         )
     };
 }
-const PLAN_ASSET_SOURCES: &str = asset_sources!();
 const PLAN_ASSET_SOURCES_SCOPED: &str = concat!(asset_sources!(), " WHERE asset.company_id=?");
 
 macro_rules! obligations {

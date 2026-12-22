@@ -536,10 +536,6 @@ pub fn valid_checkout_action_common(
     valid_reason(reason)
 }
 
-pub fn valid_link_id(value: &str) -> bool {
-    valid_identifier(value)
-}
-
 pub fn max_links() -> usize {
     MAX_LINKS
 }

@@ -4,9 +4,8 @@ use crate::adapters::native_lane_37::{PgSeatHistoryRead, SeatHistoryRead};
 use crate::adapters::owner_write_execute::unavailable;
 use crate::adapters::owner_write_postgres::PgOwnerWrite;
 use crate::adapters::usage_report::{
-    HoldingUsageRead, PgHoldingUsageRead, SQL_SEAT_ACCOUNTS_JSON_PG,
-    SQL_SEAT_CUTOFF_DEPENDENCY_PG, UsageBinding as UsageReportBinding, holding_report_value,
-    usage_window,
+    HoldingUsageRead, PgHoldingUsageRead, SQL_SEAT_ACCOUNTS_JSON_PG, SQL_SEAT_CUTOFF_DEPENDENCY_PG,
+    UsageBinding as UsageReportBinding, holding_report_value, usage_window,
 };
 use crate::application::owner_write::execute_owner_write;
 use crate::application::usage_projection::{
@@ -140,9 +139,7 @@ pub fn seat_values(plan: &ProjectionPlan, seat: &ProjectedSeat) -> Vec<Value> {
         Value::String(plan.binding.id.clone()),
         Value::String(plan.month.clone()),
         Value::String(seat.user_key.clone()),
-        Value::String(
-            serde_json::to_string(&seat.intervals).unwrap_or_else(|_| "[]".to_owned()),
-        ),
+        Value::String(serde_json::to_string(&seat.intervals).unwrap_or_else(|_| "[]".to_owned())),
         Value::String(plan.snapshot_id.clone()),
     ]
 }
@@ -187,256 +184,218 @@ impl<'c> PgProjectionTransaction<'c> {
 impl ProjectionTransaction for PgProjectionTransaction<'_> {
     type Error = BusinessError;
 
-    fn principal_coverage(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Option<i64>, Self::Error>> + Send {
-        async move {
-            let plan = crate::public::native_read::plan(
-                crate::public::native_read::RD_PRINCIPAL_COVERAGE,
-            )
-            .ok_or_else(projection_unavailable)?;
-            let sql = crate::adapters::owner_read_execute::pg_sql(plan.sql);
-            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                .fetch_optional(&mut *self.connection)
-                .await
-                .map_err(|_| projection_unavailable())?;
-            match row {
-                Some(row) => row
-                    .try_get::<i64, _>("since_at")
-                    .map(Some)
-                    .map_err(|_| projection_unavailable()),
-                None => Ok(None),
-            }
+    async fn principal_coverage(&mut self) -> Result<Option<i64>, Self::Error> {
+        let plan =
+            crate::public::native_read::plan(crate::public::native_read::RD_PRINCIPAL_COVERAGE)
+                .ok_or_else(projection_unavailable)?;
+        let sql = crate::adapters::owner_read_execute::pg_sql(plan.sql);
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(|_| projection_unavailable())?;
+        match row {
+            Some(row) => row
+                .try_get::<i64, _>("since_at")
+                .map(Some)
+                .map_err(|_| projection_unavailable()),
+            None => Ok(None),
         }
     }
 
-    fn principal_accounts(
+    async fn principal_accounts(
         &mut self,
         ids: &[String],
-    ) -> impl std::future::Future<Output = Result<Vec<PrincipalAccount>, Self::Error>> + Send {
-        async move {
-            let ids_json = serde_json::to_string(ids).map_err(|_| projection_unavailable())?;
-            let rows = sqlx::query(SQL_SEAT_ACCOUNTS_JSON_PG)
-                .bind(&ids_json)
+    ) -> Result<Vec<PrincipalAccount>, Self::Error> {
+        let ids_json = serde_json::to_string(ids).map_err(|_| projection_unavailable())?;
+        let rows = sqlx::query(SQL_SEAT_ACCOUNTS_JSON_PG)
+            .bind(&ids_json)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| projection_unavailable())?;
+        let mut accounts = Vec::with_capacity(rows.len());
+        for row in &rows {
+            accounts.push(PrincipalAccount {
+                user_id: row
+                    .try_get::<String, _>("user_id")
+                    .map_err(|_| projection_unavailable())?,
+                status: row
+                    .try_get::<Option<String>, _>("status")
+                    .map_err(|_| projection_unavailable())?,
+                platform_identity: row
+                    .try_get::<bool, _>("platform_identity")
+                    .map_err(|_| projection_unavailable())?,
+            });
+        }
+        Ok(accounts)
+    }
+
+    async fn principal_events(
+        &mut self,
+        end: i64,
+        ids: &[String],
+    ) -> Result<Vec<PrincipalEvent>, Self::Error> {
+        let mut events: Vec<PrincipalEvent> = Vec::new();
+        for chunk in ids.chunks(63) {
+            let mut values = vec![Value::from(end)];
+            values.extend(chunk.iter().map(|id| Value::String(id.clone())));
+            let (sql, binds) = plan_dynamic(PROJECTION_PRINCIPAL_EVENTS_EVAL, &values)
+                .ok_or_else(projection_unavailable)?;
+            let sql = crate::adapters::owner_read_execute::pg_sql(&sql);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for bind in &binds {
+                query = match bind {
+                    Value::String(text) => query.bind(text.as_str()),
+                    Value::Number(number) => match number.as_i64() {
+                        Some(int) => query.bind(int),
+                        None => return Err(projection_unavailable()),
+                    },
+                    _ => return Err(projection_unavailable()),
+                };
+            }
+            let rows = query
                 .fetch_all(&mut *self.connection)
                 .await
                 .map_err(|_| projection_unavailable())?;
-            let mut accounts = Vec::with_capacity(rows.len());
             for row in &rows {
-                accounts.push(PrincipalAccount {
+                events.push(PrincipalEvent {
+                    id: row
+                        .try_get::<i64, _>("id")
+                        .map_err(|_| projection_unavailable())?,
                     user_id: row
                         .try_get::<String, _>("user_id")
                         .map_err(|_| projection_unavailable())?,
                     status: row
-                        .try_get::<Option<String>, _>("status")
+                        .try_get::<String, _>("status")
                         .map_err(|_| projection_unavailable())?,
-                    platform_identity: row
-                        .try_get::<bool, _>("platform_identity")
+                    effective_at: row
+                        .try_get::<i64, _>("effective_at")
                         .map_err(|_| projection_unavailable())?,
                 });
             }
-            Ok(accounts)
         }
+        events.sort_by(|left, right| {
+            left.user_id
+                .cmp(&right.user_id)
+                .then(left.effective_at.cmp(&right.effective_at))
+                .then(left.id.cmp(&right.id))
+        });
+        Ok(events)
     }
 
-    fn principal_events(
-        &mut self,
-        end: i64,
-        ids: &[String],
-    ) -> impl std::future::Future<Output = Result<Vec<PrincipalEvent>, Self::Error>> + Send {
-        async move {
-            let mut events: Vec<PrincipalEvent> = Vec::new();
-            for chunk in ids.chunks(63) {
-                let mut values = vec![Value::from(end)];
-                values.extend(chunk.iter().map(|id| Value::String(id.clone())));
-                let (sql, binds) =
-                    plan_dynamic(PROJECTION_PRINCIPAL_EVENTS_EVAL, &values)
-                        .ok_or_else(projection_unavailable)?;
-                let sql = crate::adapters::owner_read_execute::pg_sql(&sql);
-                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-                for bind in &binds {
-                    query = match bind {
-                        Value::String(text) => query.bind(text.as_str()),
-                        Value::Number(number) => match number.as_i64() {
-                            Some(int) => query.bind(int),
-                            None => return Err(projection_unavailable()),
-                        },
-                        _ => return Err(projection_unavailable()),
-                    };
-                }
-                let rows = query
-                    .fetch_all(&mut *self.connection)
-                    .await
-                    .map_err(|_| projection_unavailable())?;
-                for row in &rows {
-                    events.push(PrincipalEvent {
-                        id: row
-                            .try_get::<i64, _>("id")
-                            .map_err(|_| projection_unavailable())?,
-                        user_id: row
-                            .try_get::<String, _>("user_id")
-                            .map_err(|_| projection_unavailable())?,
-                        status: row
-                            .try_get::<String, _>("status")
-                            .map_err(|_| projection_unavailable())?,
-                        effective_at: row
-                            .try_get::<i64, _>("effective_at")
-                            .map_err(|_| projection_unavailable())?,
-                    });
-                }
-            }
-            events.sort_by(|left, right| {
-                left.user_id
-                    .cmp(&right.user_id)
-                    .then(left.effective_at.cmp(&right.effective_at))
-                    .then(left.id.cmp(&right.id))
-            });
-            Ok(events)
-        }
+    async fn ensure_header(&mut self, plan: &ProjectionPlan) -> Result<(), Self::Error> {
+        let key = format!("usage:{}:ensure", plan.snapshot_id);
+        self.write(
+            plan,
+            "usage.snapshot-ensure",
+            ensure_values(plan),
+            &plan.binding.id.clone(),
+            key,
+        )
+        .await
     }
 
-    fn ensure_header(
-        &mut self,
-        plan: &ProjectionPlan,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let key = format!("usage:{}:ensure", plan.snapshot_id);
-            self.write(
-                plan,
-                "usage.snapshot-ensure",
-                ensure_values(plan),
-                &plan.binding.id.clone(),
-                key,
-            )
-            .await
-        }
-    }
-
-    fn lock_header(
+    async fn lock_header(
         &mut self,
         holding_id: &str,
         month: &str,
-    ) -> impl std::future::Future<Output = Result<Option<i64>, Self::Error>> + Send {
-        async move {
-            let plan = crate::public::native_read::plan(
-                crate::public::native_read::RD_SNAPSHOT_HEADER_LOCK,
-            )
-            .ok_or_else(projection_unavailable)?;
-            let sql = crate::adapters::owner_read_execute::pg_sql(plan.sql);
-            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(holding_id)
-                .bind(month)
-                .fetch_optional(&mut *self.connection)
-                .await
-                .map_err(|_| projection_unavailable())?;
-            match row {
-                Some(row) => row
-                    .try_get::<i64, _>("refreshed_at")
-                    .map(Some)
-                    .map_err(|_| projection_unavailable()),
-                None => Ok(None),
-            }
-        }
-    }
-
-    fn meter(
-        &mut self,
-        plan: &ProjectionPlan,
-        row: &MeterRow,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let key = format!("usage:{}:meter:{}", plan.snapshot_id, row.source_key);
-            let record_id = row.holding_id.clone();
-            self.write(
-                plan,
-                "usage.meter",
-                meter_values(plan, row),
-                &record_id,
-                key,
-            )
+    ) -> Result<Option<i64>, Self::Error> {
+        let plan =
+            crate::public::native_read::plan(crate::public::native_read::RD_SNAPSHOT_HEADER_LOCK)
+                .ok_or_else(projection_unavailable)?;
+        let sql = crate::adapters::owner_read_execute::pg_sql(plan.sql);
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(holding_id)
+            .bind(month)
+            .fetch_optional(&mut *self.connection)
             .await
+            .map_err(|_| projection_unavailable())?;
+        match row {
+            Some(row) => row
+                .try_get::<i64, _>("refreshed_at")
+                .map(Some)
+                .map_err(|_| projection_unavailable()),
+            None => Ok(None),
         }
     }
 
-    fn prune_meters(
-        &mut self,
-        plan: &ProjectionPlan,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let key = format!("usage:{}:meter-prune", plan.snapshot_id);
-            let values = vec![
-                Value::String(plan.binding.id.clone()),
-                Value::String(plan.month.clone()),
-                Value::String(plan.snapshot_id.clone()),
-            ];
-            self.write(
-                plan,
-                "usage.meter-prune",
-                values,
-                &plan.binding.id.clone(),
-                key,
-            )
-            .await
-        }
+    async fn meter(&mut self, plan: &ProjectionPlan, row: &MeterRow) -> Result<(), Self::Error> {
+        let key = format!("usage:{}:meter:{}", plan.snapshot_id, row.source_key);
+        let record_id = row.holding_id.clone();
+        self.write(
+            plan,
+            "usage.meter",
+            meter_values(plan, row),
+            &record_id,
+            key,
+        )
+        .await
     }
 
-    fn seat(
+    async fn prune_meters(&mut self, plan: &ProjectionPlan) -> Result<(), Self::Error> {
+        let key = format!("usage:{}:meter-prune", plan.snapshot_id);
+        let values = vec![
+            Value::String(plan.binding.id.clone()),
+            Value::String(plan.month.clone()),
+            Value::String(plan.snapshot_id.clone()),
+        ];
+        self.write(
+            plan,
+            "usage.meter-prune",
+            values,
+            &plan.binding.id.clone(),
+            key,
+        )
+        .await
+    }
+
+    async fn seat(
         &mut self,
         plan: &ProjectionPlan,
         seat: &ProjectedSeat,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let key = format!("usage:{}:seat:{}", plan.snapshot_id, seat.user_key);
-            self.write(
-                plan,
-                "usage.seat",
-                seat_values(plan, seat),
-                &plan.binding.id.clone(),
-                key,
-            )
-            .await
-        }
+    ) -> Result<(), Self::Error> {
+        let key = format!("usage:{}:seat:{}", plan.snapshot_id, seat.user_key);
+        self.write(
+            plan,
+            "usage.seat",
+            seat_values(plan, seat),
+            &plan.binding.id.clone(),
+            key,
+        )
+        .await
     }
 
-    fn prune_seats(
-        &mut self,
-        plan: &ProjectionPlan,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let key = format!("usage:{}:seat-prune", plan.snapshot_id);
-            let values = vec![
-                Value::String(plan.binding.id.clone()),
-                Value::String(plan.month.clone()),
-                Value::String(plan.snapshot_id.clone()),
-            ];
-            self.write(
-                plan,
-                "usage.seat-prune",
-                values,
-                &plan.binding.id.clone(),
-                key,
-            )
-            .await
-        }
+    async fn prune_seats(&mut self, plan: &ProjectionPlan) -> Result<(), Self::Error> {
+        let key = format!("usage:{}:seat-prune", plan.snapshot_id);
+        let values = vec![
+            Value::String(plan.binding.id.clone()),
+            Value::String(plan.month.clone()),
+            Value::String(plan.snapshot_id.clone()),
+        ];
+        self.write(
+            plan,
+            "usage.seat-prune",
+            values,
+            &plan.binding.id.clone(),
+            key,
+        )
+        .await
     }
 
-    fn finish(
+    async fn finish(
         &mut self,
         plan: &ProjectionPlan,
         source_count: i64,
         seats: &ProjectedSeats,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let key = format!("usage:{}:finish", plan.snapshot_id);
-            self.write(
-                plan,
-                "usage.snapshot-finish",
-                finish_values(plan, source_count, seats),
-                &plan.binding.id.clone(),
-                key,
-            )
-            .await
-        }
+    ) -> Result<(), Self::Error> {
+        let key = format!("usage:{}:finish", plan.snapshot_id);
+        self.write(
+            plan,
+            "usage.snapshot-finish",
+            finish_values(plan, source_count, seats),
+            &plan.binding.id.clone(),
+            key,
+        )
+        .await
     }
 }
 
@@ -518,7 +477,9 @@ fn optional_int(value: &Value, key: &str) -> Option<i64> {
     value.get(key).and_then(Value::as_i64)
 }
 
-fn parse_item(value: &Value) -> Result<crate::domain::usage_projection::ProjectionItem, BusinessError> {
+fn parse_item(
+    value: &Value,
+) -> Result<crate::domain::usage_projection::ProjectionItem, BusinessError> {
     Ok(crate::domain::usage_projection::ProjectionItem {
         id: required_text(value, "id")?,
         holding_id: required_text(value, "holdingId")?,
@@ -534,9 +495,7 @@ fn parse_item(value: &Value) -> Result<crate::domain::usage_projection::Projecti
         input_tokens: optional_int(value, "inputTokens"),
         output_tokens: optional_int(value, "outputTokens"),
         average_daily_bytes: optional_int(value, "averageDailyBytes"),
-        active_at_period_end: value
-            .get("activeAtPeriodEnd")
-            .and_then(Value::as_bool),
+        active_at_period_end: value.get("activeAtPeriodEnd").and_then(Value::as_bool),
         request_status: optional_text(value, "requestStatus"),
         gateway_status: optional_text(value, "gatewayStatus"),
         provider: optional_text(value, "provider"),
@@ -557,10 +516,7 @@ pub struct PgHoldingProjectionSource {
 }
 
 impl PgHoldingProjectionSource {
-    pub fn new(
-        control_pool: DatabasePool,
-        holding_pools: BTreeMap<String, DatabasePool>,
-    ) -> Self {
+    pub fn new(control_pool: DatabasePool, holding_pools: BTreeMap<String, DatabasePool>) -> Self {
         Self {
             control_pool,
             holding_pools,
@@ -593,15 +549,8 @@ impl ProjectionSnapshotPort for PgHoldingProjectionSource {
             let data = reader
                 .usage(&report_binding, &month, start, end, None)
                 .await?;
-            let value = holding_report_value(
-                &report_binding,
-                &month,
-                start,
-                end,
-                None,
-                true,
-                &data,
-            )?;
+            let value =
+                holding_report_value(&report_binding, &month, start, end, None, true, &data)?;
             let body = value.get("data").ok_or_else(projection_unavailable)?;
             let holding = body
                 .get("holdings")
@@ -712,10 +661,7 @@ pub struct PgProjectionHistorySource {
 }
 
 impl PgProjectionHistorySource {
-    pub fn new(
-        control_pool: DatabasePool,
-        holding_pools: BTreeMap<String, DatabasePool>,
-    ) -> Self {
+    pub fn new(control_pool: DatabasePool, holding_pools: BTreeMap<String, DatabasePool>) -> Self {
         Self {
             control_pool,
             holding_pools,
@@ -757,10 +703,9 @@ impl ProjectionHistoryPort for PgProjectionHistorySource {
             let holding_pool = holding_pool.ok_or_else(projection_unavailable)?;
             let ai_earliest = earliest(holding_pool.clone(), SQL_EARLIEST_AI).await?;
             let storage_earliest = earliest(holding_pool, SQL_EARLIEST_ORIGINAL).await?;
-            let plan = crate::public::native_read::plan(
-                crate::public::native_read::RD_HISTORY_MONTHS,
-            )
-            .ok_or_else(projection_unavailable)?;
+            let plan =
+                crate::public::native_read::plan(crate::public::native_read::RD_HISTORY_MONTHS)
+                    .ok_or_else(projection_unavailable)?;
             let sql = crate::adapters::owner_read_execute::pg_sql(plan.sql);
             let existing_months = PgUnitOfWork::new(control_pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), {
@@ -990,6 +935,3 @@ mod tests {
         assert_eq!(parsed.cost_reconciled_at, Some(50));
     }
 }
-
-
-

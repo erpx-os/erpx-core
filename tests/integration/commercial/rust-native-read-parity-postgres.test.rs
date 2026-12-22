@@ -311,9 +311,11 @@ fn advisory_locks_are_frozen_owner_owned_and_stay_independent() {
 /// does not serve.
 #[test]
 fn retired_typescript_read_tail_holds_no_sql_and_delegates_to_the_owner() {
-    assert!(!std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/adapters/purchase-command-boundary.ts")
-        .exists());
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/adapters/purchase-command-boundary.ts")
+            .exists()
+    );
     for (name, source) in [
         ("package-grants.ts", TS_PG),
         ("purchase-boundary-client.ts", TS_PB),

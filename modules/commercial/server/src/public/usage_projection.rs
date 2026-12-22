@@ -6,8 +6,8 @@ pub use crate::adapters::usage_projection::{
 pub use crate::application::usage_projection::{
     ProjectionHistory, ProjectionHistoryPort, ProjectionRunOutcome, ProjectionSnapshot,
     ProjectionSnapshotPort, ProjectionSyncPort, ProjectionTransaction, SeatMeterFact,
-    SeatMeterUserFact, bootstrap_usage_projection_history, refresh_recent_usage_projections,
-    sync_holding_usage_projection,
+    SeatMeterUserFact, UsageProjectionBootstrap, bootstrap_usage_projection_history,
+    refresh_recent_usage_projections, sync_holding_usage_projection,
 };
 pub use crate::domain::usage_projection::{
     ActiveSeat, Coverage, MeterRow, PrincipalAccount, PrincipalEvent, ProjectedSeat,

@@ -241,7 +241,7 @@ async fn read(
 mod tests {
     use super::*;
     use crate::domain::owner_read::{
-        PURCHASE_CAPABILITY_PREDICATE_EVAL, PROJECTION_PRINCIPAL_EVENTS_EVAL, USAGE_METER,
+        PROJECTION_PRINCIPAL_EVENTS_EVAL, PURCHASE_CAPABILITY_PREDICATE_EVAL, USAGE_METER,
         plan_dynamic as domain_plan_dynamic, statement, unavailable,
     };
 
@@ -288,12 +288,15 @@ mod tests {
             &'a self,
             kind: &'a str,
             values: &'a [serde_json::Value],
-        ) -> Pin<Box<dyn Future<Output = Result<Option<OwnerReadResponse>, BusinessError>> + Send + 'a>>
-        {
+        ) -> Pin<
+            Box<dyn Future<Output = Result<Option<OwnerReadResponse>, BusinessError>> + Send + 'a>,
+        > {
             Box::pin(async move {
-                Ok(domain_plan_dynamic(kind, values).map(|(sql, binds)| OwnerReadResponse {
-                    data: serde_json::json!({"sql": sql, "values": binds}),
-                }))
+                Ok(
+                    domain_plan_dynamic(kind, values).map(|(sql, binds)| OwnerReadResponse {
+                        data: serde_json::json!({"sql": sql, "values": binds}),
+                    }),
+                )
             })
         }
     }
@@ -337,7 +340,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let (status, body) = http(
             addr,
@@ -350,12 +354,16 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(body["data"]["sql"]
-            .as_str()
-            .is_some_and(|sql| sql.starts_with("SELECT COALESCE")));
-        assert!(body["data"]["sql"]
-            .as_str()
-            .is_some_and(|sql| sql.contains("company_id=?")));
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.starts_with("SELECT COALESCE"))
+        );
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.contains("company_id=?"))
+        );
         let (status, body) = http(
             addr,
             post(
@@ -367,10 +375,15 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(body["data"]["sql"]
-            .as_str()
-            .is_some_and(|sql| sql.contains("IN (?,?)")));
-        assert_eq!(body["data"]["values"], serde_json::json!([1000, "user-1", "user-2"]));
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.contains("IN (?,?)"))
+        );
+        assert_eq!(
+            body["data"]["values"],
+            serde_json::json!([1000, "user-1", "user-2"])
+        );
         let (status, body) = http(
             addr,
             post(
@@ -382,7 +395,11 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(body["data"]["sql"].as_str().is_some_and(|sql| !sql.is_empty()));
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| !sql.is_empty())
+        );
         assert_eq!(body["data"]["values"], serde_json::json!([]));
         let forbidden = http(
             addr,
@@ -408,7 +425,12 @@ mod tests {
         assert_eq!(missing_slug.0, 404);
         let unknown = http(
             addr,
-            post(addr, "acme", "https://acme.example.test", r#"{"kind":"bogus","values":[]}"#),
+            post(
+                addr,
+                "acme",
+                "https://acme.example.test",
+                r#"{"kind":"bogus","values":[]}"#,
+            ),
         )
         .await;
         assert_eq!(unknown.0, 422);
@@ -423,8 +445,11 @@ mod tests {
         )
         .await;
         assert_eq!(wrong_arity.0, 422);
-        let _ = server.abort();
-        assert_eq!(PROJECTION_PRINCIPAL_EVENTS_EVAL, "projection.principal-events-eval");
+        server.abort();
+        assert_eq!(
+            PROJECTION_PRINCIPAL_EVENTS_EVAL,
+            "projection.principal-events-eval"
+        );
         assert_eq!(
             PURCHASE_CAPABILITY_PREDICATE_EVAL,
             "purchase.capability-predicate-eval"
@@ -449,7 +474,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let (status, body) = http(
             addr,
@@ -463,6 +489,6 @@ mod tests {
         .await;
         assert_eq!(status, 503);
         assert_eq!(body["error"]["code"], "COMMERCIAL_OWNER_READ_UNAVAILABLE");
-        let _ = server.abort();
+        server.abort();
     }
 }

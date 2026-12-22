@@ -109,7 +109,8 @@ async fn audit_current_grant(connection: &mut PgConnection, company: &str, packa
     .unwrap();
 }
 
-async fn assertions(connection: &mut PgConnection, key: &str) -> Vec<(String, i64)> {    sqlx::query_as("SELECT step,ok FROM command_assertions WHERE command_id=$1 ORDER BY step")
+async fn assertions(connection: &mut PgConnection, key: &str) -> Vec<(String, i64)> {
+    sqlx::query_as("SELECT step,ok FROM command_assertions WHERE command_id=$1 ORDER BY step")
         .bind(key)
         .fetch_all(&mut *connection)
         .await
@@ -209,7 +210,10 @@ async fn enforced_boundary_holds_retained_locks_and_guards_both_phases() {
             })
             .await
             .unwrap();
-        assert_eq!(assertion_count(&committed, "commercial-command-001").await, 0);
+        assert_eq!(
+            assertion_count(&committed, "commercial-command-001").await,
+            0
+        );
     })
     .await;
 }
@@ -237,7 +241,10 @@ async fn enforced_denial_before_effects_is_the_retained_conflict_and_leaves_no_a
         let failure = business(outcome.unwrap_err());
         assert_eq!(failure.code, "PACKAGE_CAPABILITY_CHANGED");
         assert_eq!(failure.kind, FailureKind::Conflict);
-        assert_eq!(assertion_count(&count, "commercial-command-denied").await, 0);
+        assert_eq!(
+            assertion_count(&count, "commercial-command-denied").await,
+            0
+        );
     })
     .await;
 }
@@ -426,11 +433,8 @@ async fn holding_and_read_only_fences_keep_the_retained_advisory_keys() {
             .run::<(), BusinessError, _>(TransactionOptions::default(), move |c| {
                 let probe = probe.clone();
                 Box::pin(async move {
-                    lock_company_purchase_advisory_sources(
-                        c,
-                        &CompanyId::new("company").unwrap(),
-                    )
-                    .await?;
+                    lock_company_purchase_advisory_sources(c, &CompanyId::new("company").unwrap())
+                        .await?;
                     assert!(
                         !advisory_available(&probe, "commercial.package:company:company").await
                     );
@@ -584,70 +588,66 @@ async fn shared_boundary_predicate_agrees_with_the_catalogue_decision_matrix() {
             let company = CompanyId::new(company).unwrap();
             let capabilities = capabilities.clone();
             let mismatches = PgUnitOfWork::new(pool.clone())
-                .run::<Vec<String>, BusinessError, _>(
-                    TransactionOptions::default(),
-                    move |c| {
-                        let company = company.clone();
-                        let capabilities = capabilities.clone();
-                        Box::pin(async move {
-                            let catalogue = current_package_catalogue()?;
-                            let locks = lock_purchase_write_sources(c).await?.bind().await?;
-                            let write =
-                                inspect_canonical_purchase_write_boundary(c, &locks).await?;
-                            let facts = {
-                                let mut reader = PgCompanyPurchaseReader::new(
-                                    holding(),
-                                    company.clone(),
+                .run::<Vec<String>, BusinessError, _>(TransactionOptions::default(), move |c| {
+                    let company = company.clone();
+                    let capabilities = capabilities.clone();
+                    Box::pin(async move {
+                        let catalogue = current_package_catalogue()?;
+                        let locks = lock_purchase_write_sources(c).await?.bind().await?;
+                        let write = inspect_canonical_purchase_write_boundary(c, &locks).await?;
+                        let facts = {
+                            let mut reader = PgCompanyPurchaseReader::new(
+                                holding(),
+                                company.clone(),
+                                c,
+                                &catalogue,
+                            );
+                            reader.read(&company).await?
+                        };
+                        let now: i64 = sqlx::query_scalar(
+                            "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+                        )
+                        .fetch_one(&mut *c)
+                        .await?;
+                        let mut mismatches = Vec::new();
+                        for capability in &capabilities {
+                            for purpose in [
+                                CapabilityPurpose::NewWork,
+                                CapabilityPurpose::SettleExisting,
+                                CapabilityPurpose::History,
+                            ] {
+                                let guarded = inspect_purchase_after(
                                     c,
+                                    Some(&write),
                                     &catalogue,
+                                    &company,
+                                    capability,
+                                    purpose,
+                                    PackageEnforcementMode::Enforced,
+                                )
+                                .await?
+                                .expect("enforced decision");
+                                let expected = catalogue.purchased_capability(
+                                    &facts.grants,
+                                    company.as_str(),
+                                    capability,
+                                    purpose,
+                                    now,
+                                    &facts.history,
                                 );
-                                reader.read(&company).await?
-                            };
-                            let now: i64 = sqlx::query_scalar(
-                                "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
-                            )
-                            .fetch_one(&mut *c)
-                            .await?;
-                            let mut mismatches = Vec::new();
-                            for capability in &capabilities {
-                                for purpose in [
-                                    CapabilityPurpose::NewWork,
-                                    CapabilityPurpose::SettleExisting,
-                                    CapabilityPurpose::History,
-                                ] {
-                                    let guarded = inspect_purchase_after(
-                                        c,
-                                        Some(&write),
-                                        &catalogue,
-                                        &company,
-                                        capability,
-                                        purpose,
-                                        PackageEnforcementMode::Enforced,
-                                    )
-                                    .await?
-                                    .expect("enforced decision");
-                                    let expected = catalogue.purchased_capability(
-                                        &facts.grants,
+                                if guarded.allowed != expected.allowed {
+                                    mismatches.push(format!(
+                                        "{}/{capability}/{purpose:?}: sql={} catalogue={}",
                                         company.as_str(),
-                                        capability,
-                                        purpose,
-                                        now,
-                                        &facts.history,
-                                    );
-                                    if guarded.allowed != expected.allowed {
-                                        mismatches.push(format!(
-                                            "{}/{capability}/{purpose:?}: sql={} catalogue={}",
-                                            company.as_str(),
-                                            guarded.allowed,
-                                            expected.allowed
-                                        ));
-                                    }
+                                        guarded.allowed,
+                                        expected.allowed
+                                    ));
                                 }
                             }
-                            Ok(mismatches)
-                        })
-                    },
-                )
+                        }
+                        Ok(mismatches)
+                    })
+                })
                 .await
                 .unwrap();
             assert!(

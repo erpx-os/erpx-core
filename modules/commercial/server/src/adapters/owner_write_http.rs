@@ -423,6 +423,6 @@ mod tests {
         )
         .await;
         assert_eq!(missing.0, 404);
-        let _ = server.abort();
+        server.abort();
     }
 }

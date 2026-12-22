@@ -68,12 +68,11 @@ pub fn resolve_read(kind: &str, values: &[Value]) -> Option<&'static str> {
 }
 
 pub fn resolve_guard(kind: &str, values: &[Value]) -> Option<&'static str> {
-    if let Some(statement) = ecommerce_read_tail_r16::plan(kind) {
-        if statement.category == ecommerce_read_tail_r16::PlanCategory::Guard
-            && statement.bind_count == values.len()
-        {
-            return Some(statement.sql);
-        }
+    if let Some(statement) = ecommerce_read_tail_r16::plan(kind)
+        && statement.category == ecommerce_read_tail_r16::PlanCategory::Guard
+        && statement.bind_count == values.len()
+    {
+        return Some(statement.sql);
     }
     None
 }
@@ -514,10 +513,10 @@ mod tests {
         .unwrap();
         assert_eq!(review.matches('?').count(), 9);
         assert!(review.starts_with("(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE"));
-        assert!(fill_r33("ecommerce_rd_file_reviewer", &vec![json!("x"); 8], None)
+        assert!(fill_r33("ecommerce_rd_file_reviewer", &[json!("x"), json!("x"), json!("x"), json!("x"), json!("x"), json!("x"), json!("x"), json!("x")], None)
             .unwrap()
             .is_none());
-        assert!(fill_r33("ecommerce_rd_package_obligations", &vec![json!("x")], None)
+        assert!(fill_r33("ecommerce_rd_package_obligations", &[json!("x")], None)
             .unwrap()
             .is_none());
         assert!(fill_r33("ecommerce_rd_purchase_receipt", &vec![json!("x"); 5], None)
@@ -540,7 +539,7 @@ mod tests {
             ("ecommerce_guard_file_module", 3),
         ] {
             assert!(
-                fill_r33(kind, &vec![json!("x"); binds], None)
+                fill_r33(kind, &[json!("x"), json!("x"), json!("x")][..binds], None)
                     .unwrap()
                     .is_none(),
                 "{kind}"
@@ -548,7 +547,7 @@ mod tests {
         }
         let allowed = fill_r33(
             "ecommerce_rd_file_allowed",
-            &vec![json!("x"); 3],
+            &[json!("x"), json!("x"), json!("x")],
             Some(&dev),
         )
         .unwrap()
@@ -557,7 +556,7 @@ mod tests {
         assert_eq!(allowed.matches('?').count(), 3);
         let release = fill_r33(
             "ecommerce_rd_purchase_release",
-            &vec![json!("x")],
+            &[json!("x")],
             Some(&dev),
         )
         .unwrap()
@@ -568,7 +567,7 @@ mod tests {
         );
         let module = fill_r33(
             "ecommerce_guard_file_module",
-            &vec![json!("x"); 3],
+            &[json!("x"), json!("x"), json!("x")],
             Some(&dev),
         )
         .unwrap()
@@ -581,7 +580,7 @@ mod tests {
         prod.production = true;
         prod.release_modules = vec!["ecommerce".to_owned()];
         assert_eq!(
-            fill_r33("ecommerce_rd_file_allowed", &vec![json!("x"); 3], Some(&prod))
+            fill_r33("ecommerce_rd_file_allowed", &[json!("x"), json!("x"), json!("x")], Some(&prod))
                 .unwrap_err()
                 .code,
             "ECOMMERCE_PLAN_UNAVAILABLE"
@@ -591,7 +590,7 @@ mod tests {
                 .to_owned();
         let filled = fill_r33(
             "ecommerce_rd_purchase_release",
-            &vec![json!("x")],
+            &[json!("x")],
             Some(&prod),
         )
         .unwrap()
@@ -620,8 +619,8 @@ mod tests {
             ("ecommerce_guard_file_authority", 6),
             ("ecommerce_rd_package_obligations", 1),
         ] {
-            assert!(resolve_guard(kind, &vec![json!("x"); binds]).is_none(), "{kind}");
-            assert!(resolve_step(kind, &vec![json!("x"); binds]).is_none(), "{kind}");
+            assert!(resolve_guard(kind, &[json!("x"), json!("x"), json!("x"), json!("x"), json!("x"), json!("x")][..binds]).is_none(), "{kind}");
+            assert!(resolve_step(kind, &[json!("x"), json!("x"), json!("x"), json!("x"), json!("x"), json!("x")][..binds]).is_none(), "{kind}");
         }
     }
 

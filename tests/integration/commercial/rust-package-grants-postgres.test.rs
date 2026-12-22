@@ -297,7 +297,7 @@ async fn execute_review_evidence_plan(
         ],
     });
     let command_key = CommandKey::new(key).unwrap();
-    let mut repository = PgOwnerWrite::new(&mut **tx, "company");
+    let mut repository = PgOwnerWrite::new(&mut *tx, "company");
     let result = execute_owner_write(
         "synthetic-actor",
         &body,
@@ -313,10 +313,7 @@ async fn execute_review_evidence_plan(
     );
 }
 
-async fn insert_change_set(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    change_set_id: &str,
-) {
+async fn insert_change_set(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, change_set_id: &str) {
     sqlx::query(
         "INSERT INTO company_package_change_sets(id,company_id,actor_id,request_hash,result_json,created_at) VALUES($1,'company','synthetic-actor',$2,'{}',2000)",
     )
@@ -355,8 +352,12 @@ async fn review_evidence_plan_satisfies_uncommitted_change_set_fk() {
             .await
             .unwrap();
         insert_change_set(&mut tx, "review-plan-rollback-1").await;
-        execute_review_evidence_plan(&mut tx, "review-plan-rollback-1", "review-plan-rollback-key")
-            .await;
+        execute_review_evidence_plan(
+            &mut tx,
+            "review-plan-rollback-1",
+            "review-plan-rollback-key",
+        )
+        .await;
         assert_eq!(
             count_in_tx(
                 &mut tx,

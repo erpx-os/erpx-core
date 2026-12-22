@@ -3079,7 +3079,7 @@ mod tests {
                 company_id: "company".into(),
                 branch_id: Some("branch-1".into()),
                 department_id: Some("dept-1".into()),
-                permissions: privileges.clone(),
+                permissions: privileges,
                 same_person_ids: Vec::new(),
             };
             let manager = IncidentActor {

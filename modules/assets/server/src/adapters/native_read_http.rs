@@ -292,10 +292,10 @@ fn executed_response(
         _ => return Err(unavailable()),
     };
     object.remove("statement");
-    if let Some(rows) = object.get("rows").and_then(serde_json::Value::as_array) {
-        if rows.len() > MAX_ROWS {
-            return Err(unavailable());
-        }
+    if let Some(rows) = object.get("rows").and_then(serde_json::Value::as_array)
+        && rows.len() > MAX_ROWS
+    {
+        return Err(unavailable());
     }
     object.insert("kind".to_owned(), serde_json::json!(kind));
     object.insert("caller".to_owned(), serde_json::json!(caller));
@@ -485,26 +485,26 @@ async fn plan_route(
             .actor(&target.host, &target.holding_slug, &headers)
             .await?;
         validate_actor(&actor)?;
-        if let Some(executor) = &state.plan_executor {
-            if executes(&envelope.kind) {
-                let planned = plan(&envelope.kind, &envelope.scope, &actor)?;
-                let caller = planned
-                    .get("caller")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(invalid)?
-                    .to_owned();
-                let executed = executor
-                    .execute_plan(AssetsPlanExecuteRequest {
-                        host: &target.host,
-                        holding_slug: &target.holding_slug,
-                        headers: &headers,
-                        kind: &envelope.kind,
-                        scope: &envelope.scope,
-                        actor: &actor,
-                    })
-                    .await?;
-                return executed_response(&envelope.kind, &caller, executed);
-            }
+        if let Some(executor) = &state.plan_executor
+            && executes(&envelope.kind)
+        {
+            let planned = plan(&envelope.kind, &envelope.scope, &actor)?;
+            let caller = planned
+                .get("caller")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(invalid)?
+                .to_owned();
+            let executed = executor
+                .execute_plan(AssetsPlanExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    kind: &envelope.kind,
+                    scope: &envelope.scope,
+                    actor: &actor,
+                })
+                .await?;
+            return executed_response(&envelope.kind, &caller, executed);
         }
         let planned = target
             .backend

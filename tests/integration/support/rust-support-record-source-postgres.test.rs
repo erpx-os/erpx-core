@@ -274,7 +274,7 @@ fn ticket_source_reads_require_a_serializable_unit() {
         let mut connection = pool.raw().acquire().await.unwrap();
         assert_eq!(
             persistence_code(
-                read_record_source(&mut *connection, &company, "ticket-1")
+                read_record_source(&mut connection, &company, "ticket-1")
                     .await
                     .err()
                     .expect("expected a source read failure")
@@ -282,7 +282,7 @@ fn ticket_source_reads_require_a_serializable_unit() {
             "RECORD_SOURCE_SERIALIZABLE_REQUIRED"
         );
         assert_eq!(
-            persistence_code(lock_record_sources(&mut *connection).await.unwrap_err()),
+            persistence_code(lock_record_sources(&mut connection).await.unwrap_err()),
             "RECORD_SOURCE_TRANSACTION_REQUIRED"
         );
         drop(connection);

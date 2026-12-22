@@ -334,15 +334,13 @@ impl PgSupportPlanExecutor {
 
 fn guard_binds(kind: &str, values: &[Value]) -> Vec<Value> {
     let mut binds = values.to_vec();
-    if kind == crate::adapters::native_support_read_sql::GD_SERVICE_TEAM_AUTHORITY {
-        if let Some(Value::String(text)) = binds.last() {
-            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                if parsed.is_object() || parsed.is_array() {
-                    let last = binds.len() - 1;
-                    binds[last] = parsed;
-                }
-            }
-        }
+    if kind == crate::adapters::native_support_read_sql::GD_SERVICE_TEAM_AUTHORITY
+        && let Some(Value::String(text)) = binds.last()
+        && let Ok(parsed) = serde_json::from_str::<Value>(text)
+        && (parsed.is_object() || parsed.is_array())
+    {
+        let last = binds.len() - 1;
+        binds[last] = parsed;
     }
     binds
 }
@@ -618,7 +616,7 @@ mod tests {
                 .await
                 .expect("transaction begin failed");
             let plain = execute_lock_statement(
-                &mut *tx,
+                &mut tx,
                 "SELECT id FROM support_tickets",
                 &[],
             )
@@ -626,7 +624,7 @@ mod tests {
             .expect_err("plain read must not execute as a lock");
             assert_eq!(plain.code, "SUPPORT_PLAN_EXECUTE_INVALID");
             let locked = execute_lock_statement(
-                &mut *tx,
+                &mut tx,
                 row_lock.sql,
                 &[
                     serde_json::json!("ticket-1"),
@@ -638,7 +636,7 @@ mod tests {
             assert_eq!(locked["locked"], serde_json::json!(true));
             assert_eq!(locked["rows"].as_array().unwrap().len(), 1);
             let foreign = execute_lock_statement(
-                &mut *tx,
+                &mut tx,
                 row_lock.sql,
                 &[
                     serde_json::json!("ticket-1"),
@@ -652,7 +650,7 @@ mod tests {
                 crate::adapters::native_support_lock_sql::LOCK_TICKET_PORTAL_UNIT,
             )
             .expect("registered unit lock");
-            let locked = execute_lock_statement(&mut *tx, unit_lock.sql, &[])
+            let locked = execute_lock_statement(&mut tx, unit_lock.sql, &[])
                 .await
                 .expect("table lock execution failed");
             assert_eq!(locked["locked"], serde_json::json!(true));
@@ -661,7 +659,7 @@ mod tests {
             )
             .expect("registered advisory lock");
             let locked = execute_lock_statement(
-                &mut *tx,
+                &mut tx,
                 advisory.sql,
                 &[serde_json::json!("company-1")],
             )
