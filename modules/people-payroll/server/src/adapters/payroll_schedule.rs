@@ -39,6 +39,7 @@ pub struct PayrollScheduleCommandActor {
     /// Must be `"holding"`. Branch/department assignments cannot save
     /// Company-wide payroll schedules, exactly like the TypeScript guard.
     pub scope_kind: String,
+    pub permissions: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,6 +72,23 @@ fn unavailable() -> Error {
         "The payroll schedule could not be saved.",
     )
     .into()
+}
+
+fn permission_required() -> Error {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PERMISSION_REQUIRED",
+        "Your selected role does not grant this permission.",
+    )
+    .into()
+}
+
+fn require_prepare(actor: &PayrollScheduleCommandActor) -> Result<(), Error> {
+    if actor.permissions.iter().any(|p| p == "payroll.prepare") {
+        Ok(())
+    } else {
+        Err(permission_required())
+    }
 }
 
 fn conflict_idempotency() -> Error {
@@ -126,6 +144,29 @@ fn fingerprint(
         string(record),
         input
     ))
+}
+
+fn receipt_bound(
+    actor: &PayrollScheduleCommandActor,
+    operation: &str,
+    group_id: &str,
+    stored_operation: &str,
+    stored_actor: &str,
+    stored_record: &str,
+    stored_authority: Option<&str>,
+) -> bool {
+    if stored_operation != operation || stored_actor != actor.user_id || stored_record != group_id {
+        return false;
+    }
+    let Some(authority) = stored_authority
+        .and_then(|value| serde_json::from_str::<Value>(value).ok())
+    else {
+        return false;
+    };
+    authority.get("role").and_then(Value::as_str) == Some(actor.role.as_str())
+        && authority.get("assignmentId").and_then(Value::as_str)
+            == Some(actor.assignment_id.as_str())
+        && authority.get("companyId").and_then(Value::as_str) == Some(actor.company_id.as_str())
 }
 
 fn authority_json(actor: &PayrollScheduleCommandActor) -> String {
@@ -264,6 +305,7 @@ pub async fn save_payroll_schedule(
     now: i64,
 ) -> Result<PayrollScheduleResult, Error> {
     serializable(c).await?;
+    require_prepare(actor)?;
     if actor.scope_kind != "holding"
         || actor.company_id.is_empty()
         || actor.holding_id.is_empty()
@@ -286,20 +328,37 @@ pub async fn save_payroll_schedule(
     .to_string();
     let request_hash = fingerprint(actor, operation, group_id, &canonical);
     let existing = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(key.as_str())
     .fetch_optional(&mut *c)
     .await?;
     if let Some(row) = existing {
         let saved: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-        if saved != request_hash {
+        let stored_authority: Option<String> =
+            row.try_get("authority_json").map_err(|_| unavailable())?;
+        if saved != request_hash
+            || !receipt_bound(
+                actor,
+                operation,
+                group_id,
+                &row.try_get::<String, _>("operation").map_err(|_| unavailable())?,
+                &row.try_get::<String, _>("actor_id").map_err(|_| unavailable())?,
+                &row.try_get::<String, _>("record_id").map_err(|_| unavailable())?,
+                stored_authority.as_deref(),
+            )
+        {
             return Err(conflict_idempotency());
         }
         let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
-        return raw
+        let result = raw
             .and_then(|value| serde_json::from_str::<PayrollScheduleResult>(&value).ok())
-            .ok_or_else(unavailable);
+            .ok_or_else(unavailable)?;
+        if result.id != group_id {
+            return Err(conflict_idempotency());
+        }
+        return Ok(result);
     }
     let Some(group) = schedule_group(c, &actor.company_id, group_id).await? else {
         return Err(refusal(group_missing()));
@@ -402,6 +461,25 @@ mod tests {
             company_id: "co".to_owned(),
             holding_id: "holding-1".to_owned(),
             scope_kind: "holding".to_owned(),
+            permissions: vec!["payroll.prepare".to_owned()],
+        }
+    }
+
+    #[test]
+    fn prepare_permission_gate_admits_holder_and_rejects_others() {
+        assert!(require_prepare(&actor()).is_ok());
+        let mut reader = actor();
+        reader.permissions = vec!["payroll.read".to_owned()];
+        let mut empty = actor();
+        empty.permissions.clear();
+        for outsider in [&reader, &empty] {
+            match require_prepare(outsider) {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "PERMISSION_REQUIRED");
+                    assert_eq!(error.kind, FailureKind::Forbidden);
+                }
+                other => panic!("expected PERMISSION_REQUIRED refusal, got {other:?}"),
+            }
         }
     }
 
@@ -423,5 +501,87 @@ mod tests {
                 r#"{"enabled":true}"#
             )
         );
+    }
+
+    #[test]
+    fn receipt_binding_rejects_cross_context_replay_and_keeps_valid_replay() {
+        let actor = actor();
+        let authority = authority_json(&actor);
+        assert!(receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            SCHEDULE_OPERATION,
+            "user-1",
+            "grp-1",
+            Some(&authority),
+        ));
+        assert!(!receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            SCHEDULE_OPERATION,
+            "user-2",
+            "grp-1",
+            Some(&authority),
+        ));
+        assert!(!receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            "people.payroll.post",
+            "user-1",
+            "grp-1",
+            Some(&authority),
+        ));
+        assert!(!receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            SCHEDULE_OPERATION,
+            "user-1",
+            "grp-2",
+            Some(&authority),
+        ));
+        let mut other = actor();
+        other.company_id = "co-2".to_owned();
+        assert!(!receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            SCHEDULE_OPERATION,
+            "user-1",
+            "grp-1",
+            Some(&authority_json(&other)),
+        ));
+        let mut rotated = actor();
+        rotated.assignment_id = "grant-2".to_owned();
+        assert!(!receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            SCHEDULE_OPERATION,
+            "user-1",
+            "grp-1",
+            Some(&authority_json(&rotated)),
+        ));
+        assert!(!receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            SCHEDULE_OPERATION,
+            "user-1",
+            "grp-1",
+            None,
+        ));
+        assert!(!receipt_bound(
+            &actor,
+            SCHEDULE_OPERATION,
+            "grp-1",
+            SCHEDULE_OPERATION,
+            "user-1",
+            "grp-1",
+            Some("not-json"),
+        ));
     }
 }

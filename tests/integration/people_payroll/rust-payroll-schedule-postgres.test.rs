@@ -50,11 +50,35 @@ fn actor() -> PayrollScheduleCommandActor {
         company_id: "co".to_owned(),
         holding_id: "holding-1".to_owned(),
         scope_kind: "holding".to_owned(),
+        permissions: vec!["payroll.prepare".to_owned()],
     }
 }
 
 async fn save(
     pool: &DatabasePool,
+    key: &str,
+    group_id: &str,
+    enabled: bool,
+    pay_delay_days: i64,
+    anchor_date: Option<&str>,
+    expected_version: i64,
+) -> Result<PayrollScheduleResult, PgTransactionError<BusinessError>> {
+    save_as(
+        pool,
+        actor(),
+        key,
+        group_id,
+        enabled,
+        pay_delay_days,
+        anchor_date,
+        expected_version,
+    )
+    .await
+}
+
+async fn save_as(
+    pool: &DatabasePool,
+    actor: PayrollScheduleCommandActor,
     key: &str,
     group_id: &str,
     enabled: bool,
@@ -70,11 +94,12 @@ async fn save(
             let key = key.clone();
             let group_id = group_id.clone();
             let anchor_date = anchor_date.clone();
+            let actor = actor.clone();
             Box::pin(async move {
                 let command = CommandKey::new(key).map_err(PgTransactionError::Business)?;
                 save_payroll_schedule(
                     connection,
-                    &actor(),
+                    &actor,
                     &command,
                     &group_id,
                     enabled,
@@ -142,6 +167,51 @@ async fn replay_on_the_same_key_returns_the_retained_result() {
         .await
         .unwrap();
         assert_eq!(versions, 5);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replay_under_changed_authority_is_denied_without_disclosure_or_effects() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let first = save(&pool, "sched-key-10", "grp-monthly", true, 5, None, 4)
+            .await
+            .unwrap();
+        assert_eq!(first.version, 5);
+        let mut other_user = actor();
+        other_user.user_id = "user-2".to_owned();
+        assert_eq!(
+            denied(&save_as(&pool, other_user, "sched-key-10", "grp-monthly", true, 5, None, 4).await),
+            (
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to a different request."
+            )
+        );
+        let mut other_assignment = actor();
+        other_assignment.assignment_id = "grant-2".to_owned();
+        assert_eq!(
+            denied(&save_as(&pool, other_assignment, "sched-key-10", "grp-monthly", true, 5, None, 4).await),
+            (
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to a different request."
+            )
+        );
+        let counts: (i64, i64, i64) = sqlx::query_as("SELECT(SELECT count(*)FROM command_receipts WHERE command_id='sched-key-10'),(SELECT count(*)FROM audit_events WHERE command_id='sched-key-10'),(SELECT count(*)FROM outbox_events WHERE command_id='sched-key-10')").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(counts, (1, 1, 1));
+        let version: i64 = sqlx::query_scalar(
+            "SELECT schedule_version FROM hr_pay_groups WHERE id='grp-monthly'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(version, 5);
+        let again = save(&pool, "sched-key-10", "grp-monthly", true, 5, None, 4)
+            .await
+            .unwrap();
+        assert_eq!(first, again);
+        let counts: (i64, i64, i64) = sqlx::query_as("SELECT(SELECT count(*)FROM command_receipts WHERE command_id='sched-key-10'),(SELECT count(*)FROM audit_events WHERE command_id='sched-key-10'),(SELECT count(*)FROM outbox_events WHERE command_id='sched-key-10')").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(counts, (1, 1, 1));
     })
     .await;
 }
@@ -222,6 +292,55 @@ async fn branch_scope_cannot_save_a_company_wide_schedule() {
                 "Company-wide payroll requires a holding-level assignment."
             )
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn read_only_holding_actor_cannot_save_the_schedule() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let mut reader = actor();
+        reader.permissions = vec!["payroll.read".to_owned()];
+        let read = PgUnitOfWork::new(pool.clone())
+            .run(TransactionOptions::default(), move |connection| {
+                let reader = reader.clone();
+                Box::pin(async move {
+                    get_payroll_schedule(connection, &reader, "grp-weekly").await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.id, "grp-weekly");
+        assert_eq!(read.version, 2);
+        let mut reader = actor();
+        reader.permissions = vec!["payroll.read".to_owned()];
+        assert_eq!(
+            denied(
+                &save_as(&pool, reader, "sched-key-ro", "grp-weekly", true, 7, Some("2026-11-30"), 2)
+                    .await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+        let row: (bool, i32, Option<String>, i64) = sqlx::query_as(
+            "SELECT schedule_enabled,pay_delay_days,schedule_anchor_date,schedule_version FROM hr_pay_groups WHERE id='grp-weekly'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(row, (false, 1, None, 2));
+        let counts: (i64, i64, i64) = sqlx::query_as("SELECT(SELECT count(*)FROM command_receipts WHERE command_id='sched-key-ro'),(SELECT count(*)FROM audit_events WHERE command_id='sched-key-ro'),(SELECT count(*)FROM outbox_events WHERE command_id='sched-key-ro')").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(counts, (0, 0, 0));
+        let writes: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM command_receipts)+(SELECT count(*) FROM audit_events)+(SELECT count(*) FROM outbox_events)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(writes, 0);
     })
     .await;
 }

@@ -1047,6 +1047,7 @@ impl<C: Clock + Send + Sync + 'static> PeoplePayrollService<C> {
                                     user_id: actor.user_id.clone(),
                                     assignment_id: assignment.id.as_str().to_owned(),
                                     role: assignment.role.clone(),
+                                    permissions: current.command_iam_metadata().permissions.clone(),
                                     company_id: company.as_str().to_owned(),
                                     holding_id: holding.as_str().to_owned(),
                                     scope_kind: match assignment.scope_kind {
