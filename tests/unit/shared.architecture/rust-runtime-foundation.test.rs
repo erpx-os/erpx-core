@@ -334,10 +334,10 @@ fn gateway_native_templates_match_pin_slice_exactly() {
         .iter()
         .map(|x| (x.family, x.method, x.path))
         .collect();
-    assert_eq!(actual.len(), 156);
+    assert_eq!(actual.len(), 158);
     assert_eq!(actual, expected);
     for (family, want) in [
-        (GwFamily::Iam, 25),
+        (GwFamily::Iam, 27),
         (GwFamily::Leave, 11),
         (GwFamily::Executive, 24),
         (GwFamily::Commerce, 52),
@@ -391,11 +391,18 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
     assert!(!gw_is_native("POST", "leave-requests/%zz/approve"));
     assert!(!gw_is_native("DELETE", "leave-requests"));
     assert!(!gw_is_native("GET", "iam/unknown"));
+    assert!(gw_is_native("GET", "iam/directory-operations"));
+    assert!(gw_is_native("GET", "iam/people-access"));
+    assert!(!gw_is_native("POST", "iam/directory-operations"));
+    assert!(!gw_is_native("POST", "iam/people-access"));
+    assert!(!gw_is_native("GET", "iam/people-access/preview"));
+    assert!(!gw_is_native("GET", "iam/directory-operations/extra"));
+    assert!(!gw_is_native("GET", "iam/people-access-extra"));
     assert!(gw_template_matches("a/{id}/b", "a/x%20y/b"));
     assert!(!gw_template_matches("a/{id}/b", "a/%2e/b"));
     assert!(!gw_template_matches("a/{1bad}/b", "a/x/b"));
     let expanded = gw_expand("acme.jesadakorn.com", "acme");
-    assert_eq!(expanded.len(), 1 + 156 + 14);
+    assert_eq!(expanded.len(), 1 + 158 + 14);
     assert_eq!(
         expanded[0],
         "acme.jesadakorn.com|/api/v1/holdings/acme/calendar"
@@ -403,6 +410,14 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
     assert_eq!(
         expanded[1],
         "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections"
+    );
+    assert_eq!(
+        expanded[134],
+        "acme.jesadakorn.com|GET|/api/v1/holdings/acme/iam/directory-operations"
+    );
+    assert_eq!(
+        expanded[135],
+        "acme.jesadakorn.com|GET|/api/v1/holdings/acme/iam/people-access"
     );
     assert_eq!(
         expanded[expanded.len() - 1],

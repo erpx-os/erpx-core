@@ -325,6 +325,8 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Iam, "GET", "iam/people-relationships"),
     t(GwFamily::Iam, "POST", "iam/people-relationships/preview"),
     t(GwFamily::Iam, "POST", "iam/people-relationships/apply"),
+    t(GwFamily::Iam, "GET", "iam/directory-operations"),
+    t(GwFamily::Iam, "GET", "iam/people-access"),
     t(GwFamily::Iam, "POST", "iam/people-access/preview"),
     t(GwFamily::Iam, "POST", "iam/people-access/apply"),
     t(GwFamily::Calendar, "GET", "calendar"),
@@ -482,4 +484,34 @@ pub fn gw_expand(hostname: &str, slug: &str) -> Vec<String> {
         entries.push(format!("{host}|{method}|{path}"));
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iam_directory_people_access_scope() {
+        assert!(gw_is_native("GET", "iam/directory-operations"));
+        assert!(gw_is_native("GET", "iam/people-access"));
+        assert_eq!(
+            GW_TEMPLATES
+                .iter()
+                .filter(|x| x.family == GwFamily::Iam && x.method == "GET")
+                .filter(|x| {
+                    x.path == "iam/directory-operations" || x.path == "iam/people-access"
+                })
+                .count(),
+            2
+        );
+        assert_eq!(GW_TEMPLATES.len(), 158);
+        assert_eq!(gw_count(GwFamily::Iam), 27);
+        assert!(!gw_is_native("POST", "iam/directory-operations"));
+        assert!(!gw_is_native("POST", "iam/people-access"));
+        assert!(!gw_is_native("DELETE", "iam/people-access"));
+        assert!(!gw_is_native("GET", "iam/directory-operations/extra"));
+        assert!(!gw_is_native("GET", "iam/people-access/preview"));
+        assert!(!gw_is_native("GET", "iam/people-accessx"));
+        assert!(!gw_is_native("GET", "iam"));
+    }
 }
