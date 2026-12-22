@@ -71,6 +71,7 @@ fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
 pub trait LegalOperationsPorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -118,7 +119,7 @@ pub async fn execute_view_save_command<P: LegalOperationsPorts>(
     let input = parse_saved_view(raw).map_err(OperationsError::from)?;
     let aggregate = actor.company_id.as_str().to_owned();
     if let Some(prior) = ports
-        .replay(key, request_hash, VIEW_SAVE_OPERATION, &aggregate, raw)
+        .replay(actor, key, request_hash, VIEW_SAVE_OPERATION, &aggregate, raw)
         .await?
     {
         return Ok(prior);
@@ -182,11 +183,13 @@ mod tests {
         calls: Vec<&'static str>,
         saved: Vec<(String, String)>,
         replay_result: Option<Value>,
+        replay_actor: Option<String>,
     }
 
     impl LegalOperationsPorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
             _: &'a str,
@@ -194,6 +197,7 @@ mod tests {
             _: &'a Value,
         ) -> OperationsFuture<'a, Option<Value>> {
             self.calls.push("replay");
+            self.replay_actor = Some(actor.company_id.as_str().to_owned());
             let result = self.replay_result.clone();
             Box::pin(async move { Ok(result) })
         }
@@ -253,6 +257,7 @@ mod tests {
             OperationsError::Business(ref error) if error.code == "PERMISSION_REQUIRED"
         ));
         assert!(ports.calls.is_empty());
+        assert!(ports.replay_actor.is_none());
     }
 
     #[tokio::test]
@@ -284,6 +289,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result, json!({"id": "company-a", "version": 1}));
+        assert_eq!(ports.replay_actor.as_deref(), Some("company-a"));
         assert_eq!(ports.calls, ["replay", "save_view", "commit"]);
         assert_eq!(
             ports.saved,
@@ -311,6 +317,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result["version"], 1);
+        assert_eq!(ports.replay_actor.as_deref(), Some("company-a"));
         assert_eq!(ports.calls, ["replay"]);
         assert!(ports.saved.is_empty());
     }

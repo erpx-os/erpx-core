@@ -44,6 +44,69 @@ fn short_hash(value: &str) -> String {
     sha256_hex(value.as_bytes())[..32].to_owned()
 }
 
+fn stored_authority(actor: &LegalAuxiliaryActor) -> Value {
+    json!({
+        "companyId": actor.company_id.as_str(),
+        "branchId": actor.branch_id.as_ref().map(|value| value.as_str()),
+        "departmentId": actor.department_id.as_ref().map(|value| value.as_str()),
+        "role": actor.role,
+        "userId": actor.user_id.as_str(),
+        "assignmentId": actor.assignment_id.as_str(),
+    })
+}
+
+pub(crate) fn receipt_matches(
+    row: &sqlx::postgres::PgRow,
+    actor: &LegalAuxiliaryActor,
+    request_hash: &str,
+    operation: &str,
+    aggregate: &str,
+) -> bool {
+    let text = |name: &str| row.try_get::<Option<String>, _>(name).ok().flatten();
+    text("operation").as_deref() == Some(operation)
+        && text("actor_id").as_deref() == Some(actor.user_id.as_str())
+        && text("record_id").as_deref() == Some(aggregate)
+        && text("request_hash").as_deref() == Some(request_hash)
+        && authority_matches(text("authority_json").as_deref(), actor)
+}
+
+fn authority_matches(stored: Option<&str>, actor: &LegalAuxiliaryActor) -> bool {
+    let Some(value) = stored.and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
+        return false;
+    };
+    let Some(authority) = value.as_object() else {
+        return false;
+    };
+    let required = |key: &str, expected: &str| {
+        authority.get(key).and_then(Value::as_str) == Some(expected)
+    };
+    let optional = |key: &str, expected: Option<&str>| match (authority.get(key), expected) {
+        (Some(Value::Null), None) => true,
+        (Some(Value::String(actual)), Some(expected)) => actual.as_str() == expected,
+        _ => false,
+    };
+    required("companyId", actor.company_id.as_str())
+        && required("userId", actor.user_id.as_str())
+        && required("assignmentId", actor.assignment_id.as_str())
+        && required("role", &actor.role)
+        && optional(
+            "branchId",
+            actor.branch_id.as_ref().map(|value| value.as_str()),
+        )
+        && optional(
+            "departmentId",
+            actor.department_id.as_ref().map(|value| value.as_str()),
+        )
+}
+
+fn idem_conflict() -> OperationsError {
+    conflict(
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+    .into()
+}
+
 async fn require_transaction(connection: &mut PgConnection) -> Result<(), OperationsError> {
     if !connection.is_in_transaction() {
         return Err(PersistenceError::new("LEGAL_OWNER_TRANSACTION_REQUIRED").into());
@@ -61,28 +124,25 @@ async fn require_transaction(connection: &mut PgConnection) -> Result<(), Operat
 impl LegalOperationsPorts for PgLegalOperations<'_> {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
-        _operation: &'a str,
-        _aggregate: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
         _raw: &'a Value,
     ) -> OperationsFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT operation,actor_id,record_id,request_hash,authority_json,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            let saved: String = row.try_get("request_hash")?;
-            if saved != request_hash {
-                return Err(conflict(
-                    "IDEMPOTENCY_CONFLICT",
-                    "This command key belongs to a different request.",
-                )
-                .into());
+            if !receipt_matches(&row, actor, request_hash, operation, aggregate) {
+                return Err(idem_conflict());
             }
             let raw: Option<String> = row.try_get("result_json")?;
             raw.and_then(|value| serde_json::from_str(&value).ok())
@@ -134,14 +194,7 @@ impl LegalOperationsPorts for PgLegalOperations<'_> {
     ) -> OperationsFuture<'a, Value> {
         Box::pin(async move {
             self.ready().await?;
-            let authority = serde_json::to_string(&json!({
-                "companyId": actor.company_id.as_str(),
-                "branchId": actor.branch_id.as_ref().map(|value| value.as_str()),
-                "departmentId": actor.department_id.as_ref().map(|value| value.as_str()),
-                "role": actor.role,
-                "userId": actor.user_id.as_str(),
-                "assignmentId": actor.assignment_id.as_str(),
-            }))
+            let authority = serde_json::to_string(&stored_authority(actor))
             .map_err(|_| {
                 OperationsError::from(conflict(
                     "LEGAL_RECEIPT_UNAVAILABLE",
@@ -164,11 +217,7 @@ impl LegalOperationsPorts for PgLegalOperations<'_> {
             .await?
             .rows_affected();
             if inserted != 1 {
-                return Err(conflict(
-                    "IDEMPOTENCY_CONFLICT",
-                    "This command key belongs to a different request.",
-                )
-                .into());
+                return Err(idem_conflict());
             }
             sqlx::query(
                 "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
@@ -305,5 +354,43 @@ pub fn legal_operations_business_error(error: OperationsError) -> BusinessError 
                 "The Legal service is unavailable.",
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+
+    fn actor() -> LegalAuxiliaryActor {
+        LegalAuxiliaryActor {
+            user_id: UserId::new("user").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            holding_id: HoldingId::new("holding").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            role: "legal_manager".to_owned(),
+            permissions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn receipt_authority_matches_only_the_stored_actor() {
+        let stored = r#"{"companyId":"company","branchId":null,"departmentId":null,"role":"legal_manager","userId":"user","assignmentId":"assignment"}"#;
+        assert!(authority_matches(Some(stored), &actor()));
+        let mut foreign = actor();
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        assert!(!authority_matches(Some(stored), &foreign));
+        let mut foreign = actor();
+        foreign.user_id = UserId::new("other-user").unwrap();
+        assert!(!authority_matches(Some(stored), &foreign));
+        assert!(!authority_matches(None, &actor()));
+        assert!(!authority_matches(Some("not-json"), &actor()));
+        assert!(!authority_matches(Some(r#"{"companyId":"company"}"#), &actor()));
+        let malformed = r#"{"companyId":"company","branchId":1,"departmentId":null,"role":"legal_manager","userId":"user","assignmentId":"assignment"}"#;
+        assert!(!authority_matches(Some(malformed), &actor()));
+        let with_extra = r#"{"companyId":"company","branchId":null,"departmentId":null,"role":"legal_manager","userId":"user","assignmentId":"assignment","permissions":["legal.manage"]}"#;
+        assert!(authority_matches(Some(with_extra), &actor()));
     }
 }
