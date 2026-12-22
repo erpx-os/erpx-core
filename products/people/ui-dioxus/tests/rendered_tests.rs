@@ -1242,6 +1242,41 @@ fn benefits_list_empty_renders_empty_sections() {
 }
 
 #[test]
+fn people_package_required_keeps_the_session_and_explains_the_missing_capability() {
+    let message = "This Benefits work requires its purchased capability or retained history.";
+    let rendered = render(
+        benefits,
+        lp(Fake::failing(PeopleError::Unavailable(message.to_owned()))),
+    );
+    assert_has(&rendered, message);
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "session has expired");
+    assert_lacks(&rendered, "No benefit plans yet.");
+}
+
+#[test]
+fn people_directory_and_profile_present_the_same_branch() {
+    let mut fixture = Fake::sample();
+    fixture.people[0].branch = "North district".to_owned();
+    let id = fixture.people[0].id.clone();
+    let port: Arc<dyn PeoplePort> = Arc::new(fixture);
+    let slug = "acme".to_owned();
+    let list = render(people, P { port: port.clone(), slug: slug.clone() });
+    let detail = render(person, R { port, slug, id });
+    assert_has(&list, "North district");
+    assert_has(&detail, "North district");
+}
+
+#[test]
+fn people_payment_only_net_is_visible_in_the_run_record() {
+    let mut fixture = Fake::sample();
+    fixture.runs[0].net_minor = Some(777);
+    let rendered = render(run, rp(fixture, "run-1"));
+    assert_has(&rendered, "7.77 THB");
+    assert_lacks(&rendered, "4,280,500.00 THB");
+}
+
+#[test]
 fn benefits_list_unavailable_renders_error_and_retry() {
     let rendered = render(
         benefits,
