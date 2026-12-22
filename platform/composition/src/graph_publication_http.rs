@@ -1,6 +1,7 @@
 use crate::graph_publication::{
     GraphPublicationActor, GraphPublicationGateway, GraphPublicationScope, MAX_VERSION,
-    PublishedGraph, PUBLISH_PERMISSION, READ_PERMISSION,
+    PublishedGraph, PUBLISH_PERMISSION, READ_PERMISSION, require_actor_scope,
+    require_entitled_scope, require_scope_shape,
 };
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
@@ -25,6 +26,9 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use erpx_workflow_server::public::action_eligibility::InstalledActions;
+use erpx_workflow_server::public::default_workflow::{
+    PgDefaultWorkflowSelectionStore, SelectionStore,
+};
 use erpx_workflow_server::public::graph::{GraphDocument, GraphNode, NodeKind};
 use erpx_workflow_server::public::graph_action::{
     OwnerActionBinding, compile_owner_actions_for_install, owner_catalogue,
@@ -45,6 +49,14 @@ fn scope() -> BusinessError {
         FailureKind::Forbidden,
         "GRAPH_PUBLICATION_SCOPE_REQUIRED",
         "Choose the current authorized Company workspace.",
+    )
+}
+
+fn scope_not_entitled() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "GRAPH_PUBLICATION_SCOPE_NOT_ENTITLED",
+        "This product workflow is not installed for your company.",
     )
 }
 
@@ -380,6 +392,73 @@ fn require_compiled_owner_contracts(
     Ok(())
 }
 
+fn require_publish_contracts(
+    expected: i64,
+    current: Option<i64>,
+    document: &GraphDocument,
+    installed: Option<&InstalledActions>,
+) -> Result<(), BusinessError> {
+    require_expected_version(expected, current)?;
+    require_compiled_owner_contracts(document, installed)
+}
+
+const SELECTION_LOCK: &str = "SELECT workflow FROM default_workflow_selections \
+ WHERE company_id=$1 AND product=$2 FOR SHARE";
+
+fn require_entitled(
+    actor: &GraphPublicationActor,
+    scope: &GraphPublicationScope,
+    selected: Option<&str>,
+) -> Result<(), BusinessError> {
+    require_actor_scope(actor, scope)?;
+    require_scope_shape(scope)?;
+    match selected {
+        Some(workflow) => require_entitled_scope(scope, workflow),
+        None => Err(scope_not_entitled()),
+    }
+}
+
+async fn selected_workflow(
+    connection: &mut PgConnection,
+    scope: &GraphPublicationScope,
+) -> Result<Option<String>, Error> {
+    let _ = sqlx::query_scalar::<_, String>(SELECTION_LOCK)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let mut store = PgDefaultWorkflowSelectionStore::new();
+    let selection = store
+        .current(&mut *connection, &scope.company, &scope.product)
+        .await?;
+    Ok(selection.map(|selection| selection.workflow))
+}
+
+fn publish_precheck(
+    actor: &GraphPublicationActor,
+    scope: &GraphPublicationScope,
+    selected: Option<&str>,
+    expected: i64,
+    current: Option<i64>,
+    document: &GraphDocument,
+    installed: Option<&InstalledActions>,
+) -> Result<(), BusinessError> {
+    require_entitled(actor, scope, selected)?;
+    require_publish_contracts(expected, current, document, installed)
+}
+
+fn rollback_precheck(
+    actor: &GraphPublicationActor,
+    scope: &GraphPublicationScope,
+    selected: Option<&str>,
+    expected: i64,
+    target: i64,
+    current: Option<i64>,
+) -> Result<(), BusinessError> {
+    require_entitled(actor, scope, selected)?;
+    require_rollback_versions(expected, target, current)
+}
+
 pub struct GraphPublicationService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: GraphPublicationConfiguration,
@@ -522,19 +601,23 @@ impl<C: Clock + Send + Sync + 'static> GraphPublicationService<C> {
                     }
                     let (expected, document) =
                         publish_input(&body).map_err(PgTransactionError::Business)?;
-                    require_compiled_owner_contracts(&document, trusted_installed(&installed))
-                        .map_err(PgTransactionError::Business)?;
                     let scope = GraphPublicationScope {
                         company: actor.company.clone(),
                         product,
                         workflow,
                     };
+                    let selected = selected_workflow(connection, &scope).await?;
                     let active = PgGraphRevisionStore::new()
                         .active(connection, &scope.company, &scope.product, &scope.workflow)
                         .await?;
-                    require_expected_version(
+                    publish_precheck(
+                        &actor,
+                        &scope,
+                        selected.as_deref(),
                         expected,
                         active.as_ref().map(|pointer| pointer.version),
+                        &document,
+                        trusted_installed(&installed),
                     )
                     .map_err(PgTransactionError::Business)?;
                     let now = clock.now().get();
@@ -597,10 +680,14 @@ impl<C: Clock + Send + Sync + 'static> GraphPublicationService<C> {
                         product,
                         workflow,
                     };
+                    let selected = selected_workflow(connection, &scope).await?;
                     let active = PgGraphRevisionStore::new()
                         .active(connection, &scope.company, &scope.product, &scope.workflow)
                         .await?;
-                    require_rollback_versions(
+                    rollback_precheck(
+                        &actor,
+                        &scope,
+                        selected.as_deref(),
                         expected,
                         target,
                         active.as_ref().map(|pointer| pointer.version),
@@ -855,7 +942,7 @@ fn failure(error: BusinessError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_shared_server::public::AssignmentId;
+    use erpx_platform_shared_server::public::{AssignmentId, UserId};
 
     struct FixedScopes;
 
@@ -1363,6 +1450,42 @@ mod tests {
     }
 
     #[test]
+    fn stale_publish_precedes_compiled_owner_contract_validation() {
+        use erpx_workflow_server::public::routing_attention::FlowKind;
+        let declared = |schema_version: u32| {
+            let mut value = document();
+            value["nodes"][1]["config"] = serde_json::json!({
+                "operation": "finance.journal.post",
+                "schemaVersion": schema_version,
+                "fields": ["expectedVersion"],
+                "outputFields": ["id", "status", "version"],
+            });
+            let body = serde_json::to_vec(&serde_json::json!({
+                "expectedVersion": 0,
+                "document": value,
+            }))
+            .unwrap();
+            publish_input(&body).unwrap().1
+        };
+        let trusted = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let changed = declared(99);
+        let error = require_publish_contracts(2, Some(3), &changed, Some(&trusted)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let valid = declared(1);
+        let error = require_publish_contracts(2, Some(3), &valid, None).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let error = require_publish_contracts(3, Some(3), &valid, None).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_REGISTRY_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(
+            require_publish_contracts(3, Some(3), &valid, Some(&trusted)),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn publish_and_rollback_reject_request_provided_authority_and_impact_claims() {
         for claim in [
             "approvedImpact",
@@ -1423,5 +1546,87 @@ mod tests {
         let error = require_rollback_versions(0, 1, None).unwrap_err();
         assert_eq!(error.code, "GRAPH_PUBLICATION_NO_ACTIVE");
         assert_eq!(error.kind, FailureKind::InvalidInput);
+    }
+
+    #[test]
+    fn non_entitled_actor_gets_no_stale_or_contract_outcome() {
+        use erpx_workflow_server::public::routing_attention::FlowKind;
+        let actor = GraphPublicationActor {
+            user_id: UserId::new("user-1").unwrap(),
+            company: company(),
+        };
+        let entitled = GraphPublicationScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+        };
+        let declared = |schema_version: u32| {
+            let mut value = document();
+            value["nodes"][1]["config"] = serde_json::json!({
+                "operation": "finance.journal.post",
+                "schemaVersion": schema_version,
+                "fields": ["expectedVersion"],
+                "outputFields": ["id", "status", "version"],
+            });
+            let body = serde_json::to_vec(&serde_json::json!({
+                "expectedVersion": 0,
+                "document": value,
+            }))
+            .unwrap();
+            publish_input(&body).unwrap().1
+        };
+        let trusted = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        for selected in [Some("other"), None] {
+            let error = publish_precheck(
+                &actor,
+                &entitled,
+                selected,
+                2,
+                Some(3),
+                &declared(99),
+                Some(&trusted),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_SCOPE_NOT_ENTITLED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(failure(error).status(), StatusCode::FORBIDDEN);
+            let error = publish_precheck(
+                &actor,
+                &entitled,
+                selected,
+                3,
+                Some(3),
+                &declared(1),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_SCOPE_NOT_ENTITLED");
+            let error =
+                rollback_precheck(&actor, &entitled, selected, 2, 1, Some(3)).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_SCOPE_NOT_ENTITLED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            let error =
+                rollback_precheck(&actor, &entitled, selected, 0, 1, None).unwrap_err();
+            assert_eq!(error.code, "GRAPH_PUBLICATION_SCOPE_NOT_ENTITLED");
+        }
+        let error = publish_precheck(
+            &actor,
+            &entitled,
+            Some("approve"),
+            2,
+            Some(3),
+            &declared(99),
+            Some(&trusted),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let error =
+            rollback_precheck(&actor, &entitled, Some("approve"), 2, 1, Some(3)).unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(
+            rollback_precheck(&actor, &entitled, Some("approve"), 3, 1, Some(3)),
+            Ok(())
+        );
     }
 }
