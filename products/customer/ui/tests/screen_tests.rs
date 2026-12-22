@@ -1652,7 +1652,7 @@ fn http_switch_organization_posts_then_installs_context() {
         (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
         (
             200,
-            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","version":4,"branchSlug":"cnx","departmentSlug":"support"}]}}"#,
         ),
     ]);
     let port = http(rec.clone());
@@ -1721,10 +1721,58 @@ fn http_switch_organization_mismatch_and_invalid_context_fail() {
     );
     assert_eq!(rec.calls().len(), 2);
     assert_eq!(port.active_organization().as_deref(), Some("co1"));
+    for context in [
+        r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","version":9,"branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+        r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+        r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","version":4,"branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+    ] {
+        let rec = Rec::queued(&[
+            (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
+            (200, context),
+        ]);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.switch_organization("co2", ORG_KEY)),
+            Err(CustomerError::Unavailable(
+                "invalid organization switch".to_owned()
+            ))
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co1"));
+        assert_eq!(rec.calls().len(), 2);
+    }
     let port = http(Rec::new(403, &err_body("No access")));
     assert_eq!(
         run(port.switch_organization("co2", ORG_KEY)),
         Err(CustomerError::Unauthorized)
+    );
+}
+
+#[test]
+fn http_switch_retry_after_failed_readback_reuses_ack_without_repost() {
+    let failed = err_body("readback down");
+    let context = r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","version":4,"branchSlug":"cnx","departmentSlug":"support"}]}}"#;
+    let rec = Rec::queued(&[
+        (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
+        (500, failed.as_str()),
+        (200, context),
+    ]);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.switch_organization("co2", ORG_KEY)),
+        Err(CustomerError::Unavailable("readback down".to_owned()))
+    );
+    assert_eq!(port.active_organization().as_deref(), Some("co1"));
+    let switched = run(port.switch_organization("co2", ORG_KEY)).expect("switch retry");
+    assert_eq!(switched.organization_id, "co2");
+    assert_eq!(port.active_organization().as_deref(), Some("co2"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/work-roles/context"
     );
 }
 
@@ -1735,7 +1783,7 @@ fn http_switched_window_scopes_next_request_and_failed_switch_keeps_window() {
         (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
         (
             200,
-            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","version":4,"branchSlug":"cnx","departmentSlug":"support"}]}}"#,
         ),
         (200, page),
     ]);
@@ -1808,12 +1856,13 @@ fn http_switch_organization_invalidates_prior_account_data() {
         (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
         (
             200,
-            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","version":4,"branchSlug":"cnx","departmentSlug":"support"}]}}"#,
         ),
         (
             200,
             r#"{"data":{"items":[{"id":"c9","name":"Coastal","code":"CST-9"}],"hasMore":false,"nextCursor":null}}"#,
         ),
+        (404, r#"{"error":{"code":"NOT_FOUND"}}"#),
     ]);
     let port = http(rec.clone());
     let before_org = port.active_organization();
@@ -1840,8 +1889,11 @@ fn http_switch_organization_invalidates_prior_account_data() {
         Pick::Missing("c1".to_owned())
     );
     assert!(find_customer(&fresh, "c1").is_none());
+    assert!(run(port.get_customer("c1")).expect("old record lookup").is_none());
     let calls = rec.calls();
-    assert_eq!(calls.len(), 5);
+    assert_eq!(calls.len(), 6);
+    assert!(calls[5].1.ends_with("/customers/c1/timeline"));
+    assert_eq!(header(&calls[5].2, "x-erpx-context-company"), Some("co2"));
     assert_eq!(header_count(&calls[4].2, "x-erpx-context-company"), 1);
     assert_eq!(header(&calls[4].2, "x-erpx-context-company"), Some("co2"));
 }

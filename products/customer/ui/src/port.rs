@@ -570,6 +570,7 @@ pub struct HttpCustomerPort<T: Transport> {
     context_user: Arc<Mutex<Option<String>>>,
     generation: Arc<Mutex<u64>>,
     sent: Arc<Mutex<Vec<(String, String, String)>>>,
+    org_ack: Arc<Mutex<Option<(String, String, (u64, Option<Context>, Option<String>))>>>,
     doc_scope: Arc<Mutex<HashMap<(String, i64), (u64, Option<Context>, Option<String>)>>>,
     transport: Shared<T>,
     upload_transport: Option<Arc<dyn BytesTransport>>,
@@ -590,6 +591,7 @@ impl<T: Transport> HttpCustomerPort<T> {
             context_user: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
             sent: Arc::new(Mutex::new(Vec::new())),
+            org_ack: Arc::new(Mutex::new(None)),
             doc_scope: Arc::new(Mutex::new(HashMap::new())),
             transport: Shared(Arc::new(transport)),
             upload_transport: None,
@@ -751,6 +753,36 @@ impl<T: Transport> HttpCustomerPort<T> {
             Err(poisoned) => poisoned.into_inner(),
         };
         held.clear();
+        let mut ack = match self.org_ack.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *ack = None;
+    }
+
+    fn org_ack_for(&self, key: &str, org_id: &str) -> bool {
+        let held = match self.org_ack.lock() {
+            Ok(held) => held.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        matches!(
+            held,
+            Some((seen_key, seen_org, stamp))
+                if seen_key == key && seen_org == org_id && stamp == self.capture_stamp()
+        )
+    }
+
+    fn record_org_ack(
+        &self,
+        key: &str,
+        org_id: &str,
+        stamp: &(u64, Option<Context>, Option<String>),
+    ) {
+        let mut held = match self.org_ack.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *held = Some((key.to_owned(), org_id.to_owned(), stamp.clone()));
     }
 
     fn record_doc_scope(
@@ -1283,13 +1315,8 @@ fn work_context_of(data: &Value, org_id: &str) -> Result<Context, CustomerError>
         .iter()
         .find(|option| text_of(option, &["id"]) == assignment)
         .ok_or_else(bad)?;
-    if let Some(company) = selected
-        .get("companyId")
-        .or_else(|| selected.get("company_id"))
-    {
-        if company.as_str() != Some(org_id) {
-            return Err(bad());
-        }
+    if text_of(selected, &["companyId", "company_id"]) != org_id {
+        return Err(bad());
     }
     let revision = selection
         .get("revision")
@@ -1302,18 +1329,11 @@ fn work_context_of(data: &Value, org_id: &str) -> Result<Context, CustomerError>
         .and_then(Value::as_i64)
         .filter(|value| *value > 0)
         .ok_or_else(bad)?;
-    let branch_from = text_of(selected, &["branchSlug", "branch_slug"]);
-    let branch = if branch_from.is_empty() {
-        text_of(data, &["branchSlug", "branch_slug"])
-    } else {
-        branch_from
-    };
-    let department_from = text_of(selected, &["departmentSlug", "department_slug"]);
-    let department = if department_from.is_empty() {
-        text_of(data, &["departmentSlug", "department_slug"])
-    } else {
-        department_from
-    };
+    if selected.get("version").and_then(Value::as_i64) != Some(version) {
+        return Err(bad());
+    }
+    let branch = text_of(selected, &["branchSlug", "branch_slug"]);
+    let department = text_of(selected, &["departmentSlug", "department_slug"]);
     Context::new(
         org_id.to_owned(),
         assignment,
@@ -1941,22 +1961,25 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             }
             let body = serde_json::json!({ "companyId": org_id }).to_string();
             let stamp = self.capture_stamp();
-            let reply = self.post_command_unscoped(
-                "/field-service/work-roles/preferences",
-                key,
-                &body,
-            )?;
-            self.check_stamp(&stamp)?;
-            let data = data_of(&reply.body)?;
-            let saved = data
-                .get("company")
-                .and_then(|company| company.get("companyId"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if saved != org_id {
-                return Err(CustomerError::Unavailable(
-                    "invalid organization switch".into(),
-                ));
+            if !self.org_ack_for(key, org_id) {
+                let reply = self.post_command_unscoped(
+                    "/field-service/work-roles/preferences",
+                    key,
+                    &body,
+                )?;
+                self.check_stamp(&stamp)?;
+                let data = data_of(&reply.body)?;
+                let saved = data
+                    .get("company")
+                    .and_then(|company| company.get("companyId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if saved != org_id {
+                    return Err(CustomerError::Unavailable(
+                        "invalid organization switch".into(),
+                    ));
+                }
+                self.record_org_ack(key, org_id, &stamp);
             }
             let reply = self.get_unscoped("/field-service/work-roles/context")?;
             let data = data_of(&reply.body)?;
@@ -3283,6 +3306,41 @@ mod tests {
         );
     }
 
+    fn swap_port_with(initial: Context, swapped: Context, swap: bool) -> HttpCustomerPort<Swap> {
+        let shared = Arc::new(Mutex::new(Some(initial)));
+        let stub = Swap {
+            context: shared.clone(),
+            swapped,
+            swap,
+            get_body: "{\"data\":{\"items\":[{\"id\":\"c1\",\"name\":\"Ada\",\"code\":\"A1\"}],\"hasMore\":false,\"nextCursor\":null}}".to_owned(),
+            post_body: "{}".to_owned(),
+        };
+        let mut port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub);
+        port.context = shared;
+        port
+    }
+
+    #[test]
+    fn branch_or_role_swap_mid_flight_discards_read() {
+        let held = ctx(Some("bkk"), None);
+        for swapped in [
+            ctx(Some("cnx"), None),
+            ctx(Some("bkk"), Some("support")),
+            Context::new("co1", "asg9", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+            Context::new("co1", "asg1", 8, 3, Some("bkk".to_owned()), None).expect("context"),
+        ] {
+            let port = swap_port_with(held.clone(), swapped, true);
+            assert_eq!(
+                futures_block(port.list_customers(None)),
+                Err(stale_org_error())
+            );
+        }
+        let port = swap_port_with(held.clone(), held, false);
+        let page = futures_block(port.list_customers(None)).expect("same scope customers");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "c1");
+    }
+
     fn enc(bytes: &[u8]) -> String {
         const A: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -3392,7 +3450,7 @@ mod tests {
 
     #[test]
     fn context_swap_mid_flight_blocks_stale_switch_install() {
-        let get_body = "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\"}]}}";
+        let get_body = "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\",\"version\":4}]}}";
         let post_body = "{\"data\":{\"company\":{\"companyId\":\"co2\"}}}";
         let port = swap_port(get_body, post_body, true);
         assert_eq!(
@@ -3408,6 +3466,65 @@ mod tests {
             })
         );
         assert_eq!(port.active_organization().as_deref(), Some("co2"));
+    }
+
+    #[test]
+    fn switch_rejects_mismatched_receipt_and_ignores_top_level_workspace() {
+        let post_body = "{\"data\":{\"company\":{\"companyId\":\"co2\"}}}";
+        let bad = CustomerError::Unavailable("invalid organization switch".to_owned());
+        let port = swap_port(
+            "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\",\"version\":9}]}}",
+            post_body,
+            false,
+        );
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Err(bad.clone())
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co1"));
+        let port = swap_port(
+            "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\"}]}}",
+            post_body,
+            false,
+        );
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Err(bad.clone())
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co1"));
+        let port = swap_port(
+            "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"version\":4}]}}",
+            post_body,
+            false,
+        );
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Err(bad)
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co1"));
+        let port = swap_port(
+            "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"branchSlug\":\"bkk\",\"departmentSlug\":\"ops\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\",\"version\":4}]}}",
+            post_body,
+            false,
+        );
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Ok(OrgSwitch {
+                organization_id: "co2".to_owned(),
+            })
+        );
+        let held = port.held_context().expect("installed context");
+        assert_eq!(held.branch(), None);
+        assert_eq!(held.department(), None);
+        let port = swap_port(
+            "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\",\"version\":4,\"branchSlug\":\"cnx\",\"departmentSlug\":\"support\"}]}}",
+            post_body,
+            false,
+        );
+        futures_block(port.switch_organization("co2", "org-switch-1")).expect("switch");
+        let held = port.held_context().expect("installed context");
+        assert_eq!(held.branch(), Some("cnx"));
+        assert_eq!(held.department(), Some("support"));
     }
 
     struct SwitchUserSwap {
@@ -3427,7 +3544,7 @@ mod tests {
             }
             Ok(TransportResponse {
                 status: 200,
-                body: "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\"}]}}".to_owned(),
+                body: "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\",\"version\":4}]}}".to_owned(),
             })
         }
 
@@ -3486,6 +3603,102 @@ mod tests {
             })
         );
         assert_eq!(port.active_organization().as_deref(), Some("co2"));
+    }
+
+    struct SwitchReadback {
+        posts: Arc<Mutex<u32>>,
+        gets: Arc<Mutex<u32>>,
+    }
+
+    impl Transport for SwitchReadback {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            let mut gets = self.gets.lock().unwrap();
+            *gets += 1;
+            if *gets == 1 {
+                return Err("readback dial reset".to_owned());
+            }
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\",\"version\":4}]}}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.posts.lock().unwrap() += 1;
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"company\":{\"companyId\":\"co2\"}}}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"company\":{\"companyId\":\"co2\"}}}".to_owned(),
+            })
+        }
+    }
+
+    fn switch_readback_port() -> (HttpCustomerPort<SwitchReadback>, Arc<Mutex<u32>>) {
+        let posts = Arc::new(Mutex::new(0));
+        let stub = SwitchReadback {
+            posts: posts.clone(),
+            gets: Arc::new(Mutex::new(0)),
+        };
+        (
+            HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub)
+                .with_context(ctx(None, None)),
+            posts,
+        )
+    }
+
+    #[test]
+    fn switch_ack_then_failed_readback_retry_reads_back_without_repost() {
+        let (port, posts) = switch_readback_port();
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Err(CustomerError::Unavailable("readback dial reset".to_owned()))
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co1"));
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Ok(OrgSwitch {
+                organization_id: "co2".to_owned(),
+            })
+        );
+        assert_eq!(*posts.lock().unwrap(), 1);
+        assert_eq!(port.active_organization().as_deref(), Some("co2"));
+    }
+
+    #[test]
+    fn switch_ack_not_reused_across_scope_change() {
+        let (port, posts) = switch_readback_port();
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Err(CustomerError::Unavailable("readback dial reset".to_owned()))
+        );
+        port.install_context(ctx(None, None));
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Ok(OrgSwitch {
+                organization_id: "co2".to_owned(),
+            })
+        );
+        assert_eq!(*posts.lock().unwrap(), 2);
     }
 
     fn reply_doc() -> Doc {
