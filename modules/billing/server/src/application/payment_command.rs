@@ -304,7 +304,7 @@ where
     };
     let url = match validated {
         ValidatedPaymentCommand::Link => {
-            let link_key = format!("erpx-billing-link-{}", command.key().as_str());
+            let link_key = format!("erpx-billing-link-{request_hash}");
             let raw = match command {
                 PaymentCommand::Setup(_) => {
                     payment_port
@@ -329,7 +329,7 @@ where
             // provider card from producing a provider side effect
             // whose owner write then rolls back.
             let consented = validate_consented_card(&candidate).map_err(R::Error::from)?;
-            let card_key = format!("erpx-billing-card-{}", command.key().as_str());
+            let card_key = format!("erpx-billing-card-{request_hash}");
             payment_port
                 .set_default_payment_method(&customer_id, &consented.id, &card_key)
                 .await?;
@@ -342,7 +342,7 @@ where
         ValidatedPaymentCommand::Manual => {
             let invoices = repository.automatic_open_invoices(target).await?;
             for invoice in &invoices {
-                let stop_key = format!("erpx-stop-auto-{}-{}", command.key().as_str(), invoice.id);
+                let stop_key = format!("erpx-stop-auto-{request_hash}-{}", invoice.id);
                 payment_port
                     .pause_invoice_auto_advance(&invoice.stripe_id, &stop_key)
                     .await?;
@@ -702,6 +702,7 @@ mod tests {
         portal_url: Option<String>,
         setup_url: Option<String>,
         card: Option<StripeCardCandidate>,
+        portal_failures: usize,
     }
 
     impl StripePaymentPort for FakePayment {
@@ -716,6 +717,10 @@ mod tests {
             Box::pin(async move {
                 self.calls
                     .push(format!("portal:{customer}:{return_url}:{key}"));
+                if self.portal_failures > 0 {
+                    self.portal_failures -= 1;
+                    return Err(stripe_payment_unavailable());
+                }
                 Ok(self.portal_url.clone())
             })
         }
@@ -828,9 +833,7 @@ mod tests {
         assert!(customer.calls.is_empty(), "{:?}", customer.calls);
         assert_eq!(
             payment.calls,
-            [format!(
-                "portal:cus_123:{RETURN_URL}:erpx-billing-link-billing:pay:0001"
-            )]
+            [format!("portal:cus_123:{RETURN_URL}:erpx-billing-link-{HASH}")]
         );
         assert!(repository.calls.contains(&"advance".to_string()));
         assert!(repository.calls.contains(&"audit:portal".to_string()));
@@ -865,7 +868,7 @@ mod tests {
         );
         assert_eq!(
             payment.calls[0],
-            format!("portal:cus_new:{RETURN_URL}:erpx-billing-link-billing:pay:0001")
+            format!("portal:cus_new:{RETURN_URL}:erpx-billing-link-{HASH}")
         );
     }
 
@@ -958,8 +961,8 @@ mod tests {
         assert_eq!(
             payment.calls,
             [
-                "first-card:cus_123",
-                "set-default:cus_123:pm_123:erpx-billing-card-billing:pay:0001",
+                "first-card:cus_123".to_string(),
+                format!("set-default:cus_123:pm_123:erpx-billing-card-{HASH}"),
             ]
         );
         assert!(
@@ -1032,8 +1035,8 @@ mod tests {
         assert_eq!(
             payment.calls,
             [
-                "pause:in_1:erpx-stop-auto-billing:pay:0001-inv_1",
-                "pause:in_2:erpx-stop-auto-billing:pay:0001-inv_2",
+                format!("pause:in_1:erpx-stop-auto-{HASH}-inv_1"),
+                format!("pause:in_2:erpx-stop-auto-{HASH}-inv_2"),
             ]
         );
         assert!(
@@ -1078,6 +1081,153 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_portal_failure_reuses_provider_key_under_a_new_command_key() {
+        let mut repository = repo();
+        let mut customer = FakeCustomer::default();
+        let mut payment = FakePayment {
+            portal_url: Some("https://billing.stripe.com/p/session/test_1".into()),
+            portal_failures: 1,
+            ..FakePayment::default()
+        };
+        let error = execute(
+            &owner(),
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "STRIPE_PAYMENT_PORT_UNAVAILABLE");
+        assert!(!repository.calls.contains(&"increment".to_string()));
+        let retry = PaymentCommand::Portal(Portal {
+            key: CommandKey::new("billing:pay:0002").unwrap(),
+            expected_version: 2,
+            reason: "Open the billing portal".into(),
+        });
+        let receipt = execute(
+            &owner(),
+            &retry,
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        assert_eq!(
+            receipt.result_json,
+            r#"{"ok":true,"url":"https://billing.stripe.com/p/session/test_1"}"#
+        );
+        assert_eq!(payment.calls.len(), 2, "{:?}", payment.calls);
+        assert_eq!(payment.calls[0], payment.calls[1]);
+    }
+
+    #[test]
+    fn ambiguous_auto_failure_reuses_card_key_under_a_new_command_key() {
+        let mut customer = FakeCustomer::default();
+        let mut payment = FakePayment {
+            card: Some(card_candidate()),
+            ..FakePayment::default()
+        };
+        let first = PaymentCommand::PaymentMode(PaymentMode {
+            key: key(),
+            expected_version: 2,
+            reason: "Switch to automatic payment".into(),
+            payment_mode: Some("auto".into()),
+            consent: Some(true),
+        });
+        execute(
+            &owner(),
+            &first,
+            &mut repo(),
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        let retry = PaymentCommand::PaymentMode(PaymentMode {
+            key: CommandKey::new("billing:pay:0002").unwrap(),
+            expected_version: 2,
+            reason: "Switch to automatic payment".into(),
+            payment_mode: Some("auto".into()),
+            consent: Some(true),
+        });
+        execute(
+            &owner(),
+            &retry,
+            &mut repo(),
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        assert_eq!(
+            payment.calls,
+            [
+                "first-card:cus_123".to_string(),
+                format!("set-default:cus_123:pm_123:erpx-billing-card-{HASH}"),
+                "first-card:cus_123".to_string(),
+                format!("set-default:cus_123:pm_123:erpx-billing-card-{HASH}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ambiguous_manual_failure_reuses_stop_keys_under_a_new_command_key() {
+        let mut customer = FakeCustomer::default();
+        let mut payment = FakePayment::default();
+        let manual_repo = || {
+            let mut repository = repo();
+            repository.open_invoices = vec![
+                OpenInvoiceSnapshot {
+                    id: "inv_1".into(),
+                    stripe_id: "in_1".into(),
+                },
+                OpenInvoiceSnapshot {
+                    id: "inv_2".into(),
+                    stripe_id: "in_2".into(),
+                },
+            ];
+            repository
+        };
+        let first = PaymentCommand::PaymentMode(PaymentMode {
+            key: key(),
+            expected_version: 2,
+            reason: "Switch to manual payment".into(),
+            payment_mode: Some("manual".into()),
+            consent: None,
+        });
+        execute(
+            &owner(),
+            &first,
+            &mut manual_repo(),
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        let retry = PaymentCommand::PaymentMode(PaymentMode {
+            key: CommandKey::new("billing:pay:0002").unwrap(),
+            expected_version: 2,
+            reason: "Switch to manual payment".into(),
+            payment_mode: Some("manual".into()),
+            consent: None,
+        });
+        execute(
+            &owner(),
+            &retry,
+            &mut manual_repo(),
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        assert_eq!(
+            payment.calls,
+            [
+                format!("pause:in_1:erpx-stop-auto-{HASH}-inv_1"),
+                format!("pause:in_2:erpx-stop-auto-{HASH}-inv_2"),
+                format!("pause:in_1:erpx-stop-auto-{HASH}-inv_1"),
+                format!("pause:in_2:erpx-stop-auto-{HASH}-inv_2"),
+            ]
+        );
+    }
+
+    #[test]
     fn key_conflict_and_version_conflict_are_exact() {
         let mut repository = repo();
         repository.preset_receipt = Some(ReceiptSnapshot {
@@ -1095,6 +1245,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "KEY_CONFLICT");
+        assert!(payment.calls.is_empty(), "{:?}", payment.calls);
 
         let mut repository = repo();
         repository.account.as_mut().unwrap().version = 9;
