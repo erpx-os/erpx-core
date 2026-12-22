@@ -818,10 +818,11 @@ impl GraphDocumentView {
     }
 
     pub fn wire(&self) -> GraphWireDocument {
+        let mut sorted: Vec<&GraphNodeView> = self.nodes.iter().collect();
+        sorted.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
         GraphWireDocument {
             schema_version: self.schema_version,
-            nodes: self
-                .nodes
+            nodes: sorted
                 .iter()
                 .map(|node| GraphWireNode {
                     id: node.id.clone(),
@@ -973,11 +974,11 @@ impl GraphEditorState {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.pending.is_some() || !self.undo.is_empty()
+        self.can_edit && (self.pending.is_some() || !self.undo.is_empty())
     }
 
     pub fn can_redo(&self) -> bool {
-        self.pending.is_none() && !self.redo.is_empty()
+        self.can_edit && self.pending.is_none() && !self.redo.is_empty()
     }
 
     pub fn set_can_edit(&mut self, can_edit: bool) {
@@ -1079,9 +1080,25 @@ impl GraphEditorState {
 
     pub fn remove_edge(&mut self, edge_id: &str) -> Result<bool, GraphEditError> {
         self.guard_edge(edge_id)?;
+        let was_selected = self.selected_edge.as_deref() == Some(edge_id);
+        let source = self
+            .document
+            .edge(edge_id)
+            .map(|edge| edge.from.clone());
         let mut candidate = self.document.clone();
         candidate.edges.retain(|edge| edge.id != edge_id);
-        self.apply(candidate)
+        if !self.apply(candidate)? {
+            return Ok(false);
+        }
+        if was_selected {
+            if let Some(source) = source {
+                if self.document.node(&source).is_some() {
+                    self.selected_node = Some(source);
+                    self.selected_edge = None;
+                }
+            }
+        }
+        Ok(true)
     }
 
     pub fn retarget_edge(
@@ -1352,15 +1369,20 @@ impl GraphEditorState {
         if !self.apply(candidate)? {
             return Ok(false);
         }
-        for neighbor in incoming
-            .iter()
-            .map(|edge| &edge.from)
-            .chain(outgoing.iter().map(|edge| &edge.to))
+        if self.selected_node.is_none()
+            && self.selected_edge.is_none()
+            && self.link_source.is_none()
         {
-            if self.document.node(neighbor).is_some() {
-                self.selected_node = Some(neighbor.clone());
-                self.selected_edge = None;
-                break;
+            for neighbor in incoming
+                .iter()
+                .map(|edge| &edge.from)
+                .chain(outgoing.iter().map(|edge| &edge.to))
+            {
+                if self.document.node(neighbor).is_some() {
+                    self.selected_node = Some(neighbor.clone());
+                    self.selected_edge = None;
+                    break;
+                }
             }
         }
         Ok(true)
@@ -1456,6 +1478,9 @@ impl GraphEditorState {
     }
 
     pub fn undo(&mut self) -> bool {
+        if !self.can_edit {
+            return false;
+        }
         if self.pending.is_some() {
             return self.rollback();
         }
@@ -1470,6 +1495,9 @@ impl GraphEditorState {
     }
 
     pub fn redo(&mut self) -> bool {
+        if !self.can_edit {
+            return false;
+        }
         if self.pending.is_some() {
             return false;
         }
@@ -1794,6 +1822,8 @@ fn capture_pointer(_id: &str, _pointer_id: i32) {}
 fn focus_selected(state: Signal<GraphEditorState>) {
     if let Some(id) = state.read().selected_node().map(|id| id.to_owned()) {
         focus_id(&format!("graph-node-{id}"));
+    } else if let Some(id) = state.read().selected_edge().map(|id| id.to_owned()) {
+        focus_id(&format!("graph-edge-{id}"));
     }
 }
 
@@ -2247,6 +2277,7 @@ fn edge_row(
     rsx! {
         div { key: "edge-{eid}", class: "{row_class}",
             button {
+                id: "graph-edge-{eid}",
                 class: "fx-btn fx-btn-ghost",
                 r#type: "button",
                 aria_label: "{select_label}",
@@ -2285,6 +2316,7 @@ fn edge_row(
                         };
                         if changed {
                             emit(&remove_change, state);
+                            focus_selected(state);
                         }
                     },
                     "Remove"
@@ -2303,6 +2335,8 @@ pub fn GraphEditor(
 ) -> Element {
     let mut state = use_signal(|| GraphEditorState::new(document.clone(), can_edit, preview_width));
     let mut seen = use_signal(|| (document.clone(), can_edit, preview_width));
+    let mut xy_drag = use_signal(|| None::<GraphDrag>);
+    let mut reorder_drag = use_signal(|| None::<String>);
     let props_changed = {
         let prev = seen.peek();
         prev.0 != document || prev.1 != can_edit || prev.2 != preview_width
@@ -2310,31 +2344,52 @@ pub fn GraphEditor(
     if props_changed {
         let prev = seen.peek().clone();
         seen.set((document.clone(), can_edit, preview_width));
-        let mut current = state.write();
-        if prev.0 != document && current.document() != &document {
-            current.sync(document.clone());
+        let mut synced = false;
+        let mut locked = false;
+        {
+            let mut current = state.write();
+            if prev.0 != document && current.document() != &document {
+                current.sync(document.clone());
+                synced = true;
+            }
+            if prev.1 != can_edit {
+                current.set_can_edit(can_edit);
+                locked = !can_edit;
+            }
+            if prev.2 != preview_width {
+                current.set_width(preview_width);
+            }
         }
-        if prev.1 != can_edit {
-            current.set_can_edit(can_edit);
-        }
-        if prev.2 != preview_width {
-            current.set_width(preview_width);
+        if synced || locked {
+            xy_drag.set(None);
+            reorder_drag.set(None);
         }
     }
-    let mut xy_drag = use_signal(|| None::<GraphDrag>);
-    let reorder_drag = use_signal(|| None::<String>);
     let mut rename_text = use_signal(String::new);
+    let mut rename_synced = use_signal(|| None::<(String, String)>);
     use_effect(move || {
-        let label = {
+        let pair = {
             let snapshot = state.read();
             snapshot
                 .selected_node()
                 .and_then(|id| snapshot.document().node(id))
-                .map(|node| node.label.clone().unwrap_or_default())
-                .unwrap_or_default()
+                .map(|node| (node.id.clone(), node.label.clone().unwrap_or_default()))
         };
-        if rename_text.peek().as_str() != label.as_str() {
-            rename_text.set(label);
+        match pair {
+            Some(pair) => {
+                if rename_synced.peek().clone() != Some(pair.clone()) {
+                    rename_synced.set(Some(pair.clone()));
+                    if rename_text.peek().as_str() != pair.1.as_str() {
+                        rename_text.set(pair.1);
+                    }
+                }
+            }
+            None => {
+                rename_synced.set(None);
+                if !rename_text.peek().is_empty() {
+                    rename_text.set(String::new());
+                }
+            }
         }
     });
     let snapshot = state.read();
@@ -2354,6 +2409,22 @@ pub fn GraphEditor(
     let mut nodes = snapshot.document().nodes.clone();
     let edges = snapshot.document().edges.clone();
     drop(snapshot);
+    let selected_label = selected_node_id
+        .as_ref()
+        .and_then(|id| nodes.iter().find(|node| &node.id == id))
+        .map(|node| node.label.clone().unwrap_or_default());
+    let inspector_text = match (&selected_node_id, &selected_label) {
+        (Some(id), Some(label))
+            if rename_synced
+                .peek()
+                .as_ref()
+                .is_some_and(|(synced_id, _)| synced_id == id) =>
+        {
+            rename_text.read().clone()
+        }
+        (_, Some(label)) => label.clone(),
+        _ => String::new(),
+    };
     let pair_ready = selected_edge.as_deref().is_some_and(|id| {
         edges
             .iter()
@@ -2384,6 +2455,10 @@ pub fn GraphEditor(
     let rename_commit_id = selected_node_id.clone();
     let rename_clear_id = selected_node_id.clone();
     let rename_input_id = selected_node_id.clone();
+    let rename_enter_id = selected_node_id.clone();
+    let rename_bound_text = inspector_text.clone();
+    let rename_enter_text = inspector_text.clone();
+    let rename_input_label = selected_label.clone();
     let canvas_change = on_change.clone();
     rsx! {
         div {
@@ -2590,17 +2665,39 @@ pub fn GraphEditor(
                             class: "fx-input",
                             r#type: "text",
                             aria_label: "Node label for {selected_id}",
-                            value: "{rename_text.read()}",
+                            value: "{inspector_text}",
                             oninput: move |evt| {
+                                if let Some(input_id) = rename_input_id.as_ref() {
+                                    let bound = rename_synced
+                                        .peek()
+                                        .as_ref()
+                                        .is_some_and(|(synced_id, _)| synced_id == input_id);
+                                    if !bound {
+                                        rename_synced.set(Some((
+                                            input_id.clone(),
+                                            rename_input_label.clone().unwrap_or_default(),
+                                        )));
+                                    }
+                                }
                                 rename_text.set(evt.value());
                             },
                             onkeydown: move |evt| {
                                 evt.stop_propagation();
                                 if evt.key() == Key::Named(NamedKey::Enter) {
                                     evt.prevent_default();
-                                    if let Some(commit_id) = rename_input_id.as_ref() {
-                                        let label = rename_text.read().clone();
-                                        let changed = {
+                                    if let Some(commit_id) = rename_enter_id.as_ref() {
+                                        let label = if rename_synced
+                                            .peek()
+                                            .as_ref()
+                                            .is_some_and(|(synced_id, _)| synced_id == commit_id)
+                                        {
+                                            rename_text.read().clone()
+                                        } else {
+                                            rename_enter_text.clone()
+                                        };
+                                        let current = state.read().selected_node()
+                                            == Some(commit_id.as_str());
+                                        let changed = current && {
                                             let mut editor = state.write();
                                             matches!(editor.rename_node(commit_id, Some(&label)), Ok(true))
                                         };
@@ -2618,8 +2715,18 @@ pub fn GraphEditor(
                             disabled: pending,
                             onclick: move |_| {
                                 if let Some(commit_id) = rename_commit_id.as_ref() {
-                                    let label = rename_text.read().clone();
-                                    let changed = {
+                                    let label = if rename_synced
+                                        .peek()
+                                        .as_ref()
+                                        .is_some_and(|(synced_id, _)| synced_id == commit_id)
+                                    {
+                                        rename_text.read().clone()
+                                    } else {
+                                        rename_bound_text.clone()
+                                    };
+                                    let current = state.read().selected_node()
+                                        == Some(commit_id.as_str());
+                                    let changed = current && {
                                         let mut editor = state.write();
                                         matches!(editor.rename_node(commit_id, Some(&label)), Ok(true))
                                     };
@@ -2637,7 +2744,9 @@ pub fn GraphEditor(
                             disabled: pending,
                             onclick: move |_| {
                                 if let Some(clear_id) = rename_clear_id.as_ref() {
-                                    let changed = {
+                                    let current = state.read().selected_node()
+                                        == Some(clear_id.as_str());
+                                    let changed = current && {
                                         let mut editor = state.write();
                                         matches!(editor.rename_node(clear_id, None), Ok(true))
                                     };
@@ -3034,6 +3143,38 @@ pub(crate) mod render_harness {
             let at = self.text_button(label);
             self.attr(at, "disabled") == Some("true")
         }
+
+        fn attr_id(&self, name: &str, value: &str) -> dioxus::dioxus_vdom::ElementId {
+            let at = self
+                .idxs()
+                .iter()
+                .copied()
+                .find(|idx| self.attr(*idx, name) == Some(value))
+                .expect("element not found");
+            self.id_of(at).expect("element id")
+        }
+
+        fn field_value(&self, aria: &str) -> String {
+            let at = self
+                .idxs()
+                .iter()
+                .copied()
+                .find(|idx| {
+                    self.els[*idx].tag == "input" && self.attr(*idx, "aria-label") == Some(aria)
+                })
+                .expect("input not found");
+            self.attr(at, "value").unwrap_or_default().to_owned()
+        }
+
+        fn class_by_id(&self, dom_id: &str) -> String {
+            let at = self
+                .idxs()
+                .iter()
+                .copied()
+                .find(|idx| self.attr(*idx, "id") == Some(dom_id))
+                .expect("element not found");
+            self.attr(at, "class").unwrap_or_default().to_owned()
+        }
     }
 
     pub(crate) struct ClickData;
@@ -3075,6 +3216,52 @@ pub(crate) mod render_harness {
     }
 
     impl dioxus::html::HasMouseData for ClickData {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    impl dioxus::html::HasPointerData for ClickData {
+        fn pointer_id(&self) -> i32 {
+            7
+        }
+
+        fn width(&self) -> f64 {
+            0.0
+        }
+
+        fn height(&self) -> f64 {
+            0.0
+        }
+
+        fn pressure(&self) -> f32 {
+            0.0
+        }
+
+        fn tangential_pressure(&self) -> f32 {
+            0.0
+        }
+
+        fn tilt_x(&self) -> i32 {
+            0
+        }
+
+        fn tilt_y(&self) -> i32 {
+            0
+        }
+
+        fn twist(&self) -> i32 {
+            0
+        }
+
+        fn pointer_type(&self) -> String {
+            "mouse".to_owned()
+        }
+
+        fn is_primary(&self) -> bool {
+            true
+        }
+
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
@@ -3137,7 +3324,10 @@ pub(crate) mod render_harness {
             let _ = e.downcast::<dioxus::html::MouseData>().expect("mouse data");
             dioxus::html::MouseData::new(ClickData)
         }
-        fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+        fn convert_pointer_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData {
+            let _ = e.downcast::<dioxus::html::PointerData>().expect("pointer data");
+            dioxus::html::PointerData::new(ClickData)
+        }
         fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
         fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
         fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
@@ -3226,6 +3416,58 @@ pub(crate) mod render_harness {
 
         pub(crate) fn button_disabled(&self, label: &str) -> bool {
             self.tree.button_disabled(label)
+        }
+
+        pub(crate) fn input_value(&self, aria: &str) -> String {
+            self.tree.field_value(aria)
+        }
+
+        pub(crate) fn class_of(&self, dom_id: &str) -> String {
+            self.tree.class_by_id(dom_id)
+        }
+
+        pub(crate) fn type_input(&mut self, aria: &str, value: &str) {
+            let id = self.tree.attr_id("aria-label", aria);
+            let event = dioxus::dioxus_vdom::Event::new(
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                    value: value.to_owned(),
+                }))) as Rc<dyn std::any::Any>,
+                true,
+            );
+            self.dom.runtime().handle_event_for_target(
+                dioxus::dioxus_vdom::RenderTargetId::ROOT,
+                "input",
+                event,
+                id,
+            );
+            self.settle();
+        }
+
+        pub(crate) fn pointer(&mut self, name: &str, dom_id: &str) {
+            let id = self.tree.attr_id("id", dom_id);
+            let data: Box<dyn std::any::Any> = match name {
+                "click" | "contextmenu" | "dblclick" | "mousedown" | "mouseenter"
+                | "mouseleave" | "mousemove" | "mouseout" | "mouseover" | "mouseup" => {
+                    Box::new(dioxus::html::MouseData::new(ClickData))
+                }
+                "pointerdown" | "pointermove" | "pointerup" | "pointercancel"
+                | "gotpointercapture" | "lostpointercapture" | "pointerenter" | "pointerleave"
+                | "pointerover" | "pointerout" | "auxclick" => {
+                    Box::new(dioxus::html::PointerData::new(ClickData))
+                }
+                _ => panic!("unsupported pointer event"),
+            };
+            let event = dioxus::dioxus_vdom::Event::new(
+                Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn std::any::Any>,
+                true,
+            );
+            self.dom.runtime().handle_event_for_target(
+                dioxus::dioxus_vdom::RenderTargetId::ROOT,
+                name,
+                event,
+                id,
+            );
+            self.settle();
         }
     }
 }
@@ -3922,6 +4164,35 @@ mod tests {
             editor.connect("a", "e", GraphEdgeKind::Next),
             Err(GraphEditError::Locked)
         );
+        let mut history = state(chain());
+        assert_eq!(history.move_node_by("b", MoveDir::Earlier), Ok(true));
+        assert!(history.accept());
+        assert_eq!(history.move_node_by("b", MoveDir::Later), Ok(true));
+        assert!(history.has_pending());
+        history.set_can_edit(false);
+        assert!(!history.can_undo());
+        assert!(!history.can_redo());
+        assert!(!history.undo());
+        assert!(!history.redo());
+        assert!(history.has_pending());
+        assert_eq!(history.order(), vec!["s", "a", "b", "e"]);
+        history.set_can_edit(true);
+        assert!(history.can_undo());
+        assert!(history.undo());
+        assert_eq!(history.order(), vec!["s", "b", "a", "e"]);
+        assert!(!history.has_pending());
+        let mut redoable = state(chain());
+        assert_eq!(redoable.move_node_by("b", MoveDir::Earlier), Ok(true));
+        assert!(redoable.accept());
+        assert!(redoable.undo());
+        assert!(redoable.can_redo());
+        redoable.set_can_edit(false);
+        assert!(!redoable.can_redo());
+        assert!(!redoable.redo());
+        assert_eq!(redoable.order(), vec!["s", "a", "b", "e"]);
+        redoable.set_can_edit(true);
+        assert!(redoable.redo());
+        assert_eq!(redoable.order(), vec!["s", "b", "a", "e"]);
     }
 
     #[test]
@@ -4022,6 +4293,30 @@ mod tests {
             editor.remove_edge("ghost"),
             Err(GraphEditError::UnknownEdge("ghost".to_owned()))
         );
+    }
+
+    #[test]
+    fn remove_selected_edge_moves_selection_to_its_source() {
+        let mut editor = state(branch());
+        assert_eq!(
+            editor.connect("c", "e", GraphEdgeKind::Next),
+            Ok("edge-1".to_owned())
+        );
+        assert!(editor.accept());
+        assert!(editor.select_edge("edge-1"));
+        assert_eq!(editor.remove_edge("edge-1"), Ok(true));
+        assert_eq!(editor.selected_edge(), None);
+        assert_eq!(editor.selected_node(), Some("c"));
+        let mut other = state(branch());
+        assert_eq!(
+            other.connect("c", "e", GraphEdgeKind::Next),
+            Ok("edge-1".to_owned())
+        );
+        assert!(other.accept());
+        assert!(other.select_node("a"));
+        assert_eq!(other.remove_edge("edge-1"), Ok(true));
+        assert_eq!(other.selected_node(), Some("a"));
+        assert_eq!(other.selected_edge(), None);
     }
 
     #[test]
@@ -4422,6 +4717,28 @@ mod tests {
     }
 
     #[test]
+    fn wire_preserves_reordered_node_order() {
+        let mut editor = state(chain());
+        assert_eq!(editor.move_node_by("b", MoveDir::Earlier), Ok(true));
+        assert!(editor.accept());
+        let wire = editor.document().wire();
+        let wire_ids: Vec<&str> = wire.nodes.iter().map(|node| node.id.as_str()).collect();
+        assert_eq!(wire_ids, vec!["s", "b", "a", "e"]);
+        let restored = GraphDocumentView::from_wire(wire.clone()).expect("valid wire");
+        assert_eq!(restored.order(), vec!["s", "b", "a", "e"]);
+        assert_eq!(restored.wire(), wire);
+        let mut tied = chain();
+        tied.nodes[1].order = 0;
+        let tied_ids: Vec<String> = tied
+            .wire()
+            .nodes
+            .iter()
+            .map(|node| node.id.clone())
+            .collect();
+        assert_eq!(tied_ids, vec!["a", "s", "b", "e"]);
+    }
+
+    #[test]
     fn layout_places_unreached_nodes_after_the_deepest_layer() {
         let mut document = chain();
         document.nodes.push(n("z", GraphNodeKind::Task, 9));
@@ -4768,6 +5085,31 @@ mod tests {
     }
 
     #[test]
+    fn remove_node_preserves_surviving_selection_and_falls_back_when_it_dies() {
+        let mut by_node = state(chain());
+        assert!(by_node.select_node("b"));
+        assert_eq!(by_node.remove_node("a"), Ok(true));
+        assert_eq!(by_node.selected_node(), Some("b"));
+        assert_eq!(by_node.selected_edge(), None);
+        let mut by_edge = state(chain());
+        assert!(by_edge.select_edge("e3"));
+        assert_eq!(by_edge.remove_node("a"), Ok(true));
+        assert_eq!(by_edge.selected_edge(), Some("e3"));
+        assert_eq!(by_edge.selected_node(), None);
+        let mut dying_edge = state(chain());
+        assert!(dying_edge.select_edge("e2"));
+        assert_eq!(dying_edge.remove_node("a"), Ok(true));
+        assert_eq!(dying_edge.selected_edge(), None);
+        assert_eq!(dying_edge.selected_node(), Some("s"));
+        let mut linked = state(chain());
+        assert_eq!(linked.begin_link("a"), Ok(true));
+        assert!(linked.select_node("b"));
+        assert_eq!(linked.remove_node("a"), Ok(true));
+        assert_eq!(linked.link_source(), None);
+        assert_eq!(linked.selected_node(), Some("b"));
+    }
+
+    #[test]
     fn pointer_drag_points_scale_and_clamp_to_canvas() {
         assert_eq!(
             clamped_drag_point((500.0, 500.0), (100.0, 0.0), 500.0),
@@ -5028,5 +5370,155 @@ mod tests {
         assert!(text.contains("node-1"), "{text}");
         assert!(text.contains("Label for node-1"), "{text}");
         assert!(text.contains("Accept"), "{text}");
+    }
+
+    #[test]
+    fn rename_text_survives_rejection_and_the_following_edit_applies() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        live.click("Add task");
+        live.click("Accept");
+        live.type_input("Node label for node-1", "   ");
+        live.click("Rename");
+        assert_eq!(live.input_value("Node label for node-1"), "   ");
+        assert!(
+            live.text().contains("invalid label for: node-1"),
+            "{}",
+            live.text()
+        );
+        live.type_input("Node label for node-1", "Gamma stage");
+        live.click("Rename");
+        assert_eq!(live.input_value("Node label for node-1"), "Gamma stage");
+        assert!(live.text().contains("Accept"), "{}", live.text());
+    }
+
+    #[test]
+    fn inspector_rebinds_to_the_next_selected_node_label() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        live.pointer("pointerdown", "graph-node-a");
+        live.pointer("pointerup", "graph-node-a");
+        live.type_input("Node label for a", "Typed draft");
+        live.click("a to b · Next");
+        assert!(!live.text().contains("Label for a"), "{}", live.text());
+        live.pointer("pointerdown", "graph-node-b");
+        assert_eq!(live.input_value("Node label for b"), "Beta stage");
+    }
+
+    #[test]
+    fn pointer_click_selects_node_through_mouse_data() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        live.pointer("click", "graph-node-a");
+        assert_eq!(live.input_value("Node label for a"), "Alpha stage");
+    }
+
+    #[test]
+    fn document_sync_clears_an_active_canvas_drag_without_committing_it() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        live.pointer("pointerdown", "graph-node-a");
+        live.set(EditorPayload {
+            document: second(),
+            can_edit: true,
+            preview_width: 1600,
+        });
+        live.pointer("pointerup", "graph-editor-canvas");
+        let text = live.text();
+        assert!(text.contains("Charlie stage"), "{text}");
+        assert!(!text.contains("Accept"), "{text}");
+    }
+
+    #[test]
+    fn lock_transition_clears_an_active_canvas_drag_without_committing_it() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        live.pointer("pointerdown", "graph-node-a");
+        let dragged = live.class_of("graph-node-a");
+        assert!(dragged.contains("graph-editor-node-drag"), "{dragged}");
+        live.set(EditorPayload {
+            document: first(),
+            can_edit: false,
+            preview_width: 1600,
+        });
+        let locked_class = live.class_of("graph-node-a");
+        assert!(
+            !locked_class.contains("graph-editor-node-drag"),
+            "{locked_class}"
+        );
+        live.pointer("pointerup", "graph-editor-canvas");
+        let text = live.text();
+        assert!(text.contains("Read-only"), "{text}");
+        assert!(!text.contains("Accept"), "{text}");
+    }
+
+    #[test]
+    fn move_rejection_preserves_edge_identity_and_keeps_the_following_edit() {
+        let mut editor = state(chain());
+        let edges = editor.document().edges.clone();
+        assert_eq!(editor.move_node_xy("b", 900, 900), Ok(true));
+        assert_eq!(editor.document().edges, edges);
+        assert!(editor.reject(GraphValidationError::PortMismatch("owner".to_owned())));
+        assert_eq!(editor.document().edges, edges);
+        assert_eq!(editor.move_node_by("b", MoveDir::Earlier), Ok(true));
+        assert_eq!(editor.document().edges, edges);
+        assert!(editor.accept());
+        assert_eq!(editor.document().edges, edges);
+        assert_eq!(editor.order(), vec!["s", "b", "a", "e"]);
     }
 }
