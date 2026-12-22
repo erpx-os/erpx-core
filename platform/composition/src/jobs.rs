@@ -341,6 +341,8 @@ async fn write_heartbeat(
     }
 }
 
+const HEARTBEAT_UPSERT_SQL: &str = "INSERT INTO runtime_health(service,heartbeat_at,details_json) VALUES($1,$2,$3) ON CONFLICT(service) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,details_json=((CASE WHEN jsonb_typeof(runtime_health.details_json::jsonb)='object' THEN runtime_health.details_json::jsonb ELSE '{}'::jsonb END)||(CASE WHEN jsonb_typeof(excluded.details_json::jsonb)='object' THEN excluded.details_json::jsonb ELSE '{}'::jsonb END))::text";
+
 async fn write_heartbeat_inner(
     control: &DatabasePool,
     clock: &Arc<dyn Clock + Send + Sync>,
@@ -360,9 +362,7 @@ async fn write_heartbeat_inner(
     if now < 0 {
         return Err("JOBS_HEARTBEAT_CLOCK_INVALID");
     }
-    sqlx::query(
-        "INSERT INTO runtime_health(service,heartbeat_at,details_json) VALUES($1,$2,$3) ON CONFLICT(service) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,details_json=excluded.details_json",
-    )
+    sqlx::query(HEARTBEAT_UPSERT_SQL)
     .bind("jobs")
     .bind(now)
     .bind(details)
@@ -566,8 +566,8 @@ pub async fn run_loop_file(
 #[cfg(test)]
 mod tests {
     use super::{
-        GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE, HEALTH_FRESH_MILLIS, HEARTBEAT_TIMEOUT,
-        PreviewRaw, ScannerRaw, attachment_details, graph_dispatch_report,
+        GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE, HEARTBEAT_UPSERT_SQL, HEALTH_FRESH_MILLIS,
+        HEARTBEAT_TIMEOUT, PreviewRaw, ScannerRaw, attachment_details, graph_dispatch_report,
     };
 
     fn scanner(ready: bool, engine: Option<&str>, error: Option<&str>) -> ScannerRaw {
@@ -751,5 +751,23 @@ mod tests {
         assert_eq!(HEALTH_FRESH_MILLIS, 45_000);
         assert_eq!(HEARTBEAT_TIMEOUT, std::time::Duration::from_secs(20));
         assert!(HEARTBEAT_TIMEOUT < std::time::Duration::from_millis(HEALTH_FRESH_MILLIS as u64));
+    }
+
+    #[test]
+    fn heartbeat_upsert_preserves_siblings_replaces_attachments() {
+        let sql = HEARTBEAT_UPSERT_SQL;
+        assert!(sql.contains("ON CONFLICT(service) DO UPDATE SET heartbeat_at=excluded.heartbeat_at"));
+        assert!(sql.contains("details_json=(("));
+        assert_eq!(sql.matches("jsonb_typeof(").count(), 2);
+        assert_eq!(sql.matches("ELSE '{}'::jsonb").count(), 2);
+        let existing = sql
+            .find("runtime_health.details_json::jsonb")
+            .expect("existing operand");
+        let merge = sql.find("||").expect("concat");
+        let excluded = sql
+            .find("excluded.details_json::jsonb")
+            .expect("excluded operand");
+        assert!(existing < merge && merge < excluded);
+        assert!(sql.ends_with(")::text"));
     }
 }
