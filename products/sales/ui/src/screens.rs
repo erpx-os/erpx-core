@@ -4,22 +4,26 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, CuCustomer, CuInput,
-    CuReceipt, CuView, CustomerTimeline, Detail, DlAllocationIn, DlLineIn, Doc, DocInput,
+    Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, CuAxDetail, CuAxEvent,
+    CuAxRead, CuAxRow, CuCustomer,
+    CuDupDetail, CuDupEvent, CuDupRow, CuInput, CuIxRow, CuIxView, CuReceipt, CuView,
+    CustomerTimeline, Detail,
+    DlAllocationIn, DlLineIn, Doc, DocInput,
     DocLineIn, DocPage,
-    DocReceipt, EcCart, EcLine, EcListing, EdView, FuAct, FuChange, FuCreate, FuDetail,
+    DocReceipt, EcCart, EcChannel, EcLine, EcListing, EdView, FuAct, FuChange, FuCreate, FuDetail,
     FuEvent, FuItem,
     FuReceipt, FuView,
     FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt, IsAct, IsBranch,
     IsMasterReceipt, IsProduct, IsProductIn, IsReceipt, IsRecord, IsSeedIn, IsSeedReceipt,
     IsTransitionIn, IsView, IsWarehouse, IsWarehouseIn,
-    Line, MAX_SAFE_VERSION, NT_CHANNELS, NotesView, NtAct, NtChange, NtCreate, NtHistory, NtNote,
-    NtReceipt, PL_LOSS_REASONS, PL_STAGE_FILTERS, PS_CATEGORIES, PS_CONTROL_KINDS, PlFilters,
+    Line, MAX_SAFE_VERSION, NT_CHANNELS, NotesView, NtAct, NtChange, NtCreate, NtCustomer,
+    NtHistory, NtNote, NtOrder, NtReceipt, PL_LOSS_REASONS, PL_STAGE_FILTERS, PS_CATEGORIES,
+    PS_CONTROL_KINDS, PlFilters,
     PlForecast, PlLeadAct, PlLeadChange, PlLeadIn, PlLeadReceipt, PlOppAct, PlOppIn, PlOppReceipt,
     PlQualifyIn, PlRow, PlView, PriceAct, PriceInput, PriceItem, PriceItemIn, PriceList,
     PriceReceipt, PriceWorkspace, PsAccount, PsAccountIn, PsChart, PsChartIn, PsDecide, PsDecideIn,
     PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn, PsRate, PsRateIn, PsReceipt, PsView, Receipt,
-    RepAccess, RepBreak, RepFilters, RepMetric, RepOption, RepOutcome, RepValue, RepView,
+    RepAccess, RepBreak, RepDef, RepFilters, RepMetric, RepOption, RepOutcome, RepValue, RepView,
     ReserveAction, ReserveReceipt, RtAct, RtAllocationIn, RtCompleteReceipt, RtDecideReceipt,
     RtLine, RtLineIn, RtReceipt, RtRequestIn, SalesError, SalesPort, StInvoice, StReceipt,
     StSettleIn, SvcInput, SvcProduct, SvcReceipt, SvcView, TdFilters, TdItem, TdView, TlItem,
@@ -126,6 +130,29 @@ fn join_bits(parts: &[&str]) -> String {
 
 pub fn doc_rows(page: &DocPage) -> Vec<Row> {
     page.items.iter().map(doc_row).collect()
+}
+
+pub fn visible_rows(failed: bool, page: &DocPage) -> Vec<Row> {
+    if failed {
+        Vec::new()
+    } else {
+        doc_rows(page)
+    }
+}
+
+pub fn doc_more_denied(error: Option<&SalesError>) -> bool {
+    matches!(
+        error,
+        Some(SalesError::Forbidden) | Some(SalesError::Unauthorized)
+    )
+}
+
+pub fn visible_pick(show: bool, want: &Option<String>) -> Option<String> {
+    if show {
+        want.clone()
+    } else {
+        None
+    }
 }
 
 pub fn merge_page(seen: &[Doc], page: &DocPage) -> Vec<Doc> {
@@ -965,6 +992,22 @@ pub fn outcome_keeps_attempt<T>(result: &Result<T, SalesError>) -> bool {
 
 pub fn outcome_applies<T>(result: &Result<T, SalesError>, same: bool) -> bool {
     same || outcome_keeps_attempt(result)
+}
+
+pub fn bad_ack(message: &str) -> SalesError {
+    SalesError::Unavailable(message.to_owned())
+}
+
+pub fn guard_outcome<T>(
+    result: Result<T, SalesError>,
+    ok: impl FnOnce(&T) -> bool,
+    message: &str,
+) -> Result<T, SalesError> {
+    match result {
+        Ok(receipt) if ok(&receipt) => Ok(receipt),
+        Ok(_) => Err(bad_ack(message)),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn same_selection(id: &str, picked: &Option<String>) -> bool {
@@ -2240,6 +2283,17 @@ fn detail_elements(
     let on_cx_cancel = Callback::new(move |_: ()| {
         begin_cx_cancel(cx_attempt, cx_failed, notice, &cx_order, version);
     });
+    let got_ed_failed = ed_failed.read().clone();
+    let write_denied = write_denied(&[
+        &got_failed,
+        &got_res_failed,
+        &got_ful_failed,
+        &got_dl_failed,
+        &got_inv_failed,
+        &got_cn_failed,
+        &got_cx_failed,
+        &got_ed_failed,
+    ]);
     rsx! {
         dl { class: "sal-fields",
             div { class: "sal-field", dt { "Number" } dd { "{doc.number}" } }
@@ -2304,7 +2358,7 @@ fn detail_elements(
                         button {
                             key: "{act.as_str()}",
                             class: "sal-btn",
-                            disabled: any_busy || (act == Action::Approve && !approve_ok),
+                            disabled: any_busy || write_denied || (act == Action::Approve && !approve_ok),
                             aria_label: "{action_text(kind, act)}",
                             onclick: move |_| {
                                 if attempt.read().is_some() {
@@ -2365,7 +2419,7 @@ fn detail_elements(
                 p { class: "sal-hint", "Cancelling a confirmed sales order uses the current order version (v{version}). A different manager with approval permission must cancel, and the order must have no fulfilments. Your permission is checked again when it is recorded." }
                 button {
                     class: "sal-btn",
-                    disabled: any_busy,
+                    disabled: any_busy || write_denied,
                     aria_label: "Cancel sales order",
                     onclick: move |_| on_cx_cancel.call(()),
                     "Cancel sales order"
@@ -2428,14 +2482,14 @@ fn detail_elements(
                                 }
                                 button {
                                     class: "sal-btn",
-                                    disabled: any_busy,
+                                    disabled: any_busy || write_denied,
                                     aria_label: "Reserve stock for {title}",
                                     onclick: move |_| on_reserve.call(()),
                                     "Reserve"
                                 }
                                 button {
                                     class: "sal-btn sal-btn-ghost",
-                                    disabled: any_busy,
+                                    disabled: any_busy || write_denied,
                                     aria_label: "Release stock for {title}",
                                     onclick: move |_| on_release.call(()),
                                     "Release"
@@ -2526,7 +2580,7 @@ fn detail_elements(
                                 }
                                 button {
                                     class: "sal-btn",
-                                    disabled: any_busy,
+                                    disabled: any_busy || write_denied,
                                     aria_label: "Deliver goods for {title}",
                                     onclick: move |_| on_deliver.call(()),
                                     "Deliver goods"
@@ -2606,7 +2660,7 @@ fn detail_elements(
                                 }
                                 button {
                                     class: "sal-btn",
-                                    disabled: any_busy,
+                                    disabled: any_busy || write_denied,
                                     aria_label: "Complete service for {title}",
                                     onclick: move |_| on_complete.call(()),
                                     "Complete service"
@@ -2645,7 +2699,7 @@ fn detail_elements(
                 }
                 button {
                     class: "sal-btn",
-                    disabled: any_busy,
+                    disabled: any_busy || write_denied,
                     aria_label: "Create invoice for this completion",
                     onclick: move |_| {
                         if let Some(cb) = &on_invoice {
@@ -2684,7 +2738,7 @@ fn detail_elements(
                 }
                 button {
                     class: "sal-btn",
-                    disabled: any_busy,
+                    disabled: any_busy || write_denied,
                     aria_label: "Queue customer notification",
                     onclick: move |_| {
                         if let Some(cb) = &on_cn_queue {
@@ -2704,7 +2758,7 @@ fn detail_elements(
                 }
             }
         }
-        if doc_can_edit(detail) {
+        if doc_can_edit(detail) && !write_denied {
             {doc_edit_elements(
                 detail,
                 kind,
@@ -2725,6 +2779,11 @@ fn detail_elements(
         if let Some(error) = &got_failed {
             { fail_block(error, retry_send) }
         }
+        if write_denied {
+            if let Some(error) = &got_ed_failed {
+                { fail_block(error, retry_ed) }
+            }
+        }
     }
 }
 
@@ -2743,6 +2802,70 @@ fn home_tile<T>(value: View<T>, of: impl Fn(&T) -> (String, String)) -> (String,
         View::Fail(error) => ("!".to_owned(), error_line(error)),
         View::Ready(held) => of(held),
     }
+}
+
+pub fn home_tile_retryable<T>(value: &View<T>) -> bool {
+    match value {
+        View::Fail(error) => retryable(error),
+        _ => false,
+    }
+}
+
+fn home_slug_error(error: &SalesError) -> bool {
+    match error {
+        SalesError::Invalid(message) => message.trim().starts_with("holding slug"),
+        _ => false,
+    }
+}
+
+fn home_block(error: &SalesError, retry: Callback<()>) -> Element {
+    if matches!(error, SalesError::Forbidden | SalesError::Unauthorized) {
+        return fail_block(error, retry);
+    }
+    rsx! {
+        div { class: "sal-load-error",
+            p { class: "sal-error", role: "alert", "{error_line(error)}" }
+            button {
+                class: "sal-btn sal-btn-ghost",
+                onclick: move |_| retry.call(()),
+                "Try again"
+            }
+        }
+    }
+}
+
+pub fn home_blocker(errors: &[Option<&SalesError>]) -> Option<SalesError> {
+    let held: Vec<&SalesError> = errors.iter().copied().flatten().collect();
+    if held
+        .iter()
+        .any(|error| matches!(**error, SalesError::Unauthorized))
+    {
+        return Some(SalesError::Unauthorized);
+    }
+    if held.iter().any(|error| home_slug_error(error)) {
+        return Some(SalesError::Invalid(
+            "Sales is unavailable in this workspace. Refresh and try again.".to_owned(),
+        ));
+    }
+    let denied = |index: usize| {
+        matches!(
+            errors.get(index).and_then(|held| *held),
+            Some(SalesError::Forbidden | SalesError::NotFound)
+        )
+    };
+    if denied(0) && denied(1) {
+        let forbidden = [0, 1].iter().any(|&index| {
+            matches!(
+                errors.get(index).and_then(|held| *held),
+                Some(SalesError::Forbidden)
+            )
+        });
+        if forbidden {
+            return Some(SalesError::Forbidden);
+        }
+        return Some(SalesError::NotFound);
+    }
+    None
 }
 
 pub fn home_today_tile(view: &TdView) -> (String, String) {
@@ -2885,64 +3008,185 @@ fn sales_home_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
         let filters = pipeline_filters.clone();
         async move { p.sales_pipeline(&filters).await }
     });
+    let retry_quotes = Callback::new(move |_: ()| {
+        let mut r = quotes;
+        r.restart();
+    });
+    let retry_orders = Callback::new(move |_: ()| {
+        let mut r = orders;
+        r.restart();
+    });
+    let retry_today = Callback::new(move |_: ()| {
+        let mut r = today;
+        r.restart();
+    });
+    let retry_followups = Callback::new(move |_: ()| {
+        let mut r = followups;
+        r.restart();
+    });
+    let retry_pricing = Callback::new(move |_: ()| {
+        let mut r = pricing;
+        r.restart();
+    });
+    let retry_services = Callback::new(move |_: ()| {
+        let mut r = services;
+        r.restart();
+    });
+    let retry_pipeline = Callback::new(move |_: ()| {
+        let mut r = pipeline;
+        r.restart();
+    });
+    let retry_all = Callback::new(move |_: ()| {
+        let mut r = quotes;
+        r.restart();
+        let mut r = orders;
+        r.restart();
+        let mut r = today;
+        r.restart();
+        let mut r = followups;
+        r.restart();
+        let mut r = pricing;
+        r.restart();
+        let mut r = services;
+        r.restart();
+        let mut r = pipeline;
+        r.restart();
+    });
     let got_quotes = quotes.read();
+    let quo_retry = home_tile_retryable(&view((*got_quotes).as_ref()));
     let (quo_value, quo_caption) = tile(view((*got_quotes).as_ref()), |page: &DocPage| {
         (page.items.len(), page.next_cursor.is_some())
     });
     let got_orders = orders.read();
+    let ord_retry = home_tile_retryable(&view((*got_orders).as_ref()));
     let (ord_value, ord_caption) = tile(view((*got_orders).as_ref()), |page: &DocPage| {
         (page.items.len(), page.next_cursor.is_some())
     });
     let got_today = today.read();
+    let today_retry = home_tile_retryable(&view((*got_today).as_ref()));
     let (today_value, today_caption) = home_tile(view((*got_today).as_ref()), home_today_tile);
     let got_followups = followups.read();
+    let fol_retry = home_tile_retryable(&view((*got_followups).as_ref()));
     let (fol_value, fol_caption) = home_tile(view((*got_followups).as_ref()), home_followup_tile);
     let got_pricing = pricing.read();
+    let pri_retry = home_tile_retryable(&view((*got_pricing).as_ref()));
     let (pri_value, pri_caption) = home_tile(view((*got_pricing).as_ref()), home_pricing_tile);
     let got_services = services.read();
+    let svc_retry = home_tile_retryable(&view((*got_services).as_ref()));
     let (svc_value, svc_caption) = home_tile(view((*got_services).as_ref()), home_service_tile);
     let got_pipeline = pipeline.read();
+    let pl_retry = home_tile_retryable(&view((*got_pipeline).as_ref()));
     let (pl_value, pl_caption) = home_tile(view((*got_pipeline).as_ref()), home_pipeline_tile);
+    let blocked = home_blocker(&[
+        (*got_quotes).as_ref().and_then(|held| held.as_ref().err()),
+        (*got_orders).as_ref().and_then(|held| held.as_ref().err()),
+        (*got_today).as_ref().and_then(|held| held.as_ref().err()),
+        (*got_followups).as_ref().and_then(|held| held.as_ref().err()),
+        (*got_pricing).as_ref().and_then(|held| held.as_ref().err()),
+        (*got_services).as_ref().and_then(|held| held.as_ref().err()),
+        (*got_pipeline).as_ref().and_then(|held| held.as_ref().err()),
+    ]);
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
             {head("Sales home", &holding_slug)}
+            if let Some(error) = &blocked {
+                {home_block(error, retry_all)}
+            }
+            if blocked.is_none() {
             section { class: "sal-tiles", aria_label: "Sales summary",
                 div { class: "sal-tile",
                     span { class: "sal-tile-label", "Quotations" }
                     span { class: "sal-tile-value", "{quo_value}" }
                     span { class: "sal-tile-caption", "{quo_caption}" }
+                    if quo_retry {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Retry quotations",
+                            onclick: move |_| retry_quotes.call(()),
+                            "Try again"
+                        }
+                    }
                 }
                 div { class: "sal-tile",
                     span { class: "sal-tile-label", "Sales orders" }
                     span { class: "sal-tile-value", "{ord_value}" }
                     span { class: "sal-tile-caption", "{ord_caption}" }
+                    if ord_retry {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Retry sales orders",
+                            onclick: move |_| retry_orders.call(()),
+                            "Try again"
+                        }
+                    }
                 }
                 div { class: "sal-tile",
                     span { class: "sal-tile-label", "Today" }
                     span { class: "sal-tile-value", "{today_value}" }
                     span { class: "sal-tile-caption", "{today_caption}" }
+                    if today_retry {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Retry today",
+                            onclick: move |_| retry_today.call(()),
+                            "Try again"
+                        }
+                    }
                 }
                 div { class: "sal-tile",
                     span { class: "sal-tile-label", "Follow-ups" }
                     span { class: "sal-tile-value", "{fol_value}" }
                     span { class: "sal-tile-caption", "{fol_caption}" }
+                    if fol_retry {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Retry follow-ups",
+                            onclick: move |_| retry_followups.call(()),
+                            "Try again"
+                        }
+                    }
                 }
                 div { class: "sal-tile",
                     span { class: "sal-tile-label", "Pricing" }
                     span { class: "sal-tile-value", "{pri_value}" }
                     span { class: "sal-tile-caption", "{pri_caption}" }
+                    if pri_retry {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Retry pricing",
+                            onclick: move |_| retry_pricing.call(()),
+                            "Try again"
+                        }
+                    }
                 }
                 div { class: "sal-tile",
                     span { class: "sal-tile-label", "Services" }
                     span { class: "sal-tile-value", "{svc_value}" }
                     span { class: "sal-tile-caption", "{svc_caption}" }
+                    if svc_retry {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Retry services",
+                            onclick: move |_| retry_services.call(()),
+                            "Try again"
+                        }
+                    }
                 }
                 div { class: "sal-tile",
                     span { class: "sal-tile-label", "Pipeline" }
                     span { class: "sal-tile-value", "{pl_value}" }
                     span { class: "sal-tile-caption", "{pl_caption}" }
+                    if pl_retry {
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            aria_label: "Retry pipeline",
+                            onclick: move |_| retry_pipeline.call(()),
+                            "Try again"
+                        }
+                    }
                 }
+            }
             }
         }
     }
@@ -2980,7 +3224,7 @@ fn list_screen(
             (tag, result)
         }
     });
-    let mut picked = use_signal(|| None::<String>);
+    let picked = use_signal(|| None::<String>);
     let extra = use_signal(Vec::<Doc>::new);
     let tail = use_signal(|| None::<String>);
     let more_for = use_signal(|| None::<String>);
@@ -3545,6 +3789,11 @@ fn list_screen(
         if came_key != current.key {
             return;
         }
+        let result = guard_outcome(
+            result,
+            |receipt| receipt.id == current.id,
+            "malformed invoice receipt",
+        );
         let same = same_selection(&current.id, &picked.read());
         if !outcome_applies(&result, same) {
             let mut a = inv_attempt;
@@ -3585,12 +3834,8 @@ fn list_screen(
                 lst.restart();
             }
             Ok(_) => {
-                let mut a = inv_attempt;
-                a.set(None);
                 let mut f = inv_failed;
-                f.set(Some(SalesError::Unavailable(
-                    "malformed invoice receipt".to_owned(),
-                )));
+                f.set(Some(bad_ack("malformed invoice receipt")));
             }
             Err(error) => {
                 if !held_retry(&error) {
@@ -3675,17 +3920,20 @@ fn list_screen(
         items: all_docs,
         next_cursor: more_cursor.clone(),
     };
-    let rows = doc_rows(&merged);
     let list_view_tag = (now_q, now_st);
     let list_error = match current_view((*got).as_ref(), &list_view_tag) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let more_error = more_failed.read().clone();
+    let denied = doc_more_denied(more_error.as_ref());
+    let rows = visible_rows(list_error.is_some() || denied, &merged);
     let waiting = matches!(
         current_view((*got).as_ref(), &list_view_tag),
         View::Wait
     );
     let want = picked.read().clone();
+    let shown_pick = visible_pick(list_error.is_none() && !waiting && !denied, &want);
     let fifth = port.clone();
     let createrun = use_resource(move || {
         let p = fifth.clone();
@@ -3764,6 +4012,11 @@ fn list_screen(
         if came_key != current.key {
             return;
         }
+        let result = guard_outcome(
+            result,
+            |receipt| receipt.id == current.id && receipt.state == "cancelled",
+            "malformed cancellation receipt",
+        );
         let same = same_selection(&current.id, &picked.read());
         if !outcome_applies(&result, same) {
             let mut a = cx_attempt;
@@ -3786,12 +4039,8 @@ fn list_screen(
                 rec.restart();
             }
             Ok(_) => {
-                let mut a = cx_attempt;
-                a.set(None);
                 let mut f = cx_failed;
-                f.set(Some(SalesError::Unavailable(
-                    "malformed cancellation receipt".to_owned(),
-                )));
+                f.set(Some(bad_ack("malformed cancellation receipt")));
             }
             Err(error) => {
                 if !held_retry(&error) {
@@ -3898,7 +4147,6 @@ fn list_screen(
         || cn_busy
         || c_busy;
     let more_busy = (*more_for.read()).is_some();
-    let more_error = more_failed.read().clone();
     let got_record = record.read();
     let apply_filter = Callback::new(move |_: ()| {
         if attempt.read().is_some()
@@ -3989,13 +4237,11 @@ fn list_screen(
     });
     let retry_more = Callback::new(move |_: ()| {
         if let Some(cursor) = tail.read().clone() {
-            let mut f = more_failed;
-            f.set(None);
             let mut m = more_for;
             m.set(Some(cursor));
         }
     });
-    let show_more = !waiting && list_error.is_none() && more_cursor.is_some();
+    let show_more = !waiting && list_error.is_none() && more_error.is_none() && more_cursor.is_some();
     let show_end = !waiting
         && list_error.is_none()
         && !paged_docs.is_empty()
@@ -4125,13 +4371,16 @@ fn list_screen(
     let c_form_value = c_form.read().clone();
     let c_failed_value = c_failed.read().clone();
     let c_notice_value = c_notice.read().clone();
-    let show_create = !waiting && list_error.is_none();
     let ed_opts_got = (*ed_opts.read()).clone();
     let (ed_view, ed_options_error): (Option<EdView>, Option<SalesError>) = match &ed_opts_got {
         Some(Ok(held)) => (Some(held.clone()), None),
         Some(Err(error)) => (None, Some(error.clone())),
         None => (None, None),
     };
+    let show_create = !waiting
+        && list_error.is_none()
+        && ed_opts_got.is_some()
+        && !doc_create_denied(&ed_options_error);
     let (new_title, new_label) = if kind == "quote" {
         ("New quotation", "new quotation")
     } else {
@@ -4218,7 +4467,7 @@ fn list_screen(
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && !denied && rows.is_empty() {
                     div { class: "sal-empty",
                         p { class: "sal-empty-title", "{empty_title}" }
                         p { class: "sal-muted", "{empty_hint}" }
@@ -4254,8 +4503,6 @@ fn list_screen(
                             aria_label: "{more_label}",
                             onclick: move |_| {
                                 if let Some(cursor) = more_cursor.clone() {
-                                    let mut f = more_failed;
-                                    f.set(None);
                                     let mut m = more_for;
                                     m.set(Some(cursor));
                                 }
@@ -4291,7 +4538,7 @@ fn list_screen(
                     )}
                 }
             }
-            if let Some(id) = &want {
+            if let Some(id) = &shown_pick {
                 section { class: "sal-card", aria_label: "{singular} record",
                     h2 { class: "sal-h2", "{singular} {id}" }
                     match current_view((*got_record).as_ref(), &want) {
@@ -4375,11 +4622,12 @@ fn record_screen(
         let p = first.clone();
         let want = want.clone();
         async move {
-            if kind == "quote" {
+            let result = if kind == "quote" {
                 p.get_quote_detail(&want).await
             } else {
                 p.get_order_detail(&want).await
-            }
+            };
+            (want, result)
         }
     });
     let ed_port = port.clone();
@@ -4387,7 +4635,7 @@ fn record_screen(
         let p = ed_port.clone();
         async move {
             let editable = match (*record.read()).clone() {
-                Some(Ok(Some(detail))) => doc_can_edit(&detail),
+                Some((_came, Ok(Some(detail)))) => doc_can_edit(&detail),
                 _ => false,
             };
             if editable {
@@ -4737,12 +4985,8 @@ fn record_screen(
                 rec.restart();
             }
             Ok(_) => {
-                let mut a = inv_attempt;
-                a.set(None);
                 let mut f = inv_failed;
-                f.set(Some(SalesError::Unavailable(
-                    "malformed invoice receipt".to_owned(),
-                )));
+                f.set(Some(bad_ack("malformed invoice receipt")));
             }
             Err(error) => {
                 if !held_retry(&error) {
@@ -4838,12 +5082,8 @@ fn record_screen(
                 rec.restart();
             }
             Ok(_) => {
-                let mut a = cx_attempt;
-                a.set(None);
                 let mut f = cx_failed;
-                f.set(Some(SalesError::Unavailable(
-                    "malformed cancellation receipt".to_owned(),
-                )));
+                f.set(Some(bad_ack("malformed cancellation receipt")));
             }
             Err(error) => {
                 if !held_retry(&error) {
@@ -4905,11 +5145,12 @@ fn record_screen(
             }
         }
     });
+    let ed_want = id.clone();
     use_effect(move || {
         if ed_attempt.read().is_some() {
             return;
         }
-        let detail = match view((*record.read()).as_ref()) {
+        let detail = match current_view((*record.read()).as_ref(), &ed_want) {
             View::Ready(Some(detail)) => detail.clone(),
             _ => return,
         };
@@ -5035,7 +5276,7 @@ fn record_screen(
             style { "{CSS}" }
             {head(title, &holding_slug)}
             section { class: "sal-card", aria_label: "{singular} record",
-                match view((*got).as_ref()) {
+                match current_view((*got).as_ref(), &id) {
                     View::Wait => rsx! { p { class: "sal-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => detail_elements(
@@ -5121,8 +5362,42 @@ fn ListBodyView(
     list_screen(port.0, holding_slug, kind, title, singular)
 }
 
+pub const QT_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub fn qt_record_ok(id: &str, section: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id.chars().count() <= 200
+        && !id.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\' | '%')
+        })
+        && QT_RECORD_SECTIONS.contains(&section)
+}
+
+fn qt_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Quotation record unavailable",
+            h2 { class: "sal-h2", "Quotation unavailable" }
+            p { class: "sal-muted", role: "alert", "{OD_RECORD_DENIED}" }
+        }
+    }
+}
+
+fn qt_denied(holding_slug: &str) -> Element {
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Quotation", holding_slug)}
+            {qt_denied_card()}
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn QuoteRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    if !qt_record_ok(&id, "overview") {
+        return qt_denied(&holding_slug);
+    }
     let scope = format!("{}\u{1f}quote\u{1f}{id}", scope_key(&holding_slug, &port));
     rsx! {
         RecordBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug, id: id, kind: "quote", title: "Quotation", singular: "Quotation" }
@@ -5155,6 +5430,61 @@ pub fn OrderRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -
     rsx! {
         RecordBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug, id: id, kind: "sales", title: "Sales order", singular: "Sales order" }
     }
+}
+
+pub const OD_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub const OD_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn od_record_ok(id: &str, section: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id.chars().count() <= 200
+        && !id.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\' | '%')
+        })
+        && OD_RECORD_SECTIONS.contains(&section)
+}
+
+fn od_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Sales order record unavailable",
+            h2 { class: "sal-h2", "Sales order unavailable" }
+            p { class: "sal-muted", role: "alert", "{OD_RECORD_DENIED}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesOrderRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if !od_record_ok(&id, &record_section) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Sales order", &holding_slug)}
+                {od_denied_card()}
+            }
+        };
+    }
+    OrderRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn SalesQuoteRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if !qt_record_ok(&id, &record_section) {
+        return qt_denied(&holding_slug);
+    }
+    QuoteRecord(port, holding_slug, id)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5247,6 +5577,16 @@ pub fn doc_form_of(detail: &Detail) -> DocEditorForm {
 
 pub fn doc_can_edit(detail: &Detail) -> bool {
     detail.doc.state == "draft"
+}
+
+pub fn doc_create_denied(error: &Option<SalesError>) -> bool {
+    matches!(error, Some(SalesError::Forbidden))
+}
+
+pub fn write_denied(errors: &[&Option<SalesError>]) -> bool {
+    errors
+        .iter()
+        .any(|error| matches!(error, Some(SalesError::Forbidden)))
 }
 
 fn doc_form_id(value: &str, required: bool, message: &str) -> Result<Option<String>, String> {
@@ -5777,7 +6117,9 @@ fn doc_editor_section(
 ) -> Element {
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
     let pickers_ready = options.is_some() && options_error.is_none();
-    let fields_locked = busy || !pickers_ready;
+    let fields_locked = busy
+        || !pickers_ready
+        || matches!(got_failed, Some(SalesError::Forbidden));
     let party_options = match options {
         Some(view) => ed_party_options(view, &form.party),
         None => ed_with_current(
@@ -7030,6 +7372,7 @@ fn pricing_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
     let dec_attempt = use_signal(|| None::<DecideAttempt>);
     let dec_failed = use_signal(|| None::<SalesError>);
     let seen_detail = use_signal(|| None::<(String, i64)>);
+    let hold_draft = use_signal(|| false);
     use_effect(move || {
         let want = picked.read().clone();
         let outcome = (*workspace.read()).clone();
@@ -7057,6 +7400,22 @@ fn pricing_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
         let key = (list.id.clone(), list.version);
         if seen_detail.read().as_ref() == Some(&key) {
             return;
+        }
+        if *hold_draft.read()
+            && seen_detail
+                .read()
+                .as_ref()
+                .is_some_and(|seen| &seen.0 == &key.0 && seen.1 != key.1)
+        {
+            let mut hd = hold_draft;
+            hd.set(false);
+            let mut seen = seen_detail;
+            seen.set(Some(key));
+            return;
+        }
+        if *hold_draft.read() {
+            let mut hd = hold_draft;
+            hd.set(false);
         }
         let mut seen = seen_detail;
         seen.set(Some(key));
@@ -7127,6 +7486,12 @@ fn pricing_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                 w.restart();
             }
             Err(error) => {
+                if matches!(error, SalesError::Conflict(_)) {
+                    let mut hd = hold_draft;
+                    hd.set(true);
+                    let mut w = workspace;
+                    w.restart();
+                }
                 if !held_retry(&error) {
                     let mut a = upd_attempt;
                     a.set(None);
@@ -7178,6 +7543,12 @@ fn pricing_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
                 w.restart();
             }
             Err(error) => {
+                if matches!(error, SalesError::Conflict(_)) {
+                    let mut hd = hold_draft;
+                    hd.set(true);
+                    let mut w = workspace;
+                    w.restart();
+                }
                 if !held_retry(&error) {
                     let mut a = dec_attempt;
                     a.set(None);
@@ -7532,6 +7903,7 @@ fn pricing_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: Strin
     let dec_attempt = use_signal(|| None::<DecideAttempt>);
     let dec_failed = use_signal(|| None::<SalesError>);
     let seen_detail = use_signal(|| None::<(String, i64)>);
+    let hold_draft = use_signal(|| false);
     use_effect(move || {
         let outcome = (*workspace.read()).clone();
         let Some(Ok(ws)) = outcome else {
@@ -7543,6 +7915,22 @@ fn pricing_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: Strin
         let key = (list.id.clone(), list.version);
         if seen_detail.read().as_ref() == Some(&key) {
             return;
+        }
+        if *hold_draft.read()
+            && seen_detail
+                .read()
+                .as_ref()
+                .is_some_and(|seen| &seen.0 == &key.0 && seen.1 != key.1)
+        {
+            let mut hd = hold_draft;
+            hd.set(false);
+            let mut seen = seen_detail;
+            seen.set(Some(key));
+            return;
+        }
+        if *hold_draft.read() {
+            let mut hd = hold_draft;
+            hd.set(false);
         }
         let mut seen = seen_detail;
         seen.set(Some(key));
@@ -7613,6 +8001,12 @@ fn pricing_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: Strin
                 w.restart();
             }
             Err(error) => {
+                if matches!(error, SalesError::Conflict(_)) {
+                    let mut hd = hold_draft;
+                    hd.set(true);
+                    let mut w = workspace;
+                    w.restart();
+                }
                 if !held_retry(&error) {
                     let mut a = upd_attempt;
                     a.set(None);
@@ -7664,6 +8058,12 @@ fn pricing_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: Strin
                 w.restart();
             }
             Err(error) => {
+                if matches!(error, SalesError::Conflict(_)) {
+                    let mut hd = hold_draft;
+                    hd.set(true);
+                    let mut w = workspace;
+                    w.restart();
+                }
                 if !held_retry(&error) {
                     let mut a = dec_attempt;
                     a.set(None);
@@ -7787,17 +8187,23 @@ pub fn svc_can_create(view: &SvcView) -> bool {
     view.available && view.can_create
 }
 
-pub fn svc_notice(view: &SvcView) -> Option<String> {
-    match view.unavailable_reason.as_deref() {
-        Some("authority-required") => Some("Use a current authorized Sales work role.".to_owned()),
-        Some("purchase-required") => {
-            Some("Current Sales purchase history access is required.".to_owned())
-        }
-        Some("sales-posting-required") => Some(
-            "Prepare and independently review Sales posting before adding services.".to_owned(),
-        ),
-        _ => None,
+pub fn svc_notice(view: &SvcView) -> Vec<String> {
+    let mut out = Vec::new();
+    if !view.available {
+        out.push(
+            if view.unavailable_reason.as_deref() == Some("purchase-required") {
+                "Current Sales purchase history access is required.".to_owned()
+            } else {
+                "Use a current authorized Sales work role.".to_owned()
+            },
+        );
     }
+    if view.unavailable_reason.as_deref() == Some("sales-posting-required") {
+        out.push(
+            "Prepare and independently review Sales posting before adding services.".to_owned(),
+        );
+    }
+    out
 }
 
 pub fn parse_tax_percent(text: &str) -> Option<i64> {
@@ -7917,9 +8323,11 @@ fn ServiceCatalogueBodyView(port: SalPort, holding_slug: String) -> Element {
 fn service_catalogue_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let notice = use_signal(|| None::<String>);
     let first = port.clone();
+    let view_tag = scope_key(&holding_slug, &port);
     let view = use_resource(move || {
         let p = first.clone();
-        async move { p.service_view().await }
+        let tag = view_tag.clone();
+        async move { (tag, p.service_view().await) }
     });
     let s_sku = use_signal(String::new);
     let s_name = use_signal(String::new);
@@ -8006,18 +8414,15 @@ fn service_catalogue_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Ele
         );
     });
     let got = view.read();
-    let ready_view = match &*got {
-        Some(Ok(held)) => Some(held.clone()),
-        _ => None,
-    };
-    let waiting = got.is_none();
-    let view_error = match &*got {
-        Some(Err(error)) => Some(error.clone()),
-        _ => None,
+    let view_scope = scope_key(&holding_slug, &port);
+    let (ready_view, waiting, view_error) = match current_view((*got).as_ref(), &view_scope) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
     };
     let rows = ready_view.as_ref().map(svc_rows).unwrap_or_default();
     let can_create = ready_view.as_ref().is_some_and(svc_can_create);
-    let gate_notice = ready_view.as_ref().and_then(svc_notice);
+    let gate_notices = ready_view.as_ref().map(svc_notice).unwrap_or_default();
     let currency_text = ready_view
         .as_ref()
         .and_then(|held| held.currency.clone())
@@ -8049,7 +8454,7 @@ fn service_catalogue_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Ele
                     { fail_block(error, retry_view) }
                 }
                 if let Some(held_view) = &ready_view {
-                    if let Some(text) = &gate_notice {
+                    for text in &gate_notices {
                         p { class: "sal-hint", "{text}" }
                     }
                     if held_view.available {
@@ -8297,6 +8702,14 @@ pub fn cu_contact_list_ok(list: &str) -> bool {
     CU_CONTACT_LISTS.contains(&list)
 }
 
+pub fn cu_contact_initial_list(list: &str) -> String {
+    if cu_contact_list_ok(list) {
+        list.to_owned()
+    } else {
+        "prospects".to_owned()
+    }
+}
+
 pub fn cu_contact_prospect(row: &PlRow) -> bool {
     row.customer_id.is_none()
 }
@@ -8347,6 +8760,28 @@ pub fn cu_contact_rows_for(view: &PlView, list: &str, query: &str) -> Vec<Row> {
         .filter(|held| cu_contact_match(held, query))
         .map(cu_contact_row)
         .collect()
+}
+
+pub fn cu_contact_more_denied(error: Option<&SalesError>) -> bool {
+    matches!(
+        error,
+        Some(SalesError::Forbidden) | Some(SalesError::Unauthorized)
+    )
+}
+
+pub fn cu_contact_visible_rows(
+    ready: Option<&PlView>,
+    more_error: Option<&SalesError>,
+    list: &str,
+    query: &str,
+) -> Vec<Row> {
+    if cu_contact_more_denied(more_error) {
+        return Vec::new();
+    }
+    match ready {
+        Some(held) => cu_contact_rows_for(held, list, query),
+        None => Vec::new(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8561,23 +8996,1202 @@ fn SalesCustomerRecordBodyView(
     sales_customers_body(port.0, holding_slug, Some((customer_id, record_section)))
 }
 
-#[allow(non_snake_case)]
-pub fn SalesCustomerContacts(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
-    let scope = scope_key(&holding_slug, &port);
+pub const CU_DUP_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub const CU_DUP_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn cu_dup_record_ok(id: &str, section: &str) -> bool {
+    cu_record_ok(id, section) && CU_DUP_RECORD_SECTIONS.contains(&section)
+}
+
+pub enum CuDupRecord<'a> {
+    Ready(&'a CuDupDetail),
+    Denied,
+}
+
+pub fn cu_dup_record<'a>(
+    detail: Option<&'a CuDupDetail>,
+    id: &str,
+    section: &str,
+) -> CuDupRecord<'a> {
+    if !cu_dup_record_ok(id, section) {
+        return CuDupRecord::Denied;
+    }
+    match detail {
+        Some(held) if held.row.id == id => CuDupRecord::Ready(held),
+        _ => CuDupRecord::Denied,
+    }
+}
+
+pub fn cu_dup_status_text(status: &str) -> String {
+    match status {
+        "pending" => "Pending".to_owned(),
+        "distinct" => "Distinct".to_owned(),
+        "duplicate" => "Duplicate".to_owned(),
+        "merged" => "Merged".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn cu_dup_text(value: &str) -> String {
+    if value.trim().is_empty() {
+        "Not provided".to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn cu_dup_opt_text(value: &Option<String>) -> String {
+    value
+        .as_deref()
+        .map(cu_dup_text)
+        .unwrap_or_else(|| "Not provided".to_owned())
+}
+
+pub fn cu_dup_compare_rows(row: &CuDupRow) -> Vec<Row> {
+    vec![
+        Row {
+            id: "code".to_owned(),
+            title: "Customer code".to_owned(),
+            sub: format!(
+                "{} · {}",
+                cu_dup_text(&row.left_code),
+                cu_dup_text(&row.right_code)
+            ),
+            amount: String::new(),
+        },
+        Row {
+            id: "tax".to_owned(),
+            title: "Tax registration".to_owned(),
+            sub: format!(
+                "{} · {}",
+                cu_dup_opt_text(&row.left_tax_registration),
+                cu_dup_opt_text(&row.right_tax_registration)
+            ),
+            amount: String::new(),
+        },
+        Row {
+            id: "status".to_owned(),
+            title: "Record status".to_owned(),
+            sub: format!(
+                "{} · {}",
+                cu_status_text(&row.left_status),
+                cu_status_text(&row.right_status)
+            ),
+            amount: String::new(),
+        },
+    ]
+}
+
+pub fn cu_dup_outcome_text(row: &CuDupRow) -> String {
+    let mut bits = vec![cu_dup_status_text(&row.status)];
+    if let Some(canonical) = &row.canonical_customer_id {
+        bits.push(format!("canonical {canonical}"));
+    }
+    if let Some(held) = &row.left_merged_into_id {
+        bits.push(format!("left merged into {held}"));
+    }
+    if let Some(held) = &row.right_merged_into_id {
+        bits.push(format!("right merged into {held}"));
+    }
+    bits.join(" · ")
+}
+
+pub fn cu_dup_history_row(event: &CuDupEvent) -> Row {
+    Row {
+        id: event.id.clone(),
+        title: format!("Version {} · {}", event.version, event.action),
+        sub: join_bits(&[&event.reason, &nt_occurred_text(event.created_at)]),
+        amount: String::new(),
+    }
+}
+
+pub fn cu_dup_review_note(row: &CuDupRow) -> &'static str {
+    if row.can_review || row.can_reopen || row.can_merge {
+        "Review actions are not available in this view yet."
+    } else {
+        "Review actions are unavailable in your current role."
+    }
+}
+
+fn cu_dup_denied_card() -> Element {
     rsx! {
-        SalesCustomerContactsBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug }
+        section { class: "sal-card", aria_label: "Customer duplicate review unavailable",
+            h2 { class: "sal-h2", "Duplicate review unavailable" }
+            p { class: "sal-muted", role: "alert", "{CU_DUP_RECORD_DENIED}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCustomerDuplicateRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if !cu_dup_record_ok(&id, &record_section) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Duplicate customer review", &holding_slug)}
+                {cu_dup_denied_card()}
+            }
+        };
+    }
+    let scope = scope_key(&holding_slug, &port);
+    let key = format!("{scope} {id} {record_section}");
+    rsx! {
+        SalesCustomerDuplicateRecordBodyView { key: "{key}", port: SalPort(port), holding_slug: holding_slug, review_id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn SalesCustomerContactsBodyView(port: SalPort, holding_slug: String) -> Element {
-    sales_customer_contacts_body(port.0, holding_slug)
+fn SalesCustomerDuplicateRecordBodyView(
+    port: SalPort,
+    holding_slug: String,
+    review_id: String,
+    record_section: String,
+) -> Element {
+    sales_customer_duplicate_body(port.0, holding_slug, review_id, record_section)
+}
+
+fn sales_customer_duplicate_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let wanted = id.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        let review = wanted.clone();
+        async move {
+            let tag = review.clone();
+            let result = p.customer_duplicate_detail(&review).await;
+            (tag, result)
+        }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let got = report.read();
+    let (ready, waiting, view_error) = match current_view((*got).as_ref(), &id) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
+    };
+    let empty: (Option<String>, String, Vec<Row>, String, Vec<Row>, String) =
+        (None, String::new(), Vec::new(), String::new(), Vec::new(), String::new());
+    let (title, outcome, compare_rows, evidence, history_rows, note) = match &ready {
+        Some(detail) => match cu_dup_record(detail.as_ref(), &id, &section) {
+            CuDupRecord::Ready(held) => (
+                Some(format!("{} / {}", held.row.left_name, held.row.right_name)),
+                cu_dup_outcome_text(&held.row),
+                cu_dup_compare_rows(&held.row),
+                held.row.evidence.clone(),
+                held.history.iter().map(cu_dup_history_row).collect(),
+                cu_dup_review_note(&held.row).to_owned(),
+            ),
+            CuDupRecord::Denied => empty,
+        },
+        None => empty,
+    };
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Duplicate customer review", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer duplicate review",
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if ready.is_some() && title.is_none() {
+                    {cu_dup_denied_card()}
+                }
+                if let Some(name) = &title {
+                    h2 { class: "sal-h2", "{name}" }
+                    p { class: "sal-hint", "{outcome}" }
+                    if !note.is_empty() {
+                        p { class: "sal-hint", "{note}" }
+                    }
+                    h3 { class: "sal-h3", "Compare customer records" }
+                    div { class: "sal-rows",
+                        for row in compare_rows.iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                    h3 { class: "sal-h3", "Submitted evidence" }
+                    p { class: "sal-muted", "{evidence}" }
+                    h3 { class: "sal-h3", "Immutable decision history" }
+                    if history_rows.is_empty() {
+                        p { class: "sal-muted", "No decision history yet." }
+                    }
+                    div { class: "sal-rows",
+                        for row in history_rows.iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub const CU_AX_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub const CU_AX_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn cu_ax_record_ok(id: &str, section: &str) -> bool {
+    cu_record_ok(id, section) && CU_AX_RECORD_SECTIONS.contains(&section)
+}
+
+pub enum CuAxRecord<'a> {
+    Ready(&'a CuAxDetail),
+    Denied,
+}
+
+pub fn cu_ax_record<'a>(
+    detail: Option<&'a CuAxDetail>,
+    id: &str,
+    section: &str,
+) -> CuAxRecord<'a> {
+    if !cu_ax_record_ok(id, section) {
+        return CuAxRecord::Denied;
+    }
+    match detail {
+        Some(held) if held.row.id == id => CuAxRecord::Ready(held),
+        _ => CuAxRecord::Denied,
+    }
+}
+
+pub fn cu_ax_status_text(status: &str) -> String {
+    match status {
+        "pending" => "Pending".to_owned(),
+        "approved" => "Approved".to_owned(),
+        "rejected" => "Rejected".to_owned(),
+        "revoked" => "Revoked".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn cu_ax_outcome_text(row: &CuAxRow) -> String {
+    join_bits(&[
+        &cu_ax_status_text(&row.status),
+        &row.customer_id,
+        &row.email,
+        &format!("version {}", row.version),
+    ])
+}
+
+pub fn cu_ax_history_row(event: &CuAxEvent) -> Row {
+    Row {
+        id: format!("v{}-{}", event.version, event.action),
+        title: format!("Version {} · {}", event.version, event.action),
+        sub: join_bits(&[&event.reason, &nt_occurred_text(event.created_at)]),
+        amount: String::new(),
+    }
+}
+
+pub fn cu_ax_read_row(read: &CuAxRead, index: usize) -> Row {
+    Row {
+        id: format!("{}:{index}", read.read_at),
+        title: nt_occurred_text(read.read_at),
+        sub: format!(
+            "binding version {} · projection {}",
+            read.binding_version, read.projection_version
+        ),
+        amount: String::new(),
+    }
+}
+
+fn cu_ax_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Customer access review unavailable",
+            h2 { class: "sal-h2", "Customer access unavailable" }
+            p { class: "sal-muted", role: "alert", "{CU_AX_RECORD_DENIED}" }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
-fn sales_customer_contacts_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+pub fn SalesCustomerAccessRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if !cu_ax_record_ok(&id, &record_section) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Customer access review", &holding_slug)}
+                {cu_ax_denied_card()}
+            }
+        };
+    }
+    let scope = scope_key(&holding_slug, &port);
+    let key = format!("{scope} {id} {record_section}");
+    rsx! {
+        SalesCustomerAccessRecordBodyView { key: "{key}", port: SalPort(port), holding_slug: holding_slug, access_id: id, record_section: record_section }
+    }
+}
+
+#[component]
+fn SalesCustomerAccessRecordBodyView(
+    port: SalPort,
+    holding_slug: String,
+    access_id: String,
+    record_section: String,
+) -> Element {
+    sales_customer_access_body(port.0, holding_slug, access_id, record_section)
+}
+
+fn sales_customer_access_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let wanted = id.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        let access = wanted.clone();
+        async move {
+            let tag = access.clone();
+            let result = p.customer_access_detail(&access).await;
+            (tag, result)
+        }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let got = report.read();
+    let (ready, waiting, view_error) = match current_view((*got).as_ref(), &id) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
+    };
+    let empty: (Option<String>, String, Vec<Row>, Vec<Row>) =
+        (None, String::new(), Vec::new(), Vec::new());
+    let (title, outcome, history_rows, read_rows) = match &ready {
+        Some(detail) => match cu_ax_record(detail.as_ref(), &id, &section) {
+            CuAxRecord::Ready(held) => (
+                Some(held.row.number.clone()),
+                cu_ax_outcome_text(&held.row),
+                held.events.iter().map(cu_ax_history_row).collect(),
+                held.reads
+                    .iter()
+                    .enumerate()
+                    .map(|(index, read)| cu_ax_read_row(read, index))
+                    .collect(),
+            ),
+            CuAxRecord::Denied => empty,
+        },
+        None => empty,
+    };
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer access review", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer access review",
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if ready.is_some() && title.is_none() {
+                    {cu_ax_denied_card()}
+                }
+                if let Some(name) = &title {
+                    h2 { class: "sal-h2", "{name}" }
+                    p { class: "sal-hint", "{outcome}" }
+                    h3 { class: "sal-h3", "Immutable decision history" }
+                    if history_rows.is_empty() {
+                        p { class: "sal-muted", "No decision history yet." }
+                    }
+                    div { class: "sal-rows",
+                        for row in history_rows.iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                    h3 { class: "sal-h3", "Customer read audit" }
+                    if read_rows.is_empty() {
+                        p { class: "sal-muted", "No customer reads recorded." }
+                    }
+                    div { class: "sal-rows",
+                        for row in read_rows.iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub const CU_IX_STATUSES: [&str; 4] = ["", "pending", "applied", "rejected"];
+
+pub fn cu_ix_status_text(status: &str) -> String {
+    match status {
+        "pending" => "Pending".to_owned(),
+        "applied" => "Applied".to_owned(),
+        "rejected" => "Rejected".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn cu_ix_row(row: &CuIxRow) -> Row {
+    let title = if !row.customer_name.trim().is_empty() {
+        row.customer_name.clone()
+    } else if !row.customer_code.trim().is_empty() {
+        row.customer_code.clone()
+    } else {
+        row.id.clone()
+    };
+    Row {
+        id: row.id.clone(),
+        title,
+        sub: join_bits(&[
+            &cu_ix_status_text(&row.status),
+            &row.customer_code,
+            &row.customer_id,
+            &format!("version {}", row.version),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn cu_ix_filter_input(status: &str, search: &str) -> Result<(String, String), String> {
+    let status = status.trim().to_owned();
+    if !CU_IX_STATUSES.contains(&status.as_str()) {
+        return Err("Choose a review status: pending, applied, or rejected.".to_owned());
+    }
+    if !filter_search_ok(search) {
+        return Err("Keep the search under 200 characters without control characters.".to_owned());
+    }
+    Ok((status, search.trim().to_owned()))
+}
+
+pub fn cu_ix_visible_rows(view: &CuIxView, status: &str, search: &str) -> Vec<Row> {
+    let needle = search.trim().to_lowercase();
+    view.rows
+        .iter()
+        .filter(|row| status.is_empty() || row.status == status)
+        .filter(|row| {
+            needle.is_empty()
+                || format!(
+                    "{} {} {}",
+                    row.customer_name, row.customer_code, row.customer_id
+                )
+                .to_lowercase()
+                .contains(&needle)
+        })
+        .map(cu_ix_row)
+        .collect()
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCustomerIdentityReviews(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        SalesCustomerIdentityReviewsBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn SalesCustomerIdentityReviewsBodyView(port: SalPort, holding_slug: String) -> Element {
+    sales_customer_identity_reviews_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn sales_customer_identity_reviews_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let s_search = use_signal(String::new);
-    let s_list = use_signal(|| "prospects".to_owned());
+    let s_status = use_signal(|| "pending".to_owned());
+    let applied = use_signal(|| ("pending".to_owned(), String::new()));
+    let filter_failed = use_signal(|| None::<String>);
+    let first = port.clone();
+    let view_resource = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move {
+            let tag = filters.clone();
+            (tag, p.customer_identity_workspace().await)
+        }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = view_resource;
+        v.restart();
+    });
+    let on_apply = Callback::new(move |_: ()| {
+        match cu_ix_filter_input(&s_status.read(), &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_pending = Callback::new(move |_: ()| {
+        match cu_ix_filter_input("pending", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_applied = Callback::new(move |_: ()| {
+        match cu_ix_filter_input("applied", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_rejected = Callback::new(move |_: ()| {
+        match cu_ix_filter_input("rejected", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_all = Callback::new(move |_: ()| {
+        match cu_ix_filter_input("", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let applied_now = applied.read().clone();
+    let got = view_resource.read();
+    let (ready_view, waiting, view_error) = match current_view((*got).as_ref(), &applied_now) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
+    };
+    let status_text = s_status.read().clone();
+    let search_text = s_search.read().clone();
+    let filter_text = filter_failed.read().clone();
+    let review_rows = ready_view
+        .as_ref()
+        .map(|held| cu_ix_visible_rows(held, &applied_now.0, &applied_now.1));
+    let show_empty = review_rows.as_ref().is_some_and(|rows| rows.is_empty());
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer identity reviews", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer identity reviews",
+                h2 { class: "sal-h2", "Customer identity reviews" }
+                p { class: "sal-hint", "Identity changes stay pending until an independent reviewer applies or rejects them. Your permission is checked again when these records are loaded." }
+                div { class: "sal-action-row",
+                    button {
+                        class: if status_text == "pending" { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text == "pending" { "true" } else { "false" },
+                        onclick: move |_| on_pending.call(()),
+                        "Pending"
+                    }
+                    button {
+                        class: if status_text.is_empty() { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text.is_empty() { "true" } else { "false" },
+                        onclick: move |_| on_all.call(()),
+                        "All statuses"
+                    }
+                    button {
+                        class: if status_text == "applied" { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text == "applied" { "true" } else { "false" },
+                        onclick: move |_| on_applied.call(()),
+                        "Applied"
+                    }
+                    button {
+                        class: if status_text == "rejected" { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text == "rejected" { "true" } else { "false" },
+                        onclick: move |_| on_rejected.call(()),
+                        "Rejected"
+                    }
+                }
+                div { class: "sal-action-row",
+                    input {
+                        class: "sal-input",
+                        r#type: "search",
+                        value: "{search_text}",
+                        placeholder: "Search review requests",
+                        aria_label: "Search review requests",
+                        oninput: move |evt| {
+                            let mut s = s_search;
+                            s.set(evt.value());
+                        }
+                    }
+                    button {
+                        class: "sal-btn sal-btn-ghost",
+                        onclick: move |_| on_apply.call(()),
+                        "Search"
+                    }
+                }
+                if let Some(text) = &filter_text {
+                    p { class: "sal-error", role: "alert", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if show_empty {
+                    div { class: "sal-empty",
+                        p { class: "sal-empty-title", "No review requests match" }
+                        p { class: "sal-muted", "All statuses includes completed requests." }
+                    }
+                }
+                if let Some(rows) = &review_rows {
+                    if !rows.is_empty() {
+                        div { class: "sal-rows",
+                            for row in rows.iter() {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.title}" }
+                                        span { class: "sal-row-sub", "{row.sub}" }
+                                    }
+                                }
+                            }
+                        }
+                        p { class: "sal-muted", "{rows.len()} records loaded" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub const CU_IX_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub const CU_IX_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn cu_ix_record_ok(id: &str, section: &str) -> bool {
+    cu_record_ok(id, section) && CU_IX_RECORD_SECTIONS.contains(&section)
+}
+
+pub enum CuIxRecord<'a> {
+    Ready(&'a CuIxRow),
+    Denied,
+}
+
+pub fn cu_ix_record<'a>(view: Option<&'a CuIxView>, id: &str, section: &str) -> CuIxRecord<'a> {
+    if !cu_ix_record_ok(id, section) {
+        return CuIxRecord::Denied;
+    }
+    match view {
+        Some(held) => match held.rows.iter().find(|row| row.id == id) {
+            Some(row) => CuIxRecord::Ready(row),
+            None => CuIxRecord::Denied,
+        },
+        None => CuIxRecord::Denied,
+    }
+}
+
+pub fn cu_ix_outcome_text(row: &CuIxRow) -> String {
+    join_bits(&[
+        &cu_ix_status_text(&row.status),
+        &row.customer_code,
+        &row.customer_id,
+        &format!("version {}", row.version),
+    ])
+}
+
+pub fn cu_ix_review_note(row: &CuIxRow) -> &'static str {
+    if row.can_review || row.can_resubmit {
+        "Review actions are not available in this view yet."
+    } else {
+        "Review actions are unavailable in your current role."
+    }
+}
+
+fn cu_ix_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Customer identity review unavailable",
+            h2 { class: "sal-h2", "Identity review unavailable" }
+            p { class: "sal-muted", role: "alert", "{CU_IX_RECORD_DENIED}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCustomerIdentityReviewRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if !cu_ix_record_ok(&id, &record_section) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Customer identity review", &holding_slug)}
+                {cu_ix_denied_card()}
+            }
+        };
+    }
+    let scope = scope_key(&holding_slug, &port);
+    let key = format!("{scope} {id} {record_section}");
+    rsx! {
+        SalesCustomerIdentityReviewRecordBodyView { key: "{key}", port: SalPort(port), holding_slug: holding_slug, review_id: id, record_section: record_section }
+    }
+}
+
+#[component]
+fn SalesCustomerIdentityReviewRecordBodyView(
+    port: SalPort,
+    holding_slug: String,
+    review_id: String,
+    record_section: String,
+) -> Element {
+    sales_customer_identity_review_body(port.0, holding_slug, review_id, record_section)
+}
+
+fn sales_customer_identity_review_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let wanted = id.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        let review = wanted.clone();
+        async move {
+            let tag = review.clone();
+            let result = p.customer_identity_workspace().await;
+            (tag, result)
+        }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let got = report.read();
+    let (ready, waiting, view_error) = match current_view((*got).as_ref(), &id) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
+    };
+    let empty: (Option<String>, String, String, String) =
+        (None, String::new(), String::new(), String::new());
+    let (title, outcome, evidence, note) = match &ready {
+        Some(held) => match cu_ix_record(Some(held), &id, &section) {
+            CuIxRecord::Ready(row) => (
+                Some(cu_ix_row(row).title),
+                cu_ix_outcome_text(row),
+                cu_dup_text(&row.evidence),
+                cu_ix_review_note(row).to_owned(),
+            ),
+            CuIxRecord::Denied => empty,
+        },
+        None => empty,
+    };
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer identity review", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer identity review",
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if ready.is_some() && title.is_none() {
+                    {cu_ix_denied_card()}
+                }
+                if let Some(name) = &title {
+                    h2 { class: "sal-h2", "{name}" }
+                    p { class: "sal-hint", "{outcome}" }
+                    if !note.is_empty() {
+                        p { class: "sal-hint", "{note}" }
+                    }
+                    h3 { class: "sal-h3", "Submitted evidence" }
+                    p { class: "sal-muted", "{evidence}" }
+                }
+            }
+        }
+    }
+}
+
+pub const MC_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub const MC_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn mc_record_ok(id: &str, source: &str, section: &str) -> bool {
+    !id.trim().is_empty()
+        && id.chars().count() <= 200
+        && !id.chars().any(char::is_control)
+        && source.chars().count() <= 180
+        && !source.chars().any(char::is_control)
+        && MC_RECORD_SECTIONS.contains(&section)
+}
+
+pub fn mc_source(source: &str) -> &str {
+    let held = source.trim();
+    if held.is_empty() {
+        "Unspecified"
+    } else {
+        held
+    }
+}
+
+pub fn mc_source_text(outcome: &RepOutcome) -> &str {
+    mc_source(&outcome.source)
+}
+
+pub fn mc_campaign<'a>(view: &'a RepView, id: &str) -> Option<&'a RepOption> {
+    let wanted = id.trim();
+    if let Some(found) = view.campaigns.iter().find(|held| held.id == wanted) {
+        return Some(found);
+    }
+    let mut named = view
+        .campaigns
+        .iter()
+        .filter(|held| held.name.trim() == wanted);
+    let Some(first) = named.next() else {
+        return None;
+    };
+    if named.all(|held| held.id == first.id) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+pub enum McRecord<'a> {
+    Ready(&'a RepOption, Vec<&'a RepOutcome>),
+    Denied,
+}
+
+pub fn mc_record<'a>(view: &'a RepView, id: &str, source: &str, section: &str) -> McRecord<'a> {
+    if !mc_record_ok(id, source, section) || !view.access.marketing {
+        return McRecord::Denied;
+    }
+    match mc_campaign(view, id) {
+        Some(campaign) if view.campaign_id.as_deref() == Some(campaign.id.as_str()) => {
+            McRecord::Ready(
+                campaign,
+                view.outcomes
+                    .iter()
+                    .filter(|held| mc_source_text(held) == mc_source(source))
+                    .collect(),
+            )
+        }
+        _ => McRecord::Denied,
+    }
+}
+
+fn mc_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Campaign sources record unavailable",
+            h2 { class: "sal-h2", "Campaign sources unavailable" }
+            p { class: "sal-muted", role: "alert", "{MC_RECORD_DENIED}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCampaignSourcesRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    source: String,
+    record_section: String,
+) -> Element {
+    if !mc_record_ok(&id, &source, &record_section) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Marketing campaign sources", &holding_slug)}
+                {mc_denied_card()}
+            }
+        };
+    }
+    let scope = scope_key(&holding_slug, &port);
+    let key = format!("{scope} {id} {source} {record_section}");
+    rsx! {
+        SalesCampaignSourcesRecordBodyView { key: "{key}", port: SalPort(port), holding_slug: holding_slug, campaign_id: id, source: source, record_section: record_section }
+    }
+}
+
+#[component]
+fn SalesCampaignSourcesRecordBodyView(
+    port: SalPort,
+    holding_slug: String,
+    campaign_id: String,
+    source: String,
+    record_section: String,
+) -> Element {
+    sales_campaign_sources_body(port.0, holding_slug, campaign_id, source, record_section)
+}
+
+fn sales_campaign_sources_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    source: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let wanted = id.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        let campaign = wanted.clone();
+        async move {
+            let tag = campaign.clone();
+            let all_filters = RepFilters {
+                from: None,
+                to: None,
+                branch_id: None,
+                property_id: None,
+                campaign_id: None,
+                owner_id: None,
+            };
+            let held = p.sales_report(&all_filters).await;
+            let result = match held {
+                Ok(found_view) => match mc_campaign(&found_view, &campaign) {
+                    Some(found) => {
+                        let filters = RepFilters {
+                            from: None,
+                            to: None,
+                            branch_id: None,
+                            property_id: None,
+                            campaign_id: Some(found.id.clone()),
+                            owner_id: None,
+                        };
+                        p.sales_report(&filters).await
+                    }
+                    None => Ok(found_view),
+                },
+                Err(error) => Err(error),
+            };
+            (tag, result)
+        }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let got = report.read();
+    let (ready_view, waiting, view_error) = match current_view((*got).as_ref(), &id) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
+    };
+    let (campaign_name, source_count, source_rows) = match &ready_view {
+        Some(held) => match mc_record(held, &id, &source, &section) {
+            McRecord::Ready(campaign, matched) => {
+                let name = if campaign.name.trim().is_empty() {
+                    id.clone()
+                } else {
+                    campaign.name.clone()
+                };
+                let count = matched.len();
+                let rows = matched
+                    .iter()
+                    .map(|held| rep_outcome_row(held))
+                    .collect();
+                (Some(name), count, rows)
+            }
+            McRecord::Denied => (None, 0, Vec::new()),
+        },
+        None => (None, 0, Vec::new()),
+    };
+    let shown_source = mc_source(&source).to_owned();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Marketing campaign sources", &holding_slug)}
+            section { class: "sal-card", aria_label: "Campaign sources record",
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if ready_view.is_some() && campaign_name.is_none() {
+                    {mc_denied_card()}
+                }
+                if let Some(name) = &campaign_name {
+                    h2 { class: "sal-h2", "{name}" }
+                    p { class: "sal-hint", "Source: {shown_source}" }
+                    p { class: "sal-hint", "{source_count} source records" }
+                    if source_rows.is_empty() {
+                        p { class: "sal-muted", "No source records in this scope." }
+                    }
+                    div { class: "sal-rows",
+                        for row in source_rows.iter() {
+                            div {
+                                key: "{row.id}",
+                                class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub const MKC_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub const MKC_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn mkc_record_ok(id: &str, section: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id.chars().count() <= 200
+        && !id.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\' | '%')
+        })
+        && MKC_RECORD_SECTIONS.contains(&section)
+}
+
+fn mkc_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Marketing candidate record unavailable",
+            h2 { class: "sal-h2", "Marketing candidate unavailable" }
+            p { class: "sal-muted", role: "alert", "{MKC_RECORD_DENIED}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesMarketingCandidateRecord(
+    _port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    _id: String,
+    _record_section: String,
+) -> Element {
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Marketing candidate", &holding_slug)}
+            {mkc_denied_card()}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCustomerContacts(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    SalesCustomerContactsList(port, holding_slug, "prospects".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCustomerContactsList(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    list: String,
+) -> Element {
+    let initial = cu_contact_initial_list(&list);
+    let scope = scope_key(&holding_slug, &port);
+    let key = format!("{scope} {initial}");
+    rsx! {
+        SalesCustomerContactsBodyView { key: "{key}", port: SalPort(port), holding_slug: holding_slug, initial_list: initial }
+    }
+}
+
+#[component]
+fn SalesCustomerContactsBodyView(
+    port: SalPort,
+    holding_slug: String,
+    initial_list: String,
+) -> Element {
+    sales_customer_contacts_body(port.0, holding_slug, initial_list)
+}
+
+#[allow(non_snake_case)]
+fn sales_customer_contacts_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    initial_list: String,
+) -> Element {
+    let s_search = use_signal(String::new);
+    let s_list = use_signal(move || cu_contact_initial_list(&initial_list));
     let applied = use_signal(|| PlFilters {
         search: String::new(),
         stage: None,
@@ -8593,9 +10207,102 @@ fn sales_customer_contacts_body(port: Arc<dyn SalesPort>, holding_slug: String) 
             (tag, p.sales_pipeline(&filters).await)
         }
     });
+    let s_extra = use_signal(Vec::<PlRow>::new);
+    let s_tail = use_signal(|| None::<String>);
+    let s_more_for = use_signal(|| None::<String>);
+    let s_more_failed = use_signal(|| None::<SalesError>);
+    let second = port.clone();
+    let morerun = use_resource(move || {
+        let p = second.clone();
+        let base = applied.read().clone();
+        async move {
+            let cur = s_more_for.read().clone();
+            match cur {
+                Some(c) => {
+                    let filters = PlFilters {
+                        search: base.search.clone(),
+                        stage: base.stage.clone(),
+                        cursor: Some(c.clone()),
+                    };
+                    Some(((base.clone(), c.clone()), p.sales_pipeline(&filters).await))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let applied_now = applied.read().clone();
+        let page = match current_view((*view_resource.read()).as_ref(), &applied_now) {
+            View::Ready(page) => page.clone(),
+            _ => return,
+        };
+        let mut e = s_extra;
+        e.set(Vec::new());
+        let mut t = s_tail;
+        t.set(page.next_cursor.clone().filter(|cursor| !cursor.is_empty()));
+        let mut f = s_more_failed;
+        f.set(None);
+        let mut m = s_more_for;
+        m.set(None);
+    });
+    use_effect(move || {
+        let current = s_more_for.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*morerun.read()).clone();
+        let Some(Some((came_tag, result))) = outcome else {
+            return;
+        };
+        if came_tag != (applied.read().clone(), current.clone()) {
+            return;
+        }
+        let mut m = s_more_for;
+        m.set(None);
+        match result {
+            Ok(page) => {
+                let applied_now = applied.read().clone();
+                let first_items =
+                    match current_view((*view_resource.read()).as_ref(), &applied_now) {
+                        View::Ready(first) => first.items.clone(),
+                        _ => Vec::new(),
+                    };
+                let mut seen = first_items;
+                seen.extend(s_extra.read().iter().cloned());
+                let fresh = pl_merge(&seen, &page);
+                let tail_cursor = pl_next_tail(&current, &page);
+                let mut merged_extra = s_extra.read().clone();
+                merged_extra.extend(fresh);
+                let mut e = s_extra;
+                e.set(merged_extra);
+                let mut t = s_tail;
+                t.set(tail_cursor);
+                let mut f = s_more_failed;
+                f.set(None);
+            }
+            Err(error) => {
+                let mut f = s_more_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let retry_view = Callback::new(move |_: ()| {
+        let mut e = s_extra;
+        e.set(Vec::new());
+        let mut t = s_tail;
+        t.set(None);
+        let mut m = s_more_for;
+        m.set(None);
+        let mut f = s_more_failed;
+        f.set(None);
         let mut v = view_resource;
         v.restart();
+    });
+    let retry_more = Callback::new(move |_: ()| {
+        if let Some(cursor) = s_tail.read().clone() {
+            let mut m = s_more_for;
+            m.set(Some(cursor));
+        }
     });
     let on_apply = Callback::new(move |_: ()| {
         match pl_filters_input(&s_search.read(), "") {
@@ -8636,12 +10343,20 @@ fn sales_customer_contacts_body(port: Arc<dyn SalesPort>, holding_slug: String) 
     let list_text = s_list.read().clone();
     let search_text = s_search.read().clone();
     let filter_text = filter_failed.read().clone();
-    let contact_rows = ready_view
-        .as_ref()
-        .map(|held| cu_contact_rows_for(held, &list_text, ""))
-        .unwrap_or_default();
-    let has_more = ready_view.as_ref().is_some_and(|held| held.has_more);
-    let view_empty = ready_view.as_ref().is_some_and(|held| held.items.is_empty());
+    let extra_items = s_extra.read().clone();
+    let merged_view = ready_view.as_ref().map(|held| {
+        let mut merged = held.clone();
+        merged.items.extend(extra_items.iter().cloned());
+        merged
+    });
+    let more_cursor = s_tail.read().clone();
+    let more_busy = s_more_for.read().is_some();
+    let more_error = s_more_failed.read().clone();
+    let rows_denied = cu_contact_more_denied(more_error.as_ref());
+    let contact_rows =
+        cu_contact_visible_rows(merged_view.as_ref(), more_error.as_ref(), &list_text, "");
+    let show_more = !waiting && view_error.is_none() && more_error.is_none() && more_cursor.is_some();
+    let view_empty = merged_view.as_ref().is_some_and(|held| held.items.is_empty());
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -8690,13 +10405,13 @@ fn sales_customer_contacts_body(port: Arc<dyn SalesPort>, holding_slug: String) 
                 if let Some(error) = &view_error {
                     { fail_block(error, retry_view) }
                 }
-                if let Some(held_view) = &ready_view {
+                if let Some(held_view) = &merged_view {
                     if view_empty {
                         div { class: "sal-empty",
                             p { class: "sal-empty-title", "No prospects or contacts yet" }
                             p { class: "sal-muted", "New records will appear here as soon as they arrive." }
                         }
-                    } else if contact_rows.is_empty() {
+                    } else if contact_rows.is_empty() && !rows_denied {
                         p { class: "sal-muted", "No matching records in this scope." }
                     }
                     div { class: "sal-rows",
@@ -8704,10 +10419,31 @@ fn sales_customer_contacts_body(port: Arc<dyn SalesPort>, holding_slug: String) 
                             p { class: "sal-hint", "{row.title} — {row.sub}" }
                         }
                     }
-                    if has_more {
-                        p { class: "sal-muted", "More contacts available in the pipeline." }
+                    if let Some(error) = &more_error {
+                        { fail_block(error, retry_more) }
                     }
-                    p { class: "sal-muted", "{held_view.items.len()} records loaded" }
+                    if show_more {
+                        div { class: "sal-more",
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                disabled: more_busy,
+                                aria_label: "Load more prospects and contacts",
+                                onclick: move |_| {
+                                    if let Some(cursor) = more_cursor.clone() {
+                                        let mut m = s_more_for;
+                                        m.set(Some(cursor));
+                                    }
+                                },
+                                "Load more"
+                            }
+                        }
+                    }
+                    if more_busy {
+                        p { class: "sal-muted", role: "status", "Loading more…" }
+                    }
+                    if !rows_denied {
+                        p { class: "sal-muted", "{held_view.items.len()} records loaded" }
+                    }
                 }
             }
         }
@@ -9407,6 +11143,10 @@ pub fn fu_can_create(view: &FuView) -> bool {
     view.can_create && view.order.is_some()
 }
 
+pub fn fu_list_can_create(view: &FuView) -> bool {
+    view.can_create
+}
+
 pub fn fu_actions(item: &FuItem, user_id: &str, can_manage: bool) -> Vec<FuAct> {
     if item.status != "open" {
         return Vec::new();
@@ -9644,6 +11384,87 @@ fn followup_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
         let mut w = workspace;
         w.restart();
     });
+    let lc_notice = use_signal(|| None::<String>);
+    let lc_open = use_signal(|| false);
+    let lc_pick = use_signal(String::new);
+    let lc_pick_failed = use_signal(|| None::<String>);
+    let lc_linked = use_signal(|| None::<String>);
+    let lc_owner = use_signal(String::new);
+    let lc_due = use_signal(|| now_ms().and_then(today_text).unwrap_or_default());
+    let lc_next = use_signal(String::new);
+    let lc_attempt = use_signal(|| None::<FuCreateAttempt>);
+    let lc_failed = use_signal(|| None::<SalesError>);
+    let fifth = port.clone();
+    let sources = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            if !lc_open.read().clone() {
+                return None;
+            }
+            Some((p.list_quotes(None).await, p.list_orders(None).await))
+        }
+    });
+    let sixth = port.clone();
+    let linked_ws = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            match lc_linked.read().clone() {
+                Some(oid) => {
+                    Some((oid.clone(), p.followup_workspace(Some(oid.as_str())).await))
+                }
+                None => None,
+            }
+        }
+    });
+    let seventh = port.clone();
+    let create_run = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let a = lc_attempt.read().clone();
+            match a {
+                Some(a) => Some((a.key.clone(), p.create_followup(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = lc_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*create_run.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = lc_attempt;
+                a.set(None);
+                let mut f = lc_failed;
+                f.set(None);
+                let mut m = lc_notice;
+                m.set(Some(fu_done_text(&receipt)));
+                let mut ow = lc_owner;
+                ow.set(String::new());
+                let mut nx = lc_next;
+                nx.set(String::new());
+                let mut w = workspace;
+                w.restart();
+                let mut l = linked_ws;
+                l.restart();
+            }
+            Err(error) => {
+                if !held_retry(&error) {
+                    let mut a = lc_attempt;
+                    a.set(None);
+                }
+                let mut f = lc_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let got = workspace.read();
     let ready_view = match &*got {
         Some(Ok(held)) => Some(held.clone()),
@@ -9658,6 +11479,118 @@ fn followup_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
         .as_ref()
         .map(|held| fu_rows(&held.items))
         .unwrap_or_default();
+    let list_can_create = ready_view.as_ref().is_some_and(fu_list_can_create);
+    let lc_open_on = lc_open.read().clone();
+    let got_sources = sources.read();
+    let sources_waiting = lc_open_on && got_sources.is_none();
+    let src_error: Option<SalesError> = match &*got_sources {
+        Some(Some((Err(error), _))) => Some(error.clone()),
+        Some(Some((_, Err(error)))) => Some(error.clone()),
+        _ => None,
+    };
+    let source_options: Vec<TdSourceOption> = match &*got_sources {
+        Some(Some((Ok(quotes), Ok(orders)))) => td_source_options(quotes, orders),
+        _ => Vec::new(),
+    };
+    let got_linked = linked_ws.read();
+    let lc_linked_on = lc_linked.read().clone();
+    let lc_ws_current = matches!(&*got_linked, Some(Some((came, _))) if lc_linked_on.as_deref() == Some(came.as_str()));
+    let ready_linked: Option<FuView> = match &*got_linked {
+        Some(Some((came, Ok(held)))) if lc_linked_on.as_deref() == Some(came.as_str()) => {
+            Some(held.clone())
+        }
+        _ => None,
+    };
+    let lc_ws_error = match &*got_linked {
+        Some(Some((came, Err(error)))) if lc_linked_on.as_deref() == Some(came.as_str()) => {
+            Some(error.clone())
+        }
+        _ => None,
+    };
+    let lc_ws_waiting = lc_linked_on.is_some() && !lc_ws_current;
+    let lc_can_create_now = ready_linked.as_ref().is_some_and(fu_can_create);
+    let lc_recipients_text = ready_linked.as_ref().map_or_else(String::new, |held| {
+        held.recipients
+            .iter()
+            .map(|person| format!("{} ({})", person.name, person.id))
+            .collect::<Vec<String>>()
+            .join(", ")
+    });
+    let lc_order_id = ready_linked
+        .as_ref()
+        .and_then(|held| held.order.as_ref().map(|source| source.id.clone()))
+        .unwrap_or_default();
+    let lc_busy = lc_attempt.read().is_some();
+    let lc_cr_failed = lc_failed.read().clone();
+    let lc_cr_held = lc_busy && lc_cr_failed.as_ref().is_some_and(held_retry);
+    let lc_top_notice = lc_notice.read().clone();
+    let lc_pick_text = lc_pick.read().clone();
+    let lc_pick_error = lc_pick_failed.read().clone();
+    let lc_owner_text = lc_owner.read().clone();
+    let lc_due_text = lc_due.read().clone();
+    let lc_next_text = lc_next.read().clone();
+    let open_create = Callback::new(move |_: ()| {
+        let mut o = lc_open;
+        o.set(true);
+        let mut s = sources;
+        s.restart();
+    });
+    let retry_sources = Callback::new(move |_: ()| {
+        let mut s = sources;
+        s.restart();
+    });
+    let retry_linked = Callback::new(move |_: ()| {
+        let mut w = linked_ws;
+        w.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut f = lc_failed;
+        f.set(None);
+        if lc_attempt.read().is_some() {
+            let mut r = create_run;
+            r.restart();
+        } else {
+            let mut w = linked_ws;
+            w.restart();
+        }
+    });
+    let pick_continue = Callback::new(move |_: ()| {
+        let picked = lc_pick.read().clone();
+        if !fu_id_text(&picked) {
+            let mut f = lc_pick_failed;
+            f.set(Some("Choose a quotation or order.".to_owned()));
+            return;
+        }
+        let mut f = lc_pick_failed;
+        f.set(None);
+        let mut l = lc_linked;
+        l.set(Some(picked.trim().to_owned()));
+        let mut w = linked_ws;
+        w.restart();
+    });
+    let pick_other = Callback::new(move |_: ()| {
+        let mut l = lc_linked;
+        l.set(None);
+        let mut s = lc_pick;
+        s.set(String::new());
+        let mut f = lc_pick_failed;
+        f.set(None);
+        let mut a = lc_attempt;
+        a.set(None);
+        let mut e = lc_failed;
+        e.set(None);
+    });
+    let on_create = Callback::new(move |_: ()| {
+        begin_fu_create(
+            &lc_order_id,
+            lc_owner,
+            lc_due,
+            lc_next,
+            lc_attempt,
+            lc_failed,
+            lc_notice,
+        );
+    });
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -9692,6 +11625,148 @@ fn followup_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
                     }
                     if held_view.can_manage {
                         p { class: "sal-hint", "As a sales manager you may reassign or cancel an open follow-up with a reason. Only its assigned owner completes it." }
+                    }
+                    if list_can_create && !lc_open_on {
+                        p { class: "sal-hint", "You can create a follow-up from a quotation or order." }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                aria_label: "New follow-up",
+                                onclick: move |_| open_create.call(()),
+                                "New follow-up"
+                            }
+                        }
+                    }
+                }
+            }
+            if ready_view.is_some() && list_can_create && lc_open_on {
+                section { class: "sal-card", aria_label: "New follow-up",
+                    h2 { class: "sal-h2", "New follow-up" }
+                    if let Some(text) = &lc_top_notice {
+                        p { class: "sal-notice", role: "status", "{text}" }
+                    }
+                    if lc_linked_on.is_none() {
+                        if sources_waiting {
+                            p { class: "sal-muted", "Loading…" }
+                        }
+                        if let Some(error) = &src_error {
+                            { fail_block(error, retry_sources) }
+                        }
+                        if src_error.is_none() && !sources_waiting {
+                            if source_options.is_empty() {
+                                p { class: "sal-muted", "No quotations or orders are available to link a follow-up." }
+                            } else {
+                                label { class: "sal-label",
+                                    "Customer quotation or order"
+                                    select {
+                                        class: "sal-input",
+                                        value: "{lc_pick_text}",
+                                        aria_label: "Customer quotation or order",
+                                        onchange: move |e| {
+                                            let mut s = lc_pick;
+                                            s.set(e.value());
+                                        },
+                                        option { value: "", "Choose source" }
+                                        for held in source_options.iter() {
+                                            option { key: "{held.id}", value: "{held.id}", "{held.label}" }
+                                        }
+                                    }
+                                }
+                                div { class: "sal-action-row",
+                                    button {
+                                        class: "sal-btn",
+                                        aria_label: "Continue to follow-up",
+                                        onclick: move |_| pick_continue.call(()),
+                                        "Continue"
+                                    }
+                                }
+                            }
+                            if let Some(message) = &lc_pick_error {
+                                p { class: "sal-error", role: "alert", "{message}" }
+                            }
+                        }
+                    }
+                    if lc_linked_on.is_some() {
+                        if lc_ws_waiting {
+                            p { class: "sal-muted", "Loading…" }
+                        }
+                        if let Some(error) = &lc_ws_error {
+                            { fail_block(error, retry_linked) }
+                        }
+                        if let Some(_) = &ready_linked {
+                            if lc_can_create_now {
+                                p { class: "sal-hint", "Your permission is checked again when it is recorded." }
+                                if !lc_recipients_text.is_empty() {
+                                    p { class: "sal-muted", "Eligible owners: {lc_recipients_text}" }
+                                }
+                                label { class: "sal-label",
+                                    "Owner"
+                                    input {
+                                        class: "sal-input",
+                                        value: "{lc_owner_text}",
+                                        aria_label: "New follow-up owner",
+                                        oninput: move |e| {
+                                            let mut s = lc_owner;
+                                            s.set(e.value());
+                                        },
+                                    }
+                                }
+                                label { class: "sal-label",
+                                    "Due date"
+                                    input {
+                                        class: "sal-input sal-res-qty",
+                                        value: "{lc_due_text}",
+                                        aria_label: "New follow-up due date",
+                                        oninput: move |e| {
+                                            let mut s = lc_due;
+                                            s.set(e.value());
+                                        },
+                                    }
+                                }
+                                label { class: "sal-label",
+                                    "Next action"
+                                    input {
+                                        class: "sal-input",
+                                        value: "{lc_next_text}",
+                                        aria_label: "New follow-up next action",
+                                        oninput: move |e| {
+                                            let mut s = lc_next;
+                                            s.set(e.value());
+                                        },
+                                    }
+                                }
+                                div { class: "sal-action-row",
+                                    button {
+                                        class: "sal-btn",
+                                        disabled: lc_busy,
+                                        aria_label: "Create follow-up",
+                                        onclick: move |_| on_create.call(()),
+                                        "Create follow-up"
+                                    }
+                                }
+                                if lc_busy && lc_cr_failed.is_none() {
+                                    p { class: "sal-muted", role: "status", "Working…" }
+                                }
+                                if lc_cr_held {
+                                    p { class: "sal-hint", "{HELD_TEXT}" }
+                                }
+                                if let Some(error) = &lc_cr_failed {
+                                    { fail_block(error, retry_create) }
+                                }
+                            } else {
+                                p { class: "sal-hint", role: "status", "A follow-up cannot be assigned from this quotation or order." }
+                            }
+                        }
+                        if !lc_ws_waiting {
+                            div { class: "sal-action-row",
+                                button {
+                                    class: "sal-btn sal-btn-ghost",
+                                    aria_label: "Choose a different source",
+                                    onclick: move |_| pick_other.call(()),
+                                    "Choose a different source"
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -9887,11 +11962,12 @@ fn followup_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: Stri
     });
     let got = detailrun.read();
     let ready_detail: Option<FuDetail> = match &*got {
-        Some(Ok(Some(held))) => Some(held.clone()),
+        Some(Ok(Some(held))) if held.item.id == id => Some(held.clone()),
         _ => None,
     };
     let detail_missing = matches!(&*got, Some(Ok(None)));
-    let waiting = got.is_none();
+    let waiting = got.is_none()
+        || (ready_detail.is_none() && matches!(&*got, Some(Ok(Some(_)))));
     let detail_error = match &*got {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
@@ -10421,6 +12497,43 @@ fn nt_done_text(receipt: &NtReceipt) -> String {
     )
 }
 
+pub const NT_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn nt_record_ok(order_id: &str) -> bool {
+    !order_id.is_empty()
+        && order_id.trim() == order_id
+        && order_id.chars().count() <= 200
+        && !order_id.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(ch, '/' | '\\' | '%' | '?' | '#')
+        })
+}
+
+pub enum NtRecord<'a> {
+    Ready(&'a NotesView),
+    Denied,
+}
+
+pub fn nt_record<'a>(view: Option<&'a NotesView>, order_id: &str) -> NtRecord<'a> {
+    if !nt_record_ok(order_id) {
+        return NtRecord::Denied;
+    }
+    match view {
+        Some(held) if held.order.id == order_id => NtRecord::Ready(held),
+        _ => NtRecord::Denied,
+    }
+}
+
+fn nt_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Document notes unavailable",
+            h2 { class: "sal-h2", "Document notes unavailable" }
+            p { class: "sal-muted", role: "alert", "{NT_RECORD_DENIED}" }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NtCreateAttempt {
     input: NtCreate,
@@ -10533,6 +12646,15 @@ fn begin_nt_change(
 
 #[allow(non_snake_case)]
 pub fn DocumentNotes(port: Arc<dyn SalesPort>, holding_slug: String, order_id: String) -> Element {
+    if !nt_record_ok(&order_id) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Document notes", &holding_slug)}
+                {nt_denied_card()}
+            }
+        };
+    }
     let scope = format!("{}\u{1f}{order_id}", scope_key(&holding_slug, &port));
     rsx! {
         DocumentNotesBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug, order_id: order_id }
@@ -10552,7 +12674,11 @@ fn document_notes_body(port: Arc<dyn SalesPort>, holding_slug: String, order_id:
     let viewrun = use_resource(move || {
         let p = first.clone();
         let held = rid.clone();
-        async move { p.order_notes(&held).await }
+        async move {
+            let tag = held.clone();
+            let result = p.order_notes(&held).await;
+            (tag, result)
+        }
     });
     let c_channel = use_signal(|| "phone".to_owned());
     let c_occurred = use_signal(|| now_ms().and_then(nt_local_text).unwrap_or_default());
@@ -10686,16 +12812,16 @@ fn document_notes_body(port: Arc<dyn SalesPort>, holding_slug: String, order_id:
         }
     });
     let got = viewrun.read();
-    let ready_view: Option<NotesView> = match &*got {
-        Some(Ok(held)) => Some(held.clone()),
-        _ => None,
+    let (raw_view, waiting, view_error) = match current_view((*got).as_ref(), &order_id) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
     };
-    let waiting = got.is_none();
-    let view_error = match &*got {
-        Some(Err(error)) => Some(error.clone()),
-        _ => None,
+    let (ready_view, record_denied) = match nt_record(raw_view.as_ref(), &order_id) {
+        NtRecord::Ready(held) => (Some(held.clone()), false),
+        NtRecord::Denied => (None, raw_view.is_some()),
     };
-    let order_version = ready_view.as_ref().map_or(1, |held| held.order.version);
+    let order_version = ready_view.as_ref().map_or(0, |held| held.order.version);
     let order_id = order_id.clone();
     let on_create = Callback::new(move |_: ()| {
         begin_nt_create(
@@ -10778,6 +12904,9 @@ fn document_notes_body(port: Arc<dyn SalesPort>, holding_slug: String, order_id:
                 }
                 if let Some(error) = &view_error {
                     { fail_block(error, retry_view) }
+                }
+                if record_denied {
+                    {nt_denied_card()}
                 }
                 if let Some(held) = &ready_view {
                     p { class: "sal-row-title", "{held.order.party_name} · {held.order.number}" }
@@ -11054,6 +13183,70 @@ pub fn rep_access_text(access: &RepAccess) -> String {
     }
 }
 
+pub fn rep_access_notices(access: &RepAccess) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if !access.hotel {
+        out.push("Hotel source history is unavailable under current access.");
+    }
+    if !access.marketing {
+        out.push("Marketing campaign history is unavailable under current access.");
+    }
+    out
+}
+
+pub fn rep_gated(filters: RepFilters, access: Option<&RepAccess>) -> RepFilters {
+    let mut filters = filters;
+    if let Some(access) = access {
+        if !access.hotel {
+            filters.property_id = None;
+        }
+        if !access.marketing {
+            filters.campaign_id = None;
+        }
+        if !access.crm {
+            filters.owner_id = None;
+        }
+    }
+    filters
+}
+
+pub fn rep_definition<'a>(view: &'a RepView, id: &str) -> Option<&'a RepDef> {
+    view.definitions.iter().find(|def| def.id == id)
+}
+
+pub fn rep_def_text(view: &RepView, def: &RepDef) -> String {
+    join_bits(&[
+        &def.formula,
+        &format!("Unit: {}", def.unit),
+        &format!("Source: {}", def.source),
+        &format!("Dates: {}–{}", view.from, view.to),
+        "Asia/Bangkok",
+    ])
+}
+
+pub fn rep_metric_meta(view: &RepView, metric: &RepMetric) -> String {
+    join_bits(&[
+        &format!("Unit: {}", metric.unit),
+        &format!("Source: {}", metric.source),
+        &format!("Dates: {}–{}", view.from, view.to),
+        "Asia/Bangkok",
+    ])
+}
+
+pub fn rep_drilldown(ids: &[String]) -> Vec<String> {
+    ids.iter().take(100).cloned().collect()
+}
+
+pub fn rep_outcome_text(outcome: &RepOutcome) -> String {
+    let marker = if outcome.available {
+        outcome.source_id.as_str()
+    } else {
+        "Restricted source"
+    };
+    let state = format!("Current source state: {}", outcome.state);
+    join_bits(&[&outcome.source, marker, &state])
+}
+
 fn rep_form_date(value: &str) -> Result<Option<String>, String> {
     let held = value.trim();
     if held.is_empty() {
@@ -11070,7 +13263,7 @@ fn rep_form_id(value: &str) -> Result<Option<String>, String> {
     if held.is_empty() {
         Ok(None)
     } else if held.chars().count() > 200 || held.chars().any(char::is_control) {
-        Err("Review the report filters and use valid ISO dates.".to_owned())
+        Err("Review the report filters and use valid branch, property, campaign, or owner selections.".to_owned())
     } else {
         Ok(Some(held.to_owned()))
     }
@@ -11137,6 +13330,19 @@ fn sales_reports_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
         let mut r = report;
         r.restart();
     });
+    let got = report.read();
+    let applied_now = applied.read().clone();
+    let (ready_view, waiting, view_error) =
+        match current_view((*got).as_ref(), &applied_now) {
+            View::Ready(held) => (Some(held.clone()), false, None),
+            View::Fail(error) => (None, false, Some(error.clone())),
+            View::Wait => (None, true, None),
+        };
+    let gate_access = ready_view.as_ref().map(|held| held.access.clone());
+    let show_property = gate_access.as_ref().map(|held| held.hotel).unwrap_or(true);
+    let show_campaign = gate_access.as_ref().map(|held| held.marketing).unwrap_or(true);
+    let show_owner = gate_access.as_ref().map(|held| held.crm).unwrap_or(true);
+    let gate = gate_access.clone();
     let apply = Callback::new(move |_: ()| {
         match rep_filters_input(
             &f_from.read().clone(),
@@ -11147,6 +13353,7 @@ fn sales_reports_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
             &f_owner.read().clone(),
         ) {
             Ok(filters) => {
+                let filters = rep_gated(filters, gate.as_ref());
                 let mut a = applied;
                 a.set(filters);
                 let mut f = filter_failed;
@@ -11158,14 +13365,6 @@ fn sales_reports_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
             }
         }
     });
-    let got = report.read();
-    let applied_now = applied.read().clone();
-    let (ready_view, waiting, view_error) =
-        match current_view((*got).as_ref(), &applied_now) {
-            View::Ready(held) => (Some(held.clone()), false, None),
-            View::Fail(error) => (None, false, Some(error.clone())),
-            View::Wait => (None, true, None),
-        };
     let branches: Vec<RepOption> = ready_view
         .as_ref()
         .map(|held| held.branches.clone())
@@ -11238,51 +13437,57 @@ fn sales_reports_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
                         }
                     }
                 }
-                label { class: "sal-label",
-                    "Property"
-                    select {
-                        class: "sal-input",
-                        value: "{property_text}",
-                        aria_label: "Report property",
-                        onchange: move |e| {
-                            let mut s = f_property;
-                            s.set(e.value());
-                        },
-                        option { value: "", "All properties" }
-                        for option in properties.iter() {
-                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                if show_property {
+                    label { class: "sal-label",
+                        "Property"
+                        select {
+                            class: "sal-input",
+                            value: "{property_text}",
+                            aria_label: "Report property",
+                            onchange: move |e| {
+                                let mut s = f_property;
+                                s.set(e.value());
+                            },
+                            option { value: "", "All properties" }
+                            for option in properties.iter() {
+                                option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                            }
                         }
                     }
                 }
-                label { class: "sal-label",
-                    "Campaign"
-                    select {
-                        class: "sal-input",
-                        value: "{campaign_text}",
-                        aria_label: "Report campaign",
-                        onchange: move |e| {
-                            let mut s = f_campaign;
-                            s.set(e.value());
-                        },
-                        option { value: "", "All campaigns" }
-                        for option in campaigns.iter() {
-                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                if show_campaign {
+                    label { class: "sal-label",
+                        "Campaign"
+                        select {
+                            class: "sal-input",
+                            value: "{campaign_text}",
+                            aria_label: "Report campaign",
+                            onchange: move |e| {
+                                let mut s = f_campaign;
+                                s.set(e.value());
+                            },
+                            option { value: "", "All campaigns" }
+                            for option in campaigns.iter() {
+                                option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                            }
                         }
                     }
                 }
-                label { class: "sal-label",
-                    "Owner"
-                    select {
-                        class: "sal-input",
-                        value: "{owner_text}",
-                        aria_label: "Report owner",
-                        onchange: move |e| {
-                            let mut s = f_owner;
-                            s.set(e.value());
-                        },
-                        option { value: "", "All owners" }
-                        for option in owners.iter() {
-                            option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                if show_owner {
+                    label { class: "sal-label",
+                        "Owner"
+                        select {
+                            class: "sal-input",
+                            value: "{owner_text}",
+                            aria_label: "Report owner",
+                            onchange: move |e| {
+                                let mut s = f_owner;
+                                s.set(e.value());
+                            },
+                            option { value: "", "All owners" }
+                            for option in owners.iter() {
+                                option { key: "{option.id}", value: "{option.id}", "{option.name}" }
+                            }
                         }
                     }
                 }
@@ -11308,84 +13513,127 @@ fn sales_reports_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element
                 if let Some(held) = &ready_view {
                     p { class: "sal-row-title", "{held.from} — {held.to} · Asia/Bangkok" }
                     p { class: "sal-hint", "{rep_access_text(&held.access)}" }
+                    for notice in rep_access_notices(&held.access).iter() {
+                        p { class: "sal-hint", role: "status", "{notice}" }
+                    }
                     if held.metrics.is_empty() {
                         div { class: "sal-empty",
                             p { class: "sal-muted", "No report metrics for these filters." }
                         }
                     }
                     div { class: "sal-rows",
-                        for row in rep_rows(held).iter() {
+                        for metric in held.metrics.iter() {
                             div {
-                                key: "{row.id}",
+                                key: "{metric.id}",
+                                class: "sal-metric",
+                                div { class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{metric.label}" }
+                                        span { class: "sal-row-sub", "{rep_row(metric).sub}" }
+                                        span { class: "sal-row-sub", "{rep_metric_meta(held, metric)}" }
+                                    }
+                                    span { class: "sal-row-amount", "{rep_value_text(metric)}" }
+                                }
+                                if !metric.drilldown.is_empty() {
+                                    div { class: "sal-rows",
+                                        p { class: "sal-hint", "Source records ({metric.drilldown.len()})" }
+                                        for id in rep_drilldown(&metric.drilldown).iter() {
+                                            div {
+                                                key: "drill-{metric.id}-{id}",
+                                                class: "sal-row-sub",
+                                                "{id}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    h2 { class: "sal-h2", "Transitions" }
+                    if let Some(def) = rep_definition(held, "transitions") {
+                        p { class: "sal-hint", "{rep_def_text(held, def)}" }
+                    }
+                    if held.transitions.is_empty() {
+                        p { class: "sal-muted", "No stage changes." }
+                    }
+                    div { class: "sal-rows",
+                        for item in held.transitions.iter() {
+                            div {
+                                key: "transition-{item.name}",
+                                class: "sal-break",
+                                div { class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{item.name}" }
+                                        span { class: "sal-row-sub", "{item.lead_ids.len()} leads" }
+                                    }
+                                    span { class: "sal-row-amount", "{rep_count_text(item.count)}" }
+                                }
+                                if !item.lead_ids.is_empty() {
+                                    div { class: "sal-rows",
+                                        p { class: "sal-hint", "Source records ({item.lead_ids.len()})" }
+                                        for id in rep_drilldown(&item.lead_ids).iter() {
+                                            div {
+                                                key: "transition-{item.name}-{id}",
+                                                class: "sal-row-sub",
+                                                "{id}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    h2 { class: "sal-h2", "Loss reasons" }
+                    if let Some(def) = rep_definition(held, "lossReasons") {
+                        p { class: "sal-hint", "{rep_def_text(held, def)}" }
+                    }
+                    if held.loss_reasons.is_empty() {
+                        p { class: "sal-muted", "No lost opportunities." }
+                    }
+                    div { class: "sal-rows",
+                        for item in held.loss_reasons.iter() {
+                            div {
+                                key: "loss-{item.name}",
+                                class: "sal-break",
+                                div { class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{item.name}" }
+                                        span { class: "sal-row-sub", "{item.lead_ids.len()} leads" }
+                                    }
+                                    span { class: "sal-row-amount", "{rep_count_text(item.count)}" }
+                                }
+                                if !item.lead_ids.is_empty() {
+                                    div { class: "sal-rows",
+                                        p { class: "sal-hint", "Source records ({item.lead_ids.len()})" }
+                                        for id in rep_drilldown(&item.lead_ids).iter() {
+                                            div {
+                                                key: "loss-{item.name}-{id}",
+                                                class: "sal-row-sub",
+                                                "{id}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    h2 { class: "sal-h2", "Confirmed Outcomes" }
+                    if let Some(def) = rep_definition(held, "outcomes") {
+                        p { class: "sal-hint", "{rep_def_text(held, def)}" }
+                    }
+                    if held.outcomes.is_empty() {
+                        p { class: "sal-muted", "No confirmed outcomes." }
+                    }
+                    div { class: "sal-rows",
+                        for outcome in held.outcomes.iter() {
+                            div {
+                                key: "outcome-{outcome.lead_id}",
                                 class: "sal-line",
                                 span {
-                                    span { class: "sal-row-title", "{row.title}" }
-                                    span { class: "sal-row-sub", "{row.sub}" }
+                                    span { class: "sal-row-title", "{outcome.lead_id}" }
+                                    span { class: "sal-row-sub", "{rep_outcome_text(outcome)}" }
                                 }
-                                span { class: "sal-row-amount", "{row.amount}" }
-                            }
-                        }
-                    }
-                    if !held.transitions.is_empty() {
-                        h2 { class: "sal-h2", "Transitions" }
-                        div { class: "sal-rows",
-                            for item in held.transitions.iter() {
-                                div {
-                                    key: "transition-{item.name}",
-                                    class: "sal-line",
-                                    span {
-                                        span { class: "sal-row-title", "{item.name}" }
-                                        span { class: "sal-row-sub", "{item.lead_ids.len()} leads" }
-                                    }
-                                    span { class: "sal-row-amount", "{rep_count_text(item.count)}" }
-                                }
-                            }
-                        }
-                    }
-                    if !held.loss_reasons.is_empty() {
-                        h2 { class: "sal-h2", "Loss reasons" }
-                        div { class: "sal-rows",
-                            for item in held.loss_reasons.iter() {
-                                div {
-                                    key: "loss-{item.name}",
-                                    class: "sal-line",
-                                    span {
-                                        span { class: "sal-row-title", "{item.name}" }
-                                        span { class: "sal-row-sub", "{item.lead_ids.len()} leads" }
-                                    }
-                                    span { class: "sal-row-amount", "{rep_count_text(item.count)}" }
-                                }
-                            }
-                        }
-                    }
-                    if !held.outcomes.is_empty() {
-                        h2 { class: "sal-h2", "Outcomes" }
-                        div { class: "sal-rows",
-                            for outcome in held.outcomes.iter() {
-                                div {
-                                    key: "outcome-{outcome.lead_id}",
-                                    class: "sal-line",
-                                    span {
-                                        span { class: "sal-row-title", "{outcome.lead_id}" }
-                                        span { class: "sal-row-sub", "{rep_outcome_row(outcome).sub}" }
-                                    }
-                                    span { class: "sal-row-amount", "{rep_outcome_row(outcome).amount}" }
-                                }
-                            }
-                        }
-                    }
-                    if !held.definitions.is_empty() {
-                        h2 { class: "sal-h2", "Definitions" }
-                        div { class: "sal-rows",
-                            for def in held.definitions.iter() {
-                                div {
-                                    key: "definition-{def.id}",
-                                    class: "sal-line",
-                                    span {
-                                        span { class: "sal-row-title", "{def.id}" }
-                                        span { class: "sal-row-sub", "{def.formula} · {def.source} · {def.unit}" }
-                                    }
-                                }
+                                span { class: "sal-row-amount", "{rep_outcome_row(outcome).amount}" }
                             }
                         }
                     }
@@ -11420,6 +13668,11 @@ pub fn td_row(item: &TdItem, observed_at: i64) -> Row {
     if td_overdue(item, observed_at) {
         bits.push("Overdue");
     }
+    let due_text = match item.due_at {
+        Some(due) if due > 0 => format!("Due {}", nt_occurred_text(due)),
+        _ => String::new(),
+    };
+    bits.push(&due_text);
     Row {
         id: format!("{}:{}", item.kind, item.id),
         title: item.title.clone(),
@@ -12085,6 +14338,67 @@ pub fn pl_can_create(view: &PlView) -> bool {
     view.can_create && view.purchase.as_ref().map_or(true, |held| held.new_work)
 }
 
+pub const PL_RECORD_SECTIONS: [&str; 1] = ["overview"];
+
+pub const PL_RECORD_DENIED: &str = "This record is unavailable in your current work scope.";
+
+pub fn pl_record_ok(id: &str, section: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id.chars().count() <= 200
+        && !id.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\' | '%')
+        })
+        && PL_RECORD_SECTIONS.contains(&section)
+}
+
+pub enum PlRecord<'a> {
+    Ready(&'a PlRow),
+    Denied,
+}
+
+pub fn pl_record<'a>(view: &'a PlView, id: &str, section: &str) -> PlRecord<'a> {
+    if !pl_record_ok(id, section) {
+        return PlRecord::Denied;
+    }
+    match view.items.iter().find(|held| held.id == id) {
+        Some(row) => PlRecord::Ready(row),
+        None => PlRecord::Denied,
+    }
+}
+
+pub enum PlSeed {
+    Ready(PlRow),
+    LoadMore(String),
+    Pending,
+    Denied,
+}
+
+pub fn pl_seed(
+    view: &PlView,
+    id: &str,
+    section: &str,
+    tail: Option<&str>,
+    more_cursor: Option<&str>,
+    more_failed: bool,
+) -> PlSeed {
+    match pl_record(view, id, section) {
+        PlRecord::Ready(row) => PlSeed::Ready(row.clone()),
+        PlRecord::Denied => {
+            if !pl_record_ok(id, section) {
+                PlSeed::Denied
+            } else if more_failed || more_cursor.is_some() {
+                PlSeed::Pending
+            } else {
+                match tail {
+                    Some(cursor) if !cursor.is_empty() => PlSeed::LoadMore(cursor.to_owned()),
+                    _ => PlSeed::Denied,
+                }
+            }
+        }
+    }
+}
+
 pub fn pl_filters_input(search: &str, stage: &str) -> Result<PlFilters, String> {
     let search = search.trim();
     if search.chars().count() > 200 || search.chars().any(char::is_control) {
@@ -12530,11 +14844,233 @@ pub fn SalesPipeline(port: Arc<dyn SalesPort>, holding_slug: String) -> Element 
 
 #[component]
 fn SalesPipelineBodyView(port: SalPort, holding_slug: String) -> Element {
-    sales_pipeline_body(port.0, holding_slug)
+    sales_pipeline_body(port.0, holding_slug, None)
+}
+
+#[component]
+fn SalesPipelineRecordBodyView(
+    port: SalPort,
+    holding_slug: String,
+    record_id: String,
+    record_section: String,
+) -> Element {
+    sales_pipeline_body(port.0, holding_slug, Some((record_id, record_section)))
+}
+
+fn pl_denied_card() -> Element {
+    rsx! {
+        section { class: "sal-card", aria_label: "Lead record unavailable",
+            h2 { class: "sal-h2", "Lead unavailable" }
+            p { class: "sal-muted", role: "alert", "{PL_RECORD_DENIED}" }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
-fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+pub fn SalesPipelineRecord(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if !pl_record_ok(&id, &record_section) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Lead", &holding_slug)}
+                {pl_denied_card()}
+            }
+        };
+    }
+    let scope = scope_key(&holding_slug, &port);
+    let key = format!("{scope} {id} {record_section}");
+    rsx! {
+        SalesPipelineRecordBodyView { key: "{key}", port: SalPort(port), holding_slug: holding_slug, record_id: id, record_section: record_section }
+    }
+}
+
+#[cfg(test)]
+mod pl_record_tests {
+    use super::*;
+
+    fn lead_row(id: &str) -> PlRow {
+        PlRow {
+            id: id.to_owned(),
+            company_id: "co1".to_owned(),
+            branch_id: "br1".to_owned(),
+            department_id: None,
+            title: "Office installation".to_owned(),
+            contact_name: "Nid".to_owned(),
+            status: "open".to_owned(),
+            stage: None,
+            opportunity_id: None,
+            expected_minor: None,
+            currency: None,
+            close_date: None,
+            due_date: "2026-12-05".to_owned(),
+            owner_id: "u1".to_owned(),
+            owner_name: None,
+            customer_id: None,
+            customer_name: None,
+            version: 1,
+            opportunity_version: None,
+            updated_at: 100,
+        }
+    }
+
+    #[test]
+    fn pl_record_ok_accepts_only_bounded_overview_ids() {
+        assert!(pl_record_ok("lead-1", "overview"));
+        assert_eq!(PL_RECORD_SECTIONS, ["overview"]);
+        assert_eq!(
+            PL_RECORD_DENIED,
+            "This record is unavailable in your current work scope."
+        );
+        for (id, section) in [
+            ("lead-1", "history"),
+            ("lead-1", ""),
+            ("lead-1", "Overview"),
+            ("", "overview"),
+            ("  ", "overview"),
+            (" lead-1", "overview"),
+            ("lead-1 ", "overview"),
+            ("a/b", "overview"),
+            ("a\\b", "overview"),
+            ("a%2Fb", "overview"),
+            ("a b", "overview"),
+            ("a\u{1}b", "overview"),
+        ] {
+            assert!(!pl_record_ok(id, section), "{id:?} {section:?}");
+        }
+        let long_id = "l".repeat(201);
+        assert!(!pl_record_ok(&long_id, "overview"));
+    }
+
+    #[test]
+    fn pl_record_allows_exact_loaded_lead_and_denies_others() {
+        let view = PlView {
+            items: vec![lead_row("lead-1"), lead_row("lead-2")],
+            forecast: Vec::new(),
+            can_create: true,
+            purchase: None,
+            next_cursor: None,
+            has_more: false,
+        };
+        assert!(matches!(
+            pl_record(&view, "lead-1", "overview"),
+            PlRecord::Ready(row) if row.id == "lead-1"
+        ));
+        assert!(matches!(pl_record(&view, "lead-9", "overview"), PlRecord::Denied));
+        assert!(matches!(pl_record(&view, "lead-1", "history"), PlRecord::Denied));
+        assert!(matches!(pl_record(&view, " lead-1", "overview"), PlRecord::Denied));
+    }
+
+    #[test]
+    fn pl_record_threads_id_to_pipeline_body_and_denies_missing_lead() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn SalesPipelineRecord"));
+        assert!(source.contains("aria_label: \"Lead record unavailable\""));
+        assert!(source.contains("SalesPipelineRecordBodyView { key: \"{key}\""));
+        assert!(source.contains("record_id: id, record_section: record_section"));
+        assert!(source.contains(
+            "sales_pipeline_body(port.0, holding_slug, Some((record_id, record_section)))"
+        ));
+        assert!(source.contains("pl_seed("));
+        assert!(source.contains("PlSeed::LoadMore(cursor)"));
+        assert!(source.contains("PlSeed::Pending"));
+        assert!(source.contains("preselect.is_some() && !*pl_seeded.read()"));
+        assert!(source.contains("aria_label: \"Lead loading\""));
+        assert!(!source.contains(concat!(
+            "if tail.read().is_some() || more_for",
+            ".read().is_some()"
+        )));
+        assert!(source.contains("!*tail_ready.read() && extras_now.is_empty()"));
+        assert!(source.contains("PlRecord::Denied"));
+        assert!(source.contains("{pl_denied_card()}"));
+        assert!(!source.contains(concat!("get_lead", "(&id)")));
+    }
+
+    fn pl_view(ids: &[&str]) -> PlView {
+        PlView {
+            items: ids.iter().map(|id| lead_row(id)).collect(),
+            forecast: Vec::new(),
+            can_create: true,
+            purchase: None,
+            next_cursor: None,
+            has_more: false,
+        }
+    }
+
+    #[test]
+    fn pl_seed_loads_more_until_found_or_exhausted() {
+        let first = pl_view(&["lead-1"]);
+        assert!(matches!(
+            pl_seed(&first, "lead-1", "overview", Some("cur2"), None, false),
+            PlSeed::Ready(row) if row.id == "lead-1"
+        ));
+        assert!(matches!(
+            pl_seed(&first, "lead-9", "overview", Some("cur2"), None, false),
+            PlSeed::LoadMore(cursor) if cursor == "cur2"
+        ));
+        let second = pl_view(&["lead-1", "lead-9"]);
+        assert!(matches!(
+            pl_seed(&second, "lead-2", "overview", Some("cur3"), None, false),
+            PlSeed::LoadMore(cursor) if cursor == "cur3"
+        ));
+        let third = pl_view(&["lead-1", "lead-9", "lead-2"]);
+        assert!(matches!(
+            pl_seed(&third, "lead-2", "overview", None, None, false),
+            PlSeed::Ready(row) if row.id == "lead-2"
+        ));
+        assert!(matches!(
+            pl_seed(&third, "lead-9", "overview", None, None, false),
+            PlSeed::Ready(row) if row.id == "lead-9"
+        ));
+        assert!(matches!(
+            pl_seed(&third, "lead-7", "overview", None, None, false),
+            PlSeed::Denied
+        ));
+        assert!(matches!(
+            pl_seed(&third, "lead-7", "overview", Some(""), None, false),
+            PlSeed::Denied
+        ));
+    }
+
+    #[test]
+    fn pl_seed_stays_pending_while_loading_and_denies_invalid_ids() {
+        let first = pl_view(&["lead-1"]);
+        assert!(matches!(
+            pl_seed(&first, "lead-9", "overview", Some("cur2"), Some("cur2"), false),
+            PlSeed::Pending
+        ));
+        assert!(matches!(
+            pl_seed(&first, "lead-9", "overview", Some("cur2"), None, true),
+            PlSeed::Pending
+        ));
+        assert!(matches!(
+            pl_seed(&first, "lead-1", "overview", Some("cur2"), None, true),
+            PlSeed::Ready(row) if row.id == "lead-1"
+        ));
+        for (id, section) in [
+            ("lead-9", "history"),
+            ("a/b", "overview"),
+            ("a%2Fb", "overview"),
+            (" lead-9", "overview"),
+        ] {
+            assert!(matches!(
+                pl_seed(&first, id, section, Some("cur2"), None, false),
+                PlSeed::Denied
+            ));
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn sales_pipeline_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    preselect: Option<(String, String)>,
+) -> Element {
     let f_search = use_signal(String::new);
     let f_stage = use_signal(String::new);
     let applied = use_signal(|| PlFilters {
@@ -12554,6 +15090,7 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
     });
     let extra = use_signal(Vec::<PlRow>::new);
     let tail = use_signal(|| None::<String>);
+    let tail_ready = use_signal(|| false);
     let more_for = use_signal(|| None::<String>);
     let more_failed = use_signal(|| None::<SalesError>);
     let second = port.clone();
@@ -12585,6 +15122,8 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
         e.set(Vec::new());
         let mut t = tail;
         t.set(page.next_cursor.clone().filter(|cursor| !cursor.is_empty()));
+        let mut tr = tail_ready;
+        tr.set(true);
         let mut f = more_failed;
         f.set(None);
         let mut m = more_for;
@@ -12622,6 +15161,8 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
                 e.set(merged_extra);
                 let mut t = tail;
                 t.set(tail_cursor);
+                let mut tr = tail_ready;
+                tr.set(true);
                 let mut f = more_failed;
                 f.set(None);
             }
@@ -12636,6 +15177,8 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
             Ok(filters) => {
                 let mut a = applied;
                 a.set(filters);
+                let mut tr = tail_ready;
+                tr.set(false);
                 let mut f = filter_failed;
                 f.set(None);
             }
@@ -12657,6 +15200,8 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
         e.set(Vec::new());
         let mut t = tail;
         t.set(None);
+        let mut tr = tail_ready;
+        tr.set(false);
         let mut m = more_for;
         m.set(None);
         let mut f = more_failed;
@@ -12688,6 +15233,8 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
     let c_brief = use_signal(String::new);
     let c_due = use_signal(String::new);
     let picked_row = use_signal(|| None::<PlRow>);
+    let pl_seeded = use_signal(|| false);
+    let pl_denied = use_signal(|| false);
     let q_customer = use_signal(String::new);
     let q_value = use_signal(String::new);
     let q_close = use_signal(String::new);
@@ -12933,6 +15480,68 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
         rd.set(item.due_date.clone());
         p.set(Some(item));
     });
+    let seed_target = preselect.clone();
+    use_effect(move || {
+        let Some((seed_id, seed_section)) = seed_target.clone() else {
+            return;
+        };
+        if *pl_seeded.read() {
+            return;
+        }
+        let applied_now = applied.read().clone();
+        let page = match current_view((*view_resource.read()).as_ref(), &applied_now) {
+            View::Ready(page) => page.clone(),
+            _ => return,
+        };
+        let extras_now = extra.read().clone();
+        let mut combined = page.clone();
+        combined.items.extend(extras_now.iter().cloned());
+        let tail_now = tail.read().clone();
+        let tail_now = if !*tail_ready.read() && extras_now.is_empty() {
+            combined
+                .next_cursor
+                .clone()
+                .filter(|cursor| !cursor.is_empty())
+        } else {
+            tail_now
+        };
+        let more_now = more_for.read().clone();
+        let failed_now = more_failed.read().is_some();
+        match pl_seed(
+            &combined,
+            &seed_id,
+            &seed_section,
+            tail_now.as_deref(),
+            more_now.as_deref(),
+            failed_now,
+        ) {
+            PlSeed::Ready(row) => {
+                let mut qc = q_customer;
+                qc.set(row.customer_id.clone().unwrap_or_default());
+                let mut ro = r_owner;
+                ro.set(row.owner_id.clone());
+                let mut rd = r_due;
+                rd.set(row.due_date.clone());
+                let mut p = picked_row;
+                p.set(Some(row));
+                let mut dn = pl_denied;
+                dn.set(false);
+                let mut sd = pl_seeded;
+                sd.set(true);
+            }
+            PlSeed::LoadMore(cursor) => {
+                let mut m = more_for;
+                m.set(Some(cursor));
+            }
+            PlSeed::Pending => {}
+            PlSeed::Denied => {
+                let mut dn = pl_denied;
+                dn.set(true);
+                let mut sd = pl_seeded;
+                sd.set(true);
+            }
+        }
+    });
     let on_qualify = Callback::new(move |_: ()| {
         if pl_attempt.read().is_some() {
             return;
@@ -13060,6 +15669,38 @@ fn sales_pipeline_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
         let mut m = pl_notice;
         m.set(None);
     });
+    if *pl_denied.read() {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Lead", &holding_slug)}
+                {pl_denied_card()}
+            }
+        };
+    }
+    if preselect.is_some() && !*pl_seeded.read() {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Lead", &holding_slug)}
+                section { class: "sal-card", aria_label: "Lead loading",
+                    h2 { class: "sal-h2", "Lead details" }
+                    if waiting {
+                        p { class: "sal-muted", role: "status", "Loading lead…" }
+                    }
+                    if let Some(error) = &view_error {
+                        { fail_block(error, retry_view) }
+                    }
+                    if let Some(error) = &more_error {
+                        { fail_block(error, retry_more) }
+                    }
+                    if !waiting && view_error.is_none() && more_error.is_none() {
+                        p { class: "sal-muted", role: "status", "Loading lead…" }
+                    }
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -13836,6 +16477,10 @@ pub fn ps_default_actions(default: &PsDefault) -> Vec<PsDecide> {
 
 pub fn ps_default_lines(default: &PsDefault) -> Vec<String> {
     let mut lines = Vec::new();
+    let reason = default.reason.trim();
+    if !reason.is_empty() {
+        lines.push(reason.to_owned());
+    }
     if let Some(reason) = &default.review_reason {
         if !reason.trim().is_empty() {
             lines.push(reason.clone());
@@ -13869,6 +16514,14 @@ pub fn gd_notice(view: &GdView) -> Option<String> {
         ),
         _ => None,
     }
+}
+
+pub fn gd_expected_text(view: &GdView) -> Option<String> {
+    view.expected_sales_defaults.as_ref()?;
+    Some(
+        "This request binds the current approved Sales defaults, which continue to control receivables, revenue and Sales VAT. Selecting a Goods VAT account does not override an approved no-VAT default. A tax change requires a new independently reviewed Sales defaults edition."
+            .to_owned(),
+    )
 }
 
 pub fn gd_can_configure(view: &GdView) -> bool {
@@ -14643,6 +17296,38 @@ fn ps_rows_view(title: &str, rows: &[Row], empty: &str) -> Element {
     }
 }
 
+fn ps_default_block(item: &PsDefault, picked: Signal<Option<String>>) -> Element {
+    let id = item.id.clone();
+    let row = ps_default_row(item);
+    let lines = ps_default_lines(item);
+    rsx! {
+        div {
+            key: "default-{item.id}",
+            button {
+                class: "sal-row",
+                disabled: ps_default_actions(item).is_empty(),
+                aria_label: "Review sales defaults {item.id}",
+                onclick: move |_| {
+                    let mut s = picked;
+                    s.set(Some(id.clone()));
+                },
+                span {
+                    span { class: "sal-row-title", "{ps_status_text(&item.status)}" }
+                    span { class: "sal-row-sub", "{row.sub}" }
+                }
+                span { class: "sal-row-amount", "{row.amount}" }
+            }
+            for (index, line) in lines.iter().enumerate() {
+                p {
+                    key: "default-note-{item.id}-{index}",
+                    class: "sal-hint",
+                    "{line}"
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn PostingSettings(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
     let scope = scope_key(&holding_slug, &port);
@@ -14995,6 +17680,11 @@ fn posting_settings_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elem
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
     let ps_gate = ready_ps.as_ref().and_then(ps_notice);
     let gd_gate = ready_gd.as_ref().and_then(gd_notice);
+    let gd_bind = ready_gd.as_ref().and_then(gd_expected_text);
+    let reload_gd = Callback::new(move |_: ()| {
+        let mut v = gdrun;
+        v.restart();
+    });
     let can_chart = ready_ps.as_ref().is_some_and(ps_can_chart);
     let can_account = ready_ps.as_ref().is_some_and(ps_can_account);
     let can_period = ready_ps.as_ref().is_some_and(ps_can_period);
@@ -15086,31 +17776,8 @@ fn posting_settings_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elem
                             p { class: "sal-muted", "No sales defaults yet." }
                         }
                         div { class: "sal-rows",
-                            for item in held_view.defaults.clone() {
-                                button {
-                                    key: "default-{item.id}",
-                                    class: "sal-row",
-                                    disabled: ps_default_actions(&item).is_empty(),
-                                    aria_label: "Review sales defaults {item.id}",
-                                    onclick: move |_| {
-                                        let mut s = x_picked;
-                                        s.set(Some(item.id.clone()));
-                                    },
-                                    span {
-                                        span { class: "sal-row-title", "{ps_status_text(&item.status)}" }
-                                        span { class: "sal-row-sub", "{ps_default_row(&item).sub}" }
-                                    }
-                                    span { class: "sal-row-amount", "{ps_default_row(&item).amount}" }
-                                }
-                            }
-                        }
-                        for item in held_view.defaults.iter() {
-                            for (index, line) in ps_default_lines(item).iter().enumerate() {
-                                p {
-                                    key: "default-note-{item.id}-{index}",
-                                    class: "sal-hint",
-                                    "{line}"
-                                }
+                            for item in held_view.defaults.iter() {
+                                { ps_default_block(item, x_picked) }
                             }
                         }
                         if !reviewable.is_empty() {
@@ -15316,6 +17983,18 @@ fn posting_settings_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elem
                 if let Some(held_view) = &ready_gd {
                     if let Some(text) = &gd_gate {
                         p { class: "sal-hint", "{text}" }
+                    }
+                    if let Some(text) = &gd_bind {
+                        p { class: "sal-hint", "{text}" }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            disabled: busy,
+                            aria_label: "Reload Goods status and keep draft",
+                            onclick: move |_| reload_gd.call(()),
+                            "Reload Goods status and keep draft"
+                        }
                     }
                     if held_view.configured == Some(true) {
                         p { class: "sal-muted", "Goods posting is configured. The mapping below is read-only." }
@@ -17148,6 +19827,24 @@ pub fn is_actions(record: &IsRecord) -> Vec<IsAct> {
     actions
 }
 
+pub fn is_record_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id.encode_utf16().count() <= 200
+        && id != "."
+        && id != ".."
+        && !id.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\')
+        })
+}
+
+pub fn is_scoped_record<'a>(view: &'a IsView, want_id: &str) -> Option<&'a IsRecord> {
+    if !view.available || !is_record_id_ok(want_id) {
+        return None;
+    }
+    view.record.as_ref().filter(|held| held.id == want_id)
+}
+
 pub fn is_decimal_ok(text: &str, digits: usize) -> bool {
     let held = text.trim();
     let (whole, fraction) = match held.split_once('.') {
@@ -18470,6 +21167,18 @@ fn initial_stock_settings_body(port: Arc<dyn SalesPort>, holding_slug: String) -
 
 #[allow(non_snake_case)]
 pub fn InitialStockRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    if !is_record_id_ok(&id) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Initial stock count", &holding_slug)}
+                section { class: "sal-card", aria_label: "Initial stock count",
+                    h2 { class: "sal-h2", "Initial stock count" }
+                    { not_found("Initial stock count") }
+                }
+            }
+        };
+    }
     let scope = format!("{}\u{1f}{id}", scope_key(&holding_slug, &port));
     rsx! {
         InitialStockRecordBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug, id: id }
@@ -18562,16 +21271,56 @@ fn initial_stock_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id:
     });
     let got = viewrun.read();
     let ready_view = match &*got {
-        Some(Ok(held)) => held.clone(),
+        Some(Ok(Some(held))) => Some(held.clone()),
         _ => None,
     };
-    let missing = matches!(&*got, Some(Ok(None)));
+    let scoped_record = ready_view
+        .as_ref()
+        .and_then(|held| is_scoped_record(held, &id))
+        .cloned();
+    let gate_notice = ready_view.as_ref().and_then(|held| {
+        if held.available {
+            None
+        } else {
+            Some(
+                is_notice(held).unwrap_or_else(|| {
+                    "This initial stock count is not available in your current Stock scope."
+                        .to_owned()
+                }),
+            )
+        }
+    });
+    let currency_text = ready_view
+        .as_ref()
+        .and_then(|held| held.currency.clone())
+        .unwrap_or_default();
+    let missing = matches!(&*got, Some(Ok(None)))
+        || (ready_view.as_ref().is_some_and(|held| held.available) && scoped_record.is_none());
     let waiting = got.is_none();
     let view_error = match &*got {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let record = ready_view.as_ref().and_then(|held| held.record.clone());
+    let record = scoped_record;
+    let qty_line = record
+        .as_ref()
+        .map(|held| {
+            let value = if currency_text.is_empty() {
+                held.counted_value.clone()
+            } else {
+                format!("{currency_text} {}", held.counted_value)
+            };
+            format!(
+                "Counted {} {} · Value {} · Version {}",
+                held.counted_quantity, held.unit, value, held.version
+            )
+        })
+        .unwrap_or_default();
+    let evidence_line = record
+        .as_ref()
+        .map(|held| join_bits(&[&held.sku, &held.count_date, &held.reason]))
+        .unwrap_or_default();
+    let journal_text = record.as_ref().and_then(|held| held.journal_id.clone());
     let actions = record.as_ref().map(is_actions).unwrap_or_default();
     let action_targets: Vec<(IsAct, String, i64)> = actions
         .iter()
@@ -18602,6 +21351,9 @@ fn initial_stock_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id:
                 if let Some(error) = &view_error {
                     { fail_block(error, retry_view) }
                 }
+                if let Some(text) = &gate_notice {
+                    p { class: "sal-hint", "{text}" }
+                }
                 if missing {
                     { not_found("Initial stock count") }
                 }
@@ -18615,11 +21367,15 @@ fn initial_stock_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id:
                     }
                 }
                 if let Some(held_record) = &record {
-                    p { class: "sal-muted",
-                        "Counted {held_record.counted_quantity} · Value {held_record.counted_value} · Version {held_record.version}"
+                    p { class: "sal-muted", "{qty_line}" }
+                    if !evidence_line.is_empty() {
+                        p { class: "sal-muted", "{evidence_line}" }
                     }
                     if let Some(cost) = &held_record.unit_cost {
                         p { class: "sal-muted", "Unit cost: {cost}" }
+                    }
+                    if let Some(journal) = &journal_text {
+                        p { class: "sal-muted", "Posted journal: {journal}" }
                     }
                     if !lot_rows.is_empty() {
                         p { class: "sal-hint", "Lots" }
@@ -18693,6 +21449,15 @@ fn initial_stock_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id:
                         }
                         if let Some(error) = &got_failed {
                             { fail_block(error, retry_cmd) }
+                        }
+                    }
+                    div { class: "sal-action-row",
+                        button {
+                            class: "sal-btn sal-btn-ghost",
+                            disabled: busy,
+                            aria_label: "Reload initial stock count",
+                            onclick: move |_| retry_view.call(()),
+                            "Reload count"
                         }
                     }
                 }
@@ -19235,6 +22000,194 @@ fn ecommerce_listing_record_body(port: Arc<dyn SalesPort>, holding_slug: String,
     }
 }
 
+pub fn ec_channel_record_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= 200
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+pub fn ec_channel_scoped<'a>(
+    want_id: &str,
+    want_company: Option<&str>,
+    channel: &'a EcChannel,
+) -> Option<&'a EcChannel> {
+    if !ec_channel_record_ok(want_id)
+        || channel.id != want_id
+        || !ec_channel_record_ok(&channel.company_id)
+    {
+        return None;
+    }
+    if let Some(company) = want_company
+        .map(str::trim)
+        .filter(|held| !held.is_empty())
+    {
+        if channel.company_id != company {
+            return None;
+        }
+    }
+    if channel.name.is_empty()
+        || channel.name.chars().count() > 2048
+        || channel.name.chars().any(char::is_control)
+        || !matches!(channel.channel_type.as_str(), "web" | "marketplace" | "social")
+        || channel.configuration_json.is_empty()
+        || channel.configuration_json.chars().count() > 64 * 1024
+        || channel.configuration_json.chars().any(char::is_control)
+        || !matches!(channel.status.as_str(), "draft" | "active" | "rejected" | "retired")
+        || !ec_channel_record_ok(&channel.created_by)
+        || channel
+            .reviewed_by
+            .as_deref()
+            .is_some_and(|held| !ec_channel_record_ok(held))
+        || !(1..=MAX_SAFE_VERSION).contains(&channel.version)
+        || !(0..=MAX_SAFE_VERSION).contains(&channel.created_at)
+        || !(0..=MAX_SAFE_VERSION).contains(&channel.updated_at)
+        || channel.updated_at < channel.created_at
+    {
+        return None;
+    }
+    Some(channel)
+}
+
+pub fn ec_channel_row(channel: &EcChannel) -> Row {
+    let title = if channel.name.trim().is_empty() {
+        channel.id.clone()
+    } else {
+        channel.name.clone()
+    };
+    Row {
+        id: channel.id.clone(),
+        title,
+        sub: join_bits(&[&channel.status, &channel.channel_type]),
+        amount: String::new(),
+    }
+}
+
+pub fn ec_channel_status_text(status: &str) -> String {
+    match status {
+        "draft" => "Draft".to_owned(),
+        "active" => "Active".to_owned(),
+        "rejected" => "Rejected".to_owned(),
+        "retired" => "Retired".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn ec_channel_detail_rows(channel: &EcChannel) -> Vec<Row> {
+    vec![
+        Row {
+            id: format!("{}-status", channel.id),
+            title: ec_channel_status_text(&channel.status),
+            sub: format!("version {}", channel.version),
+            amount: String::new(),
+        },
+        Row {
+            id: format!("{}-type", channel.id),
+            title: channel.channel_type.clone(),
+            sub: channel.name.clone(),
+            amount: String::new(),
+        },
+    ]
+}
+
+#[allow(non_snake_case)]
+pub fn EcommerceChannelRecord(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    if !ec_channel_record_ok(&id) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Ecommerce channel", &holding_slug)}
+                section { class: "sal-card", aria_label: "Ecommerce channel",
+                    h2 { class: "sal-h2", "Ecommerce channel" }
+                    { not_found("Ecommerce channel") }
+                }
+            }
+        };
+    }
+    let scope = format!("{}\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        EcommerceChannelRecordBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn EcommerceChannelRecordBodyView(port: SalPort, holding_slug: String, id: String) -> Element {
+    ec_channel_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn ec_channel_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    let held_id = id.clone();
+    let viewrun = use_resource(move || {
+        let p = port.clone();
+        let wanted = held_id.clone();
+        async move { p.ecommerce_channel(&wanted).await }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = viewrun;
+        v.restart();
+    });
+    let got = viewrun.read();
+    let ready_channel: Option<EcChannel> = match &*got {
+        Some(Ok(Some(channel))) => ec_channel_scoped(&id, None, channel).cloned(),
+        _ => None,
+    };
+    let missing = matches!(&*got, Some(Ok(None)))
+        || (matches!(&*got, Some(Ok(Some(_)))) && ready_channel.is_none());
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record_row = ready_channel.as_ref().map(ec_channel_row);
+    let detail_rows = ready_channel
+        .as_ref()
+        .map(ec_channel_detail_rows)
+        .unwrap_or_default();
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Ecommerce channel", &holding_slug)}
+            section { class: "sal-card", aria_label: "Ecommerce channel",
+                h2 { class: "sal-h2", "Ecommerce channel" }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if missing {
+                    { not_found("Ecommerce channel") }
+                }
+                if let Some(row) = &record_row {
+                    div { class: "sal-line",
+                        span {
+                            span { class: "sal-row-title", "{row.title}" }
+                            span { class: "sal-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sal-row-amount", "{row.amount}" }
+                    }
+                }
+                if !detail_rows.is_empty() {
+                    div { class: "sal-rows",
+                        for row in detail_rows {
+                            div { key: "{row.id}", class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod scope_tests {
     use super::*;
@@ -19283,10 +22236,11 @@ mod scope_tests {
     #[test]
     fn every_screen_entry_is_keyed_by_scope() {
         let source = include_str!("screens.rs");
-        assert_eq!(
-            source.matches(&format!("{} {{ key:", "BodyView")).count(),
-            27
-        );
+        let keyed = source
+            .lines()
+            .filter(|line| line.contains("BodyView { key:") && !line.contains("contains("))
+            .count();
+        assert_eq!(keyed, 34);
     }
 }
 
@@ -19464,6 +22418,63 @@ mod cn_tests {
         assert!(cn_settings_input("9007199254740992", "sandbox").is_err());
         assert_eq!(cn_retry_input("9007199254740991"), Ok(MAX_SAFE_VERSION));
         assert!(cn_retry_input("9007199254740992").is_err());
+    }
+
+    #[test]
+    fn list_failure_hides_paged_rows_and_detail_pick() {
+        let doc = |id: &str| Doc {
+            id: id.to_owned(),
+            number: id.to_owned(),
+            counterparty: String::new(),
+            total_minor: 0,
+            currency: String::new(),
+            state: String::new(),
+        };
+        let page = DocPage {
+            items: vec![doc("q1"), doc("q2")],
+            next_cursor: None,
+        };
+        assert!(visible_rows(true, &page).is_empty());
+        assert_eq!(visible_rows(false, &page).len(), 2);
+        assert!(visible_rows(
+            doc_more_denied(Some(&SalesError::Forbidden)),
+            &page
+        )
+        .is_empty());
+        assert!(visible_rows(
+            doc_more_denied(Some(&SalesError::Unauthorized)),
+            &page
+        )
+        .is_empty());
+        assert_eq!(
+            visible_rows(
+                doc_more_denied(Some(&SalesError::Unavailable("down".to_owned()))),
+                &page
+            )
+            .len(),
+            2
+        );
+        assert!(!doc_more_denied(None));
+        let want = Some("q1".to_owned());
+        assert_eq!(visible_pick(true, &want), Some("q1".to_owned()));
+        assert_eq!(visible_pick(false, &want), None);
+        let none: Option<String> = None;
+        assert_eq!(visible_pick(true, &none), None);
+        let source = include_str!("screens.rs");
+        assert!(source.contains("visible_rows(list_error.is_some() || denied, &merged)"));
+        assert!(
+            source.contains("visible_pick(list_error.is_none() && !waiting && !denied, &want)")
+        );
+        assert!(source.contains("if let Some(id) = &shown_pick {"));
+        assert!(source.contains(
+            "let show_more = !waiting && list_error.is_none() && more_error.is_none() && more_cursor.is_some();"
+        ));
+        assert!(source.contains(
+            "if let Some(cursor) = tail.read().clone() {\n            let mut m = more_for;"
+        ));
+        assert!(source.contains(
+            "if let Some(cursor) = more_cursor.clone() {\n                                    let mut m = more_for;"
+        ));
     }
 
     #[test]
@@ -19652,6 +22663,22 @@ mod home_tests {
     }
 
     #[test]
+    fn td_row_shows_due_date_and_overdue_only_when_due() {
+        let mut due = td_item("t1");
+        due.due_at = Some(1_767_225_600_000);
+        let row = td_row(&due, 1_767_225_600_000);
+        assert!(row.sub.contains("Due 2026-01-01 00:00"), "{}", row.sub);
+        assert!(!row.sub.contains("Overdue"), "{}", row.sub);
+        let overdue = td_row(&due, 1_767_225_600_001);
+        assert!(overdue.sub.contains("Overdue"), "{}", overdue.sub);
+        let mut undated = td_item("t2");
+        undated.due_at = Some(0);
+        let row = td_row(&undated, 1_767_225_600_001);
+        assert!(!row.sub.contains("Due"), "{}", row.sub);
+        assert!(!row.sub.contains("1970"), "{}", row.sub);
+    }
+
+    #[test]
     fn home_followup_tile_counts_open_only() {
         let view = FuView {
             order: None,
@@ -19677,6 +22704,21 @@ mod home_tests {
             home_followup_tile(&team),
             ("2".to_owned(), "Open follow-ups · team".to_owned())
         );
+    }
+
+    #[test]
+    fn fu_list_create_gate_allows_and_denies() {
+        let mut view = FuView {
+            order: None,
+            items: Vec::new(),
+            recipients: Vec::new(),
+            can_create: true,
+            can_manage: false,
+            user_id: "u1".to_owned(),
+        };
+        assert!(fu_list_can_create(&view));
+        view.can_create = false;
+        assert!(!fu_list_can_create(&view));
     }
 
     #[test]
@@ -19727,6 +22769,182 @@ mod home_tests {
             home_service_tile(&silent),
             ("!".to_owned(), "Service catalogue unavailable".to_owned())
         );
+    }
+
+    #[test]
+    fn svc_denied_state_notices_and_blocks_create() {
+        let denied = SvcView {
+            company_id: "c1".to_owned(),
+            available: false,
+            context_key: None,
+            currency: None,
+            can_create: false,
+            products: vec![svc_product("s1")],
+            unavailable_reason: Some("authority-required".to_owned()),
+        };
+        assert_eq!(
+            svc_notice(&denied),
+            vec!["Use a current authorized Sales work role.".to_owned()]
+        );
+        assert!(!svc_can_create(&denied));
+        let purchase = SvcView {
+            unavailable_reason: Some("purchase-required".to_owned()),
+            ..denied.clone()
+        };
+        assert_eq!(
+            svc_notice(&purchase),
+            vec!["Current Sales purchase history access is required.".to_owned()]
+        );
+        let silent = SvcView {
+            unavailable_reason: None,
+            ..denied.clone()
+        };
+        assert_eq!(
+            svc_notice(&silent),
+            vec!["Use a current authorized Sales work role.".to_owned()]
+        );
+        let posting_denied = SvcView {
+            unavailable_reason: Some("sales-posting-required".to_owned()),
+            ..denied.clone()
+        };
+        assert_eq!(
+            svc_notice(&posting_denied),
+            vec![
+                "Use a current authorized Sales work role.".to_owned(),
+                "Prepare and independently review Sales posting before adding services."
+                    .to_owned(),
+            ]
+        );
+        let posting = SvcView {
+            available: true,
+            context_key: Some("ctx".to_owned()),
+            unavailable_reason: Some("sales-posting-required".to_owned()),
+            ..denied.clone()
+        };
+        assert_eq!(
+            svc_notice(&posting),
+            vec!["Prepare and independently review Sales posting before adding services."
+                .to_owned()]
+        );
+        assert!(!svc_can_create(&posting));
+        let ready = SvcView {
+            available: true,
+            context_key: Some("ctx".to_owned()),
+            currency: Some("THB".to_owned()),
+            can_create: true,
+            unavailable_reason: None,
+            ..denied
+        };
+        assert!(svc_notice(&ready).is_empty());
+        assert!(svc_can_create(&ready));
+    }
+
+    #[test]
+    fn home_tile_retryable_only_for_recoverable_failures() {
+        assert!(home_tile_retryable(&View::Fail::<DocPage>(&SalesError::Unauthorized)));
+        assert!(home_tile_retryable(&View::Fail::<DocPage>(&SalesError::Forbidden)));
+        assert!(home_tile_retryable(&View::Fail::<DocPage>(&SalesError::Conflict(
+            String::new()
+        ))));
+        assert!(home_tile_retryable(&View::Fail::<DocPage>(&SalesError::Unavailable(
+            "down".to_owned()
+        ))));
+        assert!(!home_tile_retryable(&View::Fail::<DocPage>(&SalesError::NotFound)));
+        assert!(!home_tile_retryable(&View::Fail::<DocPage>(&SalesError::Invalid(
+            "bad".to_owned()
+        ))));
+        let ready = DocPage {
+            items: Vec::new(),
+            next_cursor: None,
+        };
+        assert!(!home_tile_retryable(&View::Ready(&ready)));
+        assert!(!home_tile_retryable(&View::Wait::<DocPage>));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("home_tile_retryable(&view((*got_quotes).as_ref()))"));
+        assert!(source.contains("home_tile_retryable(&view((*got_pipeline).as_ref()))"));
+        assert!(source.contains("retry_quotes.call(())"));
+        assert!(source.contains("retry_pipeline.call(())"));
+        assert!(source.contains("aria_label: \"Retry quotations\""));
+        assert!(source.contains("aria_label: \"Retry pipeline\""));
+    }
+
+    #[test]
+    fn home_blocker_denied_shows_no_workspace_data() {
+        let ready: Option<&SalesError> = None;
+        let forbidden = SalesError::Forbidden;
+        let unauthorized = SalesError::Unauthorized;
+        let not_found = SalesError::NotFound;
+        let unavailable = SalesError::Unavailable("down".to_owned());
+        assert_eq!(home_blocker(&[ready, Some(&forbidden)]), None);
+        assert_eq!(home_blocker(&[ready, Some(&not_found)]), None);
+        assert_eq!(home_blocker(&[Some(&forbidden), ready]), None);
+        assert_eq!(
+            home_blocker(&[Some(&forbidden), Some(&forbidden)]),
+            Some(SalesError::Forbidden)
+        );
+        assert_eq!(
+            home_blocker(&[Some(&not_found), Some(&not_found)]),
+            Some(SalesError::NotFound)
+        );
+        assert_eq!(
+            home_blocker(&[Some(&forbidden), Some(&not_found)]),
+            Some(SalesError::Forbidden)
+        );
+        assert_eq!(
+            home_blocker(&[Some(&not_found), Some(&forbidden)]),
+            Some(SalesError::Forbidden)
+        );
+        assert_eq!(
+            home_blocker(&[ready, Some(&unauthorized)]),
+            Some(SalesError::Unauthorized)
+        );
+        assert_eq!(
+            home_blocker(&[Some(&forbidden), Some(&unauthorized)]),
+            Some(SalesError::Unauthorized)
+        );
+        assert_eq!(
+            home_blocker(&[Some(&unauthorized), Some(&forbidden)]),
+            Some(SalesError::Unauthorized)
+        );
+        assert_eq!(home_blocker(&[ready, Some(&unavailable)]), None);
+        assert_eq!(home_blocker(&[]), None);
+        assert_eq!(home_blocker(&[ready, ready]), None);
+        assert!(
+            error_line(&SalesError::Forbidden).contains("permission"),
+            "{}",
+            error_line(&SalesError::Forbidden)
+        );
+        assert!(error_line(&SalesError::Unauthorized).contains("Sign-in required"));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("let blocked = home_blocker(&["));
+        assert!(source.contains("home_block(error, retry_all)"));
+        assert!(source.contains("if blocked.is_none() {"));
+    }
+
+    #[test]
+    fn home_blocker_slug_invalid_is_one_generic_blocker() {
+        let required = SalesError::Invalid("holding slug is required".to_owned());
+        let invalid_slug = SalesError::Invalid("holding slug is invalid".to_owned());
+        let other = SalesError::Invalid("bad".to_owned());
+        let unauthorized = SalesError::Unauthorized;
+        let blocked = home_blocker(&[Some(&required); 7]);
+        assert!(matches!(blocked, Some(SalesError::Invalid(_))));
+        let text = error_line(blocked.as_ref().expect("slug blocker"));
+        assert!(!text.contains("holding slug"), "{text}");
+        assert!(matches!(
+            home_blocker(&[Some(&invalid_slug)]),
+            Some(SalesError::Invalid(_))
+        ));
+        assert_eq!(
+            home_blocker(&[Some(&required), Some(&unauthorized)]),
+            Some(SalesError::Unauthorized)
+        );
+        assert_eq!(home_blocker(&[Some(&other)]), None);
+        assert!(home_slug_error(&required));
+        assert!(!home_slug_error(&other));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("fn home_block("));
+        assert!(source.contains("home_slug_error(error)"));
     }
 }
 
@@ -20245,6 +23463,54 @@ mod is_picker_tests {
             "sales-initial-warehouse-nonce1"
         );
         assert_eq!(is_product_key("nonce1"), "sales-initial-product-nonce1");
+    }
+
+    fn record() -> IsRecord {
+        IsRecord {
+            id: "count-1".to_owned(),
+            number: "IC-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            count_date: "2026-01-15".to_owned(),
+            reason: "Opening count".to_owned(),
+            warehouse_id: "wh-1".to_owned(),
+            warehouse_name: "Main warehouse".to_owned(),
+            product_id: "prod-1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            product_name: "Widget".to_owned(),
+            unit: "each".to_owned(),
+            tracking_mode: "none".to_owned(),
+            counted_quantity: "10".to_owned(),
+            counted_value: "100.00".to_owned(),
+            unit_cost: Some("10.00".to_owned()),
+            journal_id: Some("journal-1".to_owned()),
+            can_submit: true,
+            can_approve: false,
+            can_post: false,
+            can_reject: false,
+            can_cancel: true,
+            lots: Vec::new(),
+            decisions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn is_record_detail_scope_allows_only_available_matching_record() {
+        let mut held = view();
+        held.record = Some(record());
+        assert!(is_scoped_record(&held, "count-1").is_some());
+        assert!(is_scoped_record(&held, "count-2").is_none());
+        held.available = false;
+        assert!(is_scoped_record(&held, "count-1").is_none());
+    }
+
+    #[test]
+    fn is_record_id_rejects_malformed_route_ids() {
+        assert!(is_record_id_ok("count-1"));
+        for bad in ["", " count-1 ", "count/1", "count\\1", "..", ".", "count 1"] {
+            assert!(!is_record_id_ok(bad), "{bad:?}");
+        }
+        assert!(!is_record_id_ok(&"x".repeat(201)));
     }
 
     #[test]
@@ -20965,6 +24231,112 @@ mod held_outcome_tests {
             View::Ready(value) => assert_eq!(*value, 1),
             _ => panic!("cleared selection must accept its own fetch"),
         }
+    }
+
+    #[test]
+    fn bad_ack_keeps_invoice_and_cancel_attempts_for_replay() {
+        let nonce = "abcdef0123456789abcdef0123456789";
+        let inv = InvAttempt {
+            id: "o1".to_owned(),
+            fulfillment_id: "ful-1".to_owned(),
+            version: 1,
+            date: "2026-12-01".to_owned(),
+            due_date: "2026-12-15".to_owned(),
+            key: invoice_key("ful-1", 1, nonce),
+        };
+        let cx = CxAttempt {
+            id: "o1".to_owned(),
+            version: 3,
+            key: cx_key("o1", 3, nonce),
+        };
+        for message in ["malformed invoice receipt", "malformed cancellation receipt"] {
+            let err = bad_ack(message);
+            assert!(held_retry(&err));
+            assert!(retryable(&err));
+            let held: Result<(), SalesError> = Err(err);
+            assert!(outcome_keeps_attempt(&held));
+            assert!(outcome_applies(&held, false));
+        }
+        assert_eq!(inv.key, invoice_key("ful-1", 1, nonce));
+        assert_eq!(cx.key, cx_key("o1", 3, nonce));
+        let inv_msg = "malformed invoice receipt";
+        let cx_msg = "malformed cancellation receipt";
+        let inv_receipt = InvoiceReceipt {
+            id: "o1".to_owned(),
+            invoice_id: "inv-1".to_owned(),
+        };
+        let good_inv = guard_outcome(
+            Ok(inv_receipt.clone()),
+            |receipt| receipt.id == inv.id,
+            inv_msg,
+        );
+        assert_eq!(good_inv, Ok(inv_receipt));
+        assert!(!outcome_keeps_attempt(&good_inv));
+        assert!(!outcome_applies(&good_inv, false));
+        assert!(outcome_applies(&good_inv, true));
+        let bad_inv = guard_outcome(
+            Ok(InvoiceReceipt {
+                id: "other".to_owned(),
+                invoice_id: "inv-1".to_owned(),
+            }),
+            |receipt| receipt.id == inv.id,
+            inv_msg,
+        );
+        assert_eq!(bad_inv, Err(bad_ack(inv_msg)));
+        assert!(outcome_keeps_attempt(&bad_inv));
+        assert!(outcome_applies(&bad_inv, false));
+        let cx_receipt = Receipt {
+            id: "o1".to_owned(),
+            state: "cancelled".to_owned(),
+            version: 4,
+            sales_id: None,
+        };
+        let good_cx = guard_outcome(
+            Ok(cx_receipt.clone()),
+            |receipt| receipt.id == cx.id && receipt.state == "cancelled",
+            cx_msg,
+        );
+        assert_eq!(good_cx, Ok(cx_receipt));
+        assert!(!outcome_applies(&good_cx, false));
+        for bad_cx in [
+            Receipt {
+                id: "other".to_owned(),
+                state: "cancelled".to_owned(),
+                version: 4,
+                sales_id: None,
+            },
+            Receipt {
+                id: "o1".to_owned(),
+                state: "confirmed".to_owned(),
+                version: 4,
+                sales_id: None,
+            },
+        ] {
+            let guarded = guard_outcome(
+                Ok(bad_cx),
+                |receipt| receipt.id == cx.id && receipt.state == "cancelled",
+                cx_msg,
+            );
+            assert_eq!(guarded, Err(bad_ack(cx_msg)));
+            assert!(outcome_keeps_attempt(&guarded));
+            assert!(outcome_applies(&guarded, false));
+        }
+        let definitive: Result<InvoiceReceipt, SalesError> =
+            Err(SalesError::Invalid("no longer valid".to_owned()));
+        let passed = guard_outcome(
+            definitive.clone(),
+            |receipt| receipt.id == inv.id,
+            inv_msg,
+        );
+        assert_eq!(passed, definitive);
+        assert!(!outcome_keeps_attempt(&passed));
+        assert!(!outcome_applies(&passed, false));
+        let source = include_str!("screens.rs");
+        assert_eq!(source.matches("bad_ack(\"malformed invoice receipt\")").count(), 2);
+        assert_eq!(
+            source.matches("bad_ack(\"malformed cancellation receipt\")").count(),
+            2
+        );
     }
 }
 
@@ -21740,6 +25112,420 @@ mod cu_screen_tests {
         assert_eq!(CU_RECORD_SECTIONS, ["overview", "history"]);
     }
 
+    fn cu_dup_row() -> CuDupRow {
+        CuDupRow {
+            id: "dup-1".to_owned(),
+            company_id: "co1".to_owned(),
+            left_customer_id: "party-1".to_owned(),
+            right_customer_id: "party-2".to_owned(),
+            left_name: "Buyer One".to_owned(),
+            right_name: "Buyer Two".to_owned(),
+            left_code: "CUS-1".to_owned(),
+            right_code: String::new(),
+            left_tax_registration: Some("tax-1".to_owned()),
+            right_tax_registration: None,
+            left_status: "active".to_owned(),
+            right_status: "blocked".to_owned(),
+            left_merged_into_id: None,
+            right_merged_into_id: None,
+            status: "pending".to_owned(),
+            canonical_customer_id: None,
+            evidence: "same phone and tax id".to_owned(),
+            created_by: "user-1".to_owned(),
+            reviewed_by: None,
+            version: 2,
+            created_at: 0,
+            updated_at: 0,
+            actor_eligible: false,
+            can_review: false,
+            can_reopen: false,
+            can_merge: false,
+        }
+    }
+
+    fn cu_dup_detail() -> CuDupDetail {
+        CuDupDetail {
+            row: cu_dup_row(),
+            history: vec![CuDupEvent {
+                id: "evt-1".to_owned(),
+                version: 1,
+                action: "created".to_owned(),
+                actor_id: "user-1".to_owned(),
+                reason: "possible duplicate".to_owned(),
+                canonical_customer_id: None,
+                created_at: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn cu_dup_record_overview_selects_detail() {
+        let detail = cu_dup_detail();
+        assert!(cu_dup_record_ok("dup-1", "overview"));
+        match cu_dup_record(Some(&detail), "dup-1", "overview") {
+            CuDupRecord::Ready(found) => {
+                assert_eq!(found.row.left_name, "Buyer One");
+                assert_eq!(found.row.right_name, "Buyer Two");
+                assert_eq!(found.row.evidence, "same phone and tax id");
+            }
+            CuDupRecord::Denied => panic!("overview must select dup-1"),
+        }
+        assert_eq!(cu_dup_outcome_text(&detail.row), "Pending");
+        let rows = cu_dup_compare_rows(&detail.row);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].sub, "CUS-1 · Not provided");
+        assert_eq!(rows[1].sub, "tax-1 · Not provided");
+        assert!(rows[2].sub.contains("Active"), "{}", rows[2].sub);
+        assert!(rows[2].sub.contains("Blocked"), "{}", rows[2].sub);
+        let history = cu_dup_history_row(&detail.history[0]);
+        assert_eq!(history.title, "Version 1 · created");
+        assert!(history.sub.contains("possible duplicate"), "{}", history.sub);
+        assert!(history.sub.contains("1970-01-01"), "{}", history.sub);
+        assert!(!cu_dup_review_note(&detail.row).is_empty());
+    }
+
+    #[test]
+    fn cu_dup_record_denies_bad_section_scope_and_missing() {
+        let detail = cu_dup_detail();
+        assert!(matches!(
+            cu_dup_record(None, "dup-1", "overview"),
+            CuDupRecord::Denied
+        ));
+        assert!(matches!(
+            cu_dup_record(Some(&detail), "dup-9", "overview"),
+            CuDupRecord::Denied
+        ));
+        for (id, section) in [
+            ("dup-1", "history"),
+            ("dup-1", "Overview"),
+            ("dup-1", ""),
+            ("dup-1", "bogus"),
+            ("", "overview"),
+            (" dup-1", "overview"),
+            ("dup-1 ", "overview"),
+            ("a/b", "overview"),
+            ("a\\b", "overview"),
+            ("a%2Fb", "overview"),
+            ("a b", "overview"),
+        ] {
+            assert!(!cu_dup_record_ok(id, section), "{id:?} {section:?}");
+            assert!(
+                matches!(cu_dup_record(Some(&detail), id, section), CuDupRecord::Denied),
+                "{id:?} {section:?}"
+            );
+        }
+        let long = "d".repeat(201);
+        assert!(!cu_dup_record_ok(&long, "overview"));
+        assert_eq!(
+            CU_DUP_RECORD_DENIED,
+            "This record is unavailable in your current work scope."
+        );
+        assert_eq!(CU_DUP_RECORD_SECTIONS, ["overview"]);
+    }
+
+    #[test]
+    fn cu_dup_outcome_and_note_follow_eligibility() {
+        let mut row = cu_dup_row();
+        row.status = "duplicate".to_owned();
+        row.canonical_customer_id = Some("party-1".to_owned());
+        row.actor_eligible = true;
+        row.can_review = true;
+        assert_eq!(cu_dup_outcome_text(&row), "Duplicate · canonical party-1");
+        assert_eq!(
+            cu_dup_review_note(&row),
+            "Review actions are not available in this view yet."
+        );
+        row.can_review = false;
+        assert_eq!(
+            cu_dup_review_note(&row),
+            "Review actions are unavailable in your current role."
+        );
+        row.can_merge = true;
+        assert_eq!(
+            cu_dup_review_note(&row),
+            "Review actions are not available in this view yet."
+        );
+        row.can_merge = false;
+        row.can_reopen = true;
+        assert_eq!(
+            cu_dup_review_note(&row),
+            "Review actions are not available in this view yet."
+        );
+        row.can_reopen = false;
+        row.actor_eligible = false;
+        assert_eq!(
+            cu_dup_review_note(&row),
+            "Review actions are unavailable in your current role."
+        );
+        row.can_review = true;
+        assert_eq!(
+            cu_dup_review_note(&row),
+            "Review actions are not available in this view yet."
+        );
+        row.status = "merged".to_owned();
+        row.left_merged_into_id = Some("party-1".to_owned());
+        assert_eq!(
+            cu_dup_outcome_text(&row),
+            "Merged · canonical party-1 · left merged into party-1"
+        );
+        assert_eq!(cu_dup_status_text("distinct"), "Distinct");
+        assert_eq!(cu_dup_status_text("other"), "other");
+    }
+
+    fn cu_ax_row() -> CuAxRow {
+        CuAxRow {
+            id: "ax-1".to_owned(),
+            number: "CAB-1".to_owned(),
+            status: "approved".to_owned(),
+            customer_id: "party-1".to_owned(),
+            email: "buyer@example.com".to_owned(),
+            version: 3,
+        }
+    }
+
+    fn cu_ax_detail() -> CuAxDetail {
+        CuAxDetail {
+            row: cu_ax_row(),
+            events: vec![CuAxEvent {
+                version: 2,
+                action: "approved".to_owned(),
+                actor_id: "user-1".to_owned(),
+                reason: "verified".to_owned(),
+                created_at: 0,
+            }],
+            reads: vec![CuAxRead {
+                binding_version: 2,
+                user_id: "user-2".to_owned(),
+                read_at: 0,
+                projection_version: "p1".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn cu_ax_record_overview_selects_detail() {
+        let detail = cu_ax_detail();
+        assert!(cu_ax_record_ok("ax-1", "overview"));
+        match cu_ax_record(Some(&detail), "ax-1", "overview") {
+            CuAxRecord::Ready(found) => {
+                assert_eq!(found.row.number, "CAB-1");
+                assert_eq!(found.row.email, "buyer@example.com");
+                assert_eq!(found.events.len(), 1);
+                assert_eq!(found.reads.len(), 1);
+            }
+            CuAxRecord::Denied => panic!("overview must select ax-1"),
+        }
+        assert_eq!(
+            cu_ax_outcome_text(&detail.row),
+            "Approved · party-1 · buyer@example.com · version 3"
+        );
+        let history = cu_ax_history_row(&detail.events[0]);
+        assert_eq!(history.title, "Version 2 · approved");
+        assert!(history.sub.contains("verified"), "{}", history.sub);
+        assert!(history.sub.contains("1970-01-01"), "{}", history.sub);
+        let read = cu_ax_read_row(&detail.reads[0], 0);
+        assert!(read.title.contains("1970-01-01"), "{}", read.title);
+        assert!(read.sub.contains("binding version 2"), "{}", read.sub);
+        assert!(read.sub.contains("projection p1"), "{}", read.sub);
+    }
+
+    #[test]
+    fn cu_ax_record_denies_bad_section_scope_and_missing() {
+        let detail = cu_ax_detail();
+        assert!(matches!(
+            cu_ax_record(None, "ax-1", "overview"),
+            CuAxRecord::Denied
+        ));
+        assert!(matches!(
+            cu_ax_record(Some(&detail), "ax-9", "overview"),
+            CuAxRecord::Denied
+        ));
+        for (id, section) in [
+            ("ax-1", "history"),
+            ("ax-1", "Overview"),
+            ("ax-1", ""),
+            ("ax-1", "bogus"),
+            ("", "overview"),
+            (" ax-1", "overview"),
+            ("ax-1 ", "overview"),
+            ("a/b", "overview"),
+            ("a\\b", "overview"),
+            ("a%2Fb", "overview"),
+            ("a b", "overview"),
+        ] {
+            assert!(!cu_ax_record_ok(id, section), "{id:?} {section:?}");
+            assert!(
+                matches!(cu_ax_record(Some(&detail), id, section), CuAxRecord::Denied),
+                "{id:?} {section:?}"
+            );
+        }
+        let long = "a".repeat(201);
+        assert!(!cu_ax_record_ok(&long, "overview"));
+        assert_eq!(
+            CU_AX_RECORD_DENIED,
+            "This record is unavailable in your current work scope."
+        );
+        assert_eq!(CU_AX_RECORD_SECTIONS, ["overview"]);
+    }
+
+    #[test]
+    fn cu_ax_status_text_follows_binding_states() {
+        assert_eq!(cu_ax_status_text("pending"), "Pending");
+        assert_eq!(cu_ax_status_text("approved"), "Approved");
+        assert_eq!(cu_ax_status_text("rejected"), "Rejected");
+        assert_eq!(cu_ax_status_text("revoked"), "Revoked");
+        assert_eq!(cu_ax_status_text("other"), "other");
+    }
+
+    fn cu_ix_row(id: &str, name: &str, status: &str) -> CuIxRow {
+        CuIxRow {
+            id: id.to_owned(),
+            customer_id: "party-1".to_owned(),
+            customer_name: name.to_owned(),
+            customer_code: "C-100".to_owned(),
+            status: status.to_owned(),
+            evidence: "invoice".to_owned(),
+            version: 2,
+            created_at: 0,
+            updated_at: 0,
+            can_review: status == "pending",
+            can_resubmit: status == "rejected",
+        }
+    }
+
+    fn cu_ix_view() -> CuIxView {
+        CuIxView {
+            rows: vec![
+                cu_ix_row("ix-1", "Ada Trading", "pending"),
+                cu_ix_row("ix-2", "Beta Co", "applied"),
+                cu_ix_row("ix-3", "Ada Beta", "rejected"),
+            ],
+            can_create: true,
+        }
+    }
+
+    #[test]
+    fn cu_ix_visible_rows_defaults_to_pending_and_searches() {
+        let view = cu_ix_view();
+        let pending = cu_ix_visible_rows(&view, "pending", "");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].title, "Ada Trading");
+        assert_eq!(pending[0].sub, "Pending · C-100 · party-1 · version 2");
+        let all = cu_ix_visible_rows(&view, "", "");
+        assert_eq!(all.len(), 3);
+        let searched = cu_ix_visible_rows(&view, "", "ada");
+        assert_eq!(searched.len(), 2);
+        let by_code = cu_ix_visible_rows(&view, "applied", "c-100");
+        assert_eq!(by_code.len(), 1);
+        assert_eq!(by_code[0].id, "ix-2");
+        assert!(cu_ix_visible_rows(&view, "pending", "missing").is_empty());
+        let mut unnamed = cu_ix_row("ix-9", "", "pending");
+        unnamed.customer_code = String::new();
+        assert_eq!(super::cu_ix_row(&unnamed).title, "ix-9");
+        assert_eq!(cu_ix_status_text("applied"), "Applied");
+        assert_eq!(cu_ix_status_text("other"), "other");
+        assert_eq!(CU_IX_STATUSES, ["", "pending", "applied", "rejected"]);
+    }
+
+    #[test]
+    fn cu_ix_filter_input_rejects_unknown_status_and_bad_search() {
+        assert_eq!(
+            cu_ix_filter_input("pending", " ada "),
+            Ok(("pending".to_owned(), "ada".to_owned()))
+        );
+        assert!(cu_ix_filter_input("", "").is_ok());
+        assert!(cu_ix_filter_input("approved", "").is_err());
+        assert!(cu_ix_filter_input("Pending", "").is_err());
+        assert!(cu_ix_filter_input("pending", &"a".repeat(201)).is_err());
+        assert!(cu_ix_filter_input("pending", "a\u{1}b").is_err());
+    }
+
+    #[test]
+    fn cu_ix_status_targets_validate() {
+        for status in ["pending", "", "applied", "rejected"] {
+            assert_eq!(
+                cu_ix_filter_input(status, " ada "),
+                Ok((status.to_owned(), "ada".to_owned()))
+            );
+            assert!(cu_ix_filter_input(status, &"a".repeat(201)).is_err());
+            assert!(cu_ix_filter_input(status, "a\u{1}b").is_err());
+        }
+    }
+
+    #[test]
+    fn cu_ix_record_overview_selects_workspace_row() {
+        let view = cu_ix_view();
+        assert!(cu_ix_record_ok("ix-1", "overview"));
+        match cu_ix_record(Some(&view), "ix-1", "overview") {
+            CuIxRecord::Ready(found) => {
+                assert_eq!(found.customer_name, "Ada Trading");
+                assert_eq!(found.evidence, "invoice");
+                assert_eq!(
+                    cu_ix_outcome_text(found),
+                    "Pending · C-100 · party-1 · version 2"
+                );
+                assert_eq!(
+                    cu_ix_review_note(found),
+                    "Review actions are not available in this view yet."
+                );
+            }
+            CuIxRecord::Denied => panic!("overview must select ix-1"),
+        }
+        match cu_ix_record(Some(&view), "ix-3", "overview") {
+            CuIxRecord::Ready(found) => assert_eq!(
+                cu_ix_review_note(found),
+                "Review actions are not available in this view yet."
+            ),
+            CuIxRecord::Denied => panic!("overview must select ix-3"),
+        }
+        let mut applied = cu_ix_row("ix-2", "Beta Co", "applied");
+        applied.can_review = false;
+        applied.can_resubmit = false;
+        assert_eq!(
+            cu_ix_review_note(&applied),
+            "Review actions are unavailable in your current role."
+        );
+    }
+
+    #[test]
+    fn cu_ix_record_denies_bad_section_absent_and_scope() {
+        let view = cu_ix_view();
+        assert!(matches!(
+            cu_ix_record(None, "ix-1", "overview"),
+            CuIxRecord::Denied
+        ));
+        assert!(matches!(
+            cu_ix_record(Some(&view), "ix-9", "overview"),
+            CuIxRecord::Denied
+        ));
+        for (id, section) in [
+            ("ix-1", "history"),
+            ("ix-1", "Overview"),
+            ("ix-1", ""),
+            ("ix-1", "bogus"),
+            ("", "overview"),
+            (" ix-1", "overview"),
+            ("ix-1 ", "overview"),
+            ("a/b", "overview"),
+            ("a\\b", "overview"),
+            ("a%2Fb", "overview"),
+            ("a b", "overview"),
+        ] {
+            assert!(!cu_ix_record_ok(id, section), "{id:?} {section:?}");
+            assert!(
+                matches!(cu_ix_record(Some(&view), id, section), CuIxRecord::Denied),
+                "{id:?} {section:?}"
+            );
+        }
+        let long = "i".repeat(201);
+        assert!(!cu_ix_record_ok(&long, "overview"));
+        assert_eq!(
+            CU_IX_RECORD_DENIED,
+            "This record is unavailable in your current work scope."
+        );
+        assert_eq!(CU_IX_RECORD_SECTIONS, ["overview"]);
+    }
+
     fn contact_pipeline_row(id: &str, linked: bool) -> PlRow {
         PlRow {
             id: id.to_owned(),
@@ -21831,6 +25617,118 @@ mod cu_screen_tests {
         assert!(source.contains("fail_block(error, retry_view)"));
         assert!(source.contains("No matching records in this scope."));
     }
+
+    #[test]
+    fn cu_contact_initial_list_defaults_to_prospects() {
+        assert_eq!(cu_contact_initial_list("contacts"), "contacts");
+        assert_eq!(cu_contact_initial_list("prospects"), "prospects");
+        assert_eq!(cu_contact_initial_list(""), "prospects");
+        assert_eq!(cu_contact_initial_list("bogus"), "prospects");
+        assert_eq!(cu_contact_initial_list("Contacts"), "prospects");
+    }
+
+    #[test]
+    fn cu_contact_list_entry_threads_initial_tab() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn SalesCustomerContactsList"));
+        assert!(source.contains(
+            "SalesCustomerContactsList(port, holding_slug, \"prospects\".to_owned())"
+        ));
+        assert!(source.contains("initial_list: initial"));
+        assert!(source.contains(
+            "sales_customer_contacts_body(port.0, holding_slug, initial_list)"
+        ));
+        assert!(source.contains("use_signal(move || cu_contact_initial_list(&initial_list))"));
+    }
+
+    #[test]
+    fn cu_contact_screen_denied_hides_prospects() {
+        let denied: Result<PlView, SalesError> = Err(SalesError::Forbidden);
+        match view(Some(&denied)) {
+            View::Fail(error) => {
+                assert_eq!(*error, SalesError::Forbidden);
+                assert!(error_line(error).contains("permission"), "{}", error_line(error));
+            }
+            _ => panic!("denied prospects load must fail closed"),
+        }
+        let source = include_str!("screens.rs");
+        assert!(source.contains("fail_block(error, retry_view)"));
+        assert!(source.contains("aria_label: \"Load more prospects and contacts\""));
+        assert!(source.contains("cu_contact_visible_rows(merged_view.as_ref()"));
+    }
+
+    #[test]
+    fn cu_contact_visible_rows_hide_all_on_denied_more() {
+        let ready = contact_pipeline_view(vec![
+            contact_pipeline_row("lead-1", false),
+            contact_pipeline_row("lead-2", true),
+        ]);
+        assert_eq!(
+            cu_contact_visible_rows(Some(&ready), None, "contacts", "").len(),
+            2
+        );
+        assert!(cu_contact_visible_rows(
+            Some(&ready),
+            Some(&SalesError::Forbidden),
+            "contacts",
+            ""
+        )
+        .is_empty());
+        assert!(cu_contact_visible_rows(
+            Some(&ready),
+            Some(&SalesError::Unauthorized),
+            "prospects",
+            ""
+        )
+        .is_empty());
+        assert!(cu_contact_visible_rows(None, None, "contacts", "").is_empty());
+        assert!(!cu_contact_more_denied(None));
+        assert!(!cu_contact_more_denied(Some(&SalesError::Unavailable(
+            "down".to_owned()
+        ))));
+        assert_eq!(
+            cu_contact_visible_rows(
+                Some(&ready),
+                Some(&SalesError::Unavailable("down".to_owned())),
+                "prospects",
+                ""
+            )
+            .len(),
+            1
+        );
+        let source = include_str!("screens.rs");
+        assert!(source.contains(
+            "let show_more = !waiting && view_error.is_none() && more_error.is_none() && more_cursor.is_some();"
+        ));
+        assert!(source.contains(
+            "if let Some(cursor) = s_tail.read().clone() {\n            let mut m = s_more_for;"
+        ));
+        assert!(source.contains(
+            "if let Some(cursor) = more_cursor.clone() {\n                                        let mut m = s_more_for;"
+        ));
+    }
+
+    #[test]
+    fn cu_contact_rows_merge_loaded_pages() {
+        let first = contact_pipeline_view(vec![contact_pipeline_row("lead-1", false)]);
+        let second = contact_pipeline_view(vec![
+            contact_pipeline_row("lead-1", false),
+            contact_pipeline_row("lead-2", false),
+            contact_pipeline_row("lead-3", true),
+        ]);
+        let fresh = pl_merge(&first.items, &second);
+        assert_eq!(fresh.len(), 2);
+        let mut merged = first.clone();
+        merged.items.extend(fresh);
+        let prospects = cu_contact_rows_for(&merged, "prospects", "");
+        assert_eq!(prospects.len(), 2);
+        assert_eq!(prospects[0].id, "lead-1");
+        assert_eq!(prospects[1].id, "lead-2");
+        let mut tail_page = contact_pipeline_view(Vec::new());
+        tail_page.next_cursor = Some("cur2".to_owned());
+        assert_eq!(pl_next_tail("cur1", &tail_page).as_deref(), Some("cur2"));
+        assert_eq!(pl_next_tail("cur2", &tail_page), None);
+    }
 }
 
 #[cfg(test)]
@@ -21876,16 +25774,20 @@ mod ps_screen_tests {
     }
 
     #[test]
-    fn ps_default_lines_surface_review_reason_and_unusable_notice() {
+    fn ps_default_lines_surface_reason_review_reason_and_unusable_notice() {
         let mut awaiting = ps_default("draft", false, false, false);
         assert_eq!(
             ps_default_lines(&awaiting),
-            vec!["Awaiting a different current authorized Finance approver.".to_owned()]
+            vec![
+                "Prepared for review".to_owned(),
+                "Awaiting a different current authorized Finance approver.".to_owned(),
+            ]
         );
         awaiting.review_reason = Some("Needs a confirmed rate".to_owned());
         assert_eq!(
             ps_default_lines(&awaiting),
             vec![
+                "Prepared for review".to_owned(),
                 "Needs a confirmed rate".to_owned(),
                 "Awaiting a different current authorized Finance approver.".to_owned(),
             ]
@@ -21895,12 +25797,64 @@ mod ps_screen_tests {
         assert_eq!(
             ps_default_lines(&unusable),
             vec![
+                "Prepared for review".to_owned(),
                 "Current references are unavailable. Prepare a new edition for independent review."
-                    .to_owned()
+                    .to_owned(),
             ]
         );
-        assert!(ps_default_lines(&ps_default("draft", true, true, true)).is_empty());
-        assert!(ps_default_lines(&ps_default("approved", false, false, false)).is_empty());
+        assert_eq!(
+            ps_default_lines(&ps_default("draft", true, true, true)),
+            vec!["Prepared for review".to_owned()]
+        );
+        assert_eq!(
+            ps_default_lines(&ps_default("approved", false, false, false)),
+            vec!["Prepared for review".to_owned()]
+        );
+        let mut blank = ps_default("draft", true, true, true);
+        blank.reason = "  ".to_owned();
+        assert!(ps_default_lines(&blank).is_empty());
+    }
+
+    #[test]
+    fn ps_default_notes_grouped_with_row_and_goods_reload_keeps_draft() {
+        let source = include_str!("screens.rs");
+        let grouped = ["ps_default_block(item", ", x_picked)"].concat();
+        assert!(source.contains(&grouped));
+        let detached = ["ps_default_lines(item)", ".iter().enumerate()"].concat();
+        assert!(!source.contains(&detached));
+        let reload = ["Reload Goods status", " and keep draft"].concat();
+        assert!(source.contains(&reload));
+        let stale = ["\"Reload goods status\""].concat();
+        assert!(!source.contains(&stale));
+    }
+
+    #[test]
+    fn gd_expected_text_only_when_defaults_bound() {
+        let view = GdView {
+            company_id: "co1".to_owned(),
+            available: true,
+            configured: Some(false),
+            version: Some(0),
+            can_configure: true,
+            context_key: Some("ctx".to_owned()),
+            configuration: None,
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            expected_sales_defaults: None,
+            requires_approved_defaults: false,
+            unavailable_reason: None,
+        };
+        assert_eq!(gd_expected_text(&view), None);
+        let bound = GdView {
+            expected_sales_defaults: Some(GdDefaultRef {
+                id: "def-1".to_owned(),
+                version: 2,
+            }),
+            ..view
+        };
+        let text = gd_expected_text(&bound).expect("bound defaults notice");
+        assert!(text.contains("binds the current approved Sales defaults"));
+        assert!(text.contains("does not override an approved no-VAT default"));
     }
 }
 
@@ -22056,6 +26010,10 @@ mod ec_cart_screen_tests {
         )));
         assert!(!source.contains(concat!("EcCart", "Line")));
         assert!(!source.contains(concat!("struct Ec", "Cart {")));
+        assert!(source.contains(concat!("if !ec_cart_", "record_ok(&id)")));
+        assert!(source.contains(concat!("not_found(\"Ecommerce ", "cart\")")));
+        assert!(source.contains(concat!("fail_block(error, ", "retry_view)")));
+        assert!(source.contains(concat!("\"No ", "permission\"")));
     }
 
     fn ec_listing() -> EcListing {
@@ -22158,5 +26116,1141 @@ mod ec_cart_screen_tests {
             "p.ecommerce_workspace_{}().await",
             "carts"
         )));
+    }
+
+    fn ec_channel() -> EcChannel {
+        EcChannel {
+            id: "chan-1".to_owned(),
+            company_id: "co1".to_owned(),
+            name: "Web".to_owned(),
+            channel_type: "web".to_owned(),
+            configuration_json: "{}".to_owned(),
+            status: "active".to_owned(),
+            created_by: "user-1".to_owned(),
+            reviewed_by: None,
+            version: 2,
+            created_at: 10,
+            updated_at: 20,
+        }
+    }
+
+    #[test]
+    fn ec_channel_scoped_accepts_selected_channel() {
+        let channel = ec_channel();
+        assert!(ec_channel_scoped("chan-1", Some("co1"), &channel).is_some());
+        assert!(ec_channel_scoped("chan-1", None, &channel).is_some());
+        assert!(ec_channel_scoped("chan-1", Some(""), &channel).is_some());
+    }
+
+    #[test]
+    fn ec_channel_scoped_rejects_absent_channel() {
+        let channel = ec_channel();
+        assert!(ec_channel_scoped("chan-2", Some("co1"), &channel).is_none());
+        assert!(ec_channel_scoped("", Some("co1"), &channel).is_none());
+        assert!(ec_channel_scoped("bad/id", Some("co1"), &channel).is_none());
+    }
+
+    #[test]
+    fn ec_channel_scoped_rejects_stale_other_company() {
+        let channel = ec_channel();
+        assert!(ec_channel_scoped("chan-1", Some("co2"), &channel).is_none());
+        let mut unscoped = ec_channel();
+        unscoped.company_id = String::new();
+        assert!(ec_channel_scoped("chan-1", None, &unscoped).is_none());
+    }
+
+    #[test]
+    fn ec_channel_scoped_rejects_malformed_channel() {
+        let base = ec_channel();
+        let cases: Vec<EcChannel> = vec![
+            { let mut c = base.clone(); c.name = String::new(); c },
+            { let mut c = base.clone(); c.name = "bad\u{1}name".to_owned(); c },
+            { let mut c = base.clone(); c.channel_type = "store".to_owned(); c },
+            { let mut c = base.clone(); c.configuration_json = String::new(); c },
+            { let mut c = base.clone(); c.status = "published".to_owned(); c },
+            { let mut c = base.clone(); c.created_by = "bad/id".to_owned(); c },
+            { let mut c = base.clone(); c.reviewed_by = Some("bad/id".to_owned()); c },
+            { let mut c = base.clone(); c.version = 0; c },
+            { let mut c = base.clone(); c.created_at = -1; c },
+            { let mut c = base.clone(); c.updated_at = 9; c },
+        ];
+        for held in &cases {
+            assert!(
+                ec_channel_scoped("chan-1", None, held).is_none(),
+                "must reject {held:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ec_channel_row_and_detail_rows_show_scoped_channel() {
+        let channel = ec_channel();
+        let row = ec_channel_row(&channel);
+        assert_eq!(row.id, "chan-1");
+        assert_eq!(row.title, "Web");
+        assert_eq!(row.sub, "active · web");
+        assert_eq!(ec_channel_status_text("draft"), "Draft");
+        assert_eq!(ec_channel_status_text("active"), "Active");
+        assert_eq!(ec_channel_status_text("rejected"), "Rejected");
+        assert_eq!(ec_channel_status_text("retired"), "Retired");
+        assert_eq!(ec_channel_status_text("other"), "other");
+        let rows = ec_channel_detail_rows(&channel);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "chan-1-status");
+        assert_eq!(rows[0].title, "Active");
+        assert_eq!(rows[0].sub, "version 2");
+        assert_eq!(rows[1].id, "chan-1-type");
+        assert_eq!(rows[1].title, "web");
+        assert_eq!(rows[1].sub, "Web");
+    }
+
+    #[test]
+    fn ec_channel_screen_uses_channel_detail_api() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn EcommerceChannelRecord"));
+        assert!(source.contains("p.ecommerce_channel(&wanted).await"));
+        assert!(source.contains("ec_channel_scoped(&id, None, channel)"));
+        assert!(source.contains("ec_channel_detail_rows"));
+        assert!(source.contains("not_found(\"Ecommerce channel\")"));
+        assert!(source.contains("fail_block(error, retry_view)"));
+        assert!(ec_channel_record_ok("chan-1"));
+        for held in ["", "bad/id", "bad\\id", "has space"] {
+            assert!(!ec_channel_record_ok(held), "must reject {held:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod doc_create_gate_tests {
+    use super::*;
+
+    #[test]
+    fn doc_create_denied_only_when_editor_options_forbidden() {
+        assert!(doc_create_denied(&Some(SalesError::Forbidden)));
+        assert!(!doc_create_denied(&None));
+        assert!(!doc_create_denied(&Some(SalesError::Unauthorized)));
+        assert!(!doc_create_denied(&Some(SalesError::Unavailable(
+            "down".to_owned()
+        ))));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("!doc_create_denied(&ed_options_error)"));
+        assert!(source.contains("ed_opts_got.is_some()"));
+    }
+
+    #[test]
+    fn write_denied_locks_stale_mutations_only_on_forbidden() {
+        let forbidden = Some(SalesError::Forbidden);
+        let none: Option<SalesError> = None;
+        let unauthorized = Some(SalesError::Unauthorized);
+        let conflict = Some(SalesError::Conflict("changed".to_owned()));
+        let unavailable = Some(SalesError::Unavailable("down".to_owned()));
+        assert!(write_denied(&[&none, &forbidden]));
+        assert!(!write_denied(&[&none, &unauthorized]));
+        assert!(!write_denied(&[&conflict]));
+        assert!(!write_denied(&[&unavailable]));
+        assert!(!write_denied(&[]));
+        let source = include_str!("screens.rs");
+        assert!(source.contains(concat!(
+            "disabled: any_busy || write_denied || (act == Action::Approve",
+            " && !approve_ok)"
+        )));
+        assert_eq!(
+            source
+                .matches(concat!("disabled: any_busy || write_denied", ","))
+                .count(),
+            7
+        );
+        assert!(source.contains(concat!(
+            "if doc_can_edit(detail) && !write",
+            "_denied {"
+        )));
+        assert!(source.contains(concat!(
+            "matches!(got_failed, Some(SalesError::",
+            "Forbidden))"
+        )));
+    }
+}
+
+#[cfg(test)]
+mod mc_record_tests {
+    use super::*;
+
+    fn rep_view(marketing: bool) -> RepView {
+        RepView {
+            from: "2026-01-01".to_owned(),
+            to: "2026-01-31".to_owned(),
+            branch_id: None,
+            property_id: None,
+            campaign_id: Some("camp-1".to_owned()),
+            owner_id: None,
+            access: RepAccess {
+                crm: true,
+                marketing,
+                hotel: false,
+                sales_revenue: true,
+                hotel_revenue: false,
+                costs: false,
+                revision: "r1".to_owned(),
+            },
+            metrics: Vec::new(),
+            definitions: Vec::new(),
+            transitions: Vec::new(),
+            loss_reasons: Vec::new(),
+            outcomes: vec![
+                RepOutcome {
+                    lead_id: "lead-1".to_owned(),
+                    source: "form".to_owned(),
+                    source_id: "cand-1".to_owned(),
+                    state: "won".to_owned(),
+                    available: true,
+                },
+                RepOutcome {
+                    lead_id: "lead-2".to_owned(),
+                    source: "ad".to_owned(),
+                    source_id: "cand-2".to_owned(),
+                    state: "open".to_owned(),
+                    available: false,
+                },
+                RepOutcome {
+                    lead_id: "lead-3".to_owned(),
+                    source: " ".to_owned(),
+                    source_id: "cand-3".to_owned(),
+                    state: "open".to_owned(),
+                    available: false,
+                },
+            ],
+            branches: Vec::new(),
+            properties: Vec::new(),
+            campaigns: vec![RepOption {
+                id: "camp-1".to_owned(),
+                name: "Spring launch".to_owned(),
+            }],
+            owners: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mc_record_selects_campaign_sources_by_source() {
+        let view = rep_view(true);
+        assert!(mc_record_ok("camp-1", "form", "overview"));
+        match mc_record(&view, "camp-1", "form", "overview") {
+            McRecord::Ready(campaign, rows) => {
+                assert_eq!(campaign.name, "Spring launch");
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].lead_id, "lead-1");
+            }
+            McRecord::Denied => panic!("authorised campaign source record must load"),
+        }
+        match mc_record(&view, "camp-1", "Unspecified", "overview") {
+            McRecord::Ready(_, rows) => assert_eq!(rows.len(), 1),
+            McRecord::Denied => panic!("blank source must fall back to Unspecified"),
+        }
+        match mc_record(&view, "Spring launch", "form", "overview") {
+            McRecord::Ready(campaign, rows) => {
+                assert_eq!(campaign.id, "camp-1");
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].lead_id, "lead-1");
+            }
+            McRecord::Denied => panic!("campaign name must resolve to its option"),
+        }
+        match mc_record(&view, " Spring launch ", "form", "overview") {
+            McRecord::Ready(_, rows) => assert_eq!(rows.len(), 1),
+            McRecord::Denied => panic!("trimmed campaign name must resolve"),
+        }
+        match mc_record(&view, "Spring launch", "", "overview") {
+            McRecord::Ready(_, rows) => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].lead_id, "lead-3");
+            }
+            McRecord::Denied => panic!("blank source must normalise to Unspecified"),
+        }
+        assert_eq!(mc_source(""), "Unspecified");
+        assert_eq!(mc_source("  "), "Unspecified");
+        assert_eq!(mc_source(" form "), "form");
+        assert_eq!(MC_RECORD_SECTIONS, ["overview"]);
+        assert_eq!(
+            MC_RECORD_DENIED,
+            "This record is unavailable in your current work scope."
+        );
+    }
+
+    #[test]
+    fn mc_record_denies_without_marketing_access_or_scope() {
+        let denied_view = rep_view(false);
+        assert!(matches!(
+            mc_record(&denied_view, "camp-1", "form", "overview"),
+            McRecord::Denied
+        ));
+        let view = rep_view(true);
+        assert!(matches!(
+            mc_record(&view, "camp-9", "form", "overview"),
+            McRecord::Denied
+        ));
+        for (id, source, section) in [
+            ("camp-1", "form", "history"),
+            ("camp-1", "form", ""),
+            ("", "form", "overview"),
+            ("  ", "form", "overview"),
+            ("a\u{1}b", "form", "overview"),
+        ] {
+            assert!(!mc_record_ok(id, source, section), "{id:?} {section:?}");
+            assert!(
+                matches!(mc_record(&view, id, source, section), McRecord::Denied),
+                "{id:?} {section:?}"
+            );
+        }
+        let long_source = "s".repeat(181);
+        assert!(!mc_record_ok("camp-1", &long_source, "overview"));
+        assert!(matches!(
+            mc_record(&view, "camp-1", &long_source, "overview"),
+            McRecord::Denied
+        ));
+        let long_id = "c".repeat(201);
+        assert!(!mc_record_ok(&long_id, "form", "overview"));
+        assert!(matches!(
+            mc_record(&view, "a b", "form", "overview"),
+            McRecord::Denied
+        ));
+        let mut stale_view = rep_view(true);
+        stale_view.campaign_id = Some("camp-other".to_owned());
+        assert!(matches!(
+            mc_record(&stale_view, "Spring launch", "form", "overview"),
+            McRecord::Denied
+        ));
+        let mut unfiltered_view = rep_view(true);
+        unfiltered_view.campaign_id = None;
+        assert!(matches!(
+            mc_record(&unfiltered_view, "Spring launch", "form", "overview"),
+            McRecord::Denied
+        ));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn SalesCampaignSourcesRecord"));
+        assert!(source.contains("p.sales_report(&filters).await"));
+        assert!(source.contains("current_view((*got).as_ref(), &id)"));
+        assert!(!source.contains(&format!(".take({})", 30)));
+        assert!(source.contains("aria_label: \"Campaign sources record unavailable\""));
+        assert!(source.contains("fail_block(error, retry_view)"));
+    }
+
+    #[test]
+    fn mc_campaign_prefers_id_and_denies_duplicate_names() {
+        let mut dup = rep_view(true);
+        dup.campaigns.push(RepOption {
+            id: "camp-2".to_owned(),
+            name: "Spring launch".to_owned(),
+        });
+        assert!(mc_campaign(&dup, "Spring launch").is_none());
+        assert!(matches!(
+            mc_record(&dup, "Spring launch", "form", "overview"),
+            McRecord::Denied
+        ));
+        dup.campaign_id = Some("camp-2".to_owned());
+        match mc_record(&dup, "camp-2", "form", "overview") {
+            McRecord::Ready(campaign, rows) => {
+                assert_eq!(campaign.id, "camp-2");
+                assert_eq!(rows.len(), 1);
+            }
+            McRecord::Denied => panic!("exact id must resolve under duplicate names"),
+        }
+        let mut clash = rep_view(true);
+        clash.campaigns[0].name = "camp-2".to_owned();
+        clash.campaigns.push(RepOption {
+            id: "camp-2".to_owned(),
+            name: "Other launch".to_owned(),
+        });
+        clash.campaign_id = Some("camp-2".to_owned());
+        assert_eq!(
+            mc_campaign(&clash, "camp-2").map(|held| held.id.as_str()),
+            Some("camp-2")
+        );
+        match mc_record(&clash, "camp-2", "form", "overview") {
+            McRecord::Ready(campaign, rows) => {
+                assert_eq!(campaign.id, "camp-2");
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].lead_id, "lead-1");
+            }
+            McRecord::Denied => panic!("exact id must win over another campaign's name"),
+        }
+        let mut same = rep_view(true);
+        same.campaigns.push(RepOption {
+            id: "camp-1".to_owned(),
+            name: "Spring launch".to_owned(),
+        });
+        match mc_record(&same, "Spring launch", "form", "overview") {
+            McRecord::Ready(campaign, _) => assert_eq!(campaign.id, "camp-1"),
+            McRecord::Denied => panic!("one distinct id under a name must still resolve"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod rep_record_tests {
+    use super::*;
+
+    fn rep_access_full() -> RepAccess {
+        RepAccess {
+            crm: true,
+            marketing: true,
+            hotel: true,
+            sales_revenue: true,
+            hotel_revenue: true,
+            costs: true,
+            revision: "r1".to_owned(),
+        }
+    }
+
+    fn rep_view_full() -> RepView {
+        RepView {
+            from: "2026-01-01".to_owned(),
+            to: "2026-01-31".to_owned(),
+            branch_id: None,
+            property_id: None,
+            campaign_id: None,
+            owner_id: None,
+            access: rep_access_full(),
+            metrics: vec![RepMetric {
+                id: "received".to_owned(),
+                label: "Leads received".to_owned(),
+                value: RepValue::Int(2),
+                unit: "count".to_owned(),
+                formula: "Distinct leads".to_owned(),
+                source: "crm_leads".to_owned(),
+                drilldown: vec!["l1".to_owned(), "l2".to_owned()],
+            }],
+            definitions: vec![
+                RepDef {
+                    id: "transitions".to_owned(),
+                    unit: "count".to_owned(),
+                    formula: "Stage change events".to_owned(),
+                    source: "crm_case_events".to_owned(),
+                },
+                RepDef {
+                    id: "lossReasons".to_owned(),
+                    unit: "count".to_owned(),
+                    formula: "Loss events".to_owned(),
+                    source: "crm_case_events".to_owned(),
+                },
+                RepDef {
+                    id: "outcomes".to_owned(),
+                    unit: "record".to_owned(),
+                    formula: "Cohort wins".to_owned(),
+                    source: "crm_opportunities".to_owned(),
+                },
+            ],
+            transitions: Vec::new(),
+            loss_reasons: Vec::new(),
+            outcomes: Vec::new(),
+            branches: Vec::new(),
+            properties: Vec::new(),
+            campaigns: Vec::new(),
+            owners: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rep_notices_and_gating_follow_access() {
+        let mut access = rep_access_full();
+        assert!(rep_access_notices(&access).is_empty());
+        access.hotel = false;
+        access.marketing = false;
+        assert_eq!(
+            rep_access_notices(&access),
+            vec![
+                "Hotel source history is unavailable under current access.",
+                "Marketing campaign history is unavailable under current access.",
+            ]
+        );
+        let filters = RepFilters {
+            from: None,
+            to: None,
+            branch_id: Some("br1".to_owned()),
+            property_id: Some("p1".to_owned()),
+            campaign_id: Some("c1".to_owned()),
+            owner_id: Some("u1".to_owned()),
+        };
+        let gated = rep_gated(filters.clone(), Some(&access));
+        assert_eq!(gated.branch_id.as_deref(), Some("br1"));
+        assert_eq!(gated.property_id, None);
+        assert_eq!(gated.campaign_id, None);
+        assert_eq!(gated.owner_id.as_deref(), Some("u1"));
+        assert_eq!(rep_gated(filters, None), RepFilters {
+            from: None,
+            to: None,
+            branch_id: Some("br1".to_owned()),
+            property_id: Some("p1".to_owned()),
+            campaign_id: Some("c1".to_owned()),
+            owner_id: Some("u1".to_owned()),
+        });
+    }
+
+    #[test]
+    fn rep_outcome_text_never_leaks_restricted_source() {
+        let available = RepOutcome {
+            lead_id: "l1".to_owned(),
+            source: "sales".to_owned(),
+            source_id: "o1".to_owned(),
+            state: "confirmed".to_owned(),
+            available: true,
+        };
+        assert_eq!(
+            rep_outcome_text(&available),
+            "sales · o1 · Current source state: confirmed"
+        );
+        let restricted = RepOutcome {
+            lead_id: "l2".to_owned(),
+            source: "sales".to_owned(),
+            source_id: "secret-1".to_owned(),
+            state: "confirmed".to_owned(),
+            available: false,
+        };
+        let text = rep_outcome_text(&restricted);
+        assert_eq!(text, "sales · Restricted source · Current source state: confirmed");
+        assert!(!text.contains("secret-1"), "restricted text: {text}");
+    }
+
+    #[test]
+    fn rep_drilldown_caps_and_definitions_resolve_by_id() {
+        let ids: Vec<String> = (0..105).map(|index| format!("l{index}")).collect();
+        let drilled = rep_drilldown(&ids);
+        assert_eq!(drilled.len(), 100);
+        assert_eq!(drilled[0], "l0");
+        assert_eq!(drilled[99], "l99");
+        let view = rep_view_full();
+        for id in ["transitions", "lossReasons", "outcomes"] {
+            assert!(rep_definition(&view, id).is_some(), "{id}");
+        }
+        assert!(rep_definition(&view, "missing").is_none());
+        let def = rep_definition(&view, "lossReasons").expect("loss definition");
+        let text = rep_def_text(&view, def);
+        assert!(text.contains("Loss events"), "{text}");
+        assert!(text.contains("Unit: count"), "{text}");
+        assert!(text.contains("Source: crm_case_events"), "{text}");
+        assert!(text.contains("2026-01-01–2026-01-31"), "{text}");
+        assert!(text.contains("Asia/Bangkok"), "{text}");
+        let meta = rep_metric_meta(&view, &view.metrics[0]);
+        assert!(meta.contains("Unit: count"), "{meta}");
+        assert!(meta.contains("Source: crm_leads"), "{meta}");
+        assert!(meta.contains("Asia/Bangkok"), "{meta}");
+        let source = include_str!("screens.rs");
+        assert!(source.contains("rep_access_notices(&held.access)"));
+        assert!(source.contains("rep_definition(held, \"transitions\")"));
+        assert!(source.contains("rep_definition(held, \"lossReasons\")"));
+        assert!(source.contains("rep_definition(held, \"outcomes\")"));
+        assert!(source.contains("rep_gated(filters, gate.as_ref())"));
+        assert!(source.contains("\"No stage changes.\""));
+        assert!(source.contains("\"No lost opportunities.\""));
+        assert!(source.contains("\"No confirmed outcomes.\""));
+        assert!(source.contains("if show_property {"));
+        assert!(source.contains("if show_campaign {"));
+        assert!(source.contains("if show_owner {"));
+    }
+}
+
+#[cfg(test)]
+mod mkc_record_tests {
+    use super::*;
+
+    #[test]
+    fn mkc_record_ok_accepts_only_bounded_overview_ids() {
+        assert!(mkc_record_ok("cand-1", "overview"));
+        assert_eq!(MKC_RECORD_SECTIONS, ["overview"]);
+        assert_eq!(
+            MKC_RECORD_DENIED,
+            "This record is unavailable in your current work scope."
+        );
+        for (id, section) in [
+            ("cand-1", "history"),
+            ("cand-1", ""),
+            ("cand-1", "Overview"),
+            ("", "overview"),
+            ("  ", "overview"),
+            (" cand-1", "overview"),
+            ("cand-1 ", "overview"),
+            ("a/b", "overview"),
+            ("a\\b", "overview"),
+            ("a%2Fb", "overview"),
+            ("a b", "overview"),
+            ("a\u{1}b", "overview"),
+        ] {
+            assert!(!mkc_record_ok(id, section), "{id:?} {section:?}");
+        }
+        let long_id = "c".repeat(201);
+        assert!(!mkc_record_ok(&long_id, "overview"));
+    }
+
+    #[test]
+    fn mkc_record_never_reuses_sales_report_outcomes() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn SalesMarketingCandidateRecord"));
+        assert!(source.contains("aria_label: \"Marketing candidate record unavailable\""));
+        assert!(!source.contains(concat!("sales_marketing", "_candidate_body")));
+        assert!(!source.contains(concat!("mkc_record", "(held")));
+        assert!(!source.contains(concat!("MkcRecord", "::Ready")));
+    }
+}
+
+#[cfg(test)]
+mod od_record_tests {
+    use super::*;
+
+    #[test]
+    fn od_record_ok_accepts_only_bounded_overview_ids() {
+        assert!(od_record_ok("order-1", "overview"));
+        assert_eq!(OD_RECORD_SECTIONS, ["overview"]);
+        assert_eq!(
+            OD_RECORD_DENIED,
+            "This record is unavailable in your current work scope."
+        );
+        for (id, section) in [
+            ("order-1", "history"),
+            ("order-1", ""),
+            ("order-1", "Overview"),
+            ("", "overview"),
+            ("  ", "overview"),
+            (" order-1", "overview"),
+            ("order-1 ", "overview"),
+            ("a/b", "overview"),
+            ("a\\b", "overview"),
+            ("a%2Fb", "overview"),
+            ("a b", "overview"),
+            ("a\u{1}b", "overview"),
+        ] {
+            assert!(!od_record_ok(id, section), "{id:?} {section:?}");
+        }
+        let long_id = "o".repeat(201);
+        assert!(!od_record_ok(&long_id, "overview"));
+    }
+
+    #[test]
+    fn od_record_delegates_overview_to_shared_order_record() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn SalesOrderRecord"));
+        assert!(source.contains("aria_label: \"Sales order record unavailable\""));
+        assert!(source.contains("OrderRecord(port, holding_slug, id)"));
+        assert!(!source.contains(concat!("get_order", "_detail(&id)")));
+    }
+}
+
+#[cfg(test)]
+mod qt_record_tests {
+    use super::*;
+
+    #[test]
+    fn qt_record_ok_accepts_only_bounded_overview_ids() {
+        assert!(qt_record_ok("quote-1", "overview"));
+        assert_eq!(QT_RECORD_SECTIONS, ["overview"]);
+        for (id, section) in [
+            ("quote-1", "history"),
+            ("quote-1", ""),
+            ("quote-1", "Overview"),
+            ("", "overview"),
+            ("  ", "overview"),
+            (" quote-1", "overview"),
+            ("quote-1 ", "overview"),
+            ("a/b", "overview"),
+            ("a\\b", "overview"),
+            ("a%2Fb", "overview"),
+            ("a b", "overview"),
+            ("a\u{1}b", "overview"),
+        ] {
+            assert!(!qt_record_ok(id, section), "{id:?} {section:?}");
+        }
+        let long_id = "q".repeat(201);
+        assert!(!qt_record_ok(&long_id, "overview"));
+    }
+
+    #[test]
+    fn qt_record_delegates_overview_to_shared_quote_record() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn SalesQuoteRecord"));
+        assert!(source.contains("aria_label: \"Quotation record unavailable\""));
+        assert!(source.contains("QuoteRecord(port, holding_slug, id)"));
+        assert!(!source.contains(concat!("get_quote", "_detail(&id)")));
+    }
+}
+
+pub const WORK_ROLE_CHANGED_TEXT: &str =
+    "Your access or selected role changed. Review the current choices and choose again.";
+pub const WORK_ROLE_NONE_TEXT: &str =
+    "No current role and package can open this page. Return to Apps to choose a workspace.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+    pub purchase_purpose: String,
+    pub source_record: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub company_name: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub target: Option<String>,
+    pub options: Vec<WorkRoleOption>,
+}
+
+pub enum WorkRoleView<'a> {
+    Denied,
+    Wait,
+    SignIn,
+    Empty,
+    Fail(&'a SalesError),
+    Redirect(String),
+    Ready(&'a WorkRoleChoices),
+}
+
+fn work_role_id_ok(value: &str) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= 128
+}
+
+pub fn work_role_access_label(
+    purpose: &str,
+    source_record: bool,
+    th: bool,
+) -> Option<&'static str> {
+    if source_record {
+        return Some(if th {
+            "เฉพาะงานที่ได้รับสิทธิ์"
+        } else {
+            "Authorized work"
+        });
+    }
+    match purpose {
+        "new-work" => None,
+        "history" => Some(if th {
+            "ประวัติเท่านั้น"
+        } else {
+            "History only"
+        }),
+        _ => Some(if th {
+            "งานเดิมและประวัติ"
+        } else {
+            "Existing work and history"
+        }),
+    }
+}
+
+pub fn work_role_visible(choices: &WorkRoleChoices, company_id: &str) -> Vec<WorkRoleOption> {
+    if !work_role_id_ok(company_id)
+        || choices.company_id != company_id
+        || !(0..=MAX_SAFE_VERSION).contains(&choices.revision)
+    {
+        return Vec::new();
+    }
+    choices
+        .options
+        .iter()
+        .filter(|option| {
+            work_role_id_ok(&option.assignment_id)
+                && (1..=MAX_SAFE_VERSION).contains(&option.assignment_version)
+                && !option.label.trim().is_empty()
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn work_role_launch_path(company_id: &str, target: &str) -> String {
+    format!(
+        "/launch?companyId={}&next={}",
+        erpx_client::wire::escape(company_id),
+        erpx_client::wire::escape(target)
+    )
+}
+
+pub fn work_role_choose_path(company_id: &str, target: &str, access_changed: bool) -> String {
+    let base = format!(
+        "/choose-work-role?companyId={}&next={}",
+        erpx_client::wire::escape(company_id),
+        erpx_client::wire::escape(target)
+    );
+    if access_changed {
+        format!("{base}&notice=access-changed")
+    } else {
+        base
+    }
+}
+
+pub fn work_role_sign_in_path(company_id: &str, target: &str) -> String {
+    format!(
+        "/sso/start?next={}",
+        erpx_client::wire::escape(&work_role_launch_path(company_id, target))
+    )
+}
+
+pub fn work_role_launch_action(holding_routing: bool, audience: &str) -> String {
+    if holding_routing && !audience.trim().is_empty() {
+        format!("/launch?app={}", erpx_client::wire::escape(audience.trim()))
+    } else {
+        "/launch".to_owned()
+    }
+}
+
+pub fn work_role_view<'a>(
+    valid_input: bool,
+    notice_access_changed: bool,
+    company_id: &str,
+    target: &str,
+    result: Option<&'a Result<WorkRoleChoices, SalesError>>,
+) -> WorkRoleView<'a> {
+    if !valid_input {
+        return WorkRoleView::Denied;
+    }
+    match result {
+        None => WorkRoleView::Wait,
+        Some(Err(SalesError::Unauthorized)) => WorkRoleView::SignIn,
+        Some(Err(SalesError::Forbidden | SalesError::NotFound)) => WorkRoleView::Empty,
+        Some(Err(error)) => WorkRoleView::Fail(error),
+        Some(Ok(choices)) => {
+            let live = choices
+                .target
+                .as_deref()
+                .is_some_and(|value| !value.is_empty());
+            if work_role_visible(choices, company_id).is_empty() {
+                WorkRoleView::Empty
+            } else if live && !notice_access_changed {
+                WorkRoleView::Redirect(work_role_launch_path(company_id, target))
+            } else {
+                WorkRoleView::Ready(choices)
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[allow(clippy::too_many_arguments)]
+pub fn ChooseWorkRole(
+    valid_input: bool,
+    notice_access_changed: bool,
+    holding_routing: bool,
+    audience: String,
+    company_id: String,
+    target: String,
+    apps_href: String,
+    product_label: String,
+    th: bool,
+    choices: Option<Result<WorkRoleChoices, SalesError>>,
+) -> Element {
+    let view = work_role_view(
+        valid_input,
+        notice_access_changed,
+        &company_id,
+        &target,
+        choices.as_ref(),
+    );
+    let heading = if th {
+        "เลือกบทบาททำงาน"
+    } else {
+        "Choose a work role"
+    };
+    let instruction = if th {
+        "เลือกบทบาทที่จะใช้ในพื้นที่ทำงานนี้"
+    } else {
+        "Choose the role to use in this workspace."
+    };
+    let changed_text = if th {
+        "สิทธิ์หรือบทบาทเปลี่ยนไป โปรดตรวจรายการล่าสุดและเลือกอีกครั้ง"
+    } else {
+        WORK_ROLE_CHANGED_TEXT
+    };
+    let none_text = if th {
+        "ไม่มีบทบาทและแพ็กเกจที่พร้อมใช้สำหรับหน้านี้ โปรดกลับไปเลือกพื้นที่ทำงาน"
+    } else {
+        WORK_ROLE_NONE_TEXT
+    };
+    let submit_text = if th { "ใช้บทบาทนี้" } else { "Use this role" };
+    let sign_in_text = if th { "เข้าสู่ระบบ" } else { "Sign in" };
+    let sign_in_path = work_role_sign_in_path(&company_id, &target);
+    let is_sign_in = matches!(view, WorkRoleView::SignIn);
+    let is_empty = matches!(view, WorkRoleView::Empty);
+    let launch_action = work_role_launch_action(holding_routing, &audience);
+    let (state_text, redirect_now, choices_now) = match view {
+        WorkRoleView::Denied => (Some(error_line(&SalesError::NotFound)), None, None),
+        WorkRoleView::Wait => (Some("Loading…".to_owned()), None, None),
+        WorkRoleView::SignIn => (Some(SIGN_IN_TEXT.to_owned()), None, None),
+        WorkRoleView::Empty => (Some(none_text.to_owned()), None, None),
+        WorkRoleView::Fail(error) => (Some(error_line(error)), None, None),
+        WorkRoleView::Redirect(path) => (None, Some(path), None),
+        WorkRoleView::Ready(choices) => (None, None, Some(choices.clone())),
+    };
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head(heading, &audience)}
+            if let Some(text) = &state_text {
+                p { class: "sal-muted", role: "alert", "{text}" }
+            }
+            if is_sign_in {
+                a { class: "sal-btn sal-btn-ghost", href: "{sign_in_path}", "{sign_in_text}" }
+            }
+            if is_empty && !apps_href.is_empty() {
+                a { class: "sal-btn sal-btn-ghost", href: "{apps_href}", "Apps" }
+            }
+            if let Some(choices_now) = &choices_now {
+                p { class: "sal-muted", "{choices_now.company_name} · {product_label}" }
+                p { class: "sal-muted", "{instruction}" }
+                if notice_access_changed {
+                    p { class: "sal-muted", role: "alert", "{changed_text}" }
+                }
+                for option in work_role_visible(choices_now, &company_id) {
+                    form {
+                        key: "{option.assignment_id}",
+                        class: "sal-card",
+                        method: "post",
+                        action: "{launch_action}",
+                        strong { "{option.label}" }
+                        if let Some(detail) = work_role_access_label(&option.purchase_purpose, option.source_record, th) {
+                            span { class: "sal-muted", " {detail}" }
+                        }
+                        input { type: "hidden", name: "companyId", value: "{company_id}" }
+                        input { type: "hidden", name: "next", value: "{target}" }
+                        input { type: "hidden", name: "assignmentId", value: "{option.assignment_id}" }
+                        input { type: "hidden", name: "assignmentVersion", value: "{option.assignment_version}" }
+                        input { type: "hidden", name: "revision", value: "{choices_now.revision}" }
+                        div {
+                            button { class: "sal-btn", type: "submit", "{submit_text}" }
+                        }
+                    }
+                }
+            }
+            if let Some(path) = &redirect_now {
+                meta { http_equiv: "refresh", content: "0;url={path}" }
+                a { class: "sal-btn", href: "{path}", "Continue" }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod work_role_tests {
+    use super::*;
+
+    fn option(id: &str, version: i64, label: &str) -> WorkRoleOption {
+        WorkRoleOption {
+            assignment_id: id.to_owned(),
+            assignment_version: version,
+            label: label.to_owned(),
+            purchase_purpose: "history".to_owned(),
+            source_record: false,
+        }
+    }
+
+    fn choices(company_id: &str, target: Option<String>) -> WorkRoleChoices {
+        WorkRoleChoices {
+            company_id: company_id.to_owned(),
+            company_name: "Acme Co".to_owned(),
+            revision: 7,
+            selected_id: None,
+            target,
+            options: vec![
+                option("asg-1", 3, "Holding owner"),
+                option("asg-2", 1, " "),
+                option("asg-3", 0, "Stale"),
+                option("", 1, "Blank id"),
+            ],
+        }
+    }
+
+    #[test]
+    fn work_role_denied_states_grant_no_surface() {
+        let ready = Ok(choices("co1", None));
+        assert!(matches!(
+            work_role_view(false, false, "co1", "/holdings/acme/sales", Some(&ready)),
+            WorkRoleView::Denied
+        ));
+        for error in [SalesError::Forbidden, SalesError::NotFound] {
+            let denied = Err(error);
+            assert!(matches!(
+                work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&denied)),
+                WorkRoleView::Empty
+            ));
+        }
+        let signed_out = Err(SalesError::Unauthorized);
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&signed_out)),
+            WorkRoleView::SignIn
+        ));
+        let foreign = Ok(choices("co-other", None));
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&foreign)),
+            WorkRoleView::Empty
+        ));
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", None),
+            WorkRoleView::Wait
+        ));
+        let down = Err(SalesError::Unavailable("lookup down".to_owned()));
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&down)),
+            WorkRoleView::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn work_role_visible_filters_stale_options_and_foreign_company() {
+        let owned = choices("co1", None);
+        let visible = work_role_visible(&owned, "co1");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].assignment_id, "asg-1");
+        assert!(work_role_visible(&owned, "co-other").is_empty());
+        assert!(work_role_visible(&owned, "").is_empty());
+    }
+
+    #[test]
+    fn work_role_caps_revision_and_assignment_version_at_shared_limit() {
+        let mut over_revision = choices("co1", Some("/holdings/acme/sales".to_owned()));
+        over_revision.revision = MAX_SAFE_VERSION + 1;
+        assert!(work_role_visible(&over_revision, "co1").is_empty());
+        let over_revision = Ok(over_revision);
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&over_revision)),
+            WorkRoleView::Empty
+        ));
+        let mut at_revision = choices("co1", None);
+        at_revision.revision = MAX_SAFE_VERSION;
+        assert_eq!(work_role_visible(&at_revision, "co1").len(), 1);
+        let mut versions = choices("co1", None);
+        versions.options = vec![
+            option("asg-max", MAX_SAFE_VERSION, "At limit"),
+            option("asg-over", MAX_SAFE_VERSION + 1, "Over limit"),
+        ];
+        let visible = work_role_visible(&versions, "co1");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].assignment_id, "asg-max");
+    }
+
+    #[test]
+    fn work_role_live_target_redirects_unless_access_changed() {
+        let live = Ok(choices("co1", Some("/holdings/acme/sales".to_owned())));
+        match work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&live)) {
+            WorkRoleView::Redirect(path) => {
+                assert_eq!(path, "/launch?companyId=co1&next=%2Fholdings%2Facme%2Fsales")
+            }
+            _ => panic!("expected redirect"),
+        }
+        assert!(matches!(
+            work_role_view(true, true, "co1", "/holdings/acme/sales", Some(&live)),
+            WorkRoleView::Ready(_)
+        ));
+        let foreign_live = Ok(choices("co-other", Some("/holdings/acme/sales".to_owned())));
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&foreign_live)),
+            WorkRoleView::Empty
+        ));
+        let mut stale = choices("co1", Some("/holdings/acme/sales".to_owned()));
+        stale.revision = -1;
+        let stale_live = Ok(stale);
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&stale_live)),
+            WorkRoleView::Empty
+        ));
+        let unchosen = Ok(choices("co1", None));
+        assert!(matches!(
+            work_role_view(true, false, "co1", "/holdings/acme/sales", Some(&unchosen)),
+            WorkRoleView::Ready(_)
+        ));
+    }
+
+    #[test]
+    fn work_role_paths_and_access_labels_follow_owner_contract() {
+        assert_eq!(
+            work_role_sign_in_path("co1", "/holdings/acme/sales"),
+            "/sso/start?next=%2Flaunch%3FcompanyId%3Dco1%26next%3D%252Fholdings%252Facme%252Fsales"
+        );
+        assert_eq!(work_role_launch_action(true, "sales"), "/launch?app=sales");
+        assert_eq!(work_role_launch_action(false, "sales"), "/launch");
+        assert_eq!(work_role_launch_action(true, " "), "/launch");
+        assert_eq!(
+            work_role_choose_path("co1", "/holdings/acme/sales", true),
+            "/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fsales&notice=access-changed"
+        );
+        assert_eq!(
+            work_role_choose_path("co1", "/holdings/acme/sales", false),
+            "/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fsales"
+        );
+        assert_eq!(work_role_access_label("new-work", false, false), None);
+        assert_eq!(
+            work_role_access_label("history", false, false),
+            Some("History only")
+        );
+        assert_eq!(
+            work_role_access_label("settle-existing", false, false),
+            Some("Existing work and history")
+        );
+        assert_eq!(
+            work_role_access_label("new-work", true, false),
+            Some("Authorized work")
+        );
+        assert_eq!(
+            work_role_access_label("history", false, true),
+            Some("ประวัติเท่านั้น")
+        );
+        assert_eq!(
+            WORK_ROLE_NONE_TEXT,
+            "No current role and package can open this page. Return to Apps to choose a workspace."
+        );
+        assert_eq!(
+            WORK_ROLE_CHANGED_TEXT,
+            "Your access or selected role changed. Review the current choices and choose again."
+        );
+    }
+}
+
+#[cfg(test)]
+mod nt_record_tests {
+    use super::*;
+
+    fn view(order_id: &str) -> NotesView {
+        NotesView {
+            customer: NtCustomer {
+                id: "p1".to_owned(),
+                name: "Northstar Co".to_owned(),
+                code: "C-1".to_owned(),
+                version: 4,
+            },
+            order: NtOrder {
+                id: order_id.to_owned(),
+                party_id: "p1".to_owned(),
+                party_name: "Northstar".to_owned(),
+                number: "SO-1".to_owned(),
+                version: 3,
+            },
+            notes: Vec::new(),
+            history: Vec::new(),
+            can_create: true,
+        }
+    }
+
+    #[test]
+    fn nt_record_ok_rejects_malformed_ids() {
+        assert!(nt_record_ok("o1"));
+        assert!(!nt_record_ok(""));
+        assert!(!nt_record_ok(" o1"));
+        assert!(!nt_record_ok("o1 "));
+        assert!(!nt_record_ok("o 1"));
+        assert!(!nt_record_ok("o/1"));
+        assert!(!nt_record_ok("o\\1"));
+        assert!(!nt_record_ok("o%31"));
+        assert!(!nt_record_ok("o?x=1"));
+        assert!(!nt_record_ok("o#frag"));
+        assert!(!nt_record_ok(&"o".repeat(201)));
+        assert!(nt_record_ok(&"o".repeat(200)));
+    }
+
+    #[test]
+    fn nt_record_allows_only_matching_order() {
+        let held = view("o1");
+        assert!(matches!(nt_record(Some(&held), "o1"), NtRecord::Ready(_)));
+        assert!(matches!(nt_record(Some(&held), "o2"), NtRecord::Denied));
+        assert!(matches!(nt_record(Some(&held), ""), NtRecord::Denied));
+        assert!(matches!(nt_record(None, "o1"), NtRecord::Denied));
+        let foreign = view("o2");
+        assert!(matches!(
+            nt_record(Some(&foreign), "o1"),
+            NtRecord::Denied
+        ));
     }
 }

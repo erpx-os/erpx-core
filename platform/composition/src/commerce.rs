@@ -35,7 +35,10 @@ use erpx_commerce_server::public::sales_delivery::{
 };
 use erpx_commercial_server::public::{
     capability_decision::PgCapabilityDecisionReader,
-    purchases::{CapabilityPurpose, PackageEnforcementMode, current_package_catalogue},
+    purchases::{
+        CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+        lock_purchase_read_sources,
+    },
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -639,6 +642,7 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
 #[derive(Clone, Copy)]
 struct CommerceSources {
     money: bool,
+    purchase: bool,
 }
 
 impl HoldingWorkSourcePreparation for CommerceSources {
@@ -647,6 +651,9 @@ impl HoldingWorkSourcePreparation for CommerceSources {
         connection: &'c mut PgConnection,
     ) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
+            if self.purchase {
+                lock_purchase_read_sources(connection).await?;
+            }
             if self.money {
                 erpx_finance_server::public::commerce_order_money::lock_commerce_order_money_sources(connection).await?;
             }
@@ -830,7 +837,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, false),
                 Self::access(),
-                CommerceSources { money: false },
+                CommerceSources {
+                    money: false,
+                    purchase: false,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let companies = companies.clone();
@@ -874,7 +884,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, false),
                 Self::access(),
-                CommerceSources { money: false },
+                CommerceSources {
+                    money: false,
+                    purchase: true,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let clock = clock.clone();
@@ -913,7 +926,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, false),
                 Self::access(),
-                CommerceSources { money: false },
+                CommerceSources {
+                    money: false,
+                    purchase: false,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     Box::pin(async move {
@@ -999,7 +1015,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, true),
                 Self::access(),
-                CommerceSources { money: false },
+                CommerceSources {
+                    money: false,
+                    purchase: true,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let companies = companies.clone();
@@ -1075,7 +1094,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, true),
                 Self::access(),
-                CommerceSources { money: false },
+                CommerceSources {
+                    money: false,
+                    purchase: false,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let companies = companies.clone();
@@ -1137,7 +1159,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, true),
                 Self::access(),
-                CommerceSources { money: true },
+                CommerceSources {
+                    money: true,
+                    purchase: false,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let companies = companies.clone();
@@ -1239,7 +1264,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, true),
                 Self::access(),
-                CommerceSources { money: true },
+                CommerceSources {
+                    money: true,
+                    purchase: false,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let companies = companies.clone();
@@ -1303,7 +1331,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, true),
                 Self::access(),
-                CommerceSources { money: true },
+                CommerceSources {
+                    money: true,
+                    purchase: false,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let companies = companies.clone();
@@ -1370,7 +1401,10 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                 proof,
                 self.input(input, true),
                 Self::access(),
-                CommerceSources { money: false },
+                CommerceSources {
+                    money: false,
+                    purchase: true,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let companies = companies.clone();

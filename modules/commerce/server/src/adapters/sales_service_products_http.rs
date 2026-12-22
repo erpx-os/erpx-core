@@ -126,8 +126,8 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
-fn bounded(body: Value) -> Response {
-    let mut response = (StatusCode::OK, Json(serde_json::json!({"data": body}))).into_response();
+fn bounded(status: StatusCode, body: Value) -> Response {
+    let mut response = (status, Json(serde_json::json!({"data": body}))).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -195,7 +195,7 @@ async fn list(State(state): State<Arc<State2>>, Path(slug): Path<String>, reques
     }
     .await;
     match result {
-        Ok(v) => bounded(v),
+        Ok(v) => bounded(StatusCode::OK, v),
         Err(e) => error_response(e),
     }
 }
@@ -248,7 +248,7 @@ async fn create(State(state): State<Arc<State2>>, Path(slug): Path<String>, requ
     }
     .await;
     match result {
-        Ok(v) => bounded(v),
+        Ok(v) => bounded(StatusCode::CREATED, v),
         Err(e) => error_response(e),
     }
 }
@@ -399,11 +399,11 @@ mod tests {
         let addr = server(Probe { seen: seen.clone(), fail: None }).await;
         // TS route parity: absent Origin is served on POST too.
         let (status, body, headers) = http(addr, post(PATH, None, Some("key-0001"), BODY)).await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 201);
         assert_eq!(body, serde_json::json!({"data":{"id":"products-key-0001","version":1}}));
         assert!(headers.contains("cache-control: private, no-store"), "{headers}");
         let (status, body, _) = http(addr, post(PATH, Some(ORIGIN), Some("key-0002"), BODY)).await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 201);
         assert_eq!(body, serde_json::json!({"data":{"id":"products-key-0002","version":1}}));
         assert_eq!(
             seen.lock().unwrap().as_slice(),

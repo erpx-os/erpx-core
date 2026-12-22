@@ -2292,6 +2292,18 @@ async fn convert_copies_the_quote_into_one_draft_sales_order() {
         .await
         .unwrap();
         assert_eq!(count, 1);
+        let effects: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM commerce_order_lines WHERE order_id=$1),\
+             (SELECT count(*) FROM command_receipts WHERE command_id=$2),\
+             (SELECT count(*) FROM audit_events WHERE command_id=$2),\
+             (SELECT count(*) FROM outbox_events WHERE command_id=$2)",
+        )
+        .bind(&sales_id)
+        .bind(key)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(effects, (1, 1, 1, 1));
 
         let error = run_error(
             &pool,
@@ -2305,6 +2317,20 @@ async fn convert_copies_the_quote_into_one_draft_sales_order() {
         )
         .await;
         assert_eq!(error.code, "CONFLICT");
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_orders WHERE source_id='quote-confirmed'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='commerce-order-convert-0002'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 0);
     })
     .await;
 }

@@ -266,6 +266,12 @@ pub struct PriceWorkspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceDetail {
+    pub list: PriceList,
+    pub items: Vec<PriceItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PriceReceipt {
     pub id: String,
     pub status: String,
@@ -379,6 +385,108 @@ pub struct CuInput {
 pub struct CuReceipt {
     pub id: String,
     pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupRow {
+    pub id: String,
+    pub company_id: String,
+    pub left_customer_id: String,
+    pub right_customer_id: String,
+    pub left_name: String,
+    pub right_name: String,
+    pub left_code: String,
+    pub right_code: String,
+    pub left_tax_registration: Option<String>,
+    pub right_tax_registration: Option<String>,
+    pub left_status: String,
+    pub right_status: String,
+    pub left_merged_into_id: Option<String>,
+    pub right_merged_into_id: Option<String>,
+    pub status: String,
+    pub canonical_customer_id: Option<String>,
+    pub evidence: String,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub actor_eligible: bool,
+    pub can_review: bool,
+    pub can_reopen: bool,
+    pub can_merge: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupEvent {
+    pub id: String,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub canonical_customer_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupDetail {
+    pub row: CuDupRow,
+    pub history: Vec<CuDupEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuAxRow {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub customer_id: String,
+    pub email: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuAxEvent {
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuAxRead {
+    pub binding_version: i64,
+    pub user_id: String,
+    pub read_at: i64,
+    pub projection_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuAxDetail {
+    pub row: CuAxRow,
+    pub events: Vec<CuAxEvent>,
+    pub reads: Vec<CuAxRead>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuIxRow {
+    pub id: String,
+    pub customer_id: String,
+    pub customer_name: String,
+    pub customer_code: String,
+    pub status: String,
+    pub evidence: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub can_review: bool,
+    pub can_resubmit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuIxView {
+    pub rows: Vec<CuIxRow>,
+    pub can_create: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -514,6 +622,32 @@ pub struct FuReceipt {
     pub id: String,
     pub version: i64,
     pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MkcCandidate {
+    pub id: String,
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub form_name: String,
+    pub status: String,
+    pub crm_lead_id: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MkcEvent {
+    pub id: String,
+    pub version: i64,
+    pub event_type: String,
+    pub channel: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MkcDetail {
+    pub candidate: MkcCandidate,
+    pub history: Vec<MkcEvent>,
 }
 
 pub const NT_CHANNELS: [&str; 4] = ["phone", "email", "meeting", "other"];
@@ -1563,6 +1697,131 @@ pub struct EcListing {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcChannel {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub channel_type: String,
+    pub configuration_json: String,
+    pub status: String,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcCheckout {
+    pub id: String,
+    pub cart_id: String,
+    pub cart_version: i64,
+    pub sales_order_id: String,
+    pub sales_order_version: i64,
+    pub status: String,
+    pub created_by: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub channel_id: String,
+    pub party_id: String,
+    pub warehouse_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub number: String,
+    pub order_state: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnRoute {
+    Login,
+    ProductEntry,
+}
+
+impl EnRoute {
+    pub fn path(self) -> &'static str {
+        match self {
+            EnRoute::Login => "/login",
+            EnRoute::ProductEntry => "/product-entry",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnOutcome {
+    SignInForm,
+    SignInRedirect,
+    Workspace,
+    NotFound,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnRecord {
+    pub route: EnRoute,
+    pub company: Option<String>,
+    pub signed_in: bool,
+    pub directory: bool,
+    pub registration: bool,
+    pub outcome: EnOutcome,
+}
+
+pub fn en_route(path: &str) -> Option<EnRoute> {
+    match path {
+        "/login" => Some(EnRoute::Login),
+        "/product-entry" => Some(EnRoute::ProductEntry),
+        _ => None,
+    }
+}
+
+pub fn en_record(
+    route: EnRoute,
+    host: Option<&str>,
+    context: Option<&Context>,
+    directory: bool,
+    registration: bool,
+    failed: bool,
+) -> Result<EnRecord, SalesError> {
+    let company = context
+        .map(|held| held.company().to_owned())
+        .filter(|held| !held.is_empty());
+    let signed_in = company.is_some();
+    let base = EnRecord {
+        route,
+        company,
+        signed_in,
+        directory: false,
+        registration: false,
+        outcome: EnOutcome::NotFound,
+    };
+    match route {
+        EnRoute::Login => Ok(EnRecord {
+            directory,
+            registration,
+            outcome: EnOutcome::SignInForm,
+            ..base
+        }),
+        EnRoute::ProductEntry => {
+            if host != Some("sales") {
+                return Ok(base);
+            }
+            if failed {
+                return Err(SalesError::Unavailable(
+                    "sales workspace entry unavailable".into(),
+                ));
+            }
+            Ok(EnRecord {
+                outcome: if signed_in {
+                    EnOutcome::Workspace
+                } else {
+                    EnOutcome::SignInRedirect
+                },
+                ..base
+            })
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SalesError {
     Unauthorized,
     Forbidden,
@@ -1753,6 +2012,13 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn price_list_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<PriceDetail>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "price-list detail is not available from this source".into(),
+            ))
+        })
+    }
     fn create_price_list<'a>(
         &'a self,
         _input: &'a PriceInput,
@@ -1820,6 +2086,13 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "follow-up detail is not available from this source".into(),
+            ))
+        })
+    }
+    fn marketing_candidate_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<MkcDetail>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "marketing candidate detail is not available from this source".into(),
             ))
         })
     }
@@ -2168,6 +2441,20 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn ecommerce_channel<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EcChannel>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "ecommerce channel is not available from this source".into(),
+            ))
+        })
+    }
+    fn ecommerce_checkout<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EcCheckout>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "ecommerce checkout is not available from this source".into(),
+            ))
+        })
+    }
     fn create_lead<'a>(&'a self, _input: &'a PlLeadIn, _key: &'a str) -> Fut<'a, PlLeadReceipt> {
         Box::pin(async move {
             Err(SalesError::Unavailable(
@@ -2242,6 +2529,33 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "customer saving is not available from this source".into(),
+            ))
+        })
+    }
+    fn customer_duplicate_detail<'a>(
+        &'a self,
+        _review_id: &'a str,
+    ) -> Fut<'a, Option<CuDupDetail>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer duplicate review is not available from this source".into(),
+            ))
+        })
+    }
+    fn customer_access_detail<'a>(
+        &'a self,
+        _access_id: &'a str,
+    ) -> Fut<'a, Option<CuAxDetail>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer access review is not available from this source".into(),
+            ))
+        })
+    }
+    fn customer_identity_workspace<'a>(&'a self) -> Fut<'a, CuIxView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer identity reviews are not available from this source".into(),
             ))
         })
     }
@@ -2575,7 +2889,14 @@ fn line_of(row: &Value) -> Option<Line> {
     })
 }
 
-fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, SalesError> {
+fn detail_of(
+    data: &Value,
+    kind: &str,
+    id: &str,
+    company: Option<&str>,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Result<Option<Detail>, SalesError> {
     let bad = || SalesError::Unavailable("malformed sales document detail".into());
     let row = data
         .get("order")
@@ -2593,6 +2914,34 @@ fn detail_of(data: &Value, kind: &str, id: &str) -> Result<Option<Detail>, Sales
     let doc = doc_of(row, kind).ok_or_else(bad)?;
     if doc.id != id {
         return Err(SalesError::Unavailable("sales document id mismatch".into()));
+    }
+    let scope_text = |key: &str| -> Result<Option<String>, SalesError> {
+        match row.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            _ => Err(bad()),
+        }
+    };
+    if let Some(want) = company {
+        if scope_text("company_id")?.as_deref() != Some(want) {
+            return Err(SalesError::Unavailable(
+                "sales document company mismatch".into(),
+            ));
+        }
+    }
+    if let Some(want) = branch {
+        if scope_text("branch_id")?.as_deref() != Some(want) {
+            return Err(SalesError::Unavailable(
+                "sales document branch mismatch".into(),
+            ));
+        }
+    }
+    if let Some(want) = department {
+        if scope_text("department_id")?.as_deref() != Some(want) {
+            return Err(SalesError::Unavailable(
+                "sales document department mismatch".into(),
+            ));
+        }
     }
     let version = num_req(row, "version")
         .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
@@ -2828,6 +3177,7 @@ fn fulfill_receipt_of(
     data: &Value,
     id: &str,
     expected_version: i64,
+    key: &str,
 ) -> Result<FulfillReceipt, SalesError> {
     let bad = || SalesError::Unavailable("malformed fulfillment receipt".into());
     let row = data.as_object().ok_or_else(bad)?;
@@ -2841,8 +3191,10 @@ fn fulfill_receipt_of(
         ));
     }
     let fulfillment_id = text_req(data, &["fulfillmentId"]).ok_or_else(bad)?;
-    if fulfillment_id.len() > 200 {
-        return Err(bad());
+    if fulfillment_id != format!("delivery-{key}") {
+        return Err(SalesError::Unavailable(
+            "fulfillment receipt delivery id mismatch".into(),
+        ));
     }
     let state = text_req(data, &["state"]).ok_or_else(bad)?;
     if !matches!(state.as_str(), "partially_fulfilled" | "fulfilled") {
@@ -3000,14 +3352,16 @@ fn cn_reconcile_receipt_of(
     })
 }
 
-fn rt_request_receipt_of(data: &Value) -> Result<RtReceipt, SalesError> {
+fn rt_request_receipt_of(data: &Value, key: &str) -> Result<RtReceipt, SalesError> {
     let bad = || SalesError::Unavailable("malformed customer return receipt".into());
     if !exact_keys(data, &["id", "orderId", "status", "version"]) {
         return Err(bad());
     }
     let id = text_req(data, &["id"]).ok_or_else(bad)?;
-    if id.len() > 200 {
-        return Err(bad());
+    if id != format!("return-{key}") {
+        return Err(SalesError::Unavailable(
+            "customer return receipt id mismatch".into(),
+        ));
     }
     let order_id = text_req(data, &["orderId"]).ok_or_else(bad)?;
     if order_id.len() > 200 {
@@ -3450,6 +3804,72 @@ fn ec_cart_summary_of(
     })
 }
 
+fn ec_channel_of(row: &Value, company: &str) -> Option<EcChannel> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "company_id",
+            "name",
+            "channel_type",
+            "configuration_json",
+            "status",
+            "created_by",
+            "reviewed_by",
+            "version",
+            "created_at",
+            "updated_at",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let company_id = text_req(row, &["company_id"])?;
+    let name = text_req(row, &["name"])?;
+    let channel_type = text_req(row, &["channel_type"])?;
+    let configuration_json = text_req(row, &["configuration_json"])?;
+    let status = text_req(row, &["status"])?;
+    let created_by = text_req(row, &["created_by"])?;
+    if !id_like(&id)
+        || !id_like(&company_id)
+        || company_id != company
+        || !pl_text_ok(&name, 2048, false)
+        || !matches!(channel_type.as_str(), "web" | "marketplace" | "social")
+        || !pl_text_ok(&configuration_json, 64 * 1024, false)
+        || !matches!(status.as_str(), "draft" | "active" | "rejected" | "retired")
+        || !id_like(&created_by)
+    {
+        return None;
+    }
+    let reviewed_by = null_text(row, "reviewed_by")?;
+    if reviewed_by.as_deref().is_some_and(|held| !id_like(held)) {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    let created_at = num_req(row, "created_at")?;
+    let updated_at = num_req(row, "updated_at")?;
+    if !(1..=MAX_SAFE_VERSION).contains(&version)
+        || !(0..=MAX_SAFE_VERSION).contains(&created_at)
+        || !(0..=MAX_SAFE_VERSION).contains(&updated_at)
+        || updated_at < created_at
+    {
+        return None;
+    }
+    Some(EcChannel {
+        id,
+        company_id,
+        name,
+        channel_type,
+        configuration_json,
+        status,
+        created_by,
+        reviewed_by,
+        version,
+        created_at,
+        updated_at,
+    })
+}
+
 fn ec_carts_of(
     body: &str,
     company: &str,
@@ -3461,10 +3881,18 @@ fn ec_carts_of(
     if !exact_keys(&root, &["channels", "carts"]) {
         return Err(bad());
     }
-    root.get("channels")
+    let channels = root
+        .get("channels")
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= EC_LIST_MAX)
         .ok_or_else(bad)?;
+    let mut channel_ids: BTreeSet<String> = BTreeSet::new();
+    for row in channels {
+        let channel = ec_channel_of(row, company).ok_or_else(bad)?;
+        if !channel_ids.insert(channel.id) {
+            return Err(bad());
+        }
+    }
     let rows = root
         .get("carts")
         .and_then(Value::as_array)
@@ -3480,6 +3908,49 @@ fn ec_carts_of(
         carts.push(cart);
     }
     Ok(carts)
+}
+
+fn ec_channel_lookup(
+    body: &str,
+    id: &str,
+    company: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Result<Option<EcChannel>, SalesError> {
+    let bad = || SalesError::Unavailable("malformed ecommerce channel".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
+    if !exact_keys(&root, &["channels", "carts"]) {
+        return Err(bad());
+    }
+    let channels = root
+        .get("channels")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= EC_LIST_MAX)
+        .ok_or_else(bad)?;
+    let mut found = None;
+    let mut channel_ids: BTreeSet<String> = BTreeSet::new();
+    for row in channels {
+        let channel = ec_channel_of(row, company).ok_or_else(bad)?;
+        if !channel_ids.insert(channel.id.clone()) {
+            return Err(bad());
+        }
+        if channel.id == id {
+            found = Some(channel);
+        }
+    }
+    let rows = root
+        .get("carts")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= EC_LIST_MAX)
+        .ok_or_else(bad)?;
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let cart = ec_cart_summary_of(row, company, branch, department).ok_or_else(bad)?;
+        if !ids.insert(cart.id) {
+            return Err(bad());
+        }
+    }
+    Ok(found)
 }
 
 fn ec_listing_of(row: &Value, company: &str) -> Option<EcListing> {
@@ -3620,6 +4091,135 @@ fn ec_listing_lookup(
     Ok(found)
 }
 
+fn ec_checkout_of(
+    body: &str,
+    id: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Result<EcCheckout, SalesError> {
+    let bad = || SalesError::Unavailable("malformed ecommerce checkout".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
+    if !exact_keys(&root, &["checkout"]) {
+        return Err(bad());
+    }
+    let data = root.get("checkout").ok_or_else(bad)?;
+    if !exact_keys(
+        data,
+        &[
+            "id",
+            "cart_id",
+            "cart_version",
+            "sales_order_id",
+            "sales_order_version",
+            "status",
+            "created_by",
+            "version",
+            "created_at",
+            "updated_at",
+            "channel_id",
+            "party_id",
+            "warehouse_id",
+            "branch_id",
+            "department_id",
+            "number",
+            "order_state",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if !cart_id_like(&rid) {
+        return Err(bad());
+    }
+    if rid != id {
+        return Err(SalesError::Unavailable(
+            "ecommerce checkout id mismatch".into(),
+        ));
+    }
+    let cart_id = text_req(data, &["cart_id"]).ok_or_else(bad)?;
+    let sales_order_id = text_req(data, &["sales_order_id"]).ok_or_else(bad)?;
+    let created_by = text_req(data, &["created_by"]).ok_or_else(bad)?;
+    let channel_id = text_req(data, &["channel_id"]).ok_or_else(bad)?;
+    let party_id = text_req(data, &["party_id"]).ok_or_else(bad)?;
+    let warehouse_id = text_req(data, &["warehouse_id"]).ok_or_else(bad)?;
+    let branch_id = text_req(data, &["branch_id"]).ok_or_else(bad)?;
+    if !cart_id_like(&cart_id)
+        || !cart_id_like(&sales_order_id)
+        || !cart_id_like(&created_by)
+        || !cart_id_like(&channel_id)
+        || !cart_id_like(&party_id)
+        || !cart_id_like(&warehouse_id)
+        || !cart_id_like(&branch_id)
+        || branch.is_some_and(|held| held != branch_id)
+    {
+        return Err(bad());
+    }
+    let department_id = null_text(data, "department_id").ok_or_else(bad)?;
+    if department_id
+        .as_deref()
+        .is_some_and(|held| !cart_id_like(held))
+        || department.is_some_and(|held| department_id.as_deref() != Some(held))
+    {
+        return Err(bad());
+    }
+    let status = text_req(data, &["status"]).ok_or_else(bad)?;
+    if !matches!(
+        status.as_str(),
+        "submitted" | "confirmed" | "partially_fulfilled" | "fulfilled" | "cancelled"
+    ) {
+        return Err(bad());
+    }
+    let number = text_req(data, &["number"]).ok_or_else(bad)?;
+    let order_state = text_req(data, &["order_state"]).ok_or_else(bad)?;
+    if !pl_text_ok(&number, 512, false)
+        || !matches!(
+            order_state.as_str(),
+            "draft"
+                | "submitted"
+                | "confirmed"
+                | "partially_fulfilled"
+                | "fulfilled"
+                | "converted"
+                | "cancelled"
+        )
+    {
+        return Err(bad());
+    }
+    let cart_version = num_req(data, "cart_version").ok_or_else(bad)?;
+    let sales_order_version = num_req(data, "sales_order_version").ok_or_else(bad)?;
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    let created_at = num_req(data, "created_at").ok_or_else(bad)?;
+    let updated_at = num_req(data, "updated_at").ok_or_else(bad)?;
+    if !(1..=MAX_SAFE_VERSION).contains(&cart_version)
+        || !(1..=MAX_SAFE_VERSION).contains(&sales_order_version)
+        || !(1..=MAX_SAFE_VERSION).contains(&version)
+        || !(0..=MAX_SAFE_VERSION).contains(&created_at)
+        || !(0..=MAX_SAFE_VERSION).contains(&updated_at)
+        || updated_at < created_at
+    {
+        return Err(bad());
+    }
+    Ok(EcCheckout {
+        id: rid,
+        cart_id,
+        cart_version,
+        sales_order_id,
+        sales_order_version,
+        status,
+        created_by,
+        version,
+        created_at,
+        updated_at,
+        channel_id,
+        party_id,
+        warehouse_id,
+        branch_id,
+        department_id,
+        number,
+        order_state,
+    })
+}
+
 fn rt_line_of(row: &Value) -> Option<RtLine> {
     if !exact_keys(
         row,
@@ -3708,7 +4308,7 @@ fn rt_lines_of(data: &Value) -> Result<Vec<RtLine>, SalesError> {
         .ok_or_else(bad)
 }
 
-fn st_receipt_of(data: &Value) -> Result<StReceipt, SalesError> {
+fn st_receipt_of(data: &Value, key: &str) -> Result<StReceipt, SalesError> {
     let bad = || SalesError::Unavailable("malformed invoice settlement receipt".into());
     if !exact_keys(data, &["id", "paymentId", "outstandingMinor"]) {
         return Err(bad());
@@ -3721,6 +4321,11 @@ fn st_receipt_of(data: &Value) -> Result<StReceipt, SalesError> {
         Some(Value::String(text)) if text.len() <= 200 => text.clone(),
         _ => return Err(bad()),
     };
+    if !payment_id.is_empty() && payment_id != format!("payment-{key}") {
+        return Err(SalesError::Unavailable(
+            "invoice settlement receipt payment mismatch".into(),
+        ));
+    }
     let outstanding_minor = num_req(data, "outstandingMinor")
         .filter(|value| (0..=MAX_SAFE_VERSION).contains(value))
         .ok_or_else(bad)?;
@@ -4016,6 +4621,28 @@ fn workspace_of(root: &Value, company: Option<&str>) -> Result<PriceWorkspace, S
     Ok(PriceWorkspace { lists, items })
 }
 
+fn price_detail_of(
+    root: &Value,
+    id: &str,
+    company: &str,
+) -> Result<Option<PriceDetail>, SalesError> {
+    let workspace = workspace_of(root, Some(company))?;
+    let Some(list) = workspace.lists.into_iter().find(|held| held.id == id) else {
+        return Ok(None);
+    };
+    let mut items: Vec<PriceItem> = workspace
+        .items
+        .into_iter()
+        .filter(|item| item.price_list_id == id)
+        .collect();
+    items.sort_by(|left, right| {
+        left.ordinal
+            .cmp(&right.ordinal)
+            .then(left.id.cmp(&right.id))
+    });
+    Ok(Some(PriceDetail { list, items }))
+}
+
 fn price_receipt_of(
     data: &Value,
     id: &str,
@@ -4303,7 +4930,7 @@ fn cu_customer_of(row: &Value) -> Option<CuCustomer> {
     })
 }
 
-fn cu_view_of(data: &Value) -> Result<CuView, SalesError> {
+fn cu_view_of(data: &Value, company: Option<&str>) -> Result<CuView, SalesError> {
     let bad = || SalesError::Unavailable("malformed sales customers".into());
     let currency = svc_text(data, "currency", 3).ok_or_else(bad)?;
     if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
@@ -4320,6 +4947,15 @@ fn cu_view_of(data: &Value) -> Result<CuView, SalesError> {
     for row in rows {
         if row.get("kind").and_then(Value::as_str) != Some("customer") {
             continue;
+        }
+        let held_company = cu_dup_bounded(row, "company_id", 1, 200)
+            .filter(|value| id_like(value))
+            .ok_or_else(bad)?;
+        if company.is_some_and(|want| want != held_company) {
+            return Err(bad());
+        }
+        if !matches!(row.get("person_id"), None | Some(Value::Null)) {
+            return Err(bad());
         }
         let customer = cu_customer_of(row).ok_or_else(bad)?;
         if customer.currency != currency
@@ -4425,6 +5061,293 @@ fn cu_receipt_of(data: &Value, want_id: &str, want_version: i64) -> Result<CuRec
     Ok(CuReceipt { id, version })
 }
 
+fn cu_dup_bounded(row: &Value, key: &str, min: usize, max: usize) -> Option<String> {
+    let text = row.get(key)?.as_str()?;
+    let count = text.chars().count();
+    ((min..=max).contains(&count) && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+fn cu_dup_bool(row: &Value, key: &str) -> Option<bool> {
+    row.get(key).and_then(Value::as_bool)
+}
+
+fn cu_dup_opt_id(row: &Value, key: &str) -> Option<Option<String>> {
+    null_text(row, key).and_then(|value| match &value {
+        None => Some(None),
+        Some(id) if id_like(id) => Some(Some(id.clone())),
+        Some(_) => None,
+    })
+}
+
+fn cu_dup_row_of(row: &Value) -> Option<CuDupRow> {
+    let parsed = CuDupRow {
+        id: cu_dup_bounded(row, "id", 1, 200)?,
+        company_id: cu_dup_bounded(row, "company_id", 1, 200)?,
+        left_customer_id: cu_dup_bounded(row, "left_customer_id", 1, 200)?,
+        right_customer_id: cu_dup_bounded(row, "right_customer_id", 1, 200)?,
+        left_name: cu_dup_bounded(row, "left_name", 1, 300)?,
+        right_name: cu_dup_bounded(row, "right_name", 1, 300)?,
+        left_code: cu_dup_bounded(row, "left_code", 0, 200)?,
+        right_code: cu_dup_bounded(row, "right_code", 0, 200)?,
+        left_tax_registration: null_text(row, "left_tax_registration")
+            .filter(|value| value.as_deref().is_none_or(|text| text.chars().count() <= 200 && !text.chars().any(char::is_control)))?,
+        right_tax_registration: null_text(row, "right_tax_registration")
+            .filter(|value| value.as_deref().is_none_or(|text| text.chars().count() <= 200 && !text.chars().any(char::is_control)))?,
+        left_status: text_req(row, &["left_status"])?,
+        right_status: text_req(row, &["right_status"])?,
+        left_merged_into_id: cu_dup_opt_id(row, "left_merged_into_id")?,
+        right_merged_into_id: cu_dup_opt_id(row, "right_merged_into_id")?,
+        status: text_req(row, &["status"])?,
+        canonical_customer_id: cu_dup_opt_id(row, "canonical_customer_id")?,
+        evidence: cu_dup_bounded(row, "evidence", 3, 2000)?,
+        created_by: cu_dup_bounded(row, "created_by", 1, 200)?,
+        reviewed_by: cu_dup_opt_id(row, "reviewed_by")?,
+        version: num_req(row, "version")?,
+        created_at: num_req(row, "created_at")?,
+        updated_at: num_req(row, "updated_at")?,
+        actor_eligible: cu_dup_bool(row, "actor_eligible")?,
+        can_review: cu_dup_bool(row, "canReview")?,
+        can_reopen: cu_dup_bool(row, "canReopen")?,
+        can_merge: cu_dup_bool(row, "canMerge")?,
+    };
+    if !id_like(&parsed.id)
+        || !id_like(&parsed.company_id)
+        || !id_like(&parsed.left_customer_id)
+        || !id_like(&parsed.right_customer_id)
+        || parsed.left_customer_id == parsed.right_customer_id
+        || !matches!(parsed.left_status.as_str(), "active" | "blocked")
+        || !matches!(parsed.right_status.as_str(), "active" | "blocked")
+        || !matches!(parsed.status.as_str(), "pending" | "distinct" | "duplicate" | "merged")
+        || !id_like(&parsed.created_by)
+        || !(1..=MAX_SAFE_VERSION).contains(&parsed.version)
+        || !(0..=MAX_SAFE_VERSION).contains(&parsed.created_at)
+        || !(0..=MAX_SAFE_VERSION).contains(&parsed.updated_at)
+        || (parsed.can_review && parsed.status != "pending")
+        || (parsed.can_merge && parsed.status != "duplicate")
+        || (parsed.can_reopen && matches!(parsed.status.as_str(), "pending" | "merged"))
+        || (parsed.can_review && !parsed.actor_eligible)
+        || (parsed.can_merge && !parsed.actor_eligible)
+        || (parsed.can_reopen && !parsed.actor_eligible)
+    {
+        return None;
+    }
+    match parsed.status.as_str() {
+        "pending" | "distinct" => {
+            if parsed.canonical_customer_id.is_some() {
+                return None;
+            }
+        }
+        _ => {
+            let canonical = parsed.canonical_customer_id.as_deref()?;
+            if canonical != parsed.left_customer_id && canonical != parsed.right_customer_id {
+                return None;
+            }
+        }
+    }
+    Some(parsed)
+}
+
+fn cu_dup_event_of(row: &Value) -> Option<CuDupEvent> {
+    let parsed = CuDupEvent {
+        id: cu_dup_bounded(row, "id", 1, 200)?,
+        version: num_req(row, "version")?,
+        action: cu_dup_bounded(row, "action", 1, 200)?,
+        actor_id: cu_dup_bounded(row, "actor_id", 1, 200)?,
+        reason: cu_dup_bounded(row, "reason", 3, 2000)?,
+        canonical_customer_id: cu_dup_opt_id(row, "canonical_customer_id")?,
+        created_at: num_req(row, "created_at")?,
+    };
+    (id_like(&parsed.id)
+        && (1..=1_000_000).contains(&parsed.version)
+        && id_like(&parsed.actor_id)
+        && (0..=MAX_SAFE_VERSION).contains(&parsed.created_at))
+    .then_some(parsed)
+}
+
+fn cu_dup_detail_of(
+    data: &Value,
+    review_id: &str,
+    company: Option<&str>,
+) -> Result<CuDupDetail, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer duplicate review".into());
+    let row = data
+        .get("row")
+        .and_then(cu_dup_row_of)
+        .filter(|parsed| parsed.id == review_id)
+        .filter(|parsed| company.is_none_or(|held| held == parsed.company_id))
+        .ok_or_else(bad)?;
+    let history_rows = data
+        .get("history")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 500)
+        .ok_or_else(bad)?;
+    let mut history = Vec::new();
+    let mut previous = 0i64;
+    for entry in history_rows {
+        let parsed = cu_dup_event_of(entry).ok_or_else(bad)?;
+        if parsed.version <= previous
+            || history.iter().any(|seen: &CuDupEvent| seen.id == parsed.id)
+        {
+            return Err(bad());
+        }
+        previous = parsed.version;
+        history.push(parsed);
+    }
+    Ok(CuDupDetail { row, history })
+}
+
+fn cu_ax_email_of(row: &Value) -> Option<String> {
+    let email = row.get("email")?.as_str()?;
+    let held = email.trim().to_ascii_lowercase();
+    (held == email
+        && (3..=254).contains(&held.chars().count())
+        && !held.is_empty()
+        && cu_email_ok(&held))
+    .then_some(held)
+}
+
+fn cu_ax_row_of(row: &Value, company: Option<&str>) -> Option<CuAxRow> {
+    let held_company = cu_dup_bounded(row, "company_id", 1, 200)?;
+    if !id_like(&held_company) || !company.is_none_or(|want| want == held_company) {
+        return None;
+    }
+    let parsed = CuAxRow {
+        id: cu_dup_bounded(row, "id", 1, 200)?,
+        number: cu_dup_bounded(row, "number", 1, 200)?,
+        status: text_req(row, &["status"])?,
+        customer_id: cu_dup_bounded(row, "customer_id", 1, 200)?,
+        email: cu_ax_email_of(row)?,
+        version: num_req(row, "version")?,
+    };
+    (id_like(&parsed.id)
+        && id_like(&parsed.customer_id)
+        && matches!(
+            parsed.status.as_str(),
+            "pending" | "approved" | "rejected" | "revoked"
+        )
+        && (1..=MAX_SAFE_VERSION).contains(&parsed.version))
+    .then_some(parsed)
+}
+
+fn cu_ax_event_of(row: &Value) -> Option<CuAxEvent> {
+    let parsed = CuAxEvent {
+        version: num_req(row, "version")?,
+        action: cu_dup_bounded(row, "action", 1, 200)?,
+        actor_id: cu_dup_bounded(row, "actor_id", 1, 200)?,
+        reason: cu_dup_bounded(row, "reason", 3, 2000)?,
+        created_at: num_req(row, "created_at")?,
+    };
+    ((1..=1_000_000).contains(&parsed.version)
+        && parsed.action.trim() == parsed.action
+        && id_like(&parsed.actor_id)
+        && parsed.reason.trim() == parsed.reason
+        && (0..=MAX_SAFE_VERSION).contains(&parsed.created_at))
+    .then_some(parsed)
+}
+
+fn cu_ax_read_of(row: &Value) -> Option<CuAxRead> {
+    let parsed = CuAxRead {
+        binding_version: num_req(row, "binding_version")?,
+        user_id: cu_dup_bounded(row, "user_id", 1, 200)?,
+        read_at: num_req(row, "read_at")?,
+        projection_version: cu_dup_bounded(row, "projection_version", 1, 200)?,
+    };
+    ((1..=MAX_SAFE_VERSION).contains(&parsed.binding_version)
+        && id_like(&parsed.user_id)
+        && (0..=MAX_SAFE_VERSION).contains(&parsed.read_at))
+    .then_some(parsed)
+}
+
+fn cu_ax_detail_of(
+    data: &Value,
+    access_id: &str,
+    company: Option<&str>,
+) -> Result<CuAxDetail, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer access review".into());
+    let row = data
+        .get("binding")
+        .and_then(|binding| cu_ax_row_of(binding, company))
+        .filter(|parsed| parsed.id == access_id)
+        .ok_or_else(bad)?;
+    let event_rows = data
+        .get("events")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 500)
+        .ok_or_else(bad)?;
+    let mut events = Vec::new();
+    let mut previous = 0i64;
+    for entry in event_rows {
+        let parsed = cu_ax_event_of(entry).ok_or_else(bad)?;
+        if parsed.version <= previous {
+            return Err(bad());
+        }
+        previous = parsed.version;
+        events.push(parsed);
+    }
+    let read_rows = data
+        .get("reads")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut reads = Vec::new();
+    for entry in read_rows {
+        reads.push(cu_ax_read_of(entry).ok_or_else(bad)?);
+    }
+    Ok(CuAxDetail { row, events, reads })
+}
+
+fn cu_ix_row_of(row: &Value) -> Option<CuIxRow> {
+    let parsed = CuIxRow {
+        id: cu_dup_bounded(row, "id", 1, 200)?,
+        customer_id: cu_dup_bounded(row, "customer_id", 1, 200)?,
+        customer_name: cu_dup_bounded(row, "customer_name", 1, 300)?,
+        customer_code: cu_dup_bounded(row, "customer_code", 0, 200)?,
+        status: text_req(row, &["status"])?,
+        evidence: cu_dup_bounded(row, "evidence", 3, 2000)?,
+        version: num_req(row, "version")?,
+        created_at: num_req(row, "created_at")?,
+        updated_at: num_req(row, "updated_at")?,
+        can_review: cu_dup_bool(row, "canReview")?,
+        can_resubmit: cu_dup_bool(row, "canResubmit")?,
+    };
+    (id_like(&parsed.id)
+        && id_like(&parsed.customer_id)
+        && matches!(parsed.status.as_str(), "pending" | "applied" | "rejected")
+        && (1..=MAX_SAFE_VERSION).contains(&parsed.version)
+        && (0..=MAX_SAFE_VERSION).contains(&parsed.created_at)
+        && (0..=MAX_SAFE_VERSION).contains(&parsed.updated_at)
+        && !(parsed.can_review && parsed.status != "pending")
+        && !(parsed.can_resubmit && parsed.status != "rejected"))
+    .then_some(parsed)
+}
+
+fn cu_ix_view_of(data: &Value, company: Option<&str>) -> Result<CuIxView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer identity reviews".into());
+    let entries = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 200)
+        .ok_or_else(bad)?;
+    let mut rows = Vec::new();
+    for entry in entries {
+        let held = cu_dup_bounded(entry, "company_id", 1, 200)
+            .filter(|value| id_like(value))
+            .ok_or_else(bad)?;
+        if company.is_some_and(|want| want != held) {
+            return Err(bad());
+        }
+        let parsed = cu_ix_row_of(entry).ok_or_else(bad)?;
+        if rows.iter().any(|seen: &CuIxRow| seen.id == parsed.id) {
+            return Err(bad());
+        }
+        rows.push(parsed);
+    }
+    Ok(CuIxView {
+        rows,
+        can_create: cu_dup_bool(data, "canCreate").ok_or_else(bad)?,
+    })
+}
+
 fn tl_customer_ok(value: &str) -> bool {
     seg_ok(value)
         && id_like(value)
@@ -4450,6 +5373,12 @@ fn tl_customer_of(row: &Value, customer_id: &str) -> Option<TlCustomer> {
         return None;
     }
     Some(TlCustomer { id, name, code })
+}
+
+fn href_ok(value: &str) -> bool {
+    value.starts_with('/')
+        && !value.starts_with("//")
+        && !value.starts_with("/\\")
 }
 
 fn tl_item_of(row: &Value) -> Option<TlItem> {
@@ -4499,8 +5428,7 @@ fn tl_item_of(row: &Value) -> Option<TlItem> {
         || status.is_empty()
         || !(1..=MAX_SAFE_VERSION).contains(&version)
         || !(0..=MAX_SAFE_VERSION).contains(&at)
-        || !href.starts_with('/')
-        || href.starts_with("//")
+        || !href_ok(&href)
     {
         return None;
     }
@@ -4915,7 +5843,7 @@ fn fu_recipients_of(data: &Value) -> Option<Vec<FuRecipient>> {
     Some(out)
 }
 
-fn fu_view_of(data: &Value) -> Result<FuView, SalesError> {
+fn fu_view_of(data: &Value, order_id: Option<&str>) -> Result<FuView, SalesError> {
     let bad = || SalesError::Unavailable("malformed follow-up workspace".into());
     let object = data.as_object().ok_or_else(bad)?;
     for key in [
@@ -4957,6 +5885,15 @@ fn fu_view_of(data: &Value) -> Result<FuView, SalesError> {
             return Err(bad());
         }
         items.push(item);
+    }
+    if let Some(want) = order_id {
+        if order.as_ref().is_some_and(|source| source.id != want)
+            || items.iter().any(|item| item.order_id != want)
+        {
+            return Err(SalesError::Unavailable(
+                "follow-up workspace order mismatch".into(),
+            ));
+        }
     }
     Ok(FuView {
         order,
@@ -5033,13 +5970,87 @@ fn fu_detail_of(data: &Value, id: &str) -> Result<FuDetail, SalesError> {
     })
 }
 
-fn fu_receipt_of(data: &Value, id: Option<&str>, status: &str) -> Result<FuReceipt, SalesError> {
+fn mkc_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= 200
+        && !value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\' | '%'))
+}
+
+fn mkc_candidate_of(row: &Value) -> Option<MkcCandidate> {
+    let status = text_req(row, &["status"])?;
+    if !matches!(status.as_str(), "pending" | "handed_off" | "rejected") {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
+        return None;
+    }
+    let crm_lead_id = match row.get("crm_lead_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(_) => return None,
+    };
+    Some(MkcCandidate {
+        id: text_req(row, &["id"])?,
+        contact_name: text_req(row, &["contact_name"])?,
+        contact_detail: text_req(row, &["contact_detail"])?,
+        form_name: text_req(row, &["form_name"])?,
+        status,
+        crm_lead_id,
+        version,
+    })
+}
+
+fn mkc_event_of(row: &Value) -> Option<MkcEvent> {
+    let version = num_req(row, "version")?;
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
+        return None;
+    }
+    Some(MkcEvent {
+        id: text_req(row, &["id"])?,
+        version,
+        event_type: text_req(row, &["event_type"])?,
+        channel: text_req(row, &["channel"])?,
+        evidence: row.get("evidence")?.as_str()?.to_owned(),
+    })
+}
+
+fn mkc_detail_of(data: &Value, id: &str) -> Result<MkcDetail, SalesError> {
+    let bad = || SalesError::Unavailable("malformed marketing candidate detail".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    for key in ["candidate", "history"] {
+        if !object.contains_key(key) {
+            return Err(bad());
+        }
+    }
+    let candidate = mkc_candidate_of(data.get("candidate").ok_or_else(bad)?).ok_or_else(bad)?;
+    if candidate.id != id {
+        return Err(SalesError::Unavailable(
+            "marketing candidate detail id mismatch".into(),
+        ));
+    }
+    let rows = data
+        .get("history")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 5000)
+        .ok_or_else(bad)?;
+    let mut history = Vec::with_capacity(rows.len());
+    for row in rows {
+        history.push(mkc_event_of(row).ok_or_else(bad)?);
+    }
+    Ok(MkcDetail { candidate, history })
+}
+
+fn fu_receipt_of(data: &Value, id: &str, status: &str, version: i64) -> Result<FuReceipt, SalesError> {
     let bad = || SalesError::Unavailable("malformed follow-up receipt".into());
     if !exact_keys(data, &["id", "version", "status"]) {
         return Err(bad());
     }
     let rid = text_req(data, &["id"]).ok_or_else(bad)?;
-    if id.is_some_and(|held| held != rid) {
+    if rid != id {
         return Err(SalesError::Unavailable(
             "follow-up receipt id mismatch".into(),
         ));
@@ -5048,9 +6059,11 @@ fn fu_receipt_of(data: &Value, id: Option<&str>, status: &str) -> Result<FuRecei
     if found != status {
         return Err(bad());
     }
-    let version = num_req(data, "version")
-        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
-        .ok_or_else(bad)?;
+    if num_req(data, "version") != Some(version) {
+        return Err(SalesError::Unavailable(
+            "follow-up receipt version mismatch".into(),
+        ));
+    }
     Ok(FuReceipt {
         id: rid,
         version,
@@ -5669,7 +6682,7 @@ fn rep_options_of(row: &Value, key: &str) -> Option<Vec<RepOption>> {
     Some(out)
 }
 
-fn rep_view_of(root: &Value) -> Result<RepView, SalesError> {
+fn rep_view_of(root: &Value, filters: &RepFilters) -> Result<RepView, SalesError> {
     let bad = || SalesError::Unavailable("malformed sales report".into());
     let object = root.as_object().ok_or_else(bad)?;
     if object.len() > 3
@@ -5699,8 +6712,8 @@ fn rep_view_of(root: &Value) -> Result<RepView, SalesError> {
     ) {
         return Err(bad());
     }
-    let filters = data.get("filters").ok_or_else(bad)?;
-    let filter_object = filters.as_object().ok_or_else(bad)?;
+    let echo = data.get("filters").ok_or_else(bad)?;
+    let filter_object = echo.as_object().ok_or_else(bad)?;
     if filter_object.keys().any(|key| {
         !matches!(
             key.as_str(),
@@ -5711,8 +6724,8 @@ fn rep_view_of(root: &Value) -> Result<RepView, SalesError> {
     {
         return Err(bad());
     }
-    let from = rep_text(filters, "from", 10, false).ok_or_else(bad)?;
-    let to = rep_text(filters, "to", 10, false).ok_or_else(bad)?;
+    let from = rep_text(echo, "from", 10, false).ok_or_else(bad)?;
+    let to = rep_text(echo, "to", 10, false).ok_or_else(bad)?;
     if !valid_date(&from) || !valid_date(&to) {
         return Err(bad());
     }
@@ -5720,12 +6733,38 @@ fn rep_view_of(root: &Value) -> Result<RepView, SalesError> {
         if !filter_object.contains_key(key) {
             return Ok(None);
         }
-        rep_text(filters, key, 200, false).map(Some).ok_or_else(bad)
+        rep_text(echo, key, 200, false).map(Some).ok_or_else(bad)
     };
     let branch_id = echo_id("branchId")?;
     let property_id = echo_id("propertyId")?;
     let campaign_id = echo_id("campaignId")?;
     let owner_id = echo_id("ownerId")?;
+    let stale = || SalesError::Unavailable("sales report filter mismatch".into());
+    if rep_date(&filters.from)
+        .map_err(|_| bad())?
+        .is_some_and(|held| held != from)
+        || rep_date(&filters.to)
+            .map_err(|_| bad())?
+            .is_some_and(|held| held != to)
+    {
+        return Err(stale());
+    }
+    for (want, got) in [
+        (rep_filter_id(&filters.branch_id).map_err(|_| bad())?, &branch_id),
+        (
+            rep_filter_id(&filters.property_id).map_err(|_| bad())?,
+            &property_id,
+        ),
+        (
+            rep_filter_id(&filters.campaign_id).map_err(|_| bad())?,
+            &campaign_id,
+        ),
+        (rep_filter_id(&filters.owner_id).map_err(|_| bad())?, &owner_id),
+    ] {
+        if want != got.as_deref() {
+            return Err(stale());
+        }
+    }
     let access = rep_access_of(data.get("access").ok_or_else(bad)?).ok_or_else(bad)?;
     let metric_rows = data
         .get("metrics")
@@ -5917,7 +6956,7 @@ fn td_item_of(row: &Value) -> Option<TdItem> {
         return None;
     }
     let href = text_req(row, &["href"])?;
-    if !href.starts_with('/') || !td_bounded(&href, 500) {
+    if !href_ok(&href) || !td_bounded(&href, 500) {
         return None;
     }
     let status = text_req(row, &["status"])?;
@@ -6388,7 +7427,7 @@ fn pl_view_of(
         .ok_or_else(bad)?;
     let mut items = Vec::with_capacity(rows.len());
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut previous: Option<i64> = None;
+    let mut previous: Option<(i64, String)> = None;
     let stage = filters
         .stage
         .as_deref()
@@ -6399,10 +7438,11 @@ fn pl_view_of(
         if !seen.insert(item.id.clone()) {
             return Err(bad());
         }
-        if previous.is_some_and(|held| item.updated_at >= held) {
+        let current = (item.updated_at, item.id.clone());
+        if previous.as_ref().is_some_and(|held| current >= *held) {
             return Err(bad());
         }
-        previous = Some(item.updated_at);
+        previous = Some(current);
         items.push(item);
     }
     Ok(PlView {
@@ -6542,17 +7582,17 @@ fn pl_reply_of(body: &str) -> Result<Value, SalesError> {
     }
 }
 
-fn pl_create_receipt_of(data: &Value) -> Result<PlLeadReceipt, SalesError> {
+fn pl_create_receipt_of(data: &Value, key: &str) -> Result<PlLeadReceipt, SalesError> {
     let bad = || SalesError::Unavailable("malformed lead receipt".into());
     if !exact_keys(data, &["id", "version"]) {
         return Err(bad());
     }
     let id = text_req(data, &["id"]).ok_or_else(bad)?;
-    if !pl_id_ok(&id) {
-        return Err(bad());
+    if id != format!("lead-{key}") {
+        return Err(SalesError::Unavailable("lead receipt id mismatch".into()));
     }
     let version = num_req(data, "version").ok_or_else(bad)?;
-    if !(1..=MAX_SAFE_VERSION).contains(&version) {
+    if version != 1 {
         return Err(bad());
     }
     Ok(PlLeadReceipt {
@@ -9005,7 +10045,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            receipt_of(&data_of(&reply.body)?, id, action, expected_version, key)
+            let receipt = receipt_of(&data_of(&reply.body)?, id, action, expected_version, key)?;
+            self.transition_readback(id, &receipt).await?;
+            Ok(receipt)
         })
     }
 
@@ -9186,7 +10228,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version)
+            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version, key)
         })
     }
 
@@ -9310,7 +10352,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version)
+            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version, key)
         })
     }
 
@@ -9437,6 +10479,34 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             let root: Value = serde_json::from_str(&reply.body)
                 .map_err(|error| SalesError::Unavailable(error.to_string()))?;
             workspace_of(&root, self.context.as_ref().map(|held| held.company()))
+        })
+    }
+
+    fn price_list_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PriceDetail>> {
+        Box::pin(async move {
+            if !id_like(id) {
+                return Err(SalesError::Invalid("invalid price list id".into()));
+            }
+            let Some(context) = self.context.as_ref() else {
+                return Err(SalesError::Invalid(
+                    "price list context is required".into(),
+                ));
+            };
+            let company = context.company().to_owned();
+            if !id_like(&company) {
+                return Err(SalesError::Invalid(
+                    "price list context is required".into(),
+                ));
+            }
+            if context.branch().is_some_and(|held| !held.is_empty())
+                || context.department().is_some_and(|held| !held.is_empty())
+            {
+                return Err(SalesError::Forbidden);
+            }
+            let reply = self.get("/sales/price-list-workspace")?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| SalesError::Unavailable(error.to_string()))?;
+            price_detail_of(&root, id, &company)
         })
     }
 
@@ -9587,7 +10657,8 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
     fn customer_workspace<'a>(&'a self) -> Fut<'a, CuView> {
         Box::pin(async move {
             let reply = self.get("/commerce")?;
-            cu_view_of(&data_of(&reply.body)?)
+            let company = self.context.as_ref().map(|held| held.company());
+            cu_view_of(&data_of(&reply.body)?, company)
         })
     }
 
@@ -9672,6 +10743,66 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn customer_duplicate_detail<'a>(
+        &'a self,
+        review_id: &'a str,
+    ) -> Fut<'a, Option<CuDupDetail>> {
+        let review_id = review_id.to_owned();
+        Box::pin(async move {
+            if !id_like(&review_id) || review_id == "." || review_id == ".." {
+                return Err(SalesError::Invalid(
+                    "Choose a duplicate review available in this workspace.".into(),
+                ));
+            }
+            let suffix = format!("/customer-duplicates?id={}", escape(&review_id));
+            let Some(reply) =
+                self.get_opt(&suffix, &["CUSTOMER_DUPLICATE_NOT_FOUND"])?
+            else {
+                return Ok(None);
+            };
+            let company = self.context.as_ref().map(|held| held.company());
+            Ok(Some(cu_dup_detail_of(
+                &data_of(&reply.body)?,
+                &review_id,
+                company,
+            )?))
+        })
+    }
+
+    fn customer_access_detail<'a>(
+        &'a self,
+        access_id: &'a str,
+    ) -> Fut<'a, Option<CuAxDetail>> {
+        let access_id = access_id.to_owned();
+        Box::pin(async move {
+            if !id_like(&access_id) || access_id == "." || access_id == ".." {
+                return Err(SalesError::Invalid(
+                    "Choose a customer access review available in this workspace.".into(),
+                ));
+            }
+            let suffix = format!("/customer-access/{}/detail-history", escape(&access_id));
+            let Some(reply) =
+                self.get_opt(&suffix, &["CUSTOMER_ACCESS_NOT_FOUND"])?
+            else {
+                return Ok(None);
+            };
+            let company = self.context.as_ref().map(|held| held.company());
+            Ok(Some(cu_ax_detail_of(
+                &data_of(&reply.body)?,
+                &access_id,
+                company,
+            )?))
+        })
+    }
+
+    fn customer_identity_workspace<'a>(&'a self) -> Fut<'a, CuIxView> {
+        Box::pin(async move {
+            let reply = self.get("/customer-identity")?;
+            let company = self.context.as_ref().map(|held| held.company());
+            cu_ix_view_of(&data_of(&reply.body)?, company)
+        })
+    }
+
     fn followup_workspace<'a>(&'a self, order_id: Option<&'a str>) -> Fut<'a, FuView> {
         Box::pin(async move {
             let suffix = match order_id {
@@ -9687,7 +10818,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 None => "/customer-followups".to_owned(),
             };
             let reply = self.get(&suffix)?;
-            fu_view_of(&data_of(&reply.body)?)
+            fu_view_of(&data_of(&reply.body)?, order_id.map(str::trim))
         })
     }
 
@@ -9707,6 +10838,22 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn marketing_candidate_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<MkcDetail>> {
+        Box::pin(async move {
+            if id.is_empty() {
+                return Err(SalesError::Invalid("candidate id is required".into()));
+            }
+            if !mkc_id_ok(id) {
+                return Err(SalesError::Invalid("invalid candidate id".into()));
+            }
+            let suffix = format!("/marketing?id={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["MARKETING_CANDIDATE_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            Ok(Some(mkc_detail_of(&data_of(&reply.body)?, id)?))
+        })
+    }
+
     fn create_followup<'a>(&'a self, input: &'a FuCreate, key: &'a str) -> Fut<'a, FuReceipt> {
         Box::pin(async move {
             if !valid_command_key(key) {
@@ -9721,7 +10868,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            fu_receipt_of(&data_of(&reply.body)?, None, "open")
+            fu_receipt_of(&data_of(&reply.body)?, &format!("followup-{key}"), "open", 1)
         })
     }
 
@@ -9752,7 +10899,10 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            fu_receipt_of(&data_of(&reply.body)?, Some(id), input.action.status())
+            let want = expected_version.checked_add(1).ok_or_else(|| {
+                SalesError::Unavailable("follow-up receipt version mismatch".into())
+            })?;
+            fu_receipt_of(&data_of(&reply.body)?, id, input.action.status(), want)
         })
     }
 
@@ -9830,7 +10980,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             let reply = self.get(&suffix)?;
             let root: Value = serde_json::from_str(&reply.body)
                 .map_err(|error| SalesError::Unavailable(error.to_string()))?;
-            rep_view_of(&root)
+            rep_view_of(&root, filters)
         })
     }
 
@@ -9874,7 +11024,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            pl_create_receipt_of(&data_of(&reply.body)?)
+            pl_create_receipt_of(&data_of(&reply.body)?, key)
         })
     }
 
@@ -10322,9 +11472,8 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             )?;
             match &view.record {
                 Some(record) if record.id == held => Ok(Some(view)),
-                _ => Err(SalesError::Unavailable(
-                    "initial stock record mismatch".into(),
-                )),
+                None if !view.available => Ok(Some(view)),
+                _ => Ok(None),
             }
         })
     }
@@ -10736,7 +11885,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            rt_request_receipt_of(&data_of(&reply.body)?)
+            rt_request_receipt_of(&data_of(&reply.body)?, key)
         })
     }
 
@@ -10968,7 +12117,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            st_receipt_of(&data_of(&reply.body)?)
+            st_receipt_of(&data_of(&reply.body)?, key)
         })
     }
 
@@ -11066,6 +12215,73 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             ec_listing_lookup(&reply.body, id, &company)
         })
     }
+
+    fn ecommerce_channel<'a>(&'a self, id: &'a str) -> Fut<'a, Option<EcChannel>> {
+        Box::pin(async move {
+            if !id_like(id) {
+                return Err(SalesError::Invalid("invalid ecommerce channel id".into()));
+            }
+            let Some(context) = self.context.as_ref() else {
+                return Err(SalesError::Invalid(
+                    "ecommerce channel context is required".into(),
+                ));
+            };
+            let company = context.company().to_owned();
+            let branch = context.branch().map(str::to_owned);
+            let department = context.department().map(str::to_owned);
+            if !id_like(&company) {
+                return Err(SalesError::Invalid(
+                    "ecommerce channel context is required".into(),
+                ));
+            }
+            let reply = self.post("/ecommerce/lane39-workspace-lists", "{}", &[])?;
+            ec_channel_lookup(
+                &reply.body,
+                id,
+                &company,
+                branch.as_deref(),
+                department.as_deref(),
+            )
+        })
+    }
+
+    fn ecommerce_checkout<'a>(&'a self, id: &'a str) -> Fut<'a, Option<EcCheckout>> {
+        Box::pin(async move {
+            if !cart_id_like(id) {
+                return Err(SalesError::Invalid("invalid ecommerce checkout id".into()));
+            }
+            let Some(context) = self.context.as_ref() else {
+                return Err(SalesError::Invalid(
+                    "ecommerce checkout context is required".into(),
+                ));
+            };
+            let company = context.company().to_owned();
+            let branch = context.branch().map(str::to_owned);
+            let department = context.department().map(str::to_owned);
+            if !cart_id_like(&company)
+                || branch
+                    .as_deref()
+                    .is_some_and(|held| !cart_id_like(held))
+                || department
+                    .as_deref()
+                    .is_some_and(|held| !cart_id_like(held))
+            {
+                return Err(SalesError::Invalid(
+                    "ecommerce checkout context is required".into(),
+                ));
+            }
+            let suffix = format!("/ecommerce/checkouts/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["CHECKOUT_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            Ok(Some(ec_checkout_of(
+                &reply.body,
+                id,
+                branch.as_deref(),
+                department.as_deref(),
+            )?))
+        })
+    }
 }
 
 impl<T: Transport> HttpSalesPort<T> {
@@ -11085,7 +12301,40 @@ impl<T: Transport> HttpSalesPort<T> {
         let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {
             return Ok(None);
         };
-        detail_of(&data_of(&reply.body)?, kind, id)
+        detail_of(
+            &data_of(&reply.body)?,
+            kind,
+            id,
+            self.context.as_ref().map(|held| held.company()),
+            self.context.as_ref().and_then(|held| held.branch()),
+            self.context.as_ref().and_then(|held| held.department()),
+        )
+    }
+
+    async fn transition_readback(&self, id: &str, receipt: &Receipt) -> Result<(), SalesError> {
+        let unknown = || {
+            SalesError::Unavailable(
+                "transition acknowledged but readback outcome unknown; retry with the same idempotency key"
+                    .into(),
+            )
+        };
+        for kind in ["sales", "quote"] {
+            match self.get_detail(id, kind, "sales order id is required").await {
+                Ok(Some(detail)) => {
+                    return if detail.doc.id == receipt.id
+                        && detail.doc.state == receipt.state
+                        && detail.version == receipt.version
+                    {
+                        Ok(())
+                    } else {
+                        Err(unknown())
+                    };
+                }
+                Ok(None) => {}
+                Err(_) => return Err(unknown()),
+            }
+        }
+        Err(unknown())
     }
 
     async fn get_doc(
@@ -11618,6 +12867,38 @@ mod cn_tests {
     }
 
     #[test]
+    fn fu_receipt_binds_id_and_version() {
+        let data = serde_json::json!({"id": "followup-k1", "version": 1, "status": "open"});
+        assert_eq!(
+            fu_receipt_of(&data, "followup-k1", "open", 1).expect("bound"),
+            FuReceipt {
+                id: "followup-k1".to_owned(),
+                version: 1,
+                status: "open".to_owned(),
+            }
+        );
+        let wrong_id = serde_json::json!({"id": "followup-other", "version": 1, "status": "open"});
+        assert_eq!(
+            fu_receipt_of(&wrong_id, "followup-k1", "open", 1).expect_err("id mismatch"),
+            SalesError::Unavailable("follow-up receipt id mismatch".to_owned())
+        );
+        let wrong_version = serde_json::json!({"id": "followup-k1", "version": 9, "status": "open"});
+        assert_eq!(
+            fu_receipt_of(&wrong_version, "followup-k1", "open", 1).expect_err("version mismatch"),
+            SalesError::Unavailable("follow-up receipt version mismatch".to_owned())
+        );
+        let mut view: Value = serde_json::from_str(
+            r#"{"order":{"id":"o1","kind":"sales","number":"SO-1","party_name":"Northstar","state":"confirmed"},"items":[{"id":"f1","order_id":"o1","order_number":"SO-1","customer_name":"Northstar","owner_id":"owner","owner_name":"Ada Owner","owner_eligible":1,"due_date":"2026-10-01","next_action":"Call customer","status":"open","version":2}],"recipients":[],"canCreate":true,"canManage":false,"userId":"owner"}"#,
+        )
+        .expect("view json");
+        assert!(fu_view_of(&view, Some("o1")).is_ok());
+        assert!(fu_view_of(&view, Some("o2")).is_err());
+        view["items"][0]["order_id"] = Value::String("o2".to_owned());
+        assert!(fu_view_of(&view, Some("o1")).is_err());
+        assert!(fu_view_of(&view, None).is_ok());
+    }
+
+    #[test]
     fn doc_rejects_negative_money() {
         let row = |subtotal: i64, tax: i64| {
             serde_json::json!({
@@ -11668,17 +12949,152 @@ mod cn_tests {
                 ],
             })
         };
-        let held = detail_of(&data(1, "prod2"), "sales", "o1")
+        let held = detail_of(&data(1, "prod2"), "sales", "o1", None, None, None)
             .expect("valid detail")
             .expect("some detail");
         assert_eq!(held.lines.len(), 2);
         for bad_data in [data(0, "prod2"), data(1, "prod1")] {
-            let err = detail_of(&bad_data, "sales", "o1").expect_err("duplicate must fail");
+            let err = detail_of(&bad_data, "sales", "o1", None, None, None)
+                .expect_err("duplicate must fail");
             assert!(
                 matches!(err, SalesError::Unavailable(_)),
                 "expected unavailable, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn detail_scope_binds_company_branch_and_department() {
+        let data = |company: Value, branch: Value, department: Value| {
+            serde_json::json!({
+                "order": {
+                    "id": "q1", "kind": "quote", "company_id": company,
+                    "branch_id": branch, "department_id": department,
+                    "number": "QT-1", "party_id": "p1", "party_name": "Party A",
+                    "state": "draft", "currency": "THB",
+                    "order_date": "2026-01-01", "due_date": "2026-01-15", "note": "",
+                    "version": 2, "subtotal_minor": 1000, "tax_minor": 100,
+                    "discount_approval_required": 0,
+                },
+                "lines": [{
+                    "id": "l1", "product_id": "prod1", "sku": "S1", "description": "One",
+                    "quantity_milli": 1000, "fulfilled_milli": 0, "price_minor": 1000,
+                    "subtotal_minor": 1000, "tax_minor": 100, "ordinal": 0,
+                    "item_type": "stock", "unit": "pcs", "tax_bps": 1000,
+                }],
+            })
+        };
+        let held = detail_of(
+            &data(
+                Value::String("co1".into()),
+                Value::String("bkk".into()),
+                Value::Null,
+            ),
+            "quote",
+            "q1",
+            Some("co1"),
+            Some("bkk"),
+            None,
+        )
+        .expect("matching scope")
+        .expect("some detail");
+        assert_eq!(held.doc.id, "q1");
+        for (held_data, company, branch, department) in [
+            (
+                data(
+                    Value::String("co2".into()),
+                    Value::String("bkk".into()),
+                    Value::Null,
+                ),
+                Some("co1"),
+                Some("bkk"),
+                None,
+            ),
+            (
+                data(
+                    Value::String("co1".into()),
+                    Value::String("chiangmai".into()),
+                    Value::Null,
+                ),
+                Some("co1"),
+                Some("bkk"),
+                None,
+            ),
+            (
+                data(
+                    Value::String("co1".into()),
+                    Value::String("bkk".into()),
+                    Value::String("ops".into()),
+                ),
+                Some("co1"),
+                Some("bkk"),
+                Some("sales"),
+            ),
+            (
+                data(
+                    Value::Null,
+                    Value::String("bkk".into()),
+                    Value::Null,
+                ),
+                Some("co1"),
+                Some("bkk"),
+                None,
+            ),
+            (
+                data(
+                    Value::String("co1".into()),
+                    Value::Null,
+                    Value::Null,
+                ),
+                Some("co1"),
+                Some("bkk"),
+                None,
+            ),
+            (
+                data(
+                    Value::String("co1".into()),
+                    Value::String("bkk".into()),
+                    Value::Null,
+                ),
+                Some("co1"),
+                Some("bkk"),
+                Some("sales"),
+            ),
+            (
+                data(
+                    serde_json::json!(7),
+                    Value::String("bkk".into()),
+                    Value::Null,
+                ),
+                Some("co1"),
+                Some("bkk"),
+                None,
+            ),
+        ] {
+            let err = detail_of(&held_data, "quote", "q1", company, branch, department)
+                .expect_err("scope mismatch must fail");
+            assert!(
+                matches!(err, SalesError::Unavailable(_)),
+                "expected unavailable, got {err:?}"
+            );
+        }
+        assert_eq!(
+            detail_of(
+                &data(
+                    Value::String("co2".into()),
+                    Value::String("bkk".into()),
+                    Value::Null,
+                ),
+                "quote",
+                "q1",
+                Some("co1"),
+                Some("bkk"),
+                None,
+            ),
+            Err(SalesError::Unavailable(
+                "sales document company mismatch".into()
+            ))
+        );
     }
 
     #[test]
@@ -11767,6 +13183,171 @@ mod cn_tests {
         ))
         .expect_err("empty reply cannot bind");
         assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+
+    #[test]
+    fn transition_readback_failure_is_unknown_outcome_without_resubmission() {
+        #[derive(Clone)]
+        struct SeqRec {
+            log: Arc<std::sync::Mutex<Vec<String>>>,
+            replies: Arc<
+                std::sync::Mutex<std::collections::VecDeque<(u16, String)>>,
+            >,
+        }
+
+        impl SeqRec {
+            fn new(replies: Vec<(u16, String)>) -> Self {
+                Self {
+                    log: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    replies: Arc::new(std::sync::Mutex::new(replies.into())),
+                }
+            }
+
+            fn posts(&self) -> usize {
+                self.log
+                    .lock()
+                    .expect("log lock")
+                    .iter()
+                    .filter(|entry| entry.starts_with("POST "))
+                    .count()
+            }
+
+            fn next(&self) -> Result<TransportResponse, String> {
+                self.replies
+                    .lock()
+                    .expect("reply lock")
+                    .pop_front()
+                    .map(|(status, body)| TransportResponse { status, body })
+                    .ok_or_else(|| "no reply queued".to_owned())
+            }
+        }
+
+        impl Transport for SeqRec {
+            fn get(
+                &self,
+                url: &str,
+                _headers: &[(String, String)],
+            ) -> Result<TransportResponse, String> {
+                self.log
+                    .lock()
+                    .expect("log lock")
+                    .push(format!("GET {url}"));
+                self.next()
+            }
+
+            fn post(
+                &self,
+                url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                self.log
+                    .lock()
+                    .expect("log lock")
+                    .push(format!("POST {url}"));
+                self.next()
+            }
+
+            fn patch(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                Err("patch is not used".to_owned())
+            }
+        }
+
+        fn seq_port(rec: SeqRec) -> HttpSalesPort<SeqRec> {
+            HttpSalesPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                Vec::new(),
+                rec,
+            )
+            .with_context(
+                Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+        }
+
+        fn detail_body(company: &str, state: &str, version: i64) -> String {
+            serde_json::json!({
+                "data": {
+                    "order": {
+                        "id": "q1", "kind": "quote", "company_id": company,
+                        "branch_id": "bkk", "department_id": Value::Null,
+                        "number": "QT-1", "party_id": "p1", "party_name": "Party A",
+                        "state": state, "currency": "THB",
+                        "order_date": "2026-01-01", "due_date": "2026-01-15", "note": "",
+                        "version": version, "subtotal_minor": 1000, "tax_minor": 100,
+                        "discount_approval_required": 0,
+                    },
+                    "lines": [{
+                        "id": "l1", "product_id": "prod1", "sku": "S1",
+                        "description": "One", "quantity_milli": 1000,
+                        "fulfilled_milli": 0, "price_minor": 1000,
+                        "subtotal_minor": 1000, "tax_minor": 100, "ordinal": 0,
+                        "item_type": "stock", "unit": "pcs", "tax_bps": 1000,
+                    }],
+                },
+                "context": {},
+            })
+            .to_string()
+        }
+
+        let ack = r#"{"data":{"id":"q1","state":"submitted","version":3,"salesId":null},"context":{}}"#
+            .to_owned();
+        let run_transition = |rec: SeqRec| {
+            run(seq_port(rec).transition(
+                "q1",
+                Action::Submit,
+                2,
+                None,
+                "sales-transition-submit-1",
+            ))
+        };
+        let assert_unknown = |err: SalesError| {
+            assert!(
+                matches!(&err, SalesError::Unavailable(message)
+                    if message.contains("readback outcome unknown")
+                        && message.contains("same idempotency key")),
+                "{err:?}"
+            );
+        };
+
+        let rec = SeqRec::new(vec![
+            (200, ack.clone()),
+            (
+                500,
+                r#"{"error":{"code":"INTERNAL","message":"boom"}}"#.to_owned(),
+            ),
+        ]);
+        let seen = rec.clone();
+        assert_unknown(run_transition(rec).expect_err("failed readback must fail"));
+        assert_eq!(seen.posts(), 1);
+
+        let foreign = detail_body("co2", "submitted", 3);
+        let rec = SeqRec::new(vec![
+            (200, ack.clone()),
+            (200, foreign.clone()),
+            (200, foreign),
+        ]);
+        let seen = rec.clone();
+        assert_unknown(run_transition(rec).expect_err("foreign readback must fail"));
+        assert_eq!(seen.posts(), 1);
+
+        let saved = detail_body("co1", "submitted", 3);
+        let rec = SeqRec::new(vec![
+            (200, ack),
+            (200, saved.clone()),
+            (200, saved),
+        ]);
+        let seen = rec.clone();
+        let receipt = run_transition(rec).expect("matching readback");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.state, "submitted");
+        assert_eq!(seen.posts(), 1);
     }
 }
 
@@ -12004,6 +13585,21 @@ mod pl_tests {
         let mut loose_purchase = data.clone();
         loose_purchase["purchase"]["extra"] = Value::Bool(true);
         assert!(pl_view_of(&loose_purchase, &filters(), None, None, None).is_err());
+    }
+
+    #[test]
+    fn pl_view_accepts_equal_timestamps_in_id_order() {
+        let data = data_of(&page()).expect("data");
+        let mut tied = data.clone();
+        tied["items"][0]["id"] = Value::String("lead-2".to_owned());
+        tied["items"][1]["id"] = Value::String("lead-1".to_owned());
+        tied["items"][1]["updated_at"] = Value::from(200);
+        let ok = pl_view_of(&tied, &filters(), Some("co1"), Some("br1"), None).expect("tied page");
+        assert_eq!(ok.items[0].id, "lead-2");
+        assert_eq!(ok.items[1].id, "lead-1");
+        let mut reversed = data.clone();
+        reversed["items"][1]["updated_at"] = Value::from(200);
+        assert!(pl_view_of(&reversed, &filters(), None, None, None).is_err());
     }
 
     #[test]
@@ -12332,7 +13928,7 @@ mod dl_tests {
     fn dl_http_goods_shape_and_receipt() {
         let rec = DlRec::new(
             200,
-            r#"{"data":{"id":"o1","fulfillmentId":"ful1","state":"partially_fulfilled","version":3},"context":{}}"#,
+            r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-deliver-o1-v2-abcdef0123456789","state":"partially_fulfilled","version":3},"context":{}}"#,
         );
         let port = dl_http(rec.clone());
         let lines = vec![line("line-1", 2000, Vec::new())];
@@ -12346,7 +13942,10 @@ mod dl_tests {
         ))
         .expect("deliver");
         assert_eq!(got.id, "o1");
-        assert_eq!(got.fulfillment_id, "ful1");
+        assert_eq!(
+            got.fulfillment_id,
+            "delivery-sales-deliver-o1-v2-abcdef0123456789"
+        );
         assert_eq!(got.state, "partially_fulfilled");
         assert_eq!(got.version, 3);
         let calls = rec.calls();
@@ -12389,7 +13988,7 @@ mod dl_tests {
     fn dl_http_tracked_allocation_and_omitted_reason() {
         let rec = DlRec::new(
             200,
-            r#"{"data":{"id":"o1","fulfillmentId":"ful1","state":"fulfilled","version":3},"context":{}}"#,
+            r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-deliver-o1-v2-abcdef0123456789","state":"fulfilled","version":3},"context":{}}"#,
         );
         let port = dl_http(rec.clone());
         let lines = vec![line("line-1", 1500, vec![lot("lot-1", 1500)])];
@@ -12481,6 +14080,35 @@ mod dl_tests {
             run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
                 .expect_err("signed-out role must fail"),
             SalesError::Unauthorized
+        );
+    }
+
+    #[test]
+    fn dl_http_rejects_wrong_missing_and_partial_fulfillment_receipt() {
+        let lines = vec![line("line-1", 1000, Vec::new())];
+        for body in [
+            r#"{"data":{"id":"o1","fulfillmentId":"delivery-other-key","state":"fulfilled","version":3},"context":{}}"#,
+            r#"{"data":{"id":"o1","fulfillmentId":"","state":"fulfilled","version":3},"context":{}}"#,
+            r#"{"data":{"id":"o1","state":"fulfilled","version":3},"context":{}}"#,
+            r#"{"data":{"id":"o2","fulfillmentId":"delivery-sales-deliver-o1-v2-abcdef0123456789","state":"fulfilled","version":3},"context":{}}"#,
+        ] {
+            let port = dl_http(DlRec::new(200, body));
+            let err = run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
+                .expect_err("unbound receipt must fail");
+            assert!(
+                matches!(err, SalesError::Unavailable(_)),
+                "got {err:?} for {body}"
+            );
+        }
+        let wrong = dl_http(DlRec::new(
+            200,
+            r#"{"data":{"id":"o1","fulfillmentId":"delivery-other-key","state":"fulfilled","version":3},"context":{}}"#,
+        ));
+        assert_eq!(
+            run(wrong.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY)),
+            Err(SalesError::Unavailable(
+                "fulfillment receipt delivery id mismatch".to_owned()
+            ))
         );
     }
 
@@ -12728,6 +14356,33 @@ mod pl_write_tests {
     }
 
     #[test]
+    fn http_list_orders_filtered_shape_and_local_validation() {
+        let rec = Rec::new(200, r#"{"data":{"items":[{"id":"o1","kind":"sales","number":"SO-1","party_id":"p1","party_name":"Northstar","state":"confirmed","currency":"THB","subtotal_minor":4000,"tax_minor":1000,"total_minor":5000}],"nextCursor":null}}"#);
+        let port = http(rec.clone());
+        let page = run(port.list_orders_filtered(Some("cur/1"), "north star", Some("confirmed")))
+            .expect("filtered order list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "o1");
+        assert_eq!(page.items[0].state, "confirmed");
+        assert_eq!(page.next_cursor, None);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://sales.example.test/api/v1/holdings/acme/sales/documents?kind=sales&q=north%20star&status=confirmed&cursor=cur%2F1"
+        );
+        let rec = Rec::new(200, r#"{"data":{"items":[],"nextCursor":null}}"#);
+        let port = http(rec.clone());
+        assert_eq!(
+            run(port.list_orders_filtered(None, "", Some("bogus")))
+                .expect_err("invalid status stays local"),
+            SalesError::Invalid("Choose an available sales document status.".to_owned())
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
     fn http_invalid_context_user_replacement_clears_prior_actor() {
         let long = "a".repeat(257);
         for replacement in ["", long.as_str()] {
@@ -12863,7 +14518,7 @@ mod pl_write_tests {
         }
         let rec = Rec::new(
             200,
-            r#"{"data":{"id":"lead-1","version":1},"context":{"companyId":"co"}}"#,
+            r#"{"data":{"id":"lead-sales-lead-new-0123456789abcdef0123456789ab","version":1},"context":{"companyId":"co"}}"#,
         );
         let port = HttpSalesPort::new(
             "https://sales.example.test",
@@ -12999,11 +14654,11 @@ mod pl_write_tests {
     fn pl_create_shape_and_receipt() {
         let rec = Rec::new(
             200,
-            r#"{"data":{"id":"lead-1","version":1},"context":{"companyId":"co"}}"#,
+            r#"{"data":{"id":"lead-sales-lead-new-0123456789abcdef0123456789ab","version":1},"context":{"companyId":"co"}}"#,
         );
         let port = http(rec.clone());
         let receipt = run(port.create_lead(&lead_in(), KEY)).expect("create must succeed");
-        assert_eq!(receipt.id, "lead-1");
+        assert_eq!(receipt.id, "lead-sales-lead-new-0123456789abcdef0123456789ab");
         assert_eq!(receipt.version, 1);
         assert_eq!(receipt.opportunity_id, None);
         let calls = rec.calls();
@@ -13067,7 +14722,10 @@ mod pl_write_tests {
 
     #[test]
     fn pl_create_rejects_other_branch_without_sending() {
-        let rec = Rec::new(200, r#"{"data":{"id":"lead-1","version":1},"context":{}}"#);
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-sales-lead-new-0123456789abcdef0123456789ab","version":1},"context":{}}"#,
+        );
         let port = http_branch(rec.clone());
         let mut other = lead_in();
         other.branch_id = "branch-2".to_owned();
@@ -13077,7 +14735,7 @@ mod pl_write_tests {
         ));
         assert!(rec.calls().is_empty(), "branch mismatch must not send");
         let receipt = run(port.create_lead(&lead_in(), KEY)).expect("matching branch creates");
-        assert_eq!(receipt.id, "lead-1");
+        assert_eq!(receipt.id, "lead-sales-lead-new-0123456789abcdef0123456789ab");
         assert_eq!(rec.calls().len(), 1);
     }
 
@@ -13294,9 +14952,18 @@ mod pl_write_tests {
         ));
         let extra = Rec::new(
             200,
-            r#"{"data":{"id":"lead-1","version":1,"unexpected":true}}"#,
+            r#"{"data":{"id":"lead-sales-lead-new-0123456789abcdef0123456789ab","version":1,"unexpected":true}}"#,
         );
         let port2 = http(extra);
+        assert!(matches!(
+            run(port2.create_lead(&lead_in(), KEY)),
+            Err(SalesError::Unavailable(_))
+        ));
+        let wrong = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-9","version":1}}"#,
+        );
+        let port2 = http(wrong);
         assert!(matches!(
             run(port2.create_lead(&lead_in(), KEY)),
             Err(SalesError::Unavailable(_))
@@ -13472,7 +15139,7 @@ mod rt_tests {
     fn rt_http_request_shape_and_receipt() {
         let rec = RtRec::new(
             200,
-            r#"{"data":{"id":"return-1","orderId":"order-1","status":"requested","version":1},"context":{}}"#,
+            r#"{"data":{"id":"return-sales-return-request-ful-1-v2-abcdef0123456789","orderId":"order-1","status":"requested","version":1},"context":{}}"#,
         );
         let port = rt_http(rec.clone());
         let got = run(port.request_return(
@@ -13481,7 +15148,7 @@ mod rt_tests {
             "sales-return-request-ful-1-v2-abcdef0123456789",
         ))
         .expect("request");
-        assert_eq!(got.id, "return-1");
+        assert_eq!(got.id, "return-sales-return-request-ful-1-v2-abcdef0123456789");
         assert_eq!(got.order_id, "order-1");
         assert_eq!(got.status, "requested");
         assert_eq!(got.version, 1);
@@ -13657,6 +15324,19 @@ mod rt_tests {
 
     #[test]
     fn rt_receipt_mismatch_and_denied_fail_closed() {
+        let rec = RtRec::new(
+            200,
+            r#"{"data":{"id":"return-9","orderId":"order-1","status":"requested","version":1},"context":{}}"#,
+        );
+        let port = rt_http(rec.clone());
+        assert!(matches!(
+            run(port.request_return(
+                "ful-1",
+                &request_in(),
+                "sales-return-request-ful-1-v2-abcdef0123456789"
+            )),
+            Err(SalesError::Unavailable(_))
+        ));
         let rec = RtRec::new(
             200,
             r#"{"data":{"id":"return-9","status":"approved","version":2,"creditJournalId":"credit-1"},"context":{}}"#,
@@ -14195,6 +15875,408 @@ mod st_tests {
         );
     }
 
+    fn ec_channel_row() -> Value {
+        serde_json::json!({
+            "id": "chan-1",
+            "company_id": "co1",
+            "name": "Web",
+            "channel_type": "web",
+            "configuration_json": "{}",
+            "status": "active",
+            "created_by": "user-1",
+            "reviewed_by": null,
+            "version": 1,
+            "created_at": 10,
+            "updated_at": 20
+        })
+    }
+
+    fn ec_list_body_ch(channels: Value, carts: Value) -> String {
+        serde_json::json!({"channels": channels, "carts": carts}).to_string()
+    }
+
+    #[test]
+    fn ec_carts_rejects_malformed_foreign_duplicate_channels_without_partial() {
+        let bad = SalesError::Unavailable("malformed ecommerce workspace list".to_owned());
+        let carts = serde_json::json!([ec_list_row()]);
+        let got = ec_carts_of(
+            &ec_list_body_ch(serde_json::json!([ec_channel_row()]), carts.clone()),
+            "co1",
+            Some("bkk"),
+            None,
+        )
+        .expect("carts");
+        assert_eq!(got.len(), 1);
+        let mut foreign = ec_channel_row();
+        foreign["company_id"] = Value::String("co2".to_owned());
+        assert_eq!(
+            ec_carts_of(
+                &ec_list_body_ch(serde_json::json!([foreign]), carts.clone()),
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        let mut drifted = ec_channel_row();
+        drifted["status"] = Value::String("unknown".to_owned());
+        assert_eq!(
+            ec_carts_of(
+                &ec_list_body_ch(serde_json::json!([drifted]), carts.clone()),
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        let mut extra = ec_channel_row();
+        extra["leak"] = Value::String("x".to_owned());
+        assert_eq!(
+            ec_carts_of(
+                &ec_list_body_ch(serde_json::json!([extra]), carts.clone()),
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        let mut stale = ec_channel_row();
+        stale["updated_at"] = serde_json::json!(5);
+        assert_eq!(
+            ec_carts_of(
+                &ec_list_body_ch(serde_json::json!([stale]), carts.clone()),
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_carts_of(
+                &ec_list_body_ch(
+                    serde_json::json!([ec_channel_row(), ec_channel_row()]),
+                    carts
+                ),
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad)
+        );
+    }
+
+    #[test]
+    fn ec_channel_lookup_matches_exact_unique_id_and_rejects_foreign_duplicate_and_extra() {
+        let bad = SalesError::Unavailable("malformed ecommerce channel".to_owned());
+        let carts = serde_json::json!([ec_list_row()]);
+        let body = |channels: Value| ec_list_body_ch(channels, carts.clone());
+        let got = ec_channel_lookup(
+            &body(serde_json::json!([ec_channel_row()])),
+            "chan-1",
+            "co1",
+            Some("bkk"),
+            None,
+        )
+        .expect("channel")
+        .expect("match");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.name, "Web");
+        assert_eq!(got.channel_type, "web");
+        assert_eq!(got.status, "active");
+        assert_eq!(got.version, 1);
+        assert_eq!(
+            ec_channel_lookup(
+                &body(serde_json::json!([ec_channel_row()])),
+                "chan-9",
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Ok(None)
+        );
+        let mut foreign = ec_channel_row();
+        foreign["company_id"] = Value::String("co2".to_owned());
+        assert_eq!(
+            ec_channel_lookup(
+                &body(serde_json::json!([foreign])),
+                "chan-1",
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_channel_lookup(
+                &body(serde_json::json!([ec_channel_row(), ec_channel_row()])),
+                "chan-1",
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        let mut extra = ec_channel_row();
+        extra["leak"] = Value::String("x".to_owned());
+        assert_eq!(
+            ec_channel_lookup(
+                &body(serde_json::json!([extra])),
+                "chan-1",
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        let mut stale = ec_channel_row();
+        stale["updated_at"] = serde_json::json!(5);
+        assert_eq!(
+            ec_channel_lookup(
+                &body(serde_json::json!([stale])),
+                "chan-1",
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        let mut drifted = ec_channel_row();
+        drifted["status"] = Value::String("unknown".to_owned());
+        assert_eq!(
+            ec_channel_lookup(
+                &body(serde_json::json!([drifted])),
+                "chan-1",
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad)
+        );
+    }
+
+    #[test]
+    fn ec_http_channel_lookup_posts_to_workspace_lists_with_current_scope() {
+        let rec = StRec::new(
+            200,
+            &ec_list_body_ch(
+                serde_json::json!([ec_channel_row()]),
+                serde_json::json!([ec_list_row()]),
+            ),
+        );
+        let port = st_http(rec.clone());
+        let got = run(port.ecommerce_channel("chan-1"))
+            .expect("channel")
+            .expect("match");
+        assert_eq!(got.id, "chan-1");
+        assert_eq!(got.name, "Web");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("POST"), "{}", calls[0].0);
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/ecommerce/lane39-workspace-lists"),
+            "{}",
+            calls[0].1
+        );
+        let sent = |name: &str| {
+            calls[0]
+                .2
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(sent("x-erpx-context-company").as_deref(), Some("co1"));
+        assert_eq!(sent("x-erpx-workspace-branch").as_deref(), Some("bkk"));
+        assert_eq!(sent("x-erpx-workspace-department"), None);
+        assert_eq!(run(port.ecommerce_channel("chan-9")), Ok(None));
+        assert!(matches!(
+            run(st_http(StRec::new(
+                200,
+                &ec_list_body_ch(serde_json::json!([ec_channel_row()]), serde_json::json!([ec_list_row()])),
+            ))
+            .ecommerce_channel("bad/id")),
+            Err(SalesError::Invalid(_))
+        ));
+        let denied = st_http(StRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+        ));
+        assert_eq!(
+            run(denied.ecommerce_channel("chan-1")),
+            Err(SalesError::Forbidden)
+        );
+        let mut foreign = ec_channel_row();
+        foreign["company_id"] = Value::String("co2".to_owned());
+        let stale = st_http(StRec::new(
+            200,
+            &ec_list_body_ch(
+                serde_json::json!([foreign]),
+                serde_json::json!([ec_list_row()]),
+            ),
+        ));
+        assert_eq!(
+            run(stale.ecommerce_channel("chan-1")),
+            Err(SalesError::Unavailable(
+                "malformed ecommerce channel".to_owned()
+            ))
+        );
+    }
+
+    fn pl_detail_list_row(id: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "company_id": "co1",
+            "name": "Standard THB",
+            "currency": "THB",
+            "customer_id": null,
+            "valid_from": "2026-01-01",
+            "valid_until": "2026-12-31",
+            "max_auto_discount_bps": 500,
+            "status": "draft",
+            "version": 2,
+            "created_by": "user-1",
+            "approved_by": null,
+            "approval_reason": null,
+            "activated_at": null,
+            "created_at": 100,
+            "updated_at": 200,
+            "customer_name": null
+        })
+    }
+
+    fn pl_detail_item_row(id: &str, list_id: &str, ordinal: i64) -> Value {
+        serde_json::json!({
+            "id": id,
+            "price_list_id": list_id,
+            "product_id": format!("prod-{id}"),
+            "price_minor": 19900,
+            "tax_bps": 700,
+            "ordinal": ordinal,
+            "sku": "SKU1",
+            "product_name": "Widget"
+        })
+    }
+
+    fn pl_http(rec: StRec) -> HttpSalesPort<StRec> {
+        HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+    }
+
+    fn pl_detail_body() -> String {
+        serde_json::json!({
+            "lists": [pl_detail_list_row("pl1"), pl_detail_list_row("pl2")],
+            "items": [
+                pl_detail_item_row("i2", "pl1", 2),
+                pl_detail_item_row("i1", "pl1", 1),
+                pl_detail_item_row("i3", "pl2", 0)
+            ]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn http_price_list_detail_reads_exact_record_in_context() {
+        let rec = StRec::new(200, &pl_detail_body());
+        let port = pl_http(rec.clone());
+        let got = run(port.price_list_detail("pl1"))
+            .expect("detail")
+            .expect("match");
+        assert_eq!(got.list.id, "pl1");
+        assert_eq!(got.list.company_id, "co1");
+        assert_eq!(got.items.len(), 2);
+        assert_eq!(got.items[0].id, "i1");
+        assert_eq!(got.items[1].id, "i2");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("GET"), "{}", calls[0].0);
+        assert!(
+            calls[0].1.ends_with("/sales/price-list-workspace"),
+            "{}",
+            calls[0].1
+        );
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("x-erpx-context-company"))
+                .map(|(_, value)| value.as_str()),
+            Some("co1")
+        );
+        assert_eq!(run(port.price_list_detail("pl9")), Ok(None));
+        assert!(matches!(
+            run(port.price_list_detail("bad/id")),
+            Err(SalesError::Invalid(_))
+        ));
+        let denied = pl_http(StRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+        ));
+        assert_eq!(
+            run(denied.price_list_detail("pl1")),
+            Err(SalesError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn http_price_list_detail_denies_foreign_company_and_missing_context() {
+        let mut foreign = pl_detail_list_row("pl1");
+        foreign["company_id"] = Value::String("co2".to_owned());
+        let body = serde_json::json!({"lists": [foreign], "items": []}).to_string();
+        let stale = pl_http(StRec::new(200, &body));
+        assert_eq!(
+            run(stale.price_list_detail("pl1")),
+            Err(SalesError::Unavailable(
+                "malformed price-list workspace".to_owned()
+            ))
+        );
+        let rec = StRec::new(200, &pl_detail_body());
+        let bare = HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec.clone(),
+        );
+        assert_eq!(
+            run(bare.price_list_detail("pl1")),
+            Err(SalesError::Invalid(
+                "price list context is required".to_owned()
+            ))
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_price_list_detail_denies_scoped_context_before_request() {
+        let rec = StRec::new(200, &pl_detail_body());
+        let branched = st_http(rec.clone());
+        assert_eq!(
+            run(branched.price_list_detail("pl1")),
+            Err(SalesError::Forbidden)
+        );
+        let dept_rec = StRec::new(200, &pl_detail_body());
+        let departmented = HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            dept_rec.clone(),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, None, Some("ops".to_owned())).expect("context"),
+        );
+        assert_eq!(
+            run(departmented.price_list_detail("pl1")),
+            Err(SalesError::Forbidden)
+        );
+        assert!(rec.calls().is_empty());
+        assert!(dept_rec.calls().is_empty());
+    }
+
     #[test]
     fn ec_http_workspace_lists_posts_to_registered_backend_with_current_scope() {
         let rec = StRec::new(200, &ec_list_body(serde_json::json!([ec_list_row()])));
@@ -14436,6 +16518,203 @@ mod st_tests {
         );
     }
 
+    fn ec_checkout_row() -> Value {
+        serde_json::json!({
+            "id": "checkout-1",
+            "cart_id": "cart-1",
+            "cart_version": 2,
+            "sales_order_id": "order-ecommerce-order-cart-1",
+            "sales_order_version": 3,
+            "status": "submitted",
+            "created_by": "user-1",
+            "version": 1,
+            "created_at": 10,
+            "updated_at": 20,
+            "channel_id": "chan-1",
+            "party_id": "party-1",
+            "warehouse_id": "wh-1",
+            "branch_id": "bkk",
+            "department_id": null,
+            "number": "SO-1",
+            "order_state": "submitted"
+        })
+    }
+
+    fn ec_checkout_body(row: Value) -> String {
+        serde_json::json!({"checkout": row}).to_string()
+    }
+
+    #[test]
+    fn ec_checkout_parses_scoped_row_and_rejects_foreign_stale_and_other_id() {
+        let bad = SalesError::Unavailable("malformed ecommerce checkout".to_owned());
+        let got = ec_checkout_of(&ec_checkout_body(ec_checkout_row()), "checkout-1", Some("bkk"), None)
+            .expect("checkout");
+        assert_eq!(got.cart_id, "cart-1");
+        assert_eq!(got.sales_order_id, "order-ecommerce-order-cart-1");
+        assert_eq!(got.status, "submitted");
+        assert_eq!(got.number, "SO-1");
+        assert_eq!(got.order_state, "submitted");
+        assert_eq!(got.branch_id, "bkk");
+        assert_eq!(got.department_id, None);
+        assert_eq!(got.version, 1);
+        assert_eq!(
+            ec_checkout_of(&ec_checkout_body(ec_checkout_row()), "checkout-1", Some("other"), None),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_checkout_of(
+                &ec_checkout_body(ec_checkout_row()),
+                "checkout-1",
+                Some("bkk"),
+                Some("sales")
+            ),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_checkout_of(&ec_checkout_body(ec_checkout_row()), "checkout-9", Some("bkk"), None),
+            Err(SalesError::Unavailable(
+                "ecommerce checkout id mismatch".to_owned()
+            ))
+        );
+        let mut extra = ec_checkout_row();
+        extra["company_id"] = Value::String("co1".to_owned());
+        assert_eq!(
+            ec_checkout_of(&ec_checkout_body(extra), "checkout-1", Some("bkk"), None),
+            Err(bad.clone())
+        );
+        let mut nested = ec_checkout_row();
+        nested["status"] = serde_json::json!({"leak": true});
+        assert_eq!(
+            ec_checkout_of(&ec_checkout_body(nested), "checkout-1", Some("bkk"), None),
+            Err(bad.clone())
+        );
+        let mut drifted = ec_checkout_row();
+        drifted["status"] = Value::String("unknown".to_owned());
+        assert_eq!(
+            ec_checkout_of(&ec_checkout_body(drifted), "checkout-1", Some("bkk"), None),
+            Err(bad.clone())
+        );
+        let mut stale = ec_checkout_row();
+        stale["updated_at"] = serde_json::json!(5);
+        assert_eq!(
+            ec_checkout_of(&ec_checkout_body(stale), "checkout-1", Some("bkk"), None),
+            Err(bad)
+        );
+        assert_eq!(
+            ec_checkout_of("{\"data\":{}}", "checkout-1", Some("bkk"), None),
+            Err(SalesError::Unavailable(
+                "malformed ecommerce checkout".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn ec_http_checkout_gets_scoped_detail_with_current_context() {
+        let rec = StRec::new(200, &ec_checkout_body(ec_checkout_row()));
+        let port = st_http(rec.clone());
+        let got = run(port.ecommerce_checkout("checkout-1"))
+            .expect("checkout")
+            .expect("match");
+        assert_eq!(got.id, "checkout-1");
+        assert_eq!(got.sales_order_id, "order-ecommerce-order-cart-1");
+        assert_eq!(got.order_state, "submitted");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/ecommerce/checkouts/checkout-1"),
+            "{}",
+            calls[0].1
+        );
+        let sent = |name: &str| {
+            calls[0]
+                .2
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(sent("x-erpx-context-company").as_deref(), Some("co1"));
+        assert_eq!(sent("x-erpx-workspace-branch").as_deref(), Some("bkk"));
+        assert_eq!(sent("x-erpx-workspace-department"), None);
+    }
+
+    #[test]
+    fn ec_http_checkout_denies_bad_id_missing_context_forbidden_and_foreign_row() {
+        let rec = StRec::new(200, "{}");
+        let port = st_http(rec.clone());
+        assert!(matches!(
+            run(port.ecommerce_checkout("bad/id")),
+            Err(SalesError::Invalid(_))
+        ));
+        for dotted in [".", "..", "../checkout-1", " checkout-1", "checkout-1 "] {
+            assert!(
+                matches!(
+                    run(port.ecommerce_checkout(dotted)),
+                    Err(SalesError::Invalid(_))
+                ),
+                "{dotted:?}"
+            );
+        }
+        assert!(matches!(
+            run(port.ecommerce_checkout(&"\u{1f600}".repeat(101))),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let bare_rec = StRec::new(200, "{}");
+        let bare = HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            bare_rec.clone(),
+        );
+        assert!(matches!(
+            run(bare.ecommerce_checkout("checkout-1")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(bare_rec.calls().is_empty());
+        let denied = st_http(StRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+        ));
+        assert_eq!(
+            run(denied.ecommerce_checkout("checkout-1")),
+            Err(SalesError::Forbidden)
+        );
+        let missing = st_http(StRec::new(
+            404,
+            r#"{"error":{"code":"CHECKOUT_NOT_FOUND","message":"Checkout not found."}}"#,
+        ));
+        assert_eq!(run(missing.ecommerce_checkout("checkout-9")), Ok(None));
+        let unmounted = st_http(StRec::new(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ));
+        assert_eq!(
+            run(unmounted.ecommerce_checkout("checkout-1")),
+            Err(SalesError::NotFound)
+        );
+        let mut foreign = ec_checkout_row();
+        foreign["branch_id"] = Value::String("other".to_owned());
+        let stale = st_http(StRec::new(200, &ec_checkout_body(foreign)));
+        assert_eq!(
+            run(stale.ecommerce_checkout("checkout-1")),
+            Err(SalesError::Unavailable(
+                "malformed ecommerce checkout".to_owned()
+            ))
+        );
+        let mut other = ec_checkout_row();
+        other["id"] = Value::String("checkout-9".to_owned());
+        let wrong = st_http(StRec::new(200, &ec_checkout_body(other)));
+        assert_eq!(
+            run(wrong.ecommerce_checkout("checkout-1")),
+            Err(SalesError::Unavailable(
+                "ecommerce checkout id mismatch".to_owned()
+            ))
+        );
+    }
+
     #[test]
     fn facts_not_found_code_is_none_and_mismatch_is_unavailable() {
         let missing = StRec::new(
@@ -14586,6 +16865,15 @@ mod st_tests {
             r#"{"data":{"id":"inv-1","paymentId":"payment-1","outstandingMinor":-5}}"#,
         );
         let port = st_http(negative);
+        assert!(matches!(
+            run(port.settle_invoice("inv-1", &settle_in(), "settle-key-1")),
+            Err(SalesError::Unavailable(_))
+        ));
+        let wrong_payment = StRec::new(
+            200,
+            r#"{"data":{"id":"inv-1","paymentId":"payment-other-1","outstandingMinor":0}}"#,
+        );
+        let port = st_http(wrong_payment);
         assert!(matches!(
             run(port.settle_invoice("inv-1", &settle_in(), "settle-key-1")),
             Err(SalesError::Unavailable(_))
@@ -15027,6 +17315,7 @@ mod cu_tests {
     fn customer_row() -> Value {
         serde_json::json!({
             "id": "party-1",
+            "company_id": "co1",
             "kind": "customer",
             "code": "CUS-1",
             "name": "Buyer One",
@@ -15049,7 +17338,7 @@ mod cu_tests {
                 "parties": [
                     customer_row(),
                     {"id": "party-9", "kind": "supplier", "code": "SUP-9", "name": "Vn"},
-                    {"id": "party-2", "kind": "customer", "code": "CUS-2", "name": "Beta", "currency": "THB", "status": "blocked", "version": 1},
+                    {"id": "party-2", "company_id": "co1", "kind": "customer", "code": "CUS-2", "name": "Beta", "currency": "THB", "status": "blocked", "version": 1},
                 ],
                 "warehouses": [],
                 "stock": [],
@@ -15155,6 +17444,47 @@ mod cu_tests {
         ));
     }
 
+    #[test]
+    fn cu_http_workspace_company_person_scope() {
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+        let port = http(CuRec::new(200, &overview_body())).with_context(context);
+        assert_eq!(
+            run(port.customer_workspace()).expect("scoped").customers.len(),
+            2
+        );
+        let mut alien = customer_row();
+        alien["company_id"] = Value::String("co9".into());
+        let body =
+            serde_json::json!({"data": {"currency": "THB", "parties": [alien]}}).to_string();
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+        let port = http(CuRec::new(200, &body)).with_context(context);
+        assert!(matches!(
+            run(port.customer_workspace()),
+            Err(SalesError::Unavailable(_))
+        ));
+        let mut person = customer_row();
+        person["person_id"] = Value::String("person-1".into());
+        let body =
+            serde_json::json!({"data": {"currency": "THB", "parties": [person]}}).to_string();
+        let port = http(CuRec::new(200, &body));
+        assert!(matches!(
+            run(port.customer_workspace()),
+            Err(SalesError::Unavailable(_))
+        ));
+        let mut unscoped_row = customer_row();
+        unscoped_row
+            .as_object_mut()
+            .expect("row")
+            .remove("company_id");
+        let body =
+            serde_json::json!({"data": {"currency": "THB", "parties": [unscoped_row]}}).to_string();
+        let port = http(CuRec::new(200, &body));
+        assert!(matches!(
+            run(port.customer_workspace()),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
     fn timeline_body() -> String {
         serde_json::json!({
             "data": {
@@ -15195,6 +17525,29 @@ mod cu_tests {
         let mut root: Value = serde_json::from_str(&timeline_body()).expect("fixture");
         mutate(&mut root);
         root.to_string()
+    }
+
+    #[test]
+    fn href_next_targets_stay_same_origin() {
+        let mut root: Value = serde_json::from_str(&timeline_body()).expect("fixture");
+        root["data"]["items"][0]["href"] = Value::String("/\\evil.example/phish".to_owned());
+        assert!(tl_of(&root["data"], "party-1").is_err());
+        let row = |href: &str| {
+            serde_json::json!({
+                "id": "followup-1",
+                "type": "customer_followup",
+                "title": "Call buyer",
+                "detail": "Confirm delivery",
+                "href": href,
+                "status": "open",
+                "queue": "todo",
+                "updatedAt": 1,
+            })
+        };
+        assert!(td_item_of(&row("/customer-followups/followup-1")).is_some());
+        for href in ["//evil.example/phish", "/\\evil.example/phish"] {
+            assert!(td_item_of(&row(href)).is_none(), "{href}");
+        }
     }
 
     #[test]
@@ -15534,6 +17887,587 @@ mod cu_tests {
         }
     }
 
+    fn dup_body() -> String {
+        serde_json::json!({
+            "data": {
+                "row": {
+                    "id": "dup-1",
+                    "company_id": "co1",
+                    "left_customer_id": "party-1",
+                    "right_customer_id": "party-2",
+                    "left_name": "Buyer One",
+                    "right_name": "Buyer Uno",
+                    "left_code": "CUS-1",
+                    "right_code": "",
+                    "left_tax_registration": "0105556000000",
+                    "right_tax_registration": null,
+                    "left_status": "active",
+                    "right_status": "active",
+                    "left_merged_into_id": null,
+                    "right_merged_into_id": null,
+                    "status": "pending",
+                    "canonical_customer_id": null,
+                    "evidence": "Same phone and tax id",
+                    "created_by": "user-1",
+                    "reviewed_by": null,
+                    "version": 2,
+                    "created_at": 1735689600000_i64,
+                    "updated_at": 1735689700000_i64,
+                    "actor_eligible": true,
+                    "canReview": true,
+                    "canReopen": false,
+                    "canMerge": false,
+                },
+                "history": [
+                    {
+                        "id": "dup-event-1",
+                        "version": 1,
+                        "action": "request",
+                        "actor_id": "user-1",
+                        "reason": "Possible duplicate customers",
+                        "canonical_customer_id": null,
+                        "created_at": 1735689600000_i64,
+                    },
+                ],
+            },
+            "context": {"company": "co1"},
+        })
+        .to_string()
+    }
+
+    fn dup_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&dup_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_http_duplicate_detail_shape_and_identity() {
+        let rec = CuRec::new(200, &dup_body());
+        let port = http(rec.clone());
+        let detail = run(port.customer_duplicate_detail("dup-1")).expect("detail");
+        let detail = detail.expect("present");
+        assert_eq!(detail.row.id, "dup-1");
+        assert_eq!(detail.row.company_id, "co1");
+        assert_eq!(detail.row.left_customer_id, "party-1");
+        assert_eq!(detail.row.right_customer_id, "party-2");
+        assert_eq!(detail.row.right_code, "");
+        assert_eq!(detail.row.left_tax_registration.as_deref(), Some("0105556000000"));
+        assert_eq!(detail.row.right_tax_registration, None);
+        assert_eq!(detail.row.status, "pending");
+        assert_eq!(detail.row.canonical_customer_id, None);
+        assert_eq!(detail.row.version, 2);
+        assert!(detail.row.can_review && !detail.row.can_merge && !detail.row.can_reopen);
+        assert_eq!(detail.history.len(), 1);
+        assert_eq!(detail.history[0].id, "dup-event-1");
+        assert_eq!(detail.history[0].action, "request");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-duplicates?id=dup-1"),
+            "{}",
+            calls[0].1
+        );
+        let rec = CuRec::new(200, &dup_body());
+        let port = http(rec.clone());
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+        let port = port.with_context(context);
+        assert!(run(port.customer_duplicate_detail("dup-1")).expect("scoped").is_some());
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn cu_http_duplicate_malformed_and_denied() {
+        let bodies = vec![
+            dup_variant(|root| {
+                root["data"]["row"]["id"] = Value::String("dup-2".into());
+            }),
+            dup_variant(|root| {
+                root["data"]["row"]["company_id"] = Value::String("co9".into());
+                root["data"]["row"]["id"] = Value::String("dup-1".into());
+            }),
+            dup_variant(|root| {
+                root["data"]["row"]["canonical_customer_id"] =
+                    Value::String("party-1".into());
+            }),
+            dup_variant(|root| {
+                root["data"]["row"]["status"] = Value::String("gone".into());
+            }),
+            dup_variant(|root| {
+                root["data"]["row"]["evidence"] = Value::String("ab".into());
+            }),
+            dup_variant(|root| {
+                root["data"]["row"]["canReview"] = Value::Bool(false);
+                root["data"]["row"]["status"] = Value::String("merged".into());
+                root["data"]["row"]["canonical_customer_id"] =
+                    Value::String("party-3".into());
+            }),
+            dup_variant(|root| {
+                root["data"]["history"][0]["version"] = serde_json::json!(0);
+            }),
+            dup_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("history");
+            }),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+            let port = port.with_context(context);
+            assert!(
+                matches!(
+                    run(port.customer_duplicate_detail("dup-1")),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let rec = CuRec::new(
+            404,
+            r#"{"error":{"code":"CUSTOMER_DUPLICATE_NOT_FOUND","message":"missing"}}"#,
+        );
+        let port = http(rec);
+        assert!(matches!(
+            run(port.customer_duplicate_detail("dup-1")),
+            Ok(None)
+        ));
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_duplicate_detail("dup-1")),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_duplicate_detail("dup-1")),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn cu_http_duplicate_boundary_stays_local() {
+        let rec = CuRec::new(200, &dup_body());
+        let port = http(rec.clone());
+        let long = "x".repeat(201);
+        for id in ["", ".", "..", "dup 1", "dup/1", "dup\\1", "dup\n1", long.as_str()] {
+            assert!(
+                matches!(
+                    run(port.customer_duplicate_detail(id)),
+                    Err(SalesError::Invalid(_))
+                ),
+                "id {id:?} must stay local"
+            );
+        }
+        assert!(rec.calls().is_empty());
+    }
+
+    fn ax_body() -> String {
+        serde_json::json!({
+            "data": {
+                "binding": {
+                    "id": "ax-1",
+                    "company_id": "co1",
+                    "order_id": "ord-1",
+                    "customer_id": "party-1",
+                    "email": "buyer@example.com",
+                    "expires_at": 1893456000000_i64,
+                    "status": "approved",
+                    "reason": "Customer needs portal access",
+                    "created_by": "user-1",
+                    "approved_by": Value::Null,
+                    "reviewed_at": Value::Null,
+                    "version": 3,
+                    "created_at": 1735689600000_i64,
+                    "updated_at": 1735689700000_i64,
+                    "number": "CAB-1",
+                    "order_state": "fulfilled",
+                    "branch_id": Value::Null,
+                    "department_id": Value::Null,
+                    "reviewers": 1,
+                    "canReview": false,
+                    "canReject": false,
+                    "canRevoke": true,
+                    "canInvite": false,
+                },
+                "events": [
+                    {
+                        "version": 1,
+                        "action": "request",
+                        "actor_id": "user-1",
+                        "reason": "Customer needs portal access",
+                        "created_at": 1735689600000_i64,
+                    },
+                    {
+                        "version": 2,
+                        "action": "approved",
+                        "actor_id": "user-1",
+                        "reason": "verified identity",
+                        "created_at": 1735689650000_i64,
+                    },
+                ],
+                "reads": [
+                    {
+                        "binding_version": 2,
+                        "user_id": "user-2",
+                        "read_at": 1735689700000_i64,
+                        "projection_version": "p1",
+                    },
+                ],
+            },
+            "context": {"company": "co1"},
+        })
+        .to_string()
+    }
+
+    fn ax_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&ax_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_ax_http_detail_shape_and_identity() {
+        let rec = CuRec::new(200, &ax_body());
+        let port = http(rec.clone());
+        let detail = run(port.customer_access_detail("ax-1")).expect("detail");
+        let detail = detail.expect("present");
+        assert_eq!(detail.row.id, "ax-1");
+        assert_eq!(detail.row.number, "CAB-1");
+        assert_eq!(detail.row.status, "approved");
+        assert_eq!(detail.row.customer_id, "party-1");
+        assert_eq!(detail.row.email, "buyer@example.com");
+        assert_eq!(detail.row.version, 3);
+        assert_eq!(detail.events.len(), 2);
+        assert_eq!(detail.events[1].action, "approved");
+        assert_eq!(detail.events[1].reason, "verified identity");
+        assert_eq!(detail.reads.len(), 1);
+        assert_eq!(detail.reads[0].binding_version, 2);
+        assert_eq!(detail.reads[0].user_id, "user-2");
+        assert_eq!(detail.reads[0].projection_version, "p1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-access/ax-1/detail-history"),
+            "{}",
+            calls[0].1
+        );
+    }
+
+    #[test]
+    fn cu_ax_http_malformed_and_denied() {
+        let bodies = vec![
+            ax_variant(|root| {
+                root["data"]["binding"]["id"] = Value::String("ax-2".into());
+            }),
+            ax_variant(|root| {
+                root["data"]["binding"]["status"] = Value::String("gone".into());
+            }),
+            ax_variant(|root| {
+                root["data"]["binding"]["email"] = Value::String("Buyer@Example.com".into());
+            }),
+            ax_variant(|root| {
+                root["data"]["binding"]["email"] = Value::String("nope".into());
+            }),
+            ax_variant(|root| {
+                root["data"]["events"][0]["version"] = serde_json::json!(0);
+            }),
+            ax_variant(|root| {
+                root["data"]["events"][1]["version"] = serde_json::json!(1);
+            }),
+            ax_variant(|root| {
+                root["data"]["events"][0]["reason"] = Value::String("ab".into());
+            }),
+            ax_variant(|root| {
+                root["data"]["reads"][0]["binding_version"] = serde_json::json!(0);
+            }),
+            ax_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("reads");
+            }),
+            ax_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("binding");
+            }),
+            ax_variant(|root| {
+                root["data"]["binding"]
+                    .as_object_mut()
+                    .expect("binding")
+                    .remove("company_id");
+            }),
+            ax_variant(|root| {
+                root["data"]["binding"]["company_id"] = Value::String("co 9".into());
+            }),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.customer_access_detail("ax-1")),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let rec = CuRec::new(
+            404,
+            r#"{"error":{"code":"CUSTOMER_ACCESS_NOT_FOUND","message":"missing"}}"#,
+        );
+        let port = http(rec);
+        assert!(matches!(
+            run(port.customer_access_detail("ax-1")),
+            Ok(None)
+        ));
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_access_detail("ax-1")),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_access_detail("ax-1")),
+            Err(SalesError::Unavailable(_))
+        ));
+        let foreign = ax_variant(|root| {
+            root["data"]["binding"]["company_id"] = Value::String("co9".into());
+        });
+        let scoped = Context::new("co1", "as1", 3, 1, None, None).expect("valid context");
+        let port = http(CuRec::new(200, &foreign)).with_context(scoped.clone());
+        assert!(
+            matches!(
+                run(port.customer_access_detail("ax-1")),
+                Err(SalesError::Unavailable(_))
+            ),
+            "foreign company binding must be unavailable"
+        );
+        let port = http(CuRec::new(200, &ax_body())).with_context(scoped);
+        assert!(
+            matches!(
+                run(port.customer_access_detail("ax-1")),
+                Ok(Some(_))
+            ),
+            "matching company binding must be present"
+        );
+    }
+
+    #[test]
+    fn cu_ax_http_boundary_stays_local() {
+        let rec = CuRec::new(200, &ax_body());
+        let port = http(rec.clone());
+        let long = "x".repeat(201);
+        for id in ["", ".", "..", "ax 1", "ax/1", "ax\\1", "ax\n1", long.as_str()] {
+            assert!(
+                matches!(
+                    run(port.customer_access_detail(id)),
+                    Err(SalesError::Invalid(_))
+                ),
+                "id {id:?} must stay local"
+            );
+        }
+        assert!(rec.calls().is_empty());
+    }
+
+    fn ix_body() -> String {
+        serde_json::json!({
+            "data": {
+                "rows": [
+                    {
+                        "id": "ix-1",
+                        "company_id": "co1",
+                        "customer_id": "party-1",
+                        "customer_name": "Ada Trading",
+                        "customer_code": "C-100",
+                        "current_customer_version": 2,
+                        "expected_customer_version": 2,
+                        "previous_json": {"name": "Ada Tradin"},
+                        "proposed_json": {"name": "Ada Trading"},
+                        "status": "pending",
+                        "evidence": "Signed amendment",
+                        "created_by": "user-1",
+                        "reviewed_by": null,
+                        "version": 2,
+                        "created_at": 1735689600000_i64,
+                        "updated_at": 1735689700000_i64,
+                        "actor_eligible": true,
+                        "canReview": true,
+                        "canResubmit": false,
+                    },
+                    {
+                        "id": "ix-2",
+                        "company_id": "co1",
+                        "customer_id": "party-2",
+                        "customer_name": "Beta Co",
+                        "customer_code": "C-200",
+                        "current_customer_version": 1,
+                        "expected_customer_version": 1,
+                        "previous_json": {"name": "Beta Co"},
+                        "proposed_json": {"name": "Beta Company"},
+                        "status": "rejected",
+                        "evidence": "Registry extract",
+                        "created_by": "user-1",
+                        "reviewed_by": "user-2",
+                        "version": 3,
+                        "created_at": 1735689600000_i64,
+                        "updated_at": 1735689800000_i64,
+                        "actor_eligible": false,
+                        "canReview": false,
+                        "canResubmit": true,
+                    },
+                ],
+                "customers": [],
+                "canCreate": true,
+            },
+            "context": {"company": "co1"},
+        })
+        .to_string()
+    }
+
+    fn ix_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&ix_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_ix_http_workspace_shape_and_identity() {
+        let rec = CuRec::new(200, &ix_body());
+        let port = http(rec.clone());
+        let view = run(port.customer_identity_workspace()).expect("workspace");
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.rows[0].id, "ix-1");
+        assert_eq!(view.rows[0].customer_id, "party-1");
+        assert_eq!(view.rows[0].customer_name, "Ada Trading");
+        assert_eq!(view.rows[0].customer_code, "C-100");
+        assert_eq!(view.rows[0].status, "pending");
+        assert_eq!(view.rows[0].evidence, "Signed amendment");
+        assert_eq!(view.rows[0].version, 2);
+        assert_eq!(view.rows[0].created_at, 1735689600000_i64);
+        assert!(view.rows[0].can_review && !view.rows[0].can_resubmit);
+        assert_eq!(view.rows[1].status, "rejected");
+        assert!(!view.rows[1].can_review && view.rows[1].can_resubmit);
+        assert!(view.can_create);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-identity"),
+            "{}",
+            calls[0].1
+        );
+        let rec = CuRec::new(200, &ix_body());
+        let port = http(rec.clone());
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+        let port = port.with_context(context);
+        assert_eq!(
+            run(port.customer_identity_workspace())
+                .expect("scoped")
+                .rows
+                .len(),
+            2
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn cu_ix_http_malformed_and_denied() {
+        let bodies = vec![
+            ix_variant(|root| {
+                root["data"]["rows"][0]["company_id"] = Value::String("co9".into());
+            }),
+            ix_variant(|root| {
+                root["data"]["rows"][1]["id"] = Value::String("ix-1".into());
+            }),
+            ix_variant(|root| {
+                root["data"]["rows"][0]["status"] = Value::String("gone".into());
+            }),
+            ix_variant(|root| {
+                root["data"]["rows"][0]["evidence"] = Value::String("ab".into());
+            }),
+            ix_variant(|root| {
+                root["data"]["rows"][1]["canReview"] = Value::Bool(true);
+            }),
+            ix_variant(|root| {
+                root["data"]["rows"][0]["canResubmit"] = Value::Bool(true);
+            }),
+            ix_variant(|root| {
+                root["data"]["rows"][0]["customer_name"] = Value::String(String::new());
+            }),
+            ix_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("canCreate");
+            }),
+            ix_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("rows");
+            }),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+            let port = port.with_context(context);
+            assert!(
+                matches!(
+                    run(port.customer_identity_workspace()),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_identity_workspace()),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_identity_workspace()),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
     #[test]
     fn cu_default_port_is_unavailable() {
         struct Stub;
@@ -15563,6 +18497,18 @@ mod cu_tests {
         ));
         assert!(matches!(
             run(Stub.customer_timeline("party-1", None)),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.customer_duplicate_detail("dup-1")),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.customer_access_detail("ax-1")),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.customer_identity_workspace()),
             Err(SalesError::Unavailable(_))
         ));
     }
@@ -15850,6 +18796,44 @@ mod is_master_tests {
             Err(SalesError::Unavailable(_))
         ));
     }
+
+    #[test]
+    fn is_record_unavailable_view_passes_and_mismatch_is_none() {
+        let empty = r##"{"data":{"companyId":"co1","available":false,"currency":null,"documentCurrency":null,"contextKey":null,"unavailableReason":"stock-authority-required","canPrepare":false,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"goodsConfigured":false,"varianceAccountAvailable":false,"postingPeriodAvailable":false},"warehouses":[],"branches":[],"products":[],"record":null}}"##;
+        let port = http(Rec::new(200, empty));
+        let view = run(port.initial_record("cnt-1"))
+            .expect("unavailable view")
+            .expect("unavailable view present");
+        assert!(!view.available);
+        assert!(view.record.is_none());
+        assert_eq!(
+            view.unavailable_reason.as_deref(),
+            Some("stock-authority-required")
+        );
+        let record_body = r##"{"data":{"companyId":"co1","available":true,"currency":"THB","documentCurrency":"THB","contextKey":null,"unavailableReason":null,"canPrepare":false,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"goodsConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true},"warehouses":[],"branches":[],"products":[],"record":{"sourceKind":"initial-physical-stock-count","id":"cnt-1","number":"CNT-1","status":"draft","version":1,"countDate":"2026-01-15","reason":"Opening stock count","warehouseId":"wh-1","warehouseName":"Main warehouse","productId":"prod-1","sku":"SKU-1","productName":"Widget","unit":"each","trackingMode":"none","countedQuantity":"12.500","countedValue":"125.00","unitCost":"10.00","lots":[{"lotCode":"LOT-1","serialNumber":null,"manufacturedDate":null,"expiryDate":null,"countedQuantity":"12.500","unitCost":"10.00"}],"journalId":null,"canSubmit":true,"canApprove":false,"canPost":false,"canReject":false,"canCancel":true,"decisions":[{"action":"created","reason":null,"actorName":"Nok","createdAt":1768435200000}]}}}"##;
+        let port = http(Rec::new(200, record_body));
+        assert_eq!(
+            run(port.initial_record("cnt-1"))
+                .expect("matching record")
+                .expect("matching record present")
+                .record
+                .expect("record")
+                .id,
+            "cnt-1"
+        );
+        let port = http(Rec::new(200, record_body));
+        assert!(run(port.initial_record("cnt-9"))
+            .expect("foreign record")
+            .is_none());
+        let ready = format!(
+            r#"{{"data":{{"companyId":"co1","available":true,"currency":"THB","documentCurrency":"THB","contextKey":"{}","unavailableReason":null,"canPrepare":true,"canCreateWarehouse":true,"canCreateProduct":true,"selection":{{"warehouseId":"wh-1","productId":"prod-1","countDate":"2026-01-15"}},"readiness":{{"goodsConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true}},"warehouses":[{{"id":"wh-1","name":"Main warehouse","branchId":"br-1"}}],"branches":[{{"id":"br-1","name":"Bangkok"}}],"products":[{{"id":"prod-1","sku":"SKU-1","name":"Widget","unit":"each","trackingMode":"none"}}],"record":null}}}}"#,
+            "a".repeat(64)
+        );
+        let port = http(Rec::new(200, &ready));
+        assert!(run(port.initial_record("cnt-1"))
+            .expect("recordless view")
+            .is_none());
+    }
 }
 
 #[cfg(test)]
@@ -15998,6 +18982,245 @@ mod ps_scope_tests {
                 .expect("scoped receipt")
                 .id,
             "co1"
+        );
+    }
+
+    #[test]
+    fn en_login_anonymous_form_without_workspace() {
+        let got =
+            en_record(EnRoute::Login, Some("sales"), None, false, true, false).expect("login");
+        assert_eq!(got.outcome, EnOutcome::SignInForm);
+        assert!(!got.signed_in);
+        assert_eq!(got.company, None);
+        assert_eq!(got.route.path(), "/login");
+        assert_eq!(en_route("/login"), Some(EnRoute::Login));
+    }
+
+    #[test]
+    fn en_login_directory_failure_keeps_local_form() {
+        let got =
+            en_record(EnRoute::Login, Some("sales"), None, false, false, true).expect("login");
+        assert_eq!(got.outcome, EnOutcome::SignInForm);
+        assert!(!got.directory);
+        let shown =
+            en_record(EnRoute::Login, Some("sales"), None, true, false, false).expect("login");
+        assert!(shown.directory);
+    }
+
+    #[test]
+    fn en_product_entry_signed_in_opens_tenant_workspace() {
+        let held =
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        let got = en_record(
+            EnRoute::ProductEntry,
+            Some("sales"),
+            Some(&held),
+            false,
+            false,
+            false,
+        )
+        .expect("entry");
+        assert_eq!(got.outcome, EnOutcome::Workspace);
+        assert_eq!(got.company.as_deref(), Some("co1"));
+        assert_eq!(en_route("/product-entry"), Some(EnRoute::ProductEntry));
+    }
+
+    #[test]
+    fn en_product_entry_anonymous_and_bad_host_denied() {
+        let anon = en_record(EnRoute::ProductEntry, Some("sales"), None, false, false, false)
+            .expect("anon");
+        assert_eq!(anon.outcome, EnOutcome::SignInRedirect);
+        assert_eq!(
+            en_record(EnRoute::ProductEntry, Some("account"), None, false, false, false)
+                .expect("host")
+                .outcome,
+            EnOutcome::NotFound
+        );
+        assert_eq!(
+            en_record(EnRoute::ProductEntry, None, None, false, false, false)
+                .expect("host")
+                .outcome,
+            EnOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn en_product_entry_failure_is_error_not_workspace() {
+        assert!(matches!(
+            en_record(EnRoute::ProductEntry, Some("sales"), None, false, false, true),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod mkc_tests {
+    use super::*;
+
+    fn candidate() -> Value {
+        serde_json::json!({
+            "id": "cand-1",
+            "contact_name": "Ada Lovelace",
+            "contact_detail": "ada@example.test",
+            "form_name": "Spring form",
+            "status": "pending",
+            "crm_lead_id": null,
+            "version": 1
+        })
+    }
+
+    #[test]
+    fn mkc_detail_parses_candidate_and_history() {
+        let data = serde_json::json!({
+            "candidate": candidate(),
+            "history": [{
+                "id": "ev-1",
+                "version": 1,
+                "event_type": "form_submit",
+                "channel": "web",
+                "evidence": "form version 1"
+            }]
+        });
+        let detail = mkc_detail_of(&data, "cand-1").expect("detail");
+        assert_eq!(detail.candidate.contact_name, "Ada Lovelace");
+        assert_eq!(detail.candidate.form_name, "Spring form");
+        assert_eq!(detail.candidate.crm_lead_id, None);
+        assert_eq!(detail.history.len(), 1);
+        assert_eq!(detail.history[0].event_type, "form_submit");
+    }
+
+    #[test]
+    fn mkc_detail_denies_id_mismatch_and_bad_status() {
+        let data = serde_json::json!({"candidate": candidate(), "history": []});
+        assert!(matches!(
+            mkc_detail_of(&data, "cand-2"),
+            Err(SalesError::Unavailable(_))
+        ));
+        let mut bad = candidate();
+        bad["status"] = Value::String("archived".into());
+        let data = serde_json::json!({"candidate": bad, "history": []});
+        assert!(matches!(
+            mkc_detail_of(&data, "cand-1"),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn mkc_detail_keeps_crm_link_when_present() {
+        let mut row = candidate();
+        row["crm_lead_id"] = Value::String("lead-9".into());
+        row["status"] = Value::String("handed_off".into());
+        let data = serde_json::json!({"candidate": row, "history": []});
+        let detail = mkc_detail_of(&data, "cand-1").expect("detail");
+        assert_eq!(detail.candidate.crm_lead_id.as_deref(), Some("lead-9"));
+        assert_eq!(detail.candidate.status, "handed_off");
+    }
+
+    #[test]
+    fn mkc_id_rules_match_record_scope() {
+        assert!(mkc_id_ok("cand-1"));
+        for bad in ["", " cand-1", "cand-1 ", "cand/1", "cand\\1", "cand%31", "cand 1"] {
+            assert!(!mkc_id_ok(bad), "{bad:?}");
+        }
+        assert!(!mkc_id_ok(&"x".repeat(201)));
+    }
+}
+
+#[cfg(test)]
+mod rep_scope_tests {
+    use super::*;
+
+    fn root(from: &str, to: &str, branch: Option<&str>, owner: Option<&str>) -> Value {
+        let access = serde_json::json!({
+            "crm": true, "marketing": false, "hotel": false,
+            "salesRevenue": true, "hotelRevenue": false, "costs": false,
+            "revision": "rev-1",
+        });
+        let mut filters = serde_json::json!({"from": from, "to": to});
+        if let Some(branch) = branch {
+            filters["branchId"] = Value::String(branch.to_owned());
+        }
+        if let Some(owner) = owner {
+            filters["ownerId"] = Value::String(owner.to_owned());
+        }
+        serde_json::json!({
+            "data": {
+                "filters": filters,
+                "access": access.clone(),
+                "metrics": [], "definitions": [], "transitions": [],
+                "lossReasons": [], "outcomes": [],
+            },
+            "options": {
+                "branches": [], "properties": [], "campaigns": [],
+                "owners": [], "access": access,
+            },
+            "context": {},
+        })
+    }
+
+    fn filters() -> RepFilters {
+        RepFilters {
+            from: Some("2026-01-01".to_owned()),
+            to: Some("2026-01-31".to_owned()),
+            branch_id: Some("br1".to_owned()),
+            property_id: None,
+            campaign_id: None,
+            owner_id: Some("u1".to_owned()),
+        }
+    }
+
+    #[test]
+    fn rep_view_accepts_echo_matching_request() {
+        let view = rep_view_of(&root("2026-01-01", "2026-01-31", Some("br1"), Some("u1")), &filters())
+            .expect("matching echo");
+        assert_eq!(view.branch_id.as_deref(), Some("br1"));
+        assert_eq!(view.owner_id.as_deref(), Some("u1"));
+    }
+
+    #[test]
+    fn rep_view_rejects_stale_echo_after_filter_switch() {
+        for stale in [
+            root("2026-01-01", "2026-01-31", Some("br2"), Some("u1")),
+            root("2026-02-01", "2026-01-31", Some("br1"), Some("u1")),
+            root("2026-01-01", "2026-02-28", Some("br1"), Some("u1")),
+            root("2026-01-01", "2026-01-31", Some("br1"), Some("u2")),
+            root("2026-01-01", "2026-01-31", None, Some("u1")),
+        ] {
+            assert_eq!(
+                rep_view_of(&stale, &filters()).expect_err("stale echo must fail"),
+                SalesError::Unavailable("sales report filter mismatch".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn rep_view_rejects_echo_when_filter_unrequested() {
+        let mut want = filters();
+        want.branch_id = None;
+        want.owner_id = None;
+        assert_eq!(
+            rep_view_of(&root("2026-01-01", "2026-01-31", Some("br1"), Some("u1")), &want)
+                .expect_err("unrequested echo must fail"),
+            SalesError::Unavailable("sales report filter mismatch".to_owned())
+        );
+    }
+
+    #[test]
+    fn rep_view_matches_property_and_campaign_echoes() {
+        let mut want = filters();
+        want.property_id = Some("p1".to_owned());
+        want.campaign_id = Some("c1".to_owned());
+        let mut matching = root("2026-01-01", "2026-01-31", Some("br1"), Some("u1"));
+        matching["data"]["filters"]["propertyId"] = Value::String("p1".to_owned());
+        matching["data"]["filters"]["campaignId"] = Value::String("c1".to_owned());
+        let view = rep_view_of(&matching, &want).expect("matching property/campaign echo");
+        assert_eq!(view.property_id.as_deref(), Some("p1"));
+        assert_eq!(view.campaign_id.as_deref(), Some("c1"));
+        let mut stale = matching;
+        stale["data"]["filters"]["campaignId"] = Value::String("c2".to_owned());
+        assert_eq!(
+            rep_view_of(&stale, &want).expect_err("stale campaign echo must fail"),
+            SalesError::Unavailable("sales report filter mismatch".to_owned())
         );
     }
 }

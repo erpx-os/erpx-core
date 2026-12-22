@@ -1,17 +1,22 @@
+use std::any::Any;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use dioxus::prelude::dioxus_vdom::Mutation;
-use dioxus::prelude::{Element, VirtualDom};
+use dioxus::prelude::dioxus_vdom::{AttributeValue, ElementId, Event, Mutations, RenderTargetId};
+use dioxus::prelude::*;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
-    Action, CuCustomer, CuView, CustomerTimeline, Detail, Doc, DocInput, DocLineIn, DocPage, EcListing, FuAct, FuChange, FuCreate, FuDetail,
+    Action, CuCustomer, CuView, CustomerTimeline, Detail, Doc, DocInput, DocLineIn, DocPage, EcCart, EcChannel, EcLine, EcListing, FuAct, FuChange, FuCreate, FuDetail,
     FuEvent, FuItem,
     FuRecipient, FuSource, FuView, Fut, GdConfig, GdDefaultRef, GdIn, GdView, HttpSalesPort,
     IsAct, IsBranch, IsDecision, IsLot, IsProduct, IsProductIn, IsRecord, IsSeedIn,
     IsSelection, IsTransitionIn, IsView, IsWarehouse, IsWarehouseIn,
-    Line, NotesView, NtAct, NtChange, NtCreate, NtCustomer, NtHistory, NtNote, NtOrder, PriceAct,
+    Line, NotesView, NtAct, NtChange, NtCreate, NtCustomer, NtHistory, NtNote, NtOrder, PlFilters,
+    PlRow, PlView, PriceAct,
     PriceInput, PriceItem, PriceItemIn, PriceList, PriceWorkspace, PsAccount, PsAccountIn,
     PsChart, PsChartIn, PsDecide, PsDecideIn, PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn,
     PsRate, PsRateIn, PsView, RepAccess, RepBreak, RepDef, RepFilters, RepMetric, RepOption,
@@ -19,10 +24,13 @@ use erpx_sales_product_ui::port::{
     SvcView, TdFilters, TdItem, TdView, TlCustomer, TlItem,
 };
 use erpx_sales_product_ui::screens::{
-    DocDraftLine, DocEditorForm, DocumentNotes, DraftItem, EcommerceListingRecord, FollowupList, FollowupRecord,
+    DocDraftLine, DocEditorForm, DocumentNotes, DraftItem, EcommerceCartRecord, EcommerceChannelRecord, EcommerceListingRecord, FollowupList, FollowupRecord,
     OrderList, OrderRecord, doc_can_edit, doc_create_key, doc_form_input, doc_form_of,
-    doc_lines_of, doc_new_form, doc_update_key,
-    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomerRecord, SalesHome, SalesReports,
+    doc_lines_of, doc_new_form, doc_update_key, dl_key,
+    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCampaignSourcesRecord,
+    SalesCustomerAccessRecord, SalesCustomerContacts, SalesCustomerDuplicateRecord, SalesCustomerRecord, SalesCustomers,
+    SalesHome, SalesOrderRecord, SalesQuoteRecord, QT_RECORD_SECTIONS, qt_record_ok,
+    SalesPipeline, SalesPipelineRecord, SalesReports,
     SalesToday, ServiceCatalogue, InitialStockRecord, InitialStockSettings, approve_reason_ok, bps_text,
     doc_rows, draft_items_of, error_line, fu_actions, is_action_key, is_act_text, is_actions,
     is_branch_row, is_can_seed, is_decimal_ok, is_decision_rows, is_form_input, is_lot_rows,
@@ -30,7 +38,7 @@ use erpx_sales_product_ui::screens::{
     is_transition_input, is_warehouse_row,
     fu_can_create, fu_change_input, fu_change_key, fu_create_key, fu_event_text, fu_form_input,
     fu_row, fu_status_text, gd_can_configure, gd_config_rows, gd_form_input, gd_init_key,
-    gd_notice, held_retry, money, nt_can_change, nt_can_create, nt_change_input, nt_change_key,
+    gd_notice, held_retry, outcome_applies, outcome_keeps_attempt, money, nt_can_change, nt_can_create, nt_change_input, nt_change_key,
     nt_channel_text, nt_create_input, nt_create_key, nt_event_text, nt_history_of, nt_local_text,
     nt_note_row, nt_occurred_text, nt_parse_local_ms, nt_status_text, parse_bps, parse_price_minor,
     parse_tax_percent, price_actions, price_create_key, price_filter, price_form_input,
@@ -42,7 +50,8 @@ use erpx_sales_product_ui::screens::{
     ps_rate_key, ps_rate_row, ps_status_text, rep_access_text, rep_break_row, rep_count_text,
     rep_filters_input, rep_outcome_row, rep_rows, rep_value_text, retryable, same_selection,
     svc_can_create, svc_form_input, svc_notice, svc_row, svc_rows, svc_status_text,
-    cx_can_cancel, cx_key, next_actions, td_can_create, td_filters_input, td_overdue, td_row,
+    cx_can_cancel, cx_key, cu_contact_visible_rows, next_actions, td_can_create,
+    td_filters_input, td_overdue, td_row,
     transition_key,
     td_rows, td_type_text,
 };
@@ -131,9 +140,80 @@ impl Transport for Rec {
 }
 
 #[derive(Clone)]
+struct KeyedRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    fallback: Arc<(u16, String)>,
+    hits: Arc<Vec<(String, u16, String)>>,
+}
+
+impl KeyedRec {
+    fn new(status: u16, body: &str, hits: Vec<(&str, u16, &str)>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            fallback: Arc::new((status, body.to_owned())),
+            hits: Arc::new(
+                hits.into_iter()
+                    .map(|(suffix, held_status, held_body)| {
+                        (suffix.to_owned(), held_status, held_body.to_owned())
+                    })
+                    .collect(),
+            ),
+        }
+    }
+}
+
+impl Transport for KeyedRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        let (status, body) = match self
+            .hits
+            .iter()
+            .find(|(suffix, _, _)| url.ends_with(suffix.as_str()))
+        {
+            Some((_, status, body)) => (*status, body.clone()),
+            None => (self.fallback.0, self.fallback.1.clone()),
+        };
+        Ok(TransportResponse { status, body })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
+    }
+}
+
+#[derive(Clone)]
 struct PostRec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     reply: Arc<(u16, String)>,
+    get_reply: Arc<Option<(u16, String)>>,
 }
 
 impl PostRec {
@@ -141,6 +221,15 @@ impl PostRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new((status, body.to_owned())),
+            get_reply: Arc::new(None),
+        }
+    }
+
+    fn with_readback(body: &str, readback: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new((200, body.to_owned())),
+            get_reply: Arc::new(Some((200, readback.to_owned()))),
         }
     }
 
@@ -150,8 +239,21 @@ impl PostRec {
 }
 
 impl Transport for PostRec {
-    fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
-        Err("get is not used by commands".to_owned())
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        match self.get_reply.as_ref() {
+            Some((status, body)) => {
+                self.log.lock().expect("log lock").push((
+                    "GET".to_owned(),
+                    url.to_owned(),
+                    headers.to_vec(),
+                ));
+                Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                })
+            }
+            None => Err("get is not used by commands".to_owned()),
+        }
     }
 
     fn post(
@@ -198,8 +300,11 @@ struct Mock {
     is_view: Option<IsView>,
     today_view: Option<TdView>,
     ec_listing: Option<EcListing>,
+    ec_cart: Option<EcCart>,
+    ec_channel: Option<EcChannel>,
     cu_view: Option<CuView>,
     cu_timeline: Option<CustomerTimeline>,
+    pl_view: Option<PlView>,
 }
 
 impl Mock {
@@ -245,8 +350,11 @@ impl Mock {
             is_view: None,
             today_view: None,
             ec_listing: None,
+            ec_cart: None,
+            ec_channel: None,
             cu_view: None,
             cu_timeline: None,
+            pl_view: None,
         }
     }
 }
@@ -506,6 +614,22 @@ impl SalesPort for Mock {
         })
     }
 
+    fn sales_pipeline<'a>(&'a self, _filters: &'a PlFilters) -> Fut<'a, PlView> {
+        let held = self.pl_view.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match held {
+                    Some(view) => Ok(view),
+                    None => Err(SalesError::Unavailable(
+                        "sales pipeline is not available from this source".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
     fn posting_view<'a>(&'a self) -> Fut<'a, PsView> {
         let held = self.ps_view.clone();
         let fail = self.fail.clone();
@@ -585,6 +709,32 @@ impl SalesPort for Mock {
 
     fn ecommerce_listing<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EcListing>> {
         let held = self.ec_listing.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(held),
+            }
+        })
+    }
+
+    fn ecommerce_cart<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: Option<i64>,
+    ) -> Fut<'a, Option<EcCart>> {
+        let held = self.ec_cart.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(held),
+            }
+        })
+    }
+
+    fn ecommerce_channel<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EcChannel>> {
+        let held = self.ec_channel.clone();
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -719,7 +869,7 @@ fn ctx() -> Context {
     Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
 }
 
-fn http(transport: Rec) -> HttpSalesPort<Rec> {
+fn http<T: Transport>(transport: T) -> HttpSalesPort<T> {
     HttpSalesPort::new(
         "http://127.0.0.1:4100",
         "acme",
@@ -732,9 +882,9 @@ fn http(transport: Rec) -> HttpSalesPort<Rec> {
     .with_context(ctx())
 }
 
-const QUOTE_DETAIL: &str = r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","note":"","version":2,"subtotal_minor":170000,"tax_minor":16400,"discount_approval_required":0},"lines":[{"id":"l1","order_id":"q1","product_id":"prod1","sku":"SKU1","description":"Widget","quantity_milli":1000,"fulfilled_milli":0,"price_minor":170000,"tax_bps":965,"subtotal_minor":170000,"tax_minor":16400,"ordinal":0,"item_type":"stock","unit":"pcs"}]},"context":{}}"##;
+const QUOTE_DETAIL: &str = r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","company_id":"co1","branch_id":"bkk","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","note":"","version":2,"subtotal_minor":170000,"tax_minor":16400,"discount_approval_required":0},"lines":[{"id":"l1","order_id":"q1","product_id":"prod1","sku":"SKU1","description":"Widget","quantity_milli":1000,"fulfilled_milli":0,"price_minor":170000,"tax_bps":965,"subtotal_minor":170000,"tax_minor":16400,"ordinal":0,"item_type":"stock","unit":"pcs"}]},"context":{}}"##;
 
-const ORDER_DETAIL: &str = r##"{"data":{"order":{"id":"o1","kind":"sales","number":"SO-1","party_id":"p1","party_name":"Northstar","state":"confirmed","currency":"THB","order_date":"2026-01-02","due_date":"2026-01-20","note":"Handle with care","version":3,"subtotal_minor":4000,"tax_minor":1000,"discount_approval_required":1},"lines":[{"id":"l1","order_id":"o1","product_id":"prod1","sku":"SKU1","description":"Widget","quantity_milli":2000,"fulfilled_milli":500,"price_minor":2000,"tax_bps":2500,"subtotal_minor":4000,"tax_minor":1000,"ordinal":0,"item_type":"stock","unit":"pcs"}]},"context":{}}"##;
+const ORDER_DETAIL: &str = r##"{"data":{"order":{"id":"o1","kind":"sales","number":"SO-1","company_id":"co1","branch_id":"bkk","party_id":"p1","party_name":"Northstar","state":"confirmed","currency":"THB","order_date":"2026-01-02","due_date":"2026-01-20","note":"Handle with care","version":3,"subtotal_minor":4000,"tax_minor":1000,"discount_approval_required":1},"lines":[{"id":"l1","order_id":"o1","product_id":"prod1","sku":"SKU1","description":"Widget","quantity_milli":2000,"fulfilled_milli":500,"price_minor":2000,"tax_bps":2500,"subtotal_minor":4000,"tax_minor":1000,"ordinal":0,"item_type":"stock","unit":"pcs"}]},"context":{}}"##;
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
@@ -1265,7 +1415,7 @@ fn http_detail_missing_fields_are_unavailable() {
 
 #[test]
 fn http_get_doc_incomplete_lines_are_unavailable() {
-    let body = r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","note":"","version":2,"subtotal_minor":170000,"tax_minor":16400,"discount_approval_required":0},"lines":[{"id":"l1"}]},"context":{}}"##;
+    let body = r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","company_id":"co1","branch_id":"bkk","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","note":"","version":2,"subtotal_minor":170000,"tax_minor":16400,"discount_approval_required":0},"lines":[{"id":"l1"}]},"context":{}}"##;
     let rec = Rec::new(200, body);
     let port = http(rec.clone());
     let err = run(port.get_quote("q1")).expect_err("incomplete lines must fail");
@@ -2127,13 +2277,13 @@ fn http_service_view_unavailable_reasons_gate_create() {
         let port = http(Rec::new(200, body));
         let view = run(port.service_view()).expect("view");
         assert_eq!(view.available, available);
-        assert_eq!(svc_notice(&view).as_deref(), Some(notice));
+        assert_eq!(svc_notice(&view), vec![notice.to_owned()]);
         assert!(!svc_can_create(&view));
     }
     let port = http(Rec::new(200, SVC_BODY));
     let view = run(port.service_view()).expect("view");
     assert!(svc_can_create(&view));
-    assert_eq!(svc_notice(&view), None);
+    assert_eq!(svc_notice(&view), Vec::<String>::new());
 }
 
 #[test]
@@ -2556,16 +2706,15 @@ fn mock_has_no_service_catalogue() {
 
 #[test]
 fn http_create_followup_shape() {
-    let rec = PostRec::new(
-        200,
-        r#"{"data":{"id":"f9","version":1,"status":"open"},"context":{}}"#,
-    );
-    let port = http_post(rec.clone());
     let key = fu_create_key("o1", "abcdef0123456789abcdef0123456789");
+    let want_id = format!("followup-{key}");
+    let body = serde_json::json!({"data": {"id": want_id.clone(), "version": 1, "status": "open"}, "context": {}}).to_string();
+    let rec = PostRec::new(200, &body);
+    let port = http_post(rec.clone());
     let mut input = fu_create();
     input.next_action = "  Call customer  ".to_owned();
     let receipt = run(port.create_followup(&input, &key)).expect("create");
-    assert_eq!(receipt.id, "f9");
+    assert_eq!(receipt.id, want_id);
     assert_eq!(receipt.version, 1);
     assert_eq!(receipt.status, "open");
     let calls = rec.calls();
@@ -2582,10 +2731,8 @@ fn http_create_followup_shape() {
     assert!(body.contains("\"ownerId\":\"owner\""));
     assert!(body.contains("\"dueDate\":\"2026-10-01\""));
     assert!(body.contains("\"nextAction\":\"Call customer\""));
-    let wrong = PostRec::new(
-        200,
-        r#"{"data":{"id":"f9","version":1,"status":"completed"},"context":{}}"#,
-    );
+    let wrong_body = serde_json::json!({"data": {"id": want_id.clone(), "version": 1, "status": "completed"}, "context": {}}).to_string();
+    let wrong = PostRec::new(200, &wrong_body);
     let port = http_post(wrong);
     assert!(matches!(
         run(port.create_followup(&fu_create(), &key)).expect_err("wrong status"),
@@ -3417,7 +3564,8 @@ fn report_validation_stays_local() {
         campaign_id: None,
         owner_id: None,
     };
-    let rec = Rec::new(200, REP_BODY);
+    let blank_body = REP_BODY.replace(",\"branchId\":\"br1\",\"ownerId\":\"u1\"", "");
+    let rec = Rec::new(200, &blank_body);
     let port = http(rec.clone());
     let view = run(port.sales_report(&blank)).expect("blank filters omitted");
     assert_eq!(view.from, "2026-01-01");
@@ -3729,11 +3877,17 @@ fn mock_has_no_sales_today() {
     ));
 }
 
+fn quote_readback(state: &str, version: i64) -> String {
+    QUOTE_DETAIL
+        .replace("\"state\":\"draft\"", &format!("\"state\":\"{state}\""))
+        .replace("\"version\":2", &format!("\"version\":{version}"))
+}
+
 #[test]
 fn http_transition_shape_and_receipts() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"q1","state":"submitted","version":3,"salesId":null},"context":{}}"#,
+        &quote_readback("submitted", 3),
     );
     let port = http_post(rec.clone());
     let receipt = run(port.transition(
@@ -3749,7 +3903,17 @@ fn http_transition_shape_and_receipts() {
     assert_eq!(receipt.version, 3);
     assert_eq!(receipt.sales_id, None);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/commerce/orders/q1"),
+        "submit readback calls: {calls:?}"
+    );
+    assert_eq!(calls[2].0, "GET");
+    assert!(
+        calls[2].1.ends_with("/commerce/orders/q1"),
+        "submit readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/q1/transition"
@@ -3764,9 +3928,9 @@ fn http_transition_shape_and_receipts() {
     assert!(body.contains("\"action\":\"submit\""));
     assert!(body.contains("\"expectedVersion\":2"));
     assert!(!body.contains("\"reason\""));
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r##"{"data":{"id":"q1","state":"converted","version":4,"salesId":"order-sales-transition-convert-1"},"context":{}}"##,
+        &quote_readback("converted", 4),
     );
     let port = http_post(rec.clone());
     let receipt = run(port.transition(
@@ -3808,9 +3972,9 @@ fn http_transition_convert_replay_binds_sales_id_to_key() {
         SalesError::Unavailable("transition receipt sales id mismatch".to_owned())
     );
     assert!(held_retry(&err));
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r##"{"data":{"id":"q1","state":"converted","version":4,"salesId":"order-sales-transition-convert-1"},"context":{}}"##,
+        &quote_readback("converted", 4),
     );
     let port = http_post(rec.clone());
     let first = run(port.transition(
@@ -3835,16 +3999,27 @@ fn http_transition_convert_replay_binds_sales_id_to_key() {
         Some("order-sales-transition-convert-1")
     );
     let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].0, calls[1].0);
-    assert_eq!(calls[0].1, calls[1].1);
+    let posts: Vec<_> = calls
+        .iter()
+        .filter(|held| held.0.starts_with("POST "))
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0].0, posts[1].0);
+    assert_eq!(posts[0].1, posts[1].1);
     assert_eq!(
-        header(&calls[0].2, "idempotency-key"),
-        header(&calls[1].2, "idempotency-key")
+        header(&posts[0].2, "idempotency-key"),
+        header(&posts[1].2, "idempotency-key")
     );
     assert_eq!(
-        header(&calls[0].2, "idempotency-key"),
+        header(&posts[0].2, "idempotency-key"),
         Some("sales-transition-convert-1")
+    );
+    let gets: Vec<_> = calls.iter().filter(|held| held.0 == "GET").collect();
+    assert_eq!(gets.len(), 4);
+    assert!(
+        gets.iter()
+            .all(|held| held.1.ends_with("/commerce/orders/q1")),
+        "replay readback calls: {calls:?}"
     );
 }
 
@@ -3996,7 +4171,7 @@ fn http_transition_forbidden_and_unknown_lock() {
 fn http_complete_service_shape_and_receipt() {
     let rec = PostRec::new(
         200,
-        r#"{"data":{"id":"o1","fulfillmentId":"f1","version":4,"state":"fulfilled"},"context":{}}"#,
+        r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-service-complete-1","version":4,"state":"fulfilled"},"context":{}}"#,
     );
     let port = http_post(rec.clone());
     let lines = vec![("l1".to_owned(), 1500), ("l2".to_owned(), 2000)];
@@ -4010,7 +4185,7 @@ fn http_complete_service_shape_and_receipt() {
     ))
     .expect("complete");
     assert_eq!(receipt.id, "o1");
-    assert_eq!(receipt.fulfillment_id, "f1");
+    assert_eq!(receipt.fulfillment_id, "delivery-sales-service-complete-1");
     assert_eq!(receipt.version, 4);
     assert_eq!(receipt.state, "fulfilled");
     let calls = rec.calls();
@@ -4156,7 +4331,7 @@ fn http_complete_service_forbidden_and_unknown_lock() {
     assert!(held_retry(&err));
     let port = http_post(PostRec::new(
         200,
-        r#"{"data":{"id":"o1","fulfillmentId":"f1","version":9,"state":"fulfilled"},"context":{}}"#,
+        r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-service-complete-1","version":9,"state":"fulfilled"},"context":{}}"#,
     ));
     let err = run(port.complete_service(
         "o1",
@@ -4170,6 +4345,24 @@ fn http_complete_service_forbidden_and_unknown_lock() {
     assert_eq!(
         err,
         SalesError::Unavailable("fulfillment receipt version mismatch".to_owned())
+    );
+    assert!(held_retry(&err));
+    let port = http_post(PostRec::new(
+        200,
+        r#"{"data":{"id":"o1","fulfillmentId":"f1","version":4,"state":"fulfilled"},"context":{}}"#,
+    ));
+    let err = run(port.complete_service(
+        "o1",
+        3,
+        "2026-01-10",
+        "Delivered and confirmed",
+        &lines,
+        "sales-service-complete-1",
+    ))
+    .expect_err("delivery id mismatch");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("fulfillment receipt delivery id mismatch".to_owned())
     );
     assert!(held_retry(&err));
 }
@@ -5905,6 +6098,10 @@ fn order_record_root(root: Root) -> Element {
     OrderRecord(root.port, root.slug, root.id)
 }
 
+fn sales_order_record_root(root: Root) -> Element {
+    SalesOrderRecord(root.port, root.slug, root.id, root.section)
+}
+
 fn pricing_list_root(root: Root) -> Element {
     PricingList(root.port, root.slug)
 }
@@ -5937,6 +6134,10 @@ fn today_root(root: Root) -> Element {
     SalesToday(root.port, root.slug)
 }
 
+fn pipeline_root(root: Root) -> Element {
+    SalesPipeline(root.port, root.slug)
+}
+
 fn posting_root(root: Root) -> Element {
     PostingSettings(root.port, root.slug)
 }
@@ -5945,8 +6146,32 @@ fn ecommerce_listing_record_root(root: Root) -> Element {
     EcommerceListingRecord(root.port, root.slug, root.id)
 }
 
+fn ecommerce_cart_record_root(root: Root) -> Element {
+    EcommerceCartRecord(root.port, root.slug, root.id)
+}
+
+fn ecommerce_channel_record_root(root: Root) -> Element {
+    EcommerceChannelRecord(root.port, root.slug, root.id)
+}
+
 fn customer_record_root(root: Root) -> Element {
     SalesCustomerRecord(root.port, root.slug, root.id, root.section)
+}
+
+fn customer_duplicate_record_root(root: Root) -> Element {
+    SalesCustomerDuplicateRecord(root.port, root.slug, root.id, root.section)
+}
+
+fn customer_access_record_root(root: Root) -> Element {
+    SalesCustomerAccessRecord(root.port, root.slug, root.id, root.section)
+}
+
+fn customers_root(root: Root) -> Element {
+    SalesCustomers(root.port, root.slug)
+}
+
+fn contacts_root(root: Root) -> Element {
+    SalesCustomerContacts(root.port, root.slug)
 }
 
 fn rich_mock() -> Mock {
@@ -6150,6 +6375,50 @@ fn dom_for_section(mock: Mock, id: &str, section: &str) -> String {
     rendered_text(&mut dom)
 }
 
+fn dom_for_sales_order(port: Arc<dyn SalesPort>, id: &str, section: &str) -> String {
+    let root = Root {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(sales_order_record_root, root);
+    rendered_text(&mut dom)
+}
+
+fn dom_for_customer_record(port: Arc<dyn SalesPort>, id: &str, section: &str) -> String {
+    let root = Root {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(customer_record_root, root);
+    rendered_text(&mut dom)
+}
+
+fn dom_for_customer_duplicate(port: Arc<dyn SalesPort>, id: &str, section: &str) -> String {
+    let root = Root {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(customer_duplicate_record_root, root);
+    rendered_text(&mut dom)
+}
+
+fn dom_for_customer_access(port: Arc<dyn SalesPort>, id: &str, section: &str) -> String {
+    let root = Root {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(customer_access_record_root, root);
+    rendered_text(&mut dom)
+}
+
 #[test]
 fn rendered_sales_home_shows_tiles() {
     let text = dom_for(home_root, Mock::sample(), "");
@@ -6308,11 +6577,136 @@ fn rendered_quote_record_forbidden_hides_detail() {
 }
 
 #[test]
+fn rendered_quote_record_http_allowed_and_wrong_workspace() {
+    let rec = Rec::new(200, QUOTE_DETAIL);
+    let port = http(rec.clone());
+    let text = dom_for_port(quote_record_root, Arc::new(port), "q1");
+    assert!(text.contains("QT-1"), "quote record text:\n{text}");
+    assert!(text.contains("Acme"), "quote record text:\n{text}");
+    assert!(text.contains("Widget"), "quote record text:\n{text}");
+    assert!(text.contains("1,864.00 THB"), "quote record text:\n{text}");
+    assert!(!text.contains("Quotation not found"), "quote record text:\n{text}");
+    assert!(
+        rec.calls()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/v1/holdings/acme/commerce/orders/q1")),
+        "quote record calls: {:?}",
+        rec.calls()
+    );
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"ORDER_NOT_FOUND","message":"Order not found in this workspace."}}"#,
+    );
+    let port = http(rec.clone());
+    let text = dom_for_port(quote_record_root, Arc::new(port), "q-other");
+    assert!(
+        text.contains("Quotation not found"),
+        "quote record text:\n{text}"
+    );
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "quote record text:\n{text}"
+    );
+    assert_quote_detail_hidden(&text);
+    assert!(
+        rec.calls()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/v1/holdings/acme/commerce/orders/q-other")),
+        "quote record calls: {:?}",
+        rec.calls()
+    );
+}
+
+#[test]
 fn rendered_order_record_not_found() {
     let text = dom_for(order_record_root, rich_mock(), "gone");
     assert!(
         text.contains("Sales order not found"),
         "order missing text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_sales_order_record_http_allowed_wrong_tenant_wrong_id() {
+    let rec = Rec::new(200, ORDER_DETAIL);
+    let port = http(rec.clone());
+    let text = dom_for_sales_order(Arc::new(port), "o1", "overview");
+    assert!(text.contains("SO-1"), "sales order record text:\n{text}");
+    assert!(text.contains("Northstar"), "sales order record text:\n{text}");
+    assert!(
+        text.contains("Handle with care"),
+        "sales order record text:\n{text}"
+    );
+    assert!(text.contains("Widget"), "sales order record text:\n{text}");
+    assert!(
+        text.contains("Cancel sales order"),
+        "sales order record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Sales order not found"),
+        "sales order record text:\n{text}"
+    );
+    assert!(
+        !text.contains("This record is unavailable in your current work scope."),
+        "sales order record text:\n{text}"
+    );
+    assert!(
+        rec.calls()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/v1/holdings/acme/commerce/orders/o1")),
+        "sales order record calls: {:?}",
+        rec.calls()
+    );
+    let foreign = ORDER_DETAIL.replace("\"company_id\":\"co1\"", "\"company_id\":\"other\"");
+    let port = http(Rec::new(200, &foreign));
+    let text = dom_for_sales_order(Arc::new(port), "o1", "overview");
+    assert!(
+        text.contains("sales document company mismatch"),
+        "foreign sales order text:\n{text}"
+    );
+    for protected in ["SO-1", "Northstar", "Handle with care", "Widget", "Cancel sales order"] {
+        assert!(!text.contains(protected), "foreign sales order text:\n{text}");
+    }
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"ORDER_NOT_FOUND","message":"Order not found in this workspace."}}"#,
+    );
+    let port = http(rec.clone());
+    let text = dom_for_sales_order(Arc::new(port), "o-other", "overview");
+    assert!(
+        text.contains("Sales order not found"),
+        "missing sales order text:\n{text}"
+    );
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "missing sales order text:\n{text}"
+    );
+    for protected in ["SO-1", "Northstar", "Handle with care", "Widget", "Cancel sales order"] {
+        assert!(!text.contains(protected), "missing sales order text:\n{text}");
+    }
+    assert!(
+        rec.calls().iter().any(|(_, url, _)| {
+            url.ends_with("/api/v1/holdings/acme/commerce/orders/o-other")
+        }),
+        "missing sales order calls: {:?}",
+        rec.calls()
+    );
+    let rec = Rec::new(200, ORDER_DETAIL);
+    let port = http(rec.clone());
+    let text = dom_for_sales_order(Arc::new(port), "o1", "bogus");
+    assert!(
+        text.contains("Sales order unavailable"),
+        "denied sales order text:\n{text}"
+    );
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "denied sales order text:\n{text}"
+    );
+    assert!(!text.contains("SO-1"), "denied sales order text:\n{text}");
+    assert!(
+        rec.calls().is_empty(),
+        "denied sales order calls: {:?}",
+        rec.calls()
     );
 }
 
@@ -6434,6 +6828,229 @@ fn rendered_customer_history_mismatched_timeline_fails_closed() {
     );
 }
 
+const CU_DIRECTORY_BODY: &str = r##"{"data":{"currency":"THB","parties":[{"id":"party-1","company_id":"co1","kind":"customer","code":"CUS-1","name":"Buyer One","currency":"THB","status":"active","version":3,"payment_terms_days":45,"credit_limit_minor":250000,"notification_email":"buyer@example.test","notification_consent":"granted","person_id":null}]},"context":{}}"##;
+
+#[test]
+fn rendered_customers_directory_http_allowed_and_rejections() {
+    let rec = Rec::new(200, CU_DIRECTORY_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_port(customers_root, Arc::new(port), "");
+    assert!(text.contains("Sales customers"), "directory text:\n{text}");
+    assert!(text.contains("Buyer One"), "directory text:\n{text}");
+    assert!(text.contains("CUS-1"), "directory text:\n{text}");
+    assert!(
+        text.contains("Document currency: THB"),
+        "directory text:\n{text}"
+    );
+    assert!(!text.contains("No customers yet"), "directory text:\n{text}");
+    assert!(
+        !text.contains("malformed sales customers"),
+        "directory text:\n{text}"
+    );
+    let calls = rec.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/v1/holdings/acme/commerce")),
+        "directory calls: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(_, _, headers)| header(headers, "x-erpx-context-company") == Some("co1")),
+        "directory calls: {calls:?}"
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+    ));
+    let text = dom_for_port(customers_root, Arc::new(port), "");
+    assert!(
+        text.contains("No permission"),
+        "foreign directory text:\n{text}"
+    );
+    assert!(!text.contains("Buyer One"), "foreign directory text:\n{text}");
+    assert!(!text.contains("CUS-1"), "foreign directory text:\n{text}");
+    let foreign = CU_DIRECTORY_BODY.replace(
+        "\"name\":\"Buyer One\",\"currency\":\"THB\"",
+        "\"name\":\"Buyer One\",\"currency\":\"USD\"",
+    );
+    let port = http(Rec::new(200, &foreign));
+    let text = dom_for_port(customers_root, Arc::new(port), "");
+    assert!(
+        text.contains("malformed sales customers"),
+        "foreign currency directory text:\n{text}"
+    );
+    assert!(
+        !text.contains("Buyer One"),
+        "foreign currency directory text:\n{text}"
+    );
+    assert!(
+        !text.contains("CUS-1"),
+        "foreign currency directory text:\n{text}"
+    );
+}
+
+fn contacts_mock() -> Mock {
+    let mut linked = pipeline_lead_row("lead-2", "co1", "Linked buyer");
+    linked.customer_id = Some("party-1".to_owned());
+    linked.customer_name = Some("Buyer One".to_owned());
+    linked.contact_name = "Linked contact".to_owned();
+    let mut mock = Mock::sample();
+    mock.pl_view = Some(PlView {
+        items: vec![
+            pipeline_lead_row("lead-1", "co1", "Office inquiry"),
+            linked,
+        ],
+        forecast: Vec::new(),
+        can_create: false,
+        purchase: None,
+        next_cursor: None,
+        has_more: false,
+    });
+    mock
+}
+
+#[test]
+fn rendered_prospects_allow_deny_and_failure_scope_records() {
+    let text = dom_for(contacts_root, contacts_mock(), "");
+    assert!(
+        text.contains("Prospects and contacts"),
+        "prospects text:\n{text}"
+    );
+    assert!(text.contains("Somchai"), "prospects text:\n{text}");
+    assert!(text.contains("Prospect"), "prospects text:\n{text}");
+    assert!(!text.contains("Linked buyer"), "prospects text:\n{text}");
+    assert!(!text.contains("Linked contact"), "prospects text:\n{text}");
+    assert!(!text.contains("Buyer One"), "prospects text:\n{text}");
+    let mut mock = contacts_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(contacts_root, mock, "");
+    assert!(text.contains("No permission"), "prospects denied text:\n{text}");
+    assert!(!text.contains("Somchai"), "prospects denied text:\n{text}");
+    assert!(!text.contains("Office inquiry"), "prospects denied text:\n{text}");
+    let mut mock = contacts_mock();
+    mock.fail = Some(SalesError::Unavailable(
+        "prospects source unavailable".to_owned(),
+    ));
+    let text = dom_for(contacts_root, mock, "");
+    assert!(
+        text.contains("prospects source unavailable"),
+        "prospects failure text:\n{text}"
+    );
+    assert!(!text.contains("Somchai"), "prospects failure text:\n{text}");
+    let port = http(Rec::new(200, PIPELINE_FOREIGN_PAGE));
+    let text = dom_for_port(contacts_root, Arc::new(port), "");
+    assert!(
+        text.contains("malformed sales pipeline"),
+        "prospects foreign text:\n{text}"
+    );
+    assert!(
+        !text.contains("Foreign pipeline marker"),
+        "prospects foreign text:\n{text}"
+    );
+    assert!(
+        !text.contains("Foreign contact"),
+        "prospects foreign text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_customer_record_http_allowed_wrong_tenant_wrong_id() {
+    let rec = Rec::new(200, CU_DIRECTORY_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_customer_record(Arc::new(port), "party-1", "overview");
+    assert!(
+        text.contains("Editing Buyer One (CUS-1)"),
+        "customer record text:\n{text}"
+    );
+    assert!(text.contains("Revise customer"), "customer record text:\n{text}");
+    assert!(
+        !text.contains("This record is unavailable in your current work scope."),
+        "customer record text:\n{text}"
+    );
+    let calls = rec.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/v1/holdings/acme/commerce")),
+        "customer record calls: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(_, _, headers)| header(headers, "x-erpx-context-company") == Some("co1")),
+        "customer record calls: {calls:?}"
+    );
+    let rec = Rec::new(200, CU_DIRECTORY_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_customer_record(Arc::new(port), "party-foreign", "overview");
+    assert!(
+        text.contains("Customer unavailable"),
+        "foreign customer record text:\n{text}"
+    );
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "foreign customer record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Editing Buyer One"),
+        "foreign customer record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Customer history"),
+        "foreign customer record text:\n{text}"
+    );
+    assert!(
+        rec.calls()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/v1/holdings/acme/commerce")),
+        "foreign customer record calls: {:?}",
+        rec.calls()
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+    ));
+    let text = dom_for_customer_record(Arc::new(port), "party-1", "overview");
+    assert!(
+        text.contains("No permission"),
+        "wrong-tenant customer record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Buyer One"),
+        "wrong-tenant customer record text:\n{text}"
+    );
+    assert!(
+        !text.contains("CUS-1"),
+        "wrong-tenant customer record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Editing Buyer One"),
+        "wrong-tenant customer record text:\n{text}"
+    );
+    let rec = Rec::new(200, CU_DIRECTORY_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_customer_record(Arc::new(port), "party-1", "bogus");
+    assert!(
+        text.contains("Customer unavailable"),
+        "bogus-section customer record text:\n{text}"
+    );
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "bogus-section customer record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Editing Buyer One"),
+        "bogus-section customer record text:\n{text}"
+    );
+    assert!(
+        rec.calls().is_empty(),
+        "bogus-section customer record calls: {:?}",
+        rec.calls()
+    );
+}
+
 #[test]
 fn rendered_pricing_list_shows_rows() {
     let text = dom_for(pricing_list_root, rich_mock(), "");
@@ -6479,6 +7096,74 @@ fn rendered_pricing_record_not_found() {
 }
 
 #[test]
+fn rendered_pricing_record_http_allowed_wrong_tenant_wrong_id() {
+    let port = http(Rec::new(200, WS_BODY));
+    let text = dom_for_port(pricing_record_root, Arc::new(port), "pl1");
+    assert!(text.contains("Standard THB"), "pricing record text:\n{text}");
+    assert!(text.contains("Widget"), "pricing record text:\n{text}");
+    assert!(text.contains("199.00 THB"), "pricing record text:\n{text}");
+    assert!(
+        text.contains("Edit draft price list"),
+        "pricing record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Price list not found"),
+        "pricing record text:\n{text}"
+    );
+    assert!(
+        !text.contains("malformed price-list workspace"),
+        "pricing record text:\n{text}"
+    );
+    let foreign = WS_BODY.replace("\"company_id\":\"co1\"", "\"company_id\":\"other\"");
+    let port = http(Rec::new(200, &foreign));
+    let text = dom_for_port(pricing_record_root, Arc::new(port), "pl1");
+    assert!(
+        text.contains("malformed price-list workspace"),
+        "foreign pricing text:\n{text}"
+    );
+    assert!(!text.contains("Standard THB"), "foreign pricing text:\n{text}");
+    assert!(!text.contains("VIP"), "foreign pricing text:\n{text}");
+    assert!(!text.contains("Widget"), "foreign pricing text:\n{text}");
+    assert!(!text.contains("Gadget"), "foreign pricing text:\n{text}");
+    assert!(!text.contains("199.00 THB"), "foreign pricing text:\n{text}");
+    assert!(
+        !text.contains("Edit draft price list"),
+        "foreign pricing text:\n{text}"
+    );
+    assert!(
+        !text.contains("Price list not found"),
+        "foreign pricing text:\n{text}"
+    );
+    let port = http(Rec::new(200, WS_BODY));
+    let text = dom_for_port(pricing_record_root, Arc::new(port), "gone");
+    assert!(
+        text.contains("Price list not found"),
+        "missing pricing text:\n{text}"
+    );
+    assert!(!text.contains("Standard THB"), "missing pricing text:\n{text}");
+    assert!(!text.contains("Widget"), "missing pricing text:\n{text}");
+    assert!(
+        !text.contains("Edit draft price list"),
+        "missing pricing text:\n{text}"
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let text = dom_for_port(pricing_record_root, Arc::new(port), "pl1");
+    assert!(
+        text.contains("Sign-in required"),
+        "signed-out pricing text:\n{text}"
+    );
+    assert!(!text.contains("Standard THB"), "signed-out pricing text:\n{text}");
+    assert!(!text.contains("Widget"), "signed-out pricing text:\n{text}");
+    assert!(
+        !text.contains("Edit draft price list"),
+        "signed-out pricing text:\n{text}"
+    );
+}
+
+#[test]
 fn rendered_service_catalogue_shows_products_and_create() {
     let text = dom_for(service_root, rich_mock(), "");
     assert!(
@@ -6491,6 +7176,40 @@ fn rendered_service_catalogue_shows_products_and_create() {
     assert!(text.contains("Add service item"), "service text:\n{text}");
     assert!(text.contains("Save service item"), "service text:\n{text}");
     assert!(!text.contains("No service items yet"), "service text:\n{text}");
+}
+
+#[test]
+fn rendered_service_catalogue_rows_show_saved_items_in_order() {
+    let mut second = svc_product();
+    second.id = "p2".to_owned();
+    second.sku = "SVC-2".to_owned();
+    second.name = "Training".to_owned();
+    second.price_minor = 2500;
+    let mut view = svc_view();
+    view.products.push(second);
+    let rows = svc_rows(&view);
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ["p1", "p2"]
+    );
+    assert_eq!(rows[0].title, "Support");
+    assert_eq!(rows[1].title, "Training");
+    assert_eq!(rows[1].sub, "SVC-2 · each · Active");
+    assert_eq!(rows[1].amount, "25.00 THB");
+    let mut mock = Mock::sample();
+    mock.svc = Some(view);
+    let text = dom_for(service_root, mock, "");
+    assert!(text.contains("Support"), "service rows text:\n{text}");
+    assert!(text.contains("Training"), "service rows text:\n{text}");
+    assert!(
+        text.contains("SVC-2 · each · Active"),
+        "service rows text:\n{text}"
+    );
+    assert!(text.contains("25.00 THB"), "service rows text:\n{text}");
+    assert!(
+        !text.contains("No service items yet"),
+        "service rows text:\n{text}"
+    );
 }
 
 #[test]
@@ -8168,10 +8887,9 @@ fn rendered_records_hide_confirmed_cancel() {
 fn http_initial_record_rejects_foreign_record() {
     let rec = Rec::new(200, IS_RECORD_BODY);
     let port = http(rec.clone());
-    assert_eq!(
-        run(port.initial_record("cnt-9")).expect_err("foreign record"),
-        SalesError::Unavailable("initial stock record mismatch".to_owned())
-    );
+    assert!(run(port.initial_record("cnt-9"))
+        .expect("foreign record")
+        .is_none());
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -8179,10 +8897,9 @@ fn http_initial_record_rejects_foreign_record() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts/initial-physical/cnt-9"
     );
     let port = http(Rec::new(200, &ps_body(IS_READY_BODY)));
-    assert_eq!(
-        run(port.initial_record("cnt-1")).expect_err("recordless view"),
-        SalesError::Unavailable("initial stock record mismatch".to_owned())
-    );
+    assert!(run(port.initial_record("cnt-1"))
+        .expect("recordless view")
+        .is_none());
 }
 
 #[test]
@@ -8628,4 +9345,3568 @@ fn rendered_ecommerce_listing_unscoped_hides_record() {
     );
     assert!(!text.contains("Foreign tea"), "unscoped listing text:\n{text}");
     assert!(!text.contains("99.00 THB"), "unscoped listing text:\n{text}");
+}
+
+#[test]
+fn rendered_ecommerce_listing_forbidden_hides_record() {
+    let mut mock = Mock::sample();
+    mock.ec_listing = Some(ec_listing());
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(ecommerce_listing_record_root, mock, "lst-1");
+    assert!(text.contains("No permission"), "forbidden listing text:\n{text}");
+    assert!(!text.contains("Tea"), "forbidden listing text:\n{text}");
+    assert!(!text.contains("25.00 THB"), "forbidden listing text:\n{text}");
+}
+
+fn ec_cart() -> EcCart {
+    EcCart {
+        id: "cart-1".to_owned(),
+        company_id: "co1".to_owned(),
+        branch_id: "bkk".to_owned(),
+        department_id: None,
+        channel_id: "chan-1".to_owned(),
+        party_id: "party-1".to_owned(),
+        warehouse_id: "wh-1".to_owned(),
+        currency: "THB".to_owned(),
+        status: "open".to_owned(),
+        version: 1,
+        lines: vec![EcLine {
+            id: "line-1".to_owned(),
+            listing_id: "lst-1".to_owned(),
+            listing_version: 1,
+            product_id: "prod-1".to_owned(),
+            quantity_milli: 2000,
+            price_minor: 2500,
+            ordinal: 1,
+        }],
+    }
+}
+
+#[test]
+fn rendered_ecommerce_cart_shows_scoped_record() {
+    let mut mock = Mock::sample();
+    mock.ec_cart = Some(ec_cart());
+    let text = dom_for(ecommerce_cart_record_root, mock, "cart-1");
+    assert!(text.contains("cart-1"), "cart text:\n{text}");
+    assert!(text.contains("open · THB"), "cart text:\n{text}");
+    assert!(text.contains("50.00 THB"), "cart text:\n{text}");
+    assert!(
+        !text.contains("It may belong to another workspace"),
+        "cart text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_ecommerce_cart_wrong_id_hides_record() {
+    let mut mock = Mock::sample();
+    let mut stale = ec_cart();
+    stale.id = "cart-9".to_owned();
+    stale.status = "abandoned".to_owned();
+    stale.lines[0].price_minor = 9900;
+    mock.ec_cart = Some(stale);
+    let text = dom_for(ecommerce_cart_record_root, mock, "cart-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "wrong-id cart text:\n{text}"
+    );
+    assert!(!text.contains("cart-9"), "wrong-id cart text:\n{text}");
+    assert!(!text.contains("198.00 THB"), "wrong-id cart text:\n{text}");
+}
+
+#[test]
+fn rendered_ecommerce_cart_unscoped_hides_record() {
+    let mut mock = Mock::sample();
+    let mut stale = ec_cart();
+    stale.company_id = String::new();
+    stale.lines[0].price_minor = 9900;
+    mock.ec_cart = Some(stale);
+    let text = dom_for(ecommerce_cart_record_root, mock, "cart-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "unscoped cart text:\n{text}"
+    );
+    assert!(!text.contains("cart-1"), "unscoped cart text:\n{text}");
+    assert!(!text.contains("198.00 THB"), "unscoped cart text:\n{text}");
+}
+
+#[test]
+fn rendered_ecommerce_cart_forbidden_hides_record() {
+    let mut mock = Mock::sample();
+    mock.ec_cart = Some(ec_cart());
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(ecommerce_cart_record_root, mock, "cart-1");
+    assert!(text.contains("No permission"), "forbidden cart text:\n{text}");
+    assert!(!text.contains("cart-1"), "forbidden cart text:\n{text}");
+    assert!(!text.contains("50.00 THB"), "forbidden cart text:\n{text}");
+}
+
+fn ec_channel() -> EcChannel {
+    EcChannel {
+        id: "chan-1".to_owned(),
+        company_id: "co1".to_owned(),
+        name: "Web shop".to_owned(),
+        channel_type: "web".to_owned(),
+        configuration_json: "{}".to_owned(),
+        status: "active".to_owned(),
+        created_by: "user-1".to_owned(),
+        reviewed_by: None,
+        version: 2,
+        created_at: 10,
+        updated_at: 20,
+    }
+}
+
+#[test]
+fn rendered_ecommerce_channel_shows_scoped_record() {
+    let mut mock = Mock::sample();
+    mock.ec_channel = Some(ec_channel());
+    let text = dom_for(ecommerce_channel_record_root, mock, "chan-1");
+    assert!(text.contains("Web shop"), "channel text:\n{text}");
+    assert!(text.contains("active · web"), "channel text:\n{text}");
+    assert!(text.contains("Active"), "channel text:\n{text}");
+    assert!(
+        !text.contains("It may belong to another workspace"),
+        "channel text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_ecommerce_channel_wrong_id_hides_record() {
+    let mut mock = Mock::sample();
+    let mut stale = ec_channel();
+    stale.id = "chan-9".to_owned();
+    stale.name = "Foreign shop".to_owned();
+    mock.ec_channel = Some(stale);
+    let text = dom_for(ecommerce_channel_record_root, mock, "chan-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "wrong-id channel text:\n{text}"
+    );
+    assert!(!text.contains("Foreign shop"), "wrong-id channel text:\n{text}");
+    assert!(!text.contains("chan-9"), "wrong-id channel text:\n{text}");
+}
+
+#[test]
+fn rendered_ecommerce_channel_unscoped_hides_record() {
+    let mut mock = Mock::sample();
+    let mut stale = ec_channel();
+    stale.company_id = String::new();
+    stale.name = "Foreign shop".to_owned();
+    mock.ec_channel = Some(stale);
+    let text = dom_for(ecommerce_channel_record_root, mock, "chan-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "unscoped channel text:\n{text}"
+    );
+    assert!(!text.contains("Foreign shop"), "unscoped channel text:\n{text}");
+}
+
+#[test]
+fn rendered_ecommerce_channel_forbidden_hides_record() {
+    let mut mock = Mock::sample();
+    mock.ec_channel = Some(ec_channel());
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(ecommerce_channel_record_root, mock, "chan-1");
+    assert!(text.contains("No permission"), "forbidden channel text:\n{text}");
+    assert!(!text.contains("Web shop"), "forbidden channel text:\n{text}");
+}
+
+#[test]
+fn rendered_ecommerce_channel_missing_invalid_failure_and_navigation_fallbacks() {
+    let text = dom_for(ecommerce_channel_record_root, Mock::sample(), "chan-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "missing channel text:\n{text}"
+    );
+    assert!(!text.contains("Web shop"), "missing channel text:\n{text}");
+    for bad_id in ["", "chan/1"] {
+        let mut mock = Mock::sample();
+        mock.ec_channel = Some(ec_channel());
+        let text = dom_for(ecommerce_channel_record_root, mock, bad_id);
+        assert!(
+            text.contains("It may belong to another workspace"),
+            "invalid channel {bad_id:?} text:\n{text}"
+        );
+        assert!(!text.contains("Web shop"), "invalid channel {bad_id:?} text:\n{text}");
+    }
+    let mut mock = Mock::sample();
+    mock.ec_channel = Some(ec_channel());
+    mock.fail = Some(SalesError::Unavailable(
+        "channel source unavailable".to_owned(),
+    ));
+    let text = dom_for(ecommerce_channel_record_root, mock, "chan-1");
+    assert!(
+        text.contains("channel source unavailable"),
+        "failed channel text:\n{text}"
+    );
+    assert!(!text.contains("Web shop"), "failed channel text:\n{text}");
+    let mut mock = Mock::sample();
+    mock.ec_channel = Some(ec_channel());
+    let (mut dom, id_slot, _, before) =
+        start_nav(channel_nav_root, Arc::new(mock), "chan-1", "");
+    assert!(before.contains("Web shop"), "channel nav before text:\n{before}");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("It may belong to another workspace"),
+        "channel nav after text:\n{after}"
+    );
+    assert!(!after.contains("Web shop"), "channel nav after text:\n{after}");
+}
+
+fn mc_view(marketing: bool) -> RepView {
+    RepView {
+        from: "2026-01-01".to_owned(),
+        to: "2026-01-31".to_owned(),
+        branch_id: None,
+        property_id: None,
+        campaign_id: Some("camp-1".to_owned()),
+        owner_id: None,
+        access: RepAccess {
+            crm: true,
+            marketing,
+            hotel: false,
+            sales_revenue: true,
+            hotel_revenue: false,
+            costs: false,
+            revision: "rev-1".to_owned(),
+        },
+        metrics: Vec::new(),
+        definitions: Vec::new(),
+        transitions: Vec::new(),
+        loss_reasons: Vec::new(),
+        outcomes: vec![
+            RepOutcome {
+                lead_id: "lead-mc-1".to_owned(),
+                source: "form".to_owned(),
+                source_id: "cand-mc-1".to_owned(),
+                state: "won".to_owned(),
+                available: true,
+            },
+            RepOutcome {
+                lead_id: "lead-mc-2".to_owned(),
+                source: "ad".to_owned(),
+                source_id: "cand-mc-2".to_owned(),
+                state: "open".to_owned(),
+                available: false,
+            },
+        ],
+        branches: Vec::new(),
+        properties: Vec::new(),
+        campaigns: vec![RepOption {
+            id: "camp-1".to_owned(),
+            name: "Spring launch".to_owned(),
+        }],
+        owners: Vec::new(),
+    }
+}
+
+#[derive(Clone)]
+struct McRoot {
+    port: Arc<dyn SalesPort>,
+    slug: String,
+    id: String,
+    source: String,
+    section: String,
+}
+
+fn mc_root(root: McRoot) -> Element {
+    SalesCampaignSourcesRecord(root.port, root.slug, root.id, root.source, root.section)
+}
+
+fn dom_mc(view: RepView, fail: Option<SalesError>, id: &str) -> String {
+    let mut mock = Mock::sample();
+    mock.report_view = Some(view);
+    mock.fail = fail;
+    let root = McRoot {
+        port: Arc::new(mock),
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        source: "form".to_owned(),
+        section: "overview".to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(mc_root, root);
+    rendered_text(&mut dom)
+}
+
+#[test]
+fn rendered_campaign_sources_scope_change_and_failed_reload_hide_stale_record() {
+    let text = dom_mc(mc_view(true), None, "camp-1");
+    assert!(text.contains("Spring launch"), "campaign text:\n{text}");
+    assert!(text.contains("lead-mc-1"), "campaign text:\n{text}");
+    assert!(
+        !text.contains("This record is unavailable in your current work scope."),
+        "campaign text:\n{text}"
+    );
+    for (label, text) in [
+        ("revoked", dom_mc(mc_view(false), None, "camp-1")),
+        ("foreign", dom_mc(mc_view(true), None, "camp-foreign")),
+    ] {
+        assert!(
+            text.contains("Campaign sources unavailable"),
+            "{label} campaign text:\n{text}"
+        );
+        assert!(
+            text.contains("This record is unavailable in your current work scope."),
+            "{label} campaign text:\n{text}"
+        );
+        assert!(!text.contains("Spring launch"), "{label} campaign text:\n{text}");
+        assert!(!text.contains("lead-mc-1"), "{label} campaign text:\n{text}");
+        assert!(!text.contains("lead-mc-2"), "{label} campaign text:\n{text}");
+    }
+    let text = dom_mc(mc_view(true), Some(SalesError::Forbidden), "camp-1");
+    assert!(text.contains("No permission"), "failed reload text:\n{text}");
+    assert!(!text.contains("Spring launch"), "failed reload text:\n{text}");
+    assert!(!text.contains("lead-mc-1"), "failed reload text:\n{text}");
+    assert!(!text.contains("lead-mc-2"), "failed reload text:\n{text}");
+}
+
+#[test]
+fn rendered_campaign_sources_load_failure_hides_record() {
+    let text = dom_mc(
+        mc_view(true),
+        Some(SalesError::Unavailable(
+            "campaign source unavailable".to_owned(),
+        )),
+        "camp-1",
+    );
+    assert!(
+        text.contains("campaign source unavailable"),
+        "campaign failure text:\n{text}"
+    );
+    assert!(!text.contains("Spring launch"), "campaign failure text:\n{text}");
+    assert!(!text.contains("lead-mc-1"), "campaign failure text:\n{text}");
+    assert!(!text.contains("lead-mc-2"), "campaign failure text:\n{text}");
+}
+
+const EC_CHECKOUT: &str = r##"{"checkout":{"id":"checkout-1","cart_id":"cart-1","cart_version":2,"sales_order_id":"order-ecommerce-order-cart-1","sales_order_version":3,"status":"submitted","created_by":"user-1","version":1,"created_at":10,"updated_at":20,"channel_id":"chan-1","party_id":"party-1","warehouse_id":"wh-1","branch_id":"bkk","department_id":null,"number":"SO-1","order_state":"submitted"}}"##;
+
+#[test]
+fn http_ecommerce_checkout_scoped_wire_and_denials() {
+    let rec = Rec::new(200, EC_CHECKOUT);
+    let port = http(rec.clone());
+    let got = run(port.ecommerce_checkout("checkout-1"))
+        .expect("checkout")
+        .expect("match");
+    assert_eq!(got.id, "checkout-1");
+    assert_eq!(got.cart_id, "cart-1");
+    assert_eq!(got.sales_order_id, "order-ecommerce-order-cart-1");
+    assert_eq!(got.branch_id, "bkk");
+    assert_eq!(got.order_state, "submitted");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/ecommerce/checkouts/checkout-1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    let rec = Rec::new(200, EC_CHECKOUT);
+    let port = http(rec.clone());
+    assert!(matches!(
+        run(port.ecommerce_checkout("bad/id")),
+        Err(SalesError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+    let foreign = EC_CHECKOUT.replace("\"branch_id\":\"bkk\"", "\"branch_id\":\"other\"");
+    let port = http(Rec::new(200, &foreign));
+    assert_eq!(
+        run(port.ecommerce_checkout("checkout-1")).expect_err("foreign branch"),
+        SalesError::Unavailable("malformed ecommerce checkout".to_owned())
+    );
+    let other = EC_CHECKOUT.replace("\"id\":\"checkout-1\"", "\"id\":\"checkout-9\"");
+    let port = http(Rec::new(200, &other));
+    assert_eq!(
+        run(port.ecommerce_checkout("checkout-1")).expect_err("other id"),
+        SalesError::Unavailable("ecommerce checkout id mismatch".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+    ));
+    assert_eq!(
+        run(port.ecommerce_checkout("checkout-1")).expect_err("denied"),
+        SalesError::Forbidden
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"CHECKOUT_NOT_FOUND","message":"Checkout not found."}}"#,
+    ));
+    assert_eq!(run(port.ecommerce_checkout("checkout-9")).expect("missing"), None);
+}
+
+fn pipeline_lead_row(id: &str, company_id: &str, title: &str) -> PlRow {
+    PlRow {
+        id: id.to_owned(),
+        company_id: company_id.to_owned(),
+        branch_id: "bkk".to_owned(),
+        department_id: None,
+        title: title.to_owned(),
+        contact_name: "Somchai".to_owned(),
+        status: "open".to_owned(),
+        stage: None,
+        opportunity_id: None,
+        expected_minor: None,
+        currency: None,
+        close_date: None,
+        due_date: "2026-12-01".to_owned(),
+        owner_id: "u1".to_owned(),
+        owner_name: Some("Ada Owner".to_owned()),
+        customer_id: None,
+        customer_name: None,
+        version: 1,
+        opportunity_version: None,
+        updated_at: 200,
+    }
+}
+
+#[test]
+fn rendered_pipeline_shows_scoped_lead_record() {
+    let mut mock = Mock::sample();
+    mock.pl_view = Some(PlView {
+        items: vec![pipeline_lead_row("lead-1", "co1", "Office inquiry")],
+        forecast: Vec::new(),
+        can_create: false,
+        purchase: None,
+        next_cursor: None,
+        has_more: false,
+    });
+    let text = dom_for(pipeline_root, mock, "");
+    assert!(text.contains("Sales pipeline"), "pipeline text:\n{text}");
+    assert!(text.contains("Office inquiry"), "pipeline text:\n{text}");
+    assert!(
+        text.contains("Prospect · Lead · Ada Owner · 2026-12-01"),
+        "pipeline text:\n{text}"
+    );
+    assert!(
+        !text.contains("No opportunities match"),
+        "pipeline text:\n{text}"
+    );
+    assert!(
+        !text.contains("malformed sales pipeline"),
+        "pipeline text:\n{text}"
+    );
+}
+
+const PIPELINE_SCOPED_PAGE: &str = r##"{"data":{"items":[{"id":"lead-1","company_id":"co1","branch_id":"bkk","department_id":null,"title":"Office inquiry","contact_name":"Somchai","status":"open","stage":null,"opportunity_id":null,"expected_minor":null,"currency":null,"close_date":null,"due_date":"2026-12-01","owner_id":"u1","owner_name":"Ada Owner","customer_id":null,"customer_name":null,"version":1,"opportunity_version":null,"updated_at":200}],"forecast":{},"canCreate":false,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"##;
+
+#[test]
+fn rendered_pipeline_http_scoped_lead_record_is_shown() {
+    let port = http(Rec::new(200, PIPELINE_SCOPED_PAGE));
+    let text = dom_for_port(pipeline_root, Arc::new(port), "");
+    assert!(text.contains("Sales pipeline"), "pipeline text:\n{text}");
+    assert!(text.contains("Office inquiry"), "pipeline text:\n{text}");
+    assert!(
+        text.contains("Prospect · Lead · Ada Owner · 2026-12-01"),
+        "pipeline text:\n{text}"
+    );
+    assert!(
+        !text.contains("No opportunities match"),
+        "pipeline text:\n{text}"
+    );
+    assert!(
+        !text.contains("malformed sales pipeline"),
+        "pipeline text:\n{text}"
+    );
+}
+
+const PIPELINE_FOREIGN_PAGE: &str = r##"{"data":{"items":[{"id":"lead-9","company_id":"co-foreign","branch_id":"bkk","department_id":null,"title":"Foreign pipeline marker","contact_name":"Foreign contact","status":"open","stage":null,"opportunity_id":null,"expected_minor":null,"currency":null,"close_date":null,"due_date":"2026-12-01","owner_id":"u9","owner_name":"Foreign owner","customer_id":null,"customer_name":null,"version":1,"opportunity_version":null,"updated_at":200}],"forecast":{},"canCreate":false,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"##;
+
+#[test]
+fn rendered_pipeline_wrong_tenant_record_is_hidden() {
+    let port = http(Rec::new(200, PIPELINE_FOREIGN_PAGE));
+    let text = dom_for_port(pipeline_root, Arc::new(port), "");
+    assert!(
+        text.contains("malformed sales pipeline"),
+        "pipeline foreign text:\n{text}"
+    );
+    assert!(
+        !text.contains("Foreign pipeline marker"),
+        "pipeline foreign text:\n{text}"
+    );
+    assert!(
+        !text.contains("Foreign contact"),
+        "pipeline foreign text:\n{text}"
+    );
+    assert!(
+        !text.contains("Foreign owner"),
+        "pipeline foreign text:\n{text}"
+    );
+}
+
+fn pipeline_mock() -> Mock {
+    let mut mock = Mock::sample();
+    mock.pl_view = Some(PlView {
+        items: vec![pipeline_lead_row("lead-1", "co1", "Office inquiry")],
+        forecast: Vec::new(),
+        can_create: false,
+        purchase: None,
+        next_cursor: None,
+        has_more: false,
+    });
+    mock
+}
+
+#[test]
+fn rendered_pipeline_forbidden_and_load_failure_hide_records() {
+    let mut mock = pipeline_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(pipeline_root, mock, "");
+    assert!(text.contains("No permission"), "pipeline denied text:\n{text}");
+    assert!(!text.contains("Office inquiry"), "pipeline denied text:\n{text}");
+    assert!(!text.contains("Somchai"), "pipeline denied text:\n{text}");
+    let mut mock = pipeline_mock();
+    mock.fail = Some(SalesError::Unavailable(
+        "pipeline source unavailable".to_owned(),
+    ));
+    let text = dom_for(pipeline_root, mock, "");
+    assert!(
+        text.contains("pipeline source unavailable"),
+        "pipeline failure text:\n{text}"
+    );
+    assert!(!text.contains("Office inquiry"), "pipeline failure text:\n{text}");
+    assert!(!text.contains("Somchai"), "pipeline failure text:\n{text}");
+}
+
+#[test]
+fn rendered_posting_settings_wrong_tenant_is_hidden() {
+    let foreign = ps_body(PS_VIEW_BODY)
+        .replace("\"companyId\":\"co1\"", "\"companyId\":\"co-foreign\"")
+        .replace("Main chart", "Foreign chart marker");
+    let port = http(Rec::new(200, &foreign));
+    let text = dom_for_port(posting_root, Arc::new(port), "");
+    assert!(
+        text.contains("malformed sales posting setup"),
+        "posting foreign text:\n{text}"
+    );
+    assert!(
+        !text.contains("Foreign chart marker"),
+        "posting foreign text:\n{text}"
+    );
+    assert!(!text.contains("Main chart"), "posting foreign text:\n{text}");
+    assert!(
+        !text.contains("1100 Receivables"),
+        "posting foreign text:\n{text}"
+    );
+    assert!(!text.contains("Save chart"), "posting foreign text:\n{text}");
+    assert!(
+        !text.contains("Save goods posting setup"),
+        "posting foreign text:\n{text}"
+    );
+}
+
+const CU_DUP_BODY: &str = r##"{"data":{"row":{"id":"dup-1","company_id":"co1","left_customer_id":"party-1","right_customer_id":"party-2","left_name":"Buyer One","right_name":"Buyer Uno","left_code":"CUS-1","right_code":"","left_tax_registration":"0105556000000","right_tax_registration":null,"left_status":"active","right_status":"active","left_merged_into_id":null,"right_merged_into_id":null,"status":"pending","canonical_customer_id":null,"evidence":"Same phone and tax id","created_by":"user-1","reviewed_by":null,"version":2,"created_at":1735689600000,"updated_at":1735689700000,"actor_eligible":true,"canReview":true,"canReopen":false,"canMerge":false},"history":[{"id":"dup-event-1","version":1,"action":"request","actor_id":"user-1","reason":"Possible duplicate customers","canonical_customer_id":null,"created_at":1735689600000}]},"context":{"company":"co1"}}"##;
+
+#[test]
+fn rendered_customer_duplicate_record_http_allowed_wrong_tenant_wrong_id() {
+    let rec = Rec::new(200, CU_DUP_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_customer_duplicate(Arc::new(port), "dup-1", "overview");
+    assert!(text.contains("Buyer One / Buyer Uno"), "duplicate record text:\n{text}");
+    assert!(text.contains("Pending"), "duplicate record text:\n{text}");
+    assert!(text.contains("CUS-1"), "duplicate record text:\n{text}");
+    assert!(text.contains("Same phone and tax id"), "duplicate record text:\n{text}");
+    assert!(text.contains("Possible duplicate customers"), "duplicate record text:\n{text}");
+    assert!(text.contains("Compare customer records"), "duplicate record text:\n{text}");
+    assert!(
+        text.contains("Review actions are not available in this view yet."),
+        "duplicate record text:\n{text}"
+    );
+    assert!(!text.contains("Duplicate review unavailable"), "duplicate record text:\n{text}");
+    assert!(
+        !text.contains("This record is unavailable in your current work scope."),
+        "duplicate record text:\n{text}"
+    );
+    assert!(
+        rec.calls().iter().any(|(_, url, _)| {
+            url.ends_with("/api/v1/holdings/acme/customer-duplicates?id=dup-1")
+        }),
+        "duplicate record calls: {:?}",
+        rec.calls()
+    );
+    let foreign = CU_DUP_BODY
+        .replace("\"company_id\":\"co1\"", "\"company_id\":\"co-foreign\"")
+        .replace("Buyer One", "Foreign buyer marker")
+        .replace("Same phone and tax id", "Foreign evidence marker");
+    let port = http(Rec::new(200, &foreign));
+    let text = dom_for_customer_duplicate(Arc::new(port), "dup-1", "overview");
+    assert!(
+        text.contains("malformed customer duplicate review"),
+        "foreign duplicate text:\n{text}"
+    );
+    for protected in ["Foreign buyer marker", "Buyer Uno", "Foreign evidence marker"] {
+        assert!(!text.contains(protected), "foreign duplicate text:\n{text}");
+    }
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"CUSTOMER_DUPLICATE_NOT_FOUND","message":"missing"}}"#,
+    );
+    let port = http(rec.clone());
+    let text = dom_for_customer_duplicate(Arc::new(port), "dup-9", "overview");
+    assert!(
+        text.contains("Duplicate review unavailable"),
+        "missing duplicate text:\n{text}"
+    );
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "missing duplicate text:\n{text}"
+    );
+    for protected in ["Buyer One", "Buyer Uno", "Same phone and tax id"] {
+        assert!(!text.contains(protected), "missing duplicate text:\n{text}");
+    }
+    assert!(
+        rec.calls().iter().any(|(_, url, _)| {
+            url.ends_with("/api/v1/holdings/acme/customer-duplicates?id=dup-9")
+        }),
+        "missing duplicate calls: {:?}",
+        rec.calls()
+    );
+}
+
+const CU_AX_BODY: &str = r##"{"data":{"binding":{"id":"ax-1","company_id":"co1","order_id":"ord-1","customer_id":"party-1","email":"buyer@example.com","expires_at":1893456000000,"status":"approved","reason":"Customer needs portal access","created_by":"user-1","approved_by":null,"reviewed_at":null,"version":3,"created_at":1735689600000,"updated_at":1735689700000,"number":"CAB-1","order_state":"fulfilled","branch_id":null,"department_id":null,"reviewers":1,"canReview":false,"canReject":false,"canRevoke":true,"canInvite":false},"events":[{"version":1,"action":"request","actor_id":"user-1","reason":"Customer needs portal access","created_at":1735689600000},{"version":2,"action":"approved","actor_id":"user-1","reason":"verified identity","created_at":1735689650000}],"reads":[{"binding_version":2,"user_id":"user-2","read_at":1735689700000,"projection_version":"p1"}]},"context":{"company":"co1"}}"##;
+
+#[test]
+fn rendered_customer_access_record_http_allowed_wrong_id_and_missing() {
+    let rec = Rec::new(200, CU_AX_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_customer_access(Arc::new(port), "ax-1", "overview");
+    assert!(text.contains("CAB-1"), "access record text:\n{text}");
+    assert!(
+        text.contains("Approved · party-1 · buyer@example.com · version 3"),
+        "access record text:\n{text}"
+    );
+    assert!(text.contains("Immutable decision history"), "access record text:\n{text}");
+    assert!(text.contains("Version 2 · approved"), "access record text:\n{text}");
+    assert!(text.contains("verified identity"), "access record text:\n{text}");
+    assert!(text.contains("Customer read audit"), "access record text:\n{text}");
+    assert!(text.contains("binding version 2"), "access record text:\n{text}");
+    assert!(!text.contains("Customer access unavailable"), "access record text:\n{text}");
+    assert!(
+        !text.contains("This record is unavailable in your current work scope."),
+        "access record text:\n{text}"
+    );
+    assert!(
+        rec.calls().iter().any(|(_, url, _)| {
+            url.ends_with("/api/v1/holdings/acme/customer-access/ax-1/detail-history")
+        }),
+        "access record calls: {:?}",
+        rec.calls()
+    );
+    let foreign = CU_AX_BODY
+        .replace("\"id\":\"ax-1\"", "\"id\":\"ax-9\"")
+        .replace("CAB-1", "Foreign access marker")
+        .replace("buyer@example.com", "foreign@example.com")
+        .replace("verified identity", "Foreign decision marker");
+    let port = http(Rec::new(200, &foreign));
+    let text = dom_for_customer_access(Arc::new(port), "ax-1", "overview");
+    assert!(
+        text.contains("malformed customer access review"),
+        "foreign access text:\n{text}"
+    );
+    for protected in ["Foreign access marker", "foreign@example.com", "Foreign decision marker", "CAB-1"] {
+        assert!(!text.contains(protected), "foreign access text:\n{text}");
+    }
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"CUSTOMER_ACCESS_NOT_FOUND","message":"missing"}}"#,
+    );
+    let port = http(rec.clone());
+    let text = dom_for_customer_access(Arc::new(port), "ax-9", "overview");
+    assert!(
+        text.contains("Customer access unavailable"),
+        "missing access text:\n{text}"
+    );
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "missing access text:\n{text}"
+    );
+    for protected in ["CAB-1", "buyer@example.com", "verified identity"] {
+        assert!(!text.contains(protected), "missing access text:\n{text}");
+    }
+    assert!(
+        rec.calls().iter().any(|(_, url, _)| {
+            url.ends_with("/api/v1/holdings/acme/customer-access/ax-9/detail-history")
+        }),
+        "missing access calls: {:?}",
+        rec.calls()
+    );
+}
+
+#[test]
+fn rendered_customer_record_navigation_drops_stale_context() {
+    let text = dom_for_section(cu_mock(), "party-1", "overview");
+    assert!(text.contains("Editing Buyer One (CUS-1)"), "nav overview text:\n{text}");
+    let text = dom_for_section(cu_mock(), "party-1", "history");
+    assert!(text.contains("Customer history"), "nav history text:\n{text}");
+    assert!(text.contains("Order confirmed"), "nav history text:\n{text}");
+    assert!(!text.contains("Editing Buyer One"), "nav history text:\n{text}");
+    assert!(!text.contains("Revise customer"), "nav history text:\n{text}");
+    let text = dom_for_section(cu_mock(), "party-foreign", "history");
+    assert!(text.contains("Customer unavailable"), "nav foreign text:\n{text}");
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "nav foreign text:\n{text}"
+    );
+    assert!(!text.contains("Editing Buyer One"), "nav foreign text:\n{text}");
+    assert!(!text.contains("Customer history"), "nav foreign text:\n{text}");
+    assert!(!text.contains("Order confirmed"), "nav foreign text:\n{text}");
+    let text = dom_for_section(cu_mock(), "party-1", "bogus");
+    assert!(text.contains("Customer unavailable"), "nav bogus text:\n{text}");
+    assert!(!text.contains("Editing Buyer One"), "nav bogus text:\n{text}");
+    assert!(!text.contains("Customer history"), "nav bogus text:\n{text}");
+}
+
+#[test]
+fn rendered_customer_duplicate_record_forbidden_and_bad_section_hide_detail() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+    ));
+    let text = dom_for_customer_duplicate(Arc::new(port), "dup-1", "overview");
+    assert!(text.contains("No permission"), "forbidden duplicate text:\n{text}");
+    for protected in ["Buyer One", "Buyer Uno", "Same phone and tax id"] {
+        assert!(!text.contains(protected), "forbidden duplicate text:\n{text}");
+    }
+    let rec = Rec::new(200, CU_DUP_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_customer_duplicate(Arc::new(port), "dup-1", "bogus");
+    assert!(text.contains("Duplicate review unavailable"), "bogus duplicate text:\n{text}");
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "bogus duplicate text:\n{text}"
+    );
+    for protected in ["Buyer One", "Buyer Uno", "Same phone and tax id"] {
+        assert!(!text.contains(protected), "bogus duplicate text:\n{text}");
+    }
+    assert!(rec.calls().is_empty(), "bogus duplicate calls: {:?}", rec.calls());
+}
+
+#[test]
+fn rendered_customer_access_record_forbidden_and_bad_section_hide_detail() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+    ));
+    let text = dom_for_customer_access(Arc::new(port), "ax-1", "overview");
+    assert!(text.contains("No permission"), "forbidden access text:\n{text}");
+    for protected in ["CAB-1", "buyer@example.com", "verified identity"] {
+        assert!(!text.contains(protected), "forbidden access text:\n{text}");
+    }
+    let rec = Rec::new(200, CU_AX_BODY);
+    let port = http(rec.clone());
+    let text = dom_for_customer_access(Arc::new(port), "ax-1", "bogus");
+    assert!(text.contains("Customer access unavailable"), "bogus access text:\n{text}");
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "bogus access text:\n{text}"
+    );
+    for protected in ["CAB-1", "buyer@example.com", "verified identity"] {
+        assert!(!text.contains(protected), "bogus access text:\n{text}");
+    }
+    assert!(rec.calls().is_empty(), "bogus access calls: {:?}", rec.calls());
+}
+
+#[derive(Clone)]
+struct NavProps {
+    port: Arc<dyn SalesPort>,
+    slug: String,
+    id: String,
+    section: String,
+    id_slot: Arc<Mutex<Option<Signal<String>>>>,
+    section_slot: Arc<Mutex<Option<Signal<String>>>>,
+}
+
+fn quote_nav_root(props: NavProps) -> Element {
+    let first = props.id.clone();
+    let live = use_signal(move || first.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(live);
+    let id = live.read().clone();
+    let key = format!("sal-quote-{id}");
+    rsx! {
+        div { key: "{key}",
+            { QuoteRecord(props.port, props.slug, id) }
+        }
+    }
+}
+
+fn sales_order_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let first_section = props.section.clone();
+    let section_live = use_signal(move || first_section.clone());
+    *props.section_slot.lock().expect("nav slot") = Some(section_live);
+    let id = id_live.read().clone();
+    let section = section_live.read().clone();
+    let key = format!("sal-order-{id}-{section}");
+    rsx! {
+        div { key: "{key}",
+            { SalesOrderRecord(props.port, props.slug, id, section) }
+        }
+    }
+}
+
+fn sales_quote_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let first_section = props.section.clone();
+    let section_live = use_signal(move || first_section.clone());
+    *props.section_slot.lock().expect("nav slot") = Some(section_live);
+    let id = id_live.read().clone();
+    let section = section_live.read().clone();
+    let key = format!("sal-quote-{id}-{section}");
+    rsx! {
+        div { key: "{key}",
+            { SalesQuoteRecord(props.port, props.slug, id, section) }
+        }
+    }
+}
+
+fn customer_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let first_section = props.section.clone();
+    let section_live = use_signal(move || first_section.clone());
+    *props.section_slot.lock().expect("nav slot") = Some(section_live);
+    let id = id_live.read().clone();
+    let section = section_live.read().clone();
+    let key = format!("sal-customer-{id}-{section}");
+    rsx! {
+        div { key: "{key}",
+            { SalesCustomerRecord(props.port, props.slug, id, section) }
+        }
+    }
+}
+
+fn channel_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let id = id_live.read().clone();
+    let key = format!("sal-ecommerce-channel-{id}");
+    rsx! {
+        div { key: "{key}",
+            { EcommerceChannelRecord(props.port, props.slug, id) }
+        }
+    }
+}
+
+fn campaign_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let first_section = props.section.clone();
+    let section_live = use_signal(move || first_section.clone());
+    *props.section_slot.lock().expect("nav slot") = Some(section_live);
+    let id = id_live.read().clone();
+    let section = section_live.read().clone();
+    let key = format!("sal-campaign-sources-{id}-form-{section}");
+    rsx! {
+        div { key: "{key}",
+            { SalesCampaignSourcesRecord(props.port, props.slug, id, "form".to_owned(), section) }
+        }
+    }
+}
+
+struct NavDom {
+    dom: VirtualDom,
+    tree: DlTree,
+}
+
+impl NavDom {
+    fn start(dom: VirtualDom) -> Self {
+        let mut live = Self {
+            dom,
+            tree: DlTree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let texts: Vec<String> = self
+            .tree
+            .live()
+            .into_iter()
+            .map(|idx| self.tree.els[idx].text.clone())
+            .filter(|text| !text.is_empty())
+            .collect();
+        texts.join("\n")
+    }
+}
+
+fn drain_text(live: &mut NavDom) -> String {
+    live.settle();
+    live.text()
+}
+
+fn start_nav(
+    root_fn: fn(NavProps) -> Element,
+    port: Arc<dyn SalesPort>,
+    id: &str,
+    section: &str,
+) -> (
+    NavDom,
+    Arc<Mutex<Option<Signal<String>>>>,
+    Arc<Mutex<Option<Signal<String>>>>,
+    String,
+) {
+    let id_slot: Arc<Mutex<Option<Signal<String>>>> = Arc::new(Mutex::new(None));
+    let section_slot: Arc<Mutex<Option<Signal<String>>>> = Arc::new(Mutex::new(None));
+    let live = NavDom::start(VirtualDom::new_with_props(
+        root_fn,
+        NavProps {
+            port,
+            slug: "acme".to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+            id_slot: id_slot.clone(),
+            section_slot: section_slot.clone(),
+        },
+    ));
+    let before = live.text();
+    (live, id_slot, section_slot, before)
+}
+
+fn set_nav(slot: &Arc<Mutex<Option<Signal<String>>>>, value: &str) {
+    let mut live = slot
+        .lock()
+        .expect("nav slot")
+        .expect("nav signal present");
+    live.set(value.to_owned());
+}
+
+#[test]
+fn rendered_quote_record_navigation_drops_stale_detail() {
+    let (mut dom, id_slot, _, before) =
+        start_nav(quote_nav_root, Arc::new(rich_mock()), "q1", "");
+    assert!(before.contains("QT-1"), "quote nav before text:\n{before}");
+    assert!(before.contains("Widget"), "quote nav before text:\n{before}");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Quotation not found"),
+        "quote nav after text:\n{after}"
+    );
+    assert!(!after.contains("QT-1"), "quote nav after text:\n{after}");
+    assert!(!after.contains("Widget"), "quote nav after text:\n{after}");
+    assert!(!after.contains("Submit for review"), "quote nav after text:\n{after}");
+}
+
+#[test]
+fn rendered_sales_order_record_navigation_and_forbidden_fallback() {
+    let (mut dom, id_slot, section_slot, before) = start_nav(
+        sales_order_nav_root,
+        Arc::new(rich_mock()),
+        "o1",
+        "overview",
+    );
+    assert!(before.contains("SO-1"), "order nav before text:\n{before}");
+    set_nav(&section_slot, "bogus");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Sales order unavailable"),
+        "order nav bogus text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "order nav bogus text:\n{after}"
+    );
+    assert!(!after.contains("SO-1"), "order nav bogus text:\n{after}");
+    assert!(!after.contains("Northstar"), "order nav bogus text:\n{after}");
+    set_nav(&section_slot, "overview");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Sales order not found"),
+        "order nav missing text:\n{after}"
+    );
+    assert!(!after.contains("SO-1"), "order nav missing text:\n{after}");
+    assert!(!after.contains("Handle with care"), "order nav missing text:\n{after}");
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let text = dom_for_sales_order(Arc::new(port), "o1", "overview");
+    assert!(text.contains("No permission"), "order forbidden text:\n{text}");
+    for protected in ["SO-1", "Northstar", "Handle with care", "Widget", "Cancel sales order"] {
+        assert!(!text.contains(protected), "order forbidden text:\n{text}");
+    }
+}
+
+#[test]
+fn rendered_sales_quote_record_overview_link_and_fail_closed_sections() {
+    assert_eq!(QT_RECORD_SECTIONS, ["overview"]);
+    assert!(qt_record_ok("q1", "overview"));
+    assert!(!qt_record_ok("q1", "history"));
+    assert!(!qt_record_ok("a/b", "overview"));
+    let (mut dom, id_slot, section_slot, before) = start_nav(
+        sales_quote_nav_root,
+        Arc::new(rich_mock()),
+        "q1",
+        "overview",
+    );
+    assert!(before.contains("QT-1"), "quote nav before text:\n{before}");
+    assert!(before.contains("Widget"), "quote nav before text:\n{before}");
+    set_nav(&section_slot, "history");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Quotation unavailable"),
+        "quote nav bogus text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "quote nav bogus text:\n{after}"
+    );
+    assert_quote_detail_hidden(&after);
+    set_nav(&section_slot, "overview");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Quotation not found"),
+        "quote nav missing text:\n{after}"
+    );
+    assert_quote_detail_hidden(&after);
+}
+
+#[test]
+fn rendered_customer_record_in_place_navigation_drops_stale_context() {
+    let (mut dom, id_slot, section_slot, before) = start_nav(
+        customer_nav_root,
+        Arc::new(cu_mock()),
+        "party-1",
+        "overview",
+    );
+    assert!(
+        before.contains("Editing Buyer One (CUS-1)"),
+        "customer nav before text:\n{before}"
+    );
+    set_nav(&section_slot, "history");
+    let after = drain_text(&mut dom);
+    assert!(after.contains("Customer history"), "customer nav history text:\n{after}");
+    assert!(after.contains("Order confirmed"), "customer nav history text:\n{after}");
+    assert!(!after.contains("Editing Buyer One"), "customer nav history text:\n{after}");
+    assert!(!after.contains("Revise customer"), "customer nav history text:\n{after}");
+    set_nav(&id_slot, "party-foreign");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Customer unavailable"),
+        "customer nav foreign text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "customer nav foreign text:\n{after}"
+    );
+    assert!(!after.contains("Editing Buyer One"), "customer nav foreign text:\n{after}");
+    assert!(!after.contains("Order confirmed"), "customer nav foreign text:\n{after}");
+    assert!(!after.contains("Customer history"), "customer nav foreign text:\n{after}");
+}
+
+#[test]
+fn rendered_campaign_sources_section_and_navigation_fallbacks() {
+    let mut mock = Mock::sample();
+    mock.report_view = Some(mc_view(true));
+    let root = McRoot {
+        port: Arc::new(mock),
+        slug: "acme".to_owned(),
+        id: "camp-1".to_owned(),
+        source: "form".to_owned(),
+        section: "bogus".to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(mc_root, root);
+    let text = rendered_text(&mut dom);
+    assert!(
+        text.contains("Campaign sources unavailable"),
+        "campaign bogus section text:\n{text}"
+    );
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "campaign bogus section text:\n{text}"
+    );
+    assert!(!text.contains("Spring launch"), "campaign bogus section text:\n{text}");
+    assert!(!text.contains("lead-mc-1"), "campaign bogus section text:\n{text}");
+    let mut mock = Mock::sample();
+    mock.report_view = Some(mc_view(true));
+    let (mut dom, id_slot, section_slot, before) =
+        start_nav(campaign_nav_root, Arc::new(mock), "camp-1", "overview");
+    assert!(before.contains("Spring launch"), "campaign nav before text:\n{before}");
+    assert!(before.contains("lead-mc-1"), "campaign nav before text:\n{before}");
+    assert!(!before.contains("lead-mc-2"), "campaign nav before text:\n{before}");
+    set_nav(&id_slot, "camp-foreign");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Campaign sources unavailable"),
+        "campaign nav foreign text:\n{after}"
+    );
+    assert!(!after.contains("Spring launch"), "campaign nav foreign text:\n{after}");
+    assert!(!after.contains("lead-mc-1"), "campaign nav foreign text:\n{after}");
+    set_nav(&id_slot, "camp-1");
+    set_nav(&section_slot, "bogus");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Campaign sources unavailable"),
+        "campaign nav bogus text:\n{after}"
+    );
+    assert!(!after.contains("Spring launch"), "campaign nav bogus text:\n{after}");
+    assert!(!after.contains("lead-mc-1"), "campaign nav bogus text:\n{after}");
+}
+
+fn pipeline_record_root(root: Root) -> Element {
+    SalesPipelineRecord(root.port, root.slug, root.id, root.section)
+}
+
+fn dom_for_pipeline_record(port: Arc<dyn SalesPort>, id: &str, section: &str) -> String {
+    let root = Root {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(pipeline_record_root, root);
+    rendered_text(&mut dom)
+}
+
+fn pipeline_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let first_section = props.section.clone();
+    let section_live = use_signal(move || first_section.clone());
+    *props.section_slot.lock().expect("nav slot") = Some(section_live);
+    let id = id_live.read().clone();
+    let section = section_live.read().clone();
+    let key = format!("sal-pipeline-{id}-{section}");
+    rsx! {
+        div { key: "{key}",
+            { SalesPipelineRecord(props.port, props.slug, id, section) }
+        }
+    }
+}
+
+fn followup_nav_root(props: NavProps) -> Element {
+    let first = props.id.clone();
+    let live = use_signal(move || first.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(live);
+    let id = live.read().clone();
+    let key = format!("sal-followup-{id}");
+    rsx! {
+        div { key: "{key}",
+            { FollowupRecord(props.port, props.slug, id) }
+        }
+    }
+}
+
+fn pricing_nav_root(props: NavProps) -> Element {
+    let first = props.id.clone();
+    let live = use_signal(move || first.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(live);
+    let id = live.read().clone();
+    let key = format!("sal-price-{id}");
+    rsx! {
+        div { key: "{key}",
+            { PricingRecord(props.port, props.slug, id) }
+        }
+    }
+}
+
+fn pipeline_record_mock() -> Mock {
+    let mut lead_two = pipeline_lead_row("lead-2", "co1", "Closed lead marker");
+    lead_two.status = "disqualified".to_owned();
+    let mut mock = Mock::sample();
+    mock.pl_view = Some(PlView {
+        items: vec![
+            pipeline_lead_row("lead-1", "co1", "Office inquiry"),
+            lead_two,
+        ],
+        forecast: Vec::new(),
+        can_create: true,
+        purchase: None,
+        next_cursor: None,
+        has_more: false,
+    });
+    mock
+}
+
+#[test]
+fn rendered_pipeline_record_overview_shows_scoped_lead_actions() {
+    let text = dom_for_pipeline_record(Arc::new(pipeline_record_mock()), "lead-1", "overview");
+    assert!(text.contains("Office inquiry"), "pipeline record text:\n{text}");
+    assert!(text.contains("Lead actions"), "pipeline record text:\n{text}");
+    assert!(
+        text.contains("Qualify and create opportunity"),
+        "pipeline record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Reopen with reason"),
+        "pipeline record text:\n{text}"
+    );
+    assert!(
+        !text.contains("This record is unavailable in your current work scope."),
+        "pipeline record text:\n{text}"
+    );
+    let text = dom_for_pipeline_record(Arc::new(pipeline_record_mock()), "lead-2", "overview");
+    assert!(
+        text.contains("Reopen with reason"),
+        "pipeline record lead-2 text:\n{text}"
+    );
+    assert!(
+        !text.contains("Qualify and create opportunity"),
+        "pipeline record lead-2 text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_pipeline_record_bad_section_and_missing_id_fail_closed() {
+    for (id, section) in [
+        ("lead-1", "bogus"),
+        ("lead-1", ""),
+        ("lead-1", "history"),
+        ("", "overview"),
+        (" lead-1", "overview"),
+    ] {
+        let rec = Rec::new(200, PIPELINE_SCOPED_PAGE);
+        let port = http(rec.clone());
+        let text = dom_for_pipeline_record(Arc::new(port), id, section);
+        assert!(
+            text.contains("Lead unavailable"),
+            "pipeline denied {id:?} {section:?} text:\n{text}"
+        );
+        assert!(
+            text.contains("This record is unavailable in your current work scope."),
+            "pipeline denied {id:?} {section:?} text:\n{text}"
+        );
+        assert!(
+            !text.contains("Office inquiry"),
+            "pipeline denied {id:?} {section:?} text:\n{text}"
+        );
+        assert!(
+            rec.calls().is_empty(),
+            "pipeline denied {id:?} {section:?} calls: {:?}",
+            rec.calls()
+        );
+    }
+    let text = dom_for_pipeline_record(Arc::new(pipeline_record_mock()), "gone", "overview");
+    assert!(text.contains("Lead unavailable"), "pipeline missing text:\n{text}");
+    assert!(!text.contains("Office inquiry"), "pipeline missing text:\n{text}");
+    assert!(!text.contains("Lead actions"), "pipeline missing text:\n{text}");
+}
+
+#[test]
+fn rendered_pipeline_record_forbidden_and_foreign_tenant_fall_back_safely() {
+    let mut mock = pipeline_record_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for_pipeline_record(Arc::new(mock), "lead-1", "overview");
+    assert!(text.contains("No permission"), "pipeline forbidden text:\n{text}");
+    assert!(!text.contains("Office inquiry"), "pipeline forbidden text:\n{text}");
+    assert!(!text.contains("Lead actions"), "pipeline forbidden text:\n{text}");
+    let port = http(Rec::new(200, PIPELINE_FOREIGN_PAGE));
+    let text = dom_for_pipeline_record(Arc::new(port), "lead-9", "overview");
+    assert!(
+        text.contains("malformed sales pipeline"),
+        "pipeline foreign record text:\n{text}"
+    );
+    assert!(
+        !text.contains("Foreign pipeline marker"),
+        "pipeline foreign record text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_pipeline_record_in_place_navigation_drops_stale_context() {
+    let (mut dom, id_slot, section_slot, before) = start_nav(
+        pipeline_nav_root,
+        Arc::new(pipeline_record_mock()),
+        "lead-1",
+        "overview",
+    );
+    assert!(
+        before.contains("Qualify and create opportunity"),
+        "pipeline nav before text:\n{before}"
+    );
+    assert!(
+        !before.contains("Reopen with reason"),
+        "pipeline nav before text:\n{before}"
+    );
+    set_nav(&id_slot, "lead-2");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Reopen with reason"),
+        "pipeline nav lead-2 text:\n{after}"
+    );
+    assert!(
+        !after.contains("Qualify and create opportunity"),
+        "pipeline nav lead-2 text:\n{after}"
+    );
+    set_nav(&section_slot, "bogus");
+    let after = drain_text(&mut dom);
+    assert!(after.contains("Lead unavailable"), "pipeline nav bogus text:\n{after}");
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "pipeline nav bogus text:\n{after}"
+    );
+    assert!(!after.contains("Office inquiry"), "pipeline nav bogus text:\n{after}");
+    assert!(!after.contains("Reopen with reason"), "pipeline nav bogus text:\n{after}");
+    set_nav(&section_slot, "overview");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(after.contains("Lead unavailable"), "pipeline nav missing text:\n{after}");
+    assert!(!after.contains("Closed lead marker"), "pipeline nav missing text:\n{after}");
+    assert!(!after.contains("Reopen with reason"), "pipeline nav missing text:\n{after}");
+}
+
+#[test]
+fn rendered_followup_record_forbidden_hides_detail() {
+    let mut mock = rich_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(followup_record_root, mock, "f1");
+    assert!(text.contains("No permission"), "followup forbidden text:\n{text}");
+    assert!(!text.contains("Call customer"), "followup forbidden text:\n{text}");
+    assert!(!text.contains("Complete follow-up"), "followup forbidden text:\n{text}");
+    assert!(!text.contains("SO-1"), "followup forbidden text:\n{text}");
+}
+
+#[test]
+fn rendered_followup_record_in_place_navigation_drops_stale_detail() {
+    let (mut dom, id_slot, _, before) =
+        start_nav(followup_nav_root, Arc::new(rich_mock()), "f1", "");
+    assert!(before.contains("Call customer"), "followup nav before text:\n{before}");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Follow-up not found"),
+        "followup nav after text:\n{after}"
+    );
+    assert!(!after.contains("Call customer"), "followup nav after text:\n{after}");
+    assert!(!after.contains("Complete follow-up"), "followup nav after text:\n{after}");
+    assert!(!after.contains("SO-1"), "followup nav after text:\n{after}");
+}
+
+#[test]
+fn rendered_pricing_record_forbidden_hides_detail() {
+    let mut mock = rich_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(pricing_record_root, mock, "pl1");
+    assert!(text.contains("No permission"), "pricing forbidden text:\n{text}");
+    assert!(!text.contains("Standard THB"), "pricing forbidden text:\n{text}");
+    assert!(!text.contains("Widget"), "pricing forbidden text:\n{text}");
+    assert!(
+        !text.contains("Edit draft price list"),
+        "pricing forbidden text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_pricing_record_in_place_navigation_drops_stale_detail() {
+    let (mut dom, id_slot, _, before) =
+        start_nav(pricing_nav_root, Arc::new(rich_mock()), "pl1", "");
+    assert!(before.contains("Standard THB"), "pricing nav before text:\n{before}");
+    assert!(before.contains("Widget"), "pricing nav before text:\n{before}");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Price list not found"),
+        "pricing nav after text:\n{after}"
+    );
+    assert!(!after.contains("Standard THB"), "pricing nav after text:\n{after}");
+    assert!(!after.contains("Widget"), "pricing nav after text:\n{after}");
+    assert!(
+        !after.contains("Edit draft price list"),
+        "pricing nav after text:\n{after}"
+    );
+}
+
+#[test]
+fn rendered_service_catalogue_forbidden_hides_products() {
+    let mut mock = rich_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for(service_root, mock, "");
+    assert!(text.contains("No permission"), "service forbidden text:\n{text}");
+    assert!(!text.contains("Support"), "service forbidden text:\n{text}");
+    assert!(!text.contains("SVC-1"), "service forbidden text:\n{text}");
+    assert!(!text.contains("Add service item"), "service forbidden text:\n{text}");
+    assert!(!text.contains("Save service item"), "service forbidden text:\n{text}");
+}
+
+#[test]
+fn rendered_service_catalogue_unauthorized_hides_products() {
+    let mut mock = rich_mock();
+    mock.fail = Some(SalesError::Unauthorized);
+    let text = dom_for(service_root, mock, "");
+    assert!(
+        text.contains("Sign-in required"),
+        "service unauthorized text:\n{text}"
+    );
+    assert!(!text.contains("Support"), "service unauthorized text:\n{text}");
+    assert!(!text.contains("SVC-1"), "service unauthorized text:\n{text}");
+    assert!(
+        !text.contains("Add service item"),
+        "service unauthorized text:\n{text}"
+    );
+    assert!(
+        !text.contains("Save service item"),
+        "service unauthorized text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_service_catalogue_unavailable_view_gates_products_and_create() {
+    let mut mock = rich_mock();
+    mock.svc = Some(SvcView {
+        company_id: "co1".to_owned(),
+        available: false,
+        context_key: None,
+        currency: None,
+        can_create: false,
+        products: vec![svc_product()],
+        unavailable_reason: Some("purchase-required".to_owned()),
+    });
+    let text = dom_for(service_root, mock, "");
+    assert!(
+        text.contains("Current Sales purchase history access is required."),
+        "service unavailable text:\n{text}"
+    );
+    assert!(!text.contains("Support"), "service unavailable text:\n{text}");
+    assert!(!text.contains("SVC-1"), "service unavailable text:\n{text}");
+    assert!(
+        !text.contains("Add service item"),
+        "service unavailable text:\n{text}"
+    );
+    let mut mock = rich_mock();
+    mock.svc = Some(SvcView {
+        company_id: "co1".to_owned(),
+        available: true,
+        context_key: Some("ctx-1".to_owned()),
+        currency: Some("THB".to_owned()),
+        can_create: false,
+        products: vec![svc_product()],
+        unavailable_reason: Some("sales-posting-required".to_owned()),
+    });
+    let text = dom_for(service_root, mock, "");
+    assert!(
+        text.contains("Prepare and independently review Sales posting before adding services."),
+        "service posting text:\n{text}"
+    );
+    assert!(text.contains("Support"), "service posting text:\n{text}");
+    assert!(!text.contains("Add service item"), "service posting text:\n{text}");
+    assert!(
+        !text.contains("Save service item"),
+        "service posting text:\n{text}"
+    );
+}
+
+#[derive(Clone)]
+struct SvcNavProps {
+    port: Arc<dyn SalesPort>,
+    port_slot: Arc<Mutex<Option<Signal<Arc<dyn SalesPort>>>>>,
+}
+
+fn service_nav_root(props: SvcNavProps) -> Element {
+    let first = props.port.clone();
+    let live = use_signal(move || first.clone());
+    *props.port_slot.lock().expect("nav slot") = Some(live);
+    let port = live.read().clone();
+    let key = format!("sal-services-{}", Arc::as_ptr(&port) as *const () as usize);
+    rsx! {
+        div { key: "{key}",
+            { ServiceCatalogue(port, "acme".to_owned()) }
+        }
+    }
+}
+
+#[test]
+fn rendered_service_catalogue_context_switch_drops_stale_products() {
+    let slot: Arc<Mutex<Option<Signal<Arc<dyn SalesPort>>>>> = Arc::new(Mutex::new(None));
+    let mut dom = NavDom::start(VirtualDom::new_with_props(
+        service_nav_root,
+        SvcNavProps {
+            port: Arc::new(rich_mock()),
+            port_slot: slot.clone(),
+        },
+    ));
+    let before = dom.text();
+    assert!(before.contains("Support"), "service nav before text:\n{before}");
+    assert!(
+        before.contains("Add service item"),
+        "service nav before text:\n{before}"
+    );
+    let mut denied = rich_mock();
+    denied.fail = Some(SalesError::Forbidden);
+    let mut live = slot
+        .lock()
+        .expect("nav slot")
+        .expect("nav signal present");
+    live.set(Arc::new(denied) as Arc<dyn SalesPort>);
+    let after = drain_text(&mut dom);
+    assert!(after.contains("No permission"), "service nav after text:\n{after}");
+    assert!(!after.contains("Support"), "service nav after text:\n{after}");
+    assert!(!after.contains("SVC-1"), "service nav after text:\n{after}");
+    assert!(
+        !after.contains("Add service item"),
+        "service nav after text:\n{after}"
+    );
+    assert!(
+        !after.contains("Save service item"),
+        "service nav after text:\n{after}"
+    );
+}
+
+#[test]
+fn rendered_customer_record_in_place_bogus_and_empty_section_drop_stale_context() {
+    let (mut dom, _, section_slot, before) = start_nav(
+        customer_nav_root,
+        Arc::new(cu_mock()),
+        "party-1",
+        "overview",
+    );
+    assert!(
+        before.contains("Editing Buyer One (CUS-1)"),
+        "customer nav before text:\n{before}"
+    );
+    set_nav(&section_slot, "bogus");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Customer unavailable"),
+        "customer nav bogus text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "customer nav bogus text:\n{after}"
+    );
+    assert!(!after.contains("Editing Buyer One"), "customer nav bogus text:\n{after}");
+    assert!(!after.contains("Revise customer"), "customer nav bogus text:\n{after}");
+    set_nav(&section_slot, "");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Customer unavailable"),
+        "customer nav empty text:\n{after}"
+    );
+    assert!(!after.contains("Editing Buyer One"), "customer nav empty text:\n{after}");
+}
+
+fn customer_duplicate_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let first_section = props.section.clone();
+    let section_live = use_signal(move || first_section.clone());
+    *props.section_slot.lock().expect("nav slot") = Some(section_live);
+    let id = id_live.read().clone();
+    let section = section_live.read().clone();
+    let key = format!("sal-customer-duplicate-{id}-{section}");
+    rsx! {
+        div { key: "{key}",
+            { SalesCustomerDuplicateRecord(props.port, props.slug, id, section) }
+        }
+    }
+}
+
+fn customer_access_nav_root(props: NavProps) -> Element {
+    let first_id = props.id.clone();
+    let id_live = use_signal(move || first_id.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(id_live);
+    let first_section = props.section.clone();
+    let section_live = use_signal(move || first_section.clone());
+    *props.section_slot.lock().expect("nav slot") = Some(section_live);
+    let id = id_live.read().clone();
+    let section = section_live.read().clone();
+    let key = format!("sal-customer-access-{id}-{section}");
+    rsx! {
+        div { key: "{key}",
+            { SalesCustomerAccessRecord(props.port, props.slug, id, section) }
+        }
+    }
+}
+
+#[test]
+fn rendered_customer_duplicate_record_in_place_navigation_drops_stale_context() {
+    let port = http(KeyedRec::new(
+        200,
+        CU_DUP_BODY,
+        vec![
+            ("customer-duplicates?id=dup-9", 200, CU_DUP_BODY),
+            (
+                "customer-duplicates?id=dup-8",
+                404,
+                r#"{"error":{"code":"CUSTOMER_DUPLICATE_NOT_FOUND","message":"missing"}}"#,
+            ),
+        ],
+    ));
+    let (mut dom, id_slot, section_slot, before) =
+        start_nav(customer_duplicate_nav_root, Arc::new(port), "dup-1", "overview");
+    assert!(
+        before.contains("Buyer One / Buyer Uno"),
+        "duplicate nav before text:\n{before}"
+    );
+    assert!(
+        before.contains("Same phone and tax id"),
+        "duplicate nav before text:\n{before}"
+    );
+    set_nav(&section_slot, "bogus");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Duplicate review unavailable"),
+        "duplicate nav bogus text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "duplicate nav bogus text:\n{after}"
+    );
+    for protected in ["Buyer One", "Buyer Uno", "Same phone and tax id"] {
+        assert!(!after.contains(protected), "duplicate nav bogus text:\n{after}");
+    }
+    set_nav(&section_slot, "overview");
+    set_nav(&id_slot, "dup-9");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("malformed customer duplicate review"),
+        "duplicate nav foreign text:\n{after}"
+    );
+    assert!(
+        !after.contains("Duplicate review unavailable"),
+        "duplicate nav foreign text:\n{after}"
+    );
+    for protected in ["Buyer One", "Buyer Uno", "Same phone and tax id"] {
+        assert!(!after.contains(protected), "duplicate nav foreign text:\n{after}");
+    }
+    set_nav(&id_slot, "dup-8");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Duplicate review unavailable"),
+        "duplicate nav missing text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "duplicate nav missing text:\n{after}"
+    );
+    for protected in ["Buyer One", "Buyer Uno", "Same phone and tax id"] {
+        assert!(!after.contains(protected), "duplicate nav missing text:\n{after}");
+    }
+}
+
+#[test]
+fn rendered_customer_access_record_in_place_navigation_drops_stale_context() {
+    let port = http(KeyedRec::new(
+        200,
+        CU_AX_BODY,
+        vec![
+            ("customer-access/ax-9/detail-history", 200, CU_AX_BODY),
+            (
+                "customer-access/ax-8/detail-history",
+                404,
+                r#"{"error":{"code":"CUSTOMER_ACCESS_NOT_FOUND","message":"missing"}}"#,
+            ),
+        ],
+    ));
+    let (mut dom, id_slot, section_slot, before) =
+        start_nav(customer_access_nav_root, Arc::new(port), "ax-1", "overview");
+    assert!(before.contains("CAB-1"), "access nav before text:\n{before}");
+    assert!(
+        before.contains("buyer@example.com"),
+        "access nav before text:\n{before}"
+    );
+    set_nav(&section_slot, "bogus");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Customer access unavailable"),
+        "access nav bogus text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "access nav bogus text:\n{after}"
+    );
+    for protected in ["CAB-1", "buyer@example.com", "verified identity"] {
+        assert!(!after.contains(protected), "access nav bogus text:\n{after}");
+    }
+    set_nav(&section_slot, "overview");
+    set_nav(&id_slot, "ax-9");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("malformed customer access review"),
+        "access nav foreign text:\n{after}"
+    );
+    assert!(
+        !after.contains("Customer access unavailable"),
+        "access nav foreign text:\n{after}"
+    );
+    for protected in ["CAB-1", "buyer@example.com", "verified identity"] {
+        assert!(!after.contains(protected), "access nav foreign text:\n{after}");
+    }
+    set_nav(&id_slot, "ax-8");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("Customer access unavailable"),
+        "access nav missing text:\n{after}"
+    );
+    assert!(
+        after.contains("This record is unavailable in your current work scope."),
+        "access nav missing text:\n{after}"
+    );
+    for protected in ["CAB-1", "buyer@example.com", "verified identity"] {
+        assert!(!after.contains(protected), "access nav missing text:\n{after}");
+    }
+}
+
+#[test]
+fn t_1931439750ac_contacts_view_allow_deny_failure_hides_partial_data() {
+    let view = contacts_mock().pl_view.clone().expect("contacts view");
+    let contacts = cu_contact_visible_rows(Some(&view), None, "contacts", "");
+    assert!(
+        contacts.iter().any(|row| row.title == "Linked contact"),
+        "contacts rows: {contacts:?}"
+    );
+    assert!(
+        contacts.iter().any(|row| row.sub.contains("Buyer One")),
+        "contacts rows: {contacts:?}"
+    );
+    let prospects = cu_contact_visible_rows(Some(&view), None, "prospects", "");
+    assert!(
+        prospects.iter().any(|row| row.title == "Somchai"),
+        "prospect rows: {prospects:?}"
+    );
+    assert!(
+        !prospects.iter().any(|row| row.title == "Linked contact"),
+        "prospect rows: {prospects:?}"
+    );
+    for (fail, marker) in [
+        (SalesError::Forbidden, "No permission"),
+        (SalesError::Unauthorized, "Sign-in required"),
+    ] {
+        let mut mock = contacts_mock();
+        mock.fail = Some(fail);
+        let text = dom_for(contacts_root, mock, "");
+        assert!(text.contains(marker), "contacts denied text:\n{text}");
+        for protected in ["Somchai", "Office inquiry", "Linked contact", "Buyer One"] {
+            assert!(
+                !text.contains(protected),
+                "contacts denied text:\n{text}"
+            );
+        }
+    }
+    let mut mock = contacts_mock();
+    mock.fail = Some(SalesError::Unavailable(
+        "contacts source unavailable".to_owned(),
+    ));
+    let text = dom_for(contacts_root, mock, "");
+    assert!(
+        text.contains("contacts source unavailable"),
+        "contacts failure text:\n{text}"
+    );
+    for protected in ["Somchai", "Office inquiry", "Linked contact", "Buyer One"] {
+        assert!(!text.contains(protected), "contacts failure text:\n{text}");
+    }
+}
+
+fn cart_nav_root(props: NavProps) -> Element {
+    let first = props.id.clone();
+    let live = use_signal(move || first.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(live);
+    let id = live.read().clone();
+    let key = format!("sal-ecommerce-cart-{id}");
+    rsx! {
+        div { key: "{key}",
+            { EcommerceCartRecord(props.port, props.slug, id) }
+        }
+    }
+}
+
+fn listing_nav_root(props: NavProps) -> Element {
+    let first = props.id.clone();
+    let live = use_signal(move || first.clone());
+    *props.id_slot.lock().expect("nav slot") = Some(live);
+    let id = live.read().clone();
+    let key = format!("sal-ecommerce-listing-{id}");
+    rsx! {
+        div { key: "{key}",
+            { EcommerceListingRecord(props.port, props.slug, id) }
+        }
+    }
+}
+
+#[test]
+fn t_9f2f8b9fcee8_t_539eba3ea438_ecommerce_cart_record_pane_navigation_and_absent() {
+    let mut mock = Mock::sample();
+    mock.ec_cart = Some(ec_cart());
+    let (mut dom, id_slot, _, before) =
+        start_nav(cart_nav_root, Arc::new(mock), "cart-1", "");
+    assert!(before.contains("cart-1"), "cart pane before text:\n{before}");
+    assert!(before.contains("50.00 THB"), "cart pane before text:\n{before}");
+    assert!(before.contains("prod-1"), "cart pane before text:\n{before}");
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("It may belong to another workspace"),
+        "cart pane after text:\n{after}"
+    );
+    for protected in ["cart-1", "prod-1", "50.00 THB"] {
+        assert!(!after.contains(protected), "cart pane after text:\n{after}");
+    }
+    let text = dom_for(ecommerce_cart_record_root, Mock::sample(), "cart-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "cart absent text:\n{text}"
+    );
+    assert!(!text.contains("50.00 THB"), "cart absent text:\n{text}");
+    let mut mock = Mock::sample();
+    mock.ec_cart = Some(ec_cart());
+    let text = dom_for(ecommerce_cart_record_root, mock, "cart 1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "cart invalid id text:\n{text}"
+    );
+    assert!(!text.contains("50.00 THB"), "cart invalid id text:\n{text}");
+}
+
+#[test]
+fn t_63785df27f44_t_dc060432e612_ecommerce_listing_record_pane_navigation_and_absent() {
+    let mut mock = Mock::sample();
+    mock.ec_listing = Some(ec_listing());
+    let (mut dom, id_slot, _, before) =
+        start_nav(listing_nav_root, Arc::new(mock), "lst-1", "");
+    assert!(before.contains("Tea"), "listing pane before text:\n{before}");
+    assert!(
+        before.contains("25.00 THB"),
+        "listing pane before text:\n{before}"
+    );
+    set_nav(&id_slot, "gone");
+    let after = drain_text(&mut dom);
+    assert!(
+        after.contains("It may belong to another workspace"),
+        "listing pane after text:\n{after}"
+    );
+    for protected in ["Tea", "Green Tea", "25.00 THB"] {
+        assert!(
+            !after.contains(protected),
+            "listing pane after text:\n{after}"
+        );
+    }
+    let text = dom_for(ecommerce_listing_record_root, Mock::sample(), "lst-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "listing absent text:\n{text}"
+    );
+    assert!(!text.contains("25.00 THB"), "listing absent text:\n{text}");
+}
+
+#[test]
+fn t_514e67892b9b_t_e4e8ae7149fb_pricing_record_failure_hides_detail() {
+    let mut mock = rich_mock();
+    mock.fail = Some(SalesError::Unavailable(
+        "price-list workspace unavailable".to_owned(),
+    ));
+    let text = dom_for(pricing_record_root, mock, "pl1");
+    assert!(
+        text.contains("price-list workspace unavailable"),
+        "pricing failure text:\n{text}"
+    );
+    for protected in ["Standard THB", "Widget", "Edit draft price list"] {
+        assert!(
+            !text.contains(protected),
+            "pricing failure text:\n{text}"
+        );
+    }
+    let mut mock = rich_mock();
+    mock.fail = Some(SalesError::Unauthorized);
+    let text = dom_for(pricing_record_root, mock, "pl1");
+    assert!(
+        text.contains("Sign-in required"),
+        "pricing signed-out text:\n{text}"
+    );
+    for protected in ["Standard THB", "Widget", "Edit draft price list"] {
+        assert!(
+            !text.contains(protected),
+            "pricing signed-out text:\n{text}"
+        );
+    }
+}
+
+#[derive(Clone)]
+struct DlSeqRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    posts: Arc<Mutex<VecDeque<u16>>>,
+}
+
+impl DlSeqRec {
+    fn new(statuses: Vec<u16>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            posts: Arc::new(Mutex::new(statuses.into_iter().collect())),
+        }
+    }
+
+    fn posts(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log
+            .lock()
+            .expect("log lock")
+            .iter()
+            .filter(|call| call.0.starts_with("POST"))
+            .cloned()
+            .collect()
+    }
+}
+
+impl Transport for DlSeqRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Ok(TransportResponse {
+            status: 200,
+            body: ORDER_DETAIL.to_owned(),
+        })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        let status = self
+            .posts
+            .lock()
+            .expect("posts lock")
+            .pop_front()
+            .unwrap_or(503);
+        let body = match status {
+            200 => {
+                let key = header(headers, "idempotency-key").expect("delivery key header");
+                format!(
+                    r#"{{"data":{{"id":"o1","fulfillmentId":"delivery-{key}","state":"fulfilled","version":4}},"context":{{}}}}"#
+                )
+            }
+            403 => r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#.to_owned(),
+            _ => {
+                r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"The Commerce workspace is unavailable."}}"#
+                    .to_owned()
+            }
+        };
+        Ok(TransportResponse { status, body })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
+}
+
+struct DlEl {
+    tag: String,
+    text: String,
+    attrs: HashMap<String, String>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct DlTree {
+    els: Vec<DlEl>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl DlTree {
+    fn new() -> Self {
+        Self {
+            els: vec![DlEl {
+                tag: String::new(),
+                text: String::new(),
+                attrs: HashMap::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = DlEl {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(DlEl {
+                        tag,
+                        text: String::new(),
+                        attrs: HashMap::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(DlEl {
+                        tag: String::new(),
+                        text: value,
+                        attrs: HashMap::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self.els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self.els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self.els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    if let AttributeValue::Text(value) = value {
+                        let node = self.top();
+                        self.els[node].attrs.insert(name, value);
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn text(&self) -> String {
+        self.text_of(0)
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &DlTree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        live
+    }
+
+    fn id_of(&self, node: usize) -> ElementId {
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("element id")
+    }
+
+    fn has_button(&self, label: &str) -> bool {
+        self.live()
+            .into_iter()
+            .any(|idx| self.els[idx].tag == "button" && self.text_of(idx).trim() == label)
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|&idx| self.els[idx].tag == "button" && self.text_of(idx).trim() == label)
+            .expect("button element");
+        self.id_of(node)
+    }
+
+    fn input_id(&self, attr: &str, value: &str) -> ElementId {
+        let underscored = attr.replace('-', "_");
+        let want = value.to_owned();
+        let node = self
+            .live()
+            .into_iter()
+            .find(|&idx| {
+                self.els[idx].tag == "input"
+                    && (self.els[idx].attrs.get(attr) == Some(&want)
+                        || self.els[idx].attrs.get(&underscored) == Some(&want))
+            })
+            .expect("input element");
+        self.id_of(node)
+    }
+}
+
+struct DlFormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for DlFormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for DlFormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct DlClick;
+
+impl dioxus::html::InteractionLocation for DlClick {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for DlClick {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for DlClick {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for DlClick {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for DlClick {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct DlConv;
+
+impl dioxus::html::HtmlEventConverter for DlConv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<DlFormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(DlFormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<DlClick>().expect("click events carry click data");
+        dioxus::html::MouseData::new(DlClick)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn dl_install() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(DlConv)));
+}
+
+fn dl_pump(dom: &mut VirtualDom, tree: &mut DlTree) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn dl_press(dom: &mut VirtualDom, tree: &DlTree, label: &str) {
+    let id = tree.button_id(label);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(DlClick))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn dl_fill(dom: &mut VirtualDom, tree: &mut DlTree, attr: &str, value: &str, fill_value: &str) {
+    let id = tree.input_id(attr, value);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(DlFormText {
+            value: fill_value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+    dl_pump(dom, tree);
+}
+
+#[test]
+fn t_842840a275ce_sales_order_deliver_retry_keeps_key_and_selection() {
+    dl_install();
+    let rec = DlSeqRec::new(vec![503, 200, 403]);
+    let port = http(rec.clone());
+    let root = Root {
+        port: Arc::new(port),
+        slug: "acme".to_owned(),
+        id: "o1".to_owned(),
+        section: String::new(),
+    };
+    let mut dom = VirtualDom::new_with_props(order_record_root, root);
+    let mut tree = DlTree::new();
+    tree.apply(dom.rebuild_to_vec());
+    dl_pump(&mut dom, &mut tree);
+    assert!(tree.text().contains("SO-1"), "record text:\n{}", tree.text());
+    assert!(
+        tree.has_button("Deliver goods"),
+        "delivery pane missing:\n{}",
+        tree.text()
+    );
+    dl_fill(&mut dom, &mut tree, "aria-label", "Delivery date", "2026-12-01");
+    dl_fill(&mut dom, &mut tree, "id", "sal-dl-qty-l1", "1");
+    dl_press(&mut dom, &mut tree, "Deliver goods");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 1, "first submit count: {posts:?}");
+    let first_key = header(&posts[0].2, "idempotency-key")
+        .expect("first delivery key")
+        .to_owned();
+    assert!(!first_key.is_empty(), "first delivery key empty");
+    let nonce = first_key.rsplit('-').next().expect("delivery nonce");
+    assert_eq!(first_key, dl_key("o1", 3, nonce), "minted key binding");
+    assert!(
+        tree.text().contains("SO-1"),
+        "selection lost after 503:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree.text().contains("server outcome is unknown"),
+        "held text missing after 503:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree.has_button("Try again"),
+        "retry missing after 503:\n{}",
+        tree.text()
+    );
+    dl_press(&mut dom, &mut tree, "Try again");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 2, "retry submit count: {posts:?}");
+    assert_eq!(posts[1].1, posts[0].1, "retry target differs: {posts:?}");
+    assert_eq!(posts[1].0, posts[0].0, "retry payload differs: {posts:?}");
+    assert_eq!(
+        header(&posts[1].2, "idempotency-key"),
+        Some(first_key.as_str()),
+        "retry re-minted the delivery key: {posts:?}"
+    );
+    assert!(
+        tree.text().contains("Goods delivered — now fulfilled (version 4)."),
+        "retry success missing:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree.text().contains("SO-1"),
+        "selection lost after retry:\n{}",
+        tree.text()
+    );
+    dl_fill(&mut dom, &mut tree, "id", "sal-dl-qty-l1", "1");
+    dl_press(&mut dom, &mut tree, "Deliver goods");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 3, "denied submit count: {posts:?}");
+    let denied_key = header(&posts[2].2, "idempotency-key").expect("denied delivery key");
+    assert_ne!(
+        denied_key,
+        first_key.as_str(),
+        "cleared attempt reused the old key: {posts:?}"
+    );
+    assert!(
+        tree.text().contains("No permission"),
+        "403 leg missing:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree.has_button("Try again"),
+        "retry missing after 403:\n{}",
+        tree.text()
+    );
+    dl_press(&mut dom, &mut tree, "Try again");
+    dl_pump(&mut dom, &mut tree);
+    assert_eq!(
+        rec.posts().len(),
+        3,
+        "retry after 403 resent the cleared attempt: {:?}",
+        rec.posts()
+    );
+    assert!(
+        tree.text().contains("SO-1"),
+        "selection lost after 403:\n{}",
+        tree.text()
+    );
+}
+
+const ED_BODY: &str = r#"{"data":{"companyId":"co1","currency":"THB","parties":[{"id":"cust-1","name":"Customer One","kind":"customer","status":"active","currency":"THB"}],"products":[{"id":"prod-1","sku":"SKU-1","name":"Widget","status":"active","item_type":"stock","price_minor":12000,"tax_bps":1000},{"id":"prod-2","sku":"SVC-1","name":"Install","status":"active","item_type":"service","price_minor":5000,"tax_bps":700}],"warehouses":[{"id":"wh-1","name":"Main warehouse","status":"active"}],"nodes":[],"priceLists":[{"id":"list-1","name":"Trade","customer_id":null,"valid_from":"2026-01-01","valid_until":"2026-12-31"}],"priceListItems":[{"price_list_id":"list-1","product_id":"prod-1","price_minor":9000,"tax_bps":700}]},"context":{"userId":"user-1"}}"#;
+
+struct FakeState {
+    defaults_ready: bool,
+    commerce_grant: bool,
+    drop_transition_once: bool,
+    quote_state: String,
+    quote_version: i64,
+    orders_created: usize,
+    transitions: HashMap<String, String>,
+    docs_created: usize,
+    docs: HashMap<String, String>,
+    products: Vec<SvcProduct>,
+    svc_keys: HashMap<String, String>,
+    svc_statuses: Vec<u16>,
+    price_name: String,
+    price_version: i64,
+    price_mutations: usize,
+    prices: HashMap<String, String>,
+}
+
+#[derive(Clone)]
+struct FakeServer {
+    state: Arc<Mutex<FakeState>>,
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+}
+
+impl FakeServer {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(FakeState {
+                defaults_ready: false,
+                commerce_grant: false,
+                drop_transition_once: false,
+                quote_state: "confirmed".to_owned(),
+                quote_version: 3,
+                orders_created: 0,
+                transitions: HashMap::new(),
+                docs_created: 0,
+                docs: HashMap::new(),
+                products: Vec::new(),
+                svc_keys: HashMap::new(),
+                svc_statuses: Vec::new(),
+                price_name: "Standard THB".to_owned(),
+                price_version: 3,
+                price_mutations: 0,
+                prices: HashMap::new(),
+            })),
+            log: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn approve_defaults(&self) {
+        self.state.lock().expect("state lock").defaults_ready = true;
+    }
+
+    fn grant_commerce(&self) {
+        self.state.lock().expect("state lock").commerce_grant = true;
+    }
+
+    fn drop_next_transition(&self) {
+        self.state.lock().expect("state lock").drop_transition_once = true;
+    }
+
+    fn orders_created(&self) -> usize {
+        self.state.lock().expect("state lock").orders_created
+    }
+
+    fn docs_created(&self) -> usize {
+        self.state.lock().expect("state lock").docs_created
+    }
+
+    fn price_mutations(&self) -> usize {
+        self.state.lock().expect("state lock").price_mutations
+    }
+
+    fn svc_statuses(&self) -> Vec<u16> {
+        self.state.lock().expect("state lock").svc_statuses.clone()
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+type JsonValue = serde_json::Value;
+
+fn json_text(body: &str, key: &str) -> String {
+    serde_json::from_str::<JsonValue>(body)
+        .ok()
+        .and_then(|held| held.get(key).and_then(JsonValue::as_str).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn json_num(body: &str, key: &str) -> i64 {
+    serde_json::from_str::<JsonValue>(body)
+        .ok()
+        .and_then(|held| held.get(key).and_then(JsonValue::as_i64))
+        .unwrap_or(0)
+}
+
+fn reply(status: u16, body: String) -> Result<TransportResponse, String> {
+    Ok(TransportResponse { status, body })
+}
+
+fn error_reply(status: u16, code: &str, message: &str) -> Result<TransportResponse, String> {
+    reply(
+        status,
+        serde_json::json!({"error": {"code": code, "message": message}}).to_string(),
+    )
+}
+
+impl Transport for FakeServer {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        if url.ends_with("/commerce/editor-options") {
+            let ready = self.state.lock().expect("state lock").defaults_ready;
+            return if ready {
+                reply(200, ED_BODY.to_owned())
+            } else {
+                error_reply(
+                    409,
+                    "COMMERCE_SETUP_REQUIRED",
+                    "Prepare and independently approve service Sales posting defaults.",
+                )
+            };
+        }
+        if url.ends_with("/commerce/sales-service-products") {
+            let st = self.state.lock().expect("state lock");
+            let products: Vec<JsonValue> = st
+                .products
+                .iter()
+                .map(|held| {
+                    serde_json::json!({
+                        "id": held.id, "sku": held.sku, "name": held.name,
+                        "unit": held.unit, "priceMinor": held.price_minor,
+                        "taxBps": held.tax_bps, "status": held.status,
+                        "version": held.version,
+                    })
+                })
+                .collect();
+            let reason = if st.commerce_grant {
+                JsonValue::Null
+            } else {
+                serde_json::json!("sales-posting-required")
+            };
+            let body = serde_json::json!({
+                "data": {
+                    "companyId": "co1", "available": true, "contextKey": "ctx-1",
+                    "currency": "THB", "canCreate": st.commerce_grant,
+                    "products": products, "unavailableReason": reason,
+                },
+                "context": {},
+            })
+            .to_string();
+            return reply(200, body);
+        }
+        if url.ends_with("/sales/price-list-workspace") {
+            let st = self.state.lock().expect("state lock");
+            let body = serde_json::json!({
+                "lists": [{
+                    "id": "pl1", "company_id": "co1", "name": st.price_name,
+                    "currency": "THB", "customer_id": JsonValue::Null,
+                    "valid_from": "2026-01-01", "valid_until": "2026-12-31",
+                    "max_auto_discount_bps": 500, "status": "draft",
+                    "version": st.price_version, "created_by": "u1",
+                    "approved_by": JsonValue::Null, "approval_reason": JsonValue::Null,
+                    "activated_at": JsonValue::Null, "created_at": 100,
+                    "updated_at": 200, "customer_name": JsonValue::Null,
+                }],
+                "items": [{
+                    "id": "i1", "price_list_id": "pl1", "product_id": "prod1",
+                    "price_minor": 19900, "tax_bps": 700, "ordinal": 1,
+                    "sku": "SKU1", "product_name": "Widget",
+                }],
+            })
+            .to_string();
+            return reply(200, body);
+        }
+        if url.ends_with("/commerce/orders/q1") {
+            let st = self.state.lock().expect("state lock");
+            let body = QUOTE_DETAIL
+                .replace("\"state\":\"draft\"", &format!("\"state\":\"{}\"", st.quote_state))
+                .replace("\"version\":2", &format!("\"version\":{}", st.quote_version));
+            return reply(200, body);
+        }
+        error_reply(404, "NOT_FOUND", "not found")
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        let key = header(headers, "idempotency-key")
+            .unwrap_or_default()
+            .to_owned();
+        if url.ends_with("/commerce/sales-service-products") {
+            let mut st = self.state.lock().expect("state lock");
+            if !st.commerce_grant {
+                st.svc_statuses.push(403);
+                return error_reply(
+                    403,
+                    "SALES_SERVICE_PRODUCT_PERMISSION_REQUIRED",
+                    "No access",
+                );
+            }
+            if let Some(stored) = st.svc_keys.get(&key).cloned() {
+                st.svc_statuses.push(201);
+                return reply(201, stored);
+            }
+            let id = format!("products-{key}");
+            let price = parse_price_minor(&json_text(body, "price")).unwrap_or(0);
+            st.products.push(SvcProduct {
+                id: id.clone(),
+                sku: json_text(body, "sku"),
+                name: json_text(body, "name"),
+                unit: json_text(body, "unit"),
+                price_minor: price,
+                tax_bps: json_num(body, "taxBps"),
+                status: json_text(body, "status"),
+                version: 1,
+            });
+            let stored =
+                serde_json::json!({"data": {"id": id, "version": 1}, "context": {}}).to_string();
+            st.svc_keys.insert(key, stored.clone());
+            st.svc_statuses.push(201);
+            return reply(201, stored);
+        }
+        if url.ends_with("/transition") {
+            let mut st = self.state.lock().expect("state lock");
+            if st.drop_transition_once {
+                st.drop_transition_once = false;
+                return error_reply(
+                    503,
+                    "COMMERCE_UNAVAILABLE",
+                    "The Commerce workspace is unavailable.",
+                );
+            }
+            if let Some(stored) = st.transitions.get(&key).cloned() {
+                return reply(200, stored);
+            }
+            let action = json_text(body, "action");
+            let expected = json_num(body, "expectedVersion");
+            if expected != st.quote_version
+                || (action == "convert" && st.quote_state != "confirmed")
+            {
+                return error_reply(
+                    409,
+                    "SALES_ORDER_CHANGED",
+                    "The sales order changed. Reload and try again.",
+                );
+            }
+            let state_text = if action == "convert" {
+                "converted"
+            } else if action == "submit" {
+                "submitted"
+            } else if action == "approve" {
+                "confirmed"
+            } else if action == "return" {
+                "draft"
+            } else {
+                "cancelled"
+            };
+            let version = st.quote_version + 1;
+            st.quote_version = version;
+            st.quote_state = state_text.to_owned();
+            if action == "convert" {
+                st.orders_created += 1;
+            }
+            let sales_id = if action == "convert" {
+                serde_json::json!(format!("order-{key}"))
+            } else {
+                JsonValue::Null
+            };
+            let stored = serde_json::json!({
+                "data": {
+                    "id": "q1", "state": state_text, "version": version,
+                    "salesId": sales_id,
+                },
+                "context": {},
+            })
+            .to_string();
+            st.transitions.insert(key, stored.clone());
+            return reply(200, stored);
+        }
+        if url.ends_with("/commerce/orders") {
+            let mut st = self.state.lock().expect("state lock");
+            if let Some(stored) = st.docs.get(&key).cloned() {
+                return reply(200, stored);
+            }
+            st.docs_created += 1;
+            let stored = serde_json::json!({
+                "data": {"id": format!("order-{key}"), "version": 1},
+                "context": {},
+            })
+            .to_string();
+            st.docs.insert(key, stored.clone());
+            return reply(200, stored);
+        }
+        if url.ends_with("/edit") && url.contains("/sales/pricing/") {
+            let mut st = self.state.lock().expect("state lock");
+            if let Some(stored) = st.prices.get(&key).cloned() {
+                return reply(200, stored);
+            }
+            if json_num(body, "expectedVersion") != st.price_version {
+                return error_reply(
+                    409,
+                    "PRICE_LIST_CHANGED",
+                    "The price list changed. Reload and try again.",
+                );
+            }
+            let name = json_text(body, "name");
+            if !name.is_empty() {
+                st.price_name = name;
+            }
+            st.price_mutations += 1;
+            st.price_version += 1;
+            let stored = serde_json::json!({
+                "data": {"id": "pl1", "status": "draft", "version": st.price_version},
+                "context": {},
+            })
+            .to_string();
+            st.prices.insert(key, stored.clone());
+            return reply(200, stored);
+        }
+        if url.contains("/sales/pricing/") {
+            let mut st = self.state.lock().expect("state lock");
+            if let Some(stored) = st.prices.get(&key).cloned() {
+                return reply(200, stored);
+            }
+            if json_num(body, "expectedVersion") != st.price_version {
+                return error_reply(
+                    409,
+                    "PRICE_LIST_CHANGED",
+                    "The price list changed. Reload and try again.",
+                );
+            }
+            let status = if json_text(body, "action") == "cancel" {
+                "cancelled"
+            } else {
+                "active"
+            };
+            st.price_mutations += 1;
+            st.price_version += 1;
+            let stored = serde_json::json!({
+                "data": {"id": "pl1", "status": status, "version": st.price_version},
+                "context": {},
+            })
+            .to_string();
+            st.prices.insert(key, stored.clone());
+            return reply(200, stored);
+        }
+        error_reply(404, "NOT_FOUND", "not found")
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by round trips".to_owned())
+    }
+}
+
+#[test]
+fn p05_sales_02_01_options_populate_and_new_order_after_defaults_approval() {
+    let fake = FakeServer::new();
+    let port = http(fake.clone());
+    let err = run(port.editor_options()).expect_err("setup required before defaults approval");
+    assert_eq!(
+        err,
+        SalesError::Conflict(
+            "Prepare and independently approve service Sales posting defaults.".to_owned()
+        )
+    );
+    fake.approve_defaults();
+    let view = run(port.editor_options()).expect("populated after defaults approval");
+    assert_eq!(view.currency, "THB");
+    assert_eq!(view.parties.len(), 1);
+    assert_eq!(view.parties[0].id, "cust-1");
+    assert_eq!(view.products.len(), 2);
+    assert_eq!(view.products[0].id, "prod-1");
+    assert_eq!(view.warehouses.len(), 1);
+    assert_eq!(view.warehouses[0].name, "Main warehouse");
+    assert_eq!(view.price_lists.len(), 1);
+    assert_eq!(view.price_lists[0].name, "Trade");
+    assert_eq!(view.price_items[0].price_minor, 9_000);
+    let mut input = doc_input();
+    input.kind = "sales".to_owned();
+    input.party_id = "cust-1".to_owned();
+    let receipt = run(port.create_document(&input, "sales-order-key-1")).expect("new sales order");
+    assert_eq!(receipt.id, "order-sales-order-key-1");
+    assert_eq!(receipt.version, 1);
+    let replay = run(port.create_document(&input, "sales-order-key-1"))
+        .expect("replayed new sales order");
+    assert_eq!(replay.id, receipt.id);
+    assert_eq!(replay.version, receipt.version);
+    assert_eq!(fake.docs_created(), 1);
+    let posts: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|held| held.1.ends_with("/commerce/orders"))
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(
+        header(&posts[0].2, "idempotency-key"),
+        Some("sales-order-key-1")
+    );
+    assert_eq!(
+        header(&posts[1].2, "idempotency-key"),
+        Some("sales-order-key-1")
+    );
+}
+
+#[test]
+fn p05_sales_02_02_convert_replay_creates_one_order() {
+    let nonce = "abcdef0123456789abcdef0123456789";
+    let key = transition_key("q1", Action::Convert, 3, nonce);
+    let fake = FakeServer::new();
+    let port = http(fake.clone());
+    let first = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        &key,
+    ))
+    .expect("convert quote");
+    assert_eq!(first.state, "converted");
+    assert_eq!(first.version, 4);
+    assert_eq!(
+        first.sales_id.as_deref(),
+        Some(format!("order-{key}").as_str())
+    );
+    assert_eq!(fake.orders_created(), 1);
+    assert!(!next_actions("quote", &first.state).contains(&Action::Convert));
+    let second = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        &key,
+    ))
+    .expect("replay convert with same key");
+    assert_eq!(first, second);
+    assert_eq!(fake.orders_created(), 1);
+    let fresh_key = transition_key(
+        "q1",
+        Action::Convert,
+        3,
+        "0123456789abcdef0123456789abcdef",
+    );
+    let stale = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        &fresh_key,
+    ))
+    .expect_err("stale fresh-key convert");
+    assert!(matches!(stale, SalesError::Conflict(_)), "{stale:?}");
+    assert_eq!(fake.orders_created(), 1);
+    let stale_outcome: Result<(), SalesError> = Err(stale);
+    assert!(!outcome_keeps_attempt(&stale_outcome));
+    let posts: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|held| held.0.starts_with("POST ") && held.1.ends_with("/transition"))
+        .collect();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(header(&posts[0].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(header(&posts[1].2, "idempotency-key"), Some(key.as_str()));
+    assert_eq!(
+        header(&posts[2].2, "idempotency-key"),
+        Some(fresh_key.as_str())
+    );
+    assert_eq!(posts[0].0, posts[1].0);
+    let flaky = FakeServer::new();
+    flaky.drop_next_transition();
+    let port = http(flaky.clone());
+    let down = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        &key,
+    ))
+    .expect_err("first attempt unavailable");
+    let down_outcome: Result<(), SalesError> = Err(down);
+    assert!(outcome_keeps_attempt(&down_outcome));
+    assert_eq!(flaky.orders_created(), 0);
+    let retried = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        &key,
+    ))
+    .expect("held retry with same key");
+    assert_eq!(retried, first);
+    assert_eq!(flaky.orders_created(), 1);
+    let replayed = run(port.transition(
+        "q1",
+        Action::Convert,
+        3,
+        Some("Customer accepted"),
+        &key,
+    ))
+    .expect("replay after retry");
+    assert_eq!(replayed, first);
+    assert_eq!(flaky.orders_created(), 1);
+}
+
+#[test]
+fn p05_sales_02_03_service_product_round_trip_after_grant() {
+    let fake = FakeServer::new();
+    let port = http(fake.clone());
+    let denied_view = run(port.service_view()).expect("view before grant");
+    assert!(!svc_can_create(&denied_view));
+    let denied = run(port.create_service_product(&svc_input(), "test-key-1"))
+        .expect_err("create before commerce grant");
+    assert_eq!(denied, SalesError::Forbidden);
+    assert_eq!(fake.svc_statuses(), vec![403]);
+    fake.grant_commerce();
+    let view = run(port.service_view()).expect("view after grant");
+    assert!(svc_can_create(&view));
+    assert!(view.products.is_empty());
+    let receipt = run(port.create_service_product(&svc_input(), "test-key-1"))
+        .expect("create service product");
+    assert_eq!(receipt.id, "products-test-key-1");
+    assert_eq!(receipt.version, 1);
+    assert_eq!(fake.svc_statuses(), vec![403, 201]);
+    let after = run(port.service_view()).expect("re-read after create");
+    assert_eq!(after.products.len(), 1);
+    assert_eq!(after.products[0].id, "products-test-key-1");
+    assert_eq!(after.products[0].sku, "SVC-9");
+    assert_eq!(after.products[0].name, "New service");
+    assert_eq!(after.products[0].price_minor, 1250);
+    assert_eq!(after.products[0].tax_bps, 700);
+    let rows = svc_rows(&after);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].amount, "12.50 THB");
+    let replay = run(port.create_service_product(&svc_input(), "test-key-1"))
+        .expect("replay create");
+    assert_eq!(receipt, replay);
+    assert_eq!(fake.svc_statuses(), vec![403, 201, 201]);
+    let reread = run(port.service_view()).expect("re-read after replay");
+    assert_eq!(reread.products.len(), 1);
+    assert_eq!(
+        reread
+            .products
+            .iter()
+            .filter(|held| held.id == "products-test-key-1")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn p05_sales_02_04_stale_price_list_save_denied_reload_unchanged() {
+    let fake = FakeServer::new();
+    let port = http(fake.clone());
+    let before = run(port.pricing_workspace()).expect("workspace before stale save");
+    assert_eq!(before.lists.len(), 1);
+    assert_eq!(before.lists[0].id, "pl1");
+    assert_eq!(before.lists[0].version, 3);
+    assert_eq!(before.lists[0].name, "Standard THB");
+    assert_eq!(before.lists[0].status, "draft");
+    let mut stale_input = price_input();
+    stale_input.name = "Renamed THB".to_owned();
+    let err = run(port.update_price_list("pl1", &stale_input, 2, "test-key-2"))
+        .expect_err("stale save must be denied");
+    assert_eq!(
+        err,
+        SalesError::Conflict("The price list changed. Reload and try again.".to_owned())
+    );
+    assert!(retryable(&err));
+    let err_outcome: Result<(), SalesError> = Err(err);
+    assert!(!outcome_keeps_attempt(&err_outcome));
+    assert_eq!(fake.price_mutations(), 0);
+    let edits: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|held| held.1.ends_with("/sales/pricing/pl1/edit"))
+        .collect();
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0].0.contains("\"expectedVersion\":2"), "{}", edits[0].0);
+    assert!(edits[0].0.contains("\"name\":\"Renamed THB\""), "{}", edits[0].0);
+    let after = run(port.pricing_workspace()).expect("reload after denied save");
+    assert_eq!(after.lists[0].version, 3);
+    assert_eq!(after.lists[0].name, "Standard THB");
+    assert_eq!(after.lists[0].status, "draft");
+    let items = price_items_of(&after, "pl1");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].price_minor, 19_900);
+    assert_eq!(items[0].tax_bps, 700);
+    assert_eq!(fake.price_mutations(), 0);
+    let receipt = run(port.update_price_list("pl1", &stale_input, 3, "test-key-4"))
+        .expect("save at current version");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(fake.price_mutations(), 1);
+    let saved = run(port.pricing_workspace()).expect("reload after save");
+    assert_eq!(saved.lists[0].version, 4);
+    assert_eq!(saved.lists[0].name, "Renamed THB");
+}
+
+#[derive(Clone)]
+struct PlStaleRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    gets: Arc<Mutex<usize>>,
+    edited: Arc<Mutex<bool>>,
+    posts: Arc<Mutex<VecDeque<(u16, String)>>>,
+    first: String,
+    later: String,
+}
+
+impl PlStaleRec {
+    fn new() -> Self {
+        let later = WS_BODY
+            .replace(
+                "\"name\":\"Standard THB\"",
+                "\"name\":\"Server THB\"",
+            )
+            .replace(
+                "\"status\":\"draft\",\"version\":2",
+                "\"status\":\"draft\",\"version\":3",
+            )
+            .replace(
+                "\"max_auto_discount_bps\":500",
+                "\"max_auto_discount_bps\":900",
+            )
+            .replace("\"price_minor\":19900", "\"price_minor\":21000");
+        let posts: VecDeque<(u16, String)> = vec![
+            (
+                409,
+                r#"{"error":{"code":"PRICE_LIST_CHANGED","message":"The price list changed. Reload and try again."}}"#
+                    .to_owned(),
+            ),
+            (
+                200,
+                r#"{"data":{"id":"pl1","status":"draft","version":4},"context":{}}"#
+                    .to_owned(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            gets: Arc::new(Mutex::new(0)),
+            edited: Arc::new(Mutex::new(false)),
+            posts: Arc::new(Mutex::new(posts)),
+            first: WS_BODY.to_owned(),
+            later,
+        }
+    }
+
+    fn posts(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log
+            .lock()
+            .expect("log lock")
+            .iter()
+            .filter(|call| call.0.starts_with("POST"))
+            .cloned()
+            .collect()
+    }
+
+    fn gets(&self) -> usize {
+        *self.gets.lock().expect("gets lock")
+    }
+}
+
+impl Transport for PlStaleRec {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        let mut gets = self.gets.lock().expect("gets lock");
+        *gets += 1;
+        let body = if *self.edited.lock().expect("edited lock") {
+            self.later.clone()
+        } else {
+            self.first.clone()
+        };
+        Ok(TransportResponse { status: 200, body })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        *self.edited.lock().expect("edited lock") = true;
+        let (status, body) = self
+            .posts
+            .lock()
+            .expect("posts lock")
+            .pop_front()
+            .unwrap_or(
+                (
+                    503,
+                    r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"down"}}"#
+                        .to_owned(),
+                ),
+            );
+        Ok(TransportResponse { status, body })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
+}
+
+fn stale_price_list_scenario(root_fn: fn(Root) -> Element, pick_row: bool) {
+    dl_install();
+    let rec = PlStaleRec::new();
+    let port = http(rec.clone());
+    let root = Root {
+        port: Arc::new(port),
+        slug: "acme".to_owned(),
+        id: "pl1".to_owned(),
+        section: String::new(),
+    };
+    let mut dom = VirtualDom::new_with_props(root_fn, root);
+    let mut tree = DlTree::new();
+    tree.apply(dom.rebuild_to_vec());
+    dl_pump(&mut dom, &mut tree);
+    if pick_row {
+        let label = tree
+            .live()
+            .into_iter()
+            .find(|idx| {
+                tree.els[*idx].tag == "button"
+                    && tree.text_of(*idx).contains("Standard THB")
+            })
+            .map(|idx| tree.text_of(idx))
+            .expect("price list row button");
+        dl_press(&mut dom, &mut tree, label.trim());
+        dl_pump(&mut dom, &mut tree);
+    }
+    assert!(
+        tree.text().contains("Edit draft price list"),
+        "draft editor missing:\n{}",
+        tree.text()
+    );
+    dl_fill(
+        &mut dom,
+        &mut tree,
+        "aria-label",
+        "Price-list name",
+        "My unsaved name",
+    );
+    dl_fill(
+        &mut dom,
+        &mut tree,
+        "aria-label",
+        "Price-list discount limit in basis points",
+        "750",
+    );
+    dl_press(&mut dom, &mut tree, "Save draft");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 1, "stale save count: {posts:?}");
+    assert!(
+        posts[0].1.ends_with("/sales/pricing/pl1/edit"),
+        "{}",
+        posts[0].1
+    );
+    assert!(
+        posts[0].0.contains("\"expectedVersion\":2"),
+        "{}",
+        posts[0].0
+    );
+    assert!(
+        posts[0].0.contains("\"name\":\"My unsaved name\""),
+        "{}",
+        posts[0].0
+    );
+    assert!(
+        posts[0].0.contains("\"maxAutoDiscountBps\":750"),
+        "{}",
+        posts[0].0
+    );
+    assert!(
+        header(&posts[0].2, "idempotency-key").is_some_and(|key| !key.is_empty()),
+        "missing edit key"
+    );
+    assert!(
+        rec.gets() >= 2,
+        "conflict did not reload workspace: {}",
+        rec.gets()
+    );
+    assert!(
+        tree.text().contains("Server THB"),
+        "reloaded server name missing:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree.text().contains("The price list changed. Reload and try again."),
+        "conflict text missing:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree.text().contains("Edit draft price list"),
+        "draft editor lost after conflict:\n{}",
+        tree.text()
+    );
+    dl_press(&mut dom, &mut tree, "Save draft");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 2, "save after reload count: {posts:?}");
+    assert!(
+        posts[1].0.contains("\"expectedVersion\":3"),
+        "{}",
+        posts[1].0
+    );
+    assert!(
+        posts[1].0.contains("\"name\":\"My unsaved name\""),
+        "draft name lost:\n{}",
+        posts[1].0
+    );
+    assert!(
+        posts[1].0.contains("\"maxAutoDiscountBps\":750"),
+        "draft bps lost:\n{}",
+        posts[1].0
+    );
+    assert!(
+        posts[1].0.contains("\"price\":\"199.00\""),
+        "draft item price lost:\n{}",
+        posts[1].0
+    );
+    assert!(
+        !posts[1].0.contains("\"price\":\"210.00\""),
+        "reload overwrote draft items:\n{}",
+        posts[1].0
+    );
+    assert!(
+        !posts[1].0.contains("Server THB"),
+        "reload overwrote draft name:\n{}",
+        posts[1].0
+    );
+    assert!(
+        tree.text().contains("Done — now draft (version 4)."),
+        "save at current version missing:\n{}",
+        tree.text()
+    );
+}
+
+#[test]
+fn rendered_pricing_record_stale_save_reloads_preserving_draft() {
+    stale_price_list_scenario(pricing_record_root, false);
+}
+
+#[test]
+fn rendered_pricing_list_stale_save_reloads_preserving_draft() {
+    stale_price_list_scenario(pricing_list_root, true);
+}
+
+fn dl_fill_price_reason(dom: &mut VirtualDom, tree: &mut DlTree, value: &str) {
+    let node = tree
+        .live()
+        .into_iter()
+        .find(|&idx| {
+            tree.els[idx].tag == "textarea"
+                && (tree.els[idx].attrs.get("aria-label")
+                    == Some(&"Price-list decision reason".to_owned())
+                    || tree.els[idx].attrs.get("aria_label")
+                        == Some(&"Price-list decision reason".to_owned()))
+        })
+        .expect("price-list decision reason");
+    let id = tree.id_of(node);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(DlFormText {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+    dl_pump(dom, tree);
+}
+
+#[test]
+fn rendered_pricing_record_stale_decide_reloads_preserving_reason() {
+    dl_install();
+    let rec = PlStaleRec::new();
+    {
+        let mut queue = rec.posts.lock().expect("posts lock");
+        queue.clear();
+        queue.push_back((
+            409,
+            r#"{"error":{"code":"PRICE_LIST_CHANGED","message":"The price list changed. Reload and try again."}}"#
+                .to_owned(),
+        ));
+        queue.push_back((
+            200,
+            r#"{"data":{"id":"pl1","status":"active","version":4},"context":{}}"#.to_owned(),
+        ));
+    }
+    let port = http(rec.clone());
+    let root = Root {
+        port: Arc::new(port),
+        slug: "acme".to_owned(),
+        id: "pl1".to_owned(),
+        section: String::new(),
+    };
+    let mut dom = VirtualDom::new_with_props(pricing_record_root, root);
+    let mut tree = DlTree::new();
+    tree.apply(dom.rebuild_to_vec());
+    dl_pump(&mut dom, &mut tree);
+    dl_fill_price_reason(&mut dom, &mut tree, "Ready to activate now");
+    dl_press(&mut dom, &mut tree, "Activate price list");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 1, "stale decide count: {posts:?}");
+    assert!(posts[0].1.ends_with("/sales/pricing/pl1"), "{}", posts[0].1);
+    assert!(
+        posts[0].0.contains("\"expectedVersion\":2"),
+        "{}",
+        posts[0].0
+    );
+    assert!(posts[0].0.contains("\"action\":\"activate\""), "{}", posts[0].0);
+    assert!(posts[0].0.contains("Ready to activate now"), "{}", posts[0].0);
+    assert!(
+        rec.gets() >= 2,
+        "conflict did not reload workspace: {}",
+        rec.gets()
+    );
+    assert!(
+        tree.text().contains("Server THB"),
+        "reloaded server name missing:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree
+            .text()
+            .contains("The price list changed. Reload and try again."),
+        "conflict text missing:\n{}",
+        tree.text()
+    );
+    dl_press(&mut dom, &mut tree, "Activate price list");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 2, "decide after reload count: {posts:?}");
+    assert!(
+        posts[1].0.contains("\"expectedVersion\":3"),
+        "{}",
+        posts[1].0
+    );
+    assert!(
+        posts[1].0.contains("Ready to activate now"),
+        "decision reason lost:\n{}",
+        posts[1].0
+    );
+    assert!(
+        tree.text().contains("Done — now active (version 4)."),
+        "decide at current version missing:\n{}",
+        tree.text()
+    );
+}
+
+#[test]
+fn rendered_pricing_record_stale_decide_reloads_preserving_draft() {
+    dl_install();
+    let rec = PlStaleRec::new();
+    let port = http(rec.clone());
+    let root = Root {
+        port: Arc::new(port),
+        slug: "acme".to_owned(),
+        id: "pl1".to_owned(),
+        section: String::new(),
+    };
+    let mut dom = VirtualDom::new_with_props(pricing_record_root, root);
+    let mut tree = DlTree::new();
+    tree.apply(dom.rebuild_to_vec());
+    dl_pump(&mut dom, &mut tree);
+    assert!(
+        tree.text().contains("Edit draft price list"),
+        "draft editor missing:\n{}",
+        tree.text()
+    );
+    dl_fill(
+        &mut dom,
+        &mut tree,
+        "aria-label",
+        "Price-list name",
+        "My unsaved name",
+    );
+    dl_fill(
+        &mut dom,
+        &mut tree,
+        "aria-label",
+        "Price-list discount limit in basis points",
+        "750",
+    );
+    dl_fill_price_reason(&mut dom, &mut tree, "Ready to activate now");
+    dl_press(&mut dom, &mut tree, "Activate price list");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 1, "stale decide count: {posts:?}");
+    assert!(posts[0].1.ends_with("/sales/pricing/pl1"), "{}", posts[0].1);
+    assert!(
+        posts[0].0.contains("\"expectedVersion\":2"),
+        "{}",
+        posts[0].0
+    );
+    assert!(
+        rec.gets() >= 2,
+        "conflict did not reload workspace: {}",
+        rec.gets()
+    );
+    assert!(
+        tree.text().contains("Server THB"),
+        "reloaded server name missing:\n{}",
+        tree.text()
+    );
+    assert!(
+        tree
+            .text()
+            .contains("The price list changed. Reload and try again."),
+        "conflict text missing:\n{}",
+        tree.text()
+    );
+    dl_press(&mut dom, &mut tree, "Save draft");
+    dl_pump(&mut dom, &mut tree);
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 2, "save after decide conflict count: {posts:?}");
+    assert!(posts[1].1.ends_with("/sales/pricing/pl1/edit"), "{}", posts[1].1);
+    assert!(
+        posts[1].0.contains("\"expectedVersion\":3"),
+        "{}",
+        posts[1].0
+    );
+    assert!(
+        posts[1].0.contains("\"name\":\"My unsaved name\""),
+        "draft name lost:\n{}",
+        posts[1].0
+    );
+    assert!(
+        posts[1].0.contains("\"maxAutoDiscountBps\":750"),
+        "draft bps lost:\n{}",
+        posts[1].0
+    );
+    assert!(posts[1].0.contains("\"price\":\"199.00\""), "draft item price lost:\n{}", posts[1].0);
+    assert!(
+        !posts[1].0.contains("\"price\":\"210.00\""),
+        "reload overwrote draft items:\n{}",
+        posts[1].0
+    );
+    assert!(
+        !posts[1].0.contains("Server THB"),
+        "reload overwrote draft name:\n{}",
+        posts[1].0
+    );
+    assert!(
+        tree.text().contains("Done — now draft (version 4)."),
+        "save at current version missing:\n{}",
+        tree.text()
+    );
 }

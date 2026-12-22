@@ -3,6 +3,7 @@ pub mod screens;
 
 pub use port::{
     Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, CuCustomer,
+    CuDupDetail, CuDupEvent, CuDupRow,
     CustomerTimeline, CuInput,
     CuReceipt, CuView, Detail, DlAllocationIn, DlLineIn, Doc, DocInput, DocLineIn, DocPage,
     DocReceipt, EdParty, EdPriceItem, EdPriceList, EdProduct, EdView, EdWarehouse, FuAct, FuChange,
@@ -22,14 +23,25 @@ pub use port::{
     SvcView, TdFilters, TdItem, TdView, TlCustomer, TlItem,
 };
 pub use screens::{
-    CU_RECORD_SECTIONS, CuRecord, DlForm, DocumentNotes, EcommerceCartRecord,
+    CU_AX_RECORD_DENIED, CU_AX_RECORD_SECTIONS, CU_DUP_RECORD_DENIED, CU_DUP_RECORD_SECTIONS,
+    CU_RECORD_SECTIONS, ChooseWorkRole, CuAxRecord, CuDupRecord, MC_RECORD_DENIED,
+    MC_RECORD_SECTIONS, MKC_RECORD_DENIED, MKC_RECORD_SECTIONS, McRecord, QT_RECORD_SECTIONS,
+    CuRecord, DlForm, DocumentNotes, EcommerceCartRecord,
     EcommerceListingRecord, FollowupList,
     FollowupRecord, InitialStockRecord, InitialStockSettings,
     InvoiceSettlement, NotificationRecord, NotificationSettings, OrderList, OrderRecord,
-    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomerRecord,
-    SalesCustomers, SalesHome,
-    SalesPipeline, SalesReports, SalesReturns, SalesToday, ServiceCatalogue, TdSourceOption,
-    cu_consent_text, cu_form_input, cu_key, cu_record, cu_record_ok, cu_row, cu_status_text,
+    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord,
+    SalesCampaignSourcesRecord, SalesCustomerAccessRecord, SalesCustomerDuplicateRecord,
+    SalesCustomerRecord, SalesCustomers, SalesHome, SalesMarketingCandidateRecord,
+    SalesPipeline, SalesQuoteRecord, SalesReports, SalesReturns, SalesToday, ServiceCatalogue,
+    TdSourceOption,
+    WorkRoleChoices, WorkRoleOption,
+    cu_ax_history_row, cu_ax_outcome_text, cu_ax_read_row, cu_ax_record, cu_ax_record_ok,
+    cu_ax_status_text, cu_consent_text, cu_dup_compare_rows, cu_dup_history_row, cu_dup_outcome_text,
+    cu_dup_record, cu_dup_record_ok, cu_dup_review_note, cu_dup_status_text, cu_form_input, cu_key,
+    cu_record,
+    cu_record_ok, cu_row, cu_status_text, mc_campaign, mc_record, mc_record_ok, mc_source,
+    mc_source_text, mkc_record_ok, qt_record_ok,
     dl_form_input, dl_show,
     ed_apply_party, ed_apply_price_list, ed_apply_product, ed_next_product, ed_party_options,
     ed_price_for, ed_price_list_options, ed_product_options, ed_warehouse_options,
@@ -41,3 +53,34 @@ pub use screens::{
     rt_line_row, rt_order_input, rt_remaining_milli, rt_request_input, st_can_settle,
     st_invoice_row, st_key, st_settle_input, st_status_text,
 };
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dioxus::prelude::Element;
+
+    use crate::SalesPort;
+
+    #[test]
+    fn root_reexports_named_record_components() {
+        let _: fn(Arc<dyn SalesPort>, String, String, String) -> Element = super::SalesQuoteRecord;
+        let _: fn(Arc<dyn SalesPort>, String, String, String, String) -> Element =
+            super::SalesCampaignSourcesRecord;
+        let _: fn(Arc<dyn SalesPort>, String, String, String) -> Element =
+            super::SalesMarketingCandidateRecord;
+        let _: fn(Arc<dyn SalesPort>, String) -> Element = super::ServiceCatalogue;
+        let _: fn(&str, &str) -> bool = super::qt_record_ok;
+        let _: fn(&str, &str, &str) -> bool = super::mc_record_ok;
+        let _: fn(&str, &str) -> bool = super::mkc_record_ok;
+        assert_eq!(super::QT_RECORD_SECTIONS, ["overview"]);
+        assert_eq!(super::MC_RECORD_SECTIONS, ["overview"]);
+        assert_eq!(super::MKC_RECORD_SECTIONS, ["overview"]);
+        assert!(super::qt_record_ok("q1", "overview"));
+        assert!(!super::qt_record_ok("q1", "lines"));
+        assert!(super::mc_record_ok("c1", "web", "overview"));
+        assert!(!super::mc_record_ok("c1", "web", "lines"));
+        assert!(super::mkc_record_ok("m1", "overview"));
+        assert!(!super::mkc_record_ok("m 1", "overview"));
+    }
+}

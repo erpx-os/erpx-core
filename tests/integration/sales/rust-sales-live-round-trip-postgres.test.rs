@@ -398,6 +398,42 @@ async fn sales_live_price_list_round_trip_and_denied_role() {
         assert_eq!(status, 409, "{stale}");
         assert_eq!(stale["error"]["code"], "PRICE_LIST_CHANGED", "{stale}");
 
+        let reloaded: (String, i64, String) = sqlx::query_as(
+            "SELECT name,version,prepared_by FROM sales_price_lists WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reloaded,
+            ("Updated live pricing".into(), 2, "fixture-a".into())
+        );
+        let reloaded_items: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+            "SELECT product_id,price_minor,tax_bps,ordinal FROM sales_price_list_items \
+             WHERE price_list_id=$1 ORDER BY ordinal",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reloaded_items,
+            vec![
+                ("product-1".into(), 11_000, 700, 0),
+                ("product-2".into(), 21_000, 700, 1)
+            ]
+        );
+        let retained: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='sales-live-stale-1'),\
+             (SELECT count(*) FROM audit_events WHERE command_id='sales-live-stale-1'),\
+             (SELECT count(*) FROM outbox_events WHERE command_id='sales-live-stale-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, (0, 0, 0));
+
         let (status, self_decided) = call(
             addr,
             "POST",
