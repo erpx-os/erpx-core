@@ -282,7 +282,7 @@ fn schema_of(view: &KanbanBoardView) -> Option<KanbanError> {
         if !column_ids.contains(card.column_id.as_str()) {
             return Some(KanbanError::UnknownColumn(card.column_id.clone()));
         }
-        if !label_ok(&card.title) {
+        if !title_ok(&card.title) {
             return Some(KanbanError::Schema(format!(
                 "Card {} title is invalid.",
                 card.id
@@ -374,6 +374,7 @@ pub fn key_target(
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingMove {
     before: Vec<KanbanCard>,
+    transition: KanbanTransition,
     key: String,
     card_id: String,
     expected_board_version: u64,
@@ -390,6 +391,7 @@ struct Stamp {
     permissions: Vec<String>,
     required_permission: Option<String>,
     pending: Option<String>,
+    attempt: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -511,6 +513,10 @@ impl KanbanState {
         self.pending.as_ref().map(|pending| pending.card_id.as_str())
     }
 
+    pub fn pending_transition(&self) -> Option<KanbanTransition> {
+        self.pending.as_ref().map(|pending| pending.transition.clone())
+    }
+
     pub fn is_stale(&self, version: u64) -> bool {
         version < self.base_version
     }
@@ -574,6 +580,7 @@ impl KanbanState {
                 .pending
                 .as_ref()
                 .map(|pending| pending.key.clone()),
+            attempt: self.attempt,
         }
     }
 
@@ -627,6 +634,21 @@ fn apply_move(cards: &mut Vec<KanbanCard>, card_id: &str, to_column: &str, to_in
     }
     if !same_column {
         renumber(cards, &from_column);
+    }
+}
+
+fn key_parts(key: &str) -> Option<(&str, u64)> {
+    let (board, attempt) = key.rsplit_once(':')?;
+    Some((board, attempt.parse().ok()?))
+}
+
+fn stale_receipt_key(receipt_key: &str, pending_key: &str, board_id: &str) -> bool {
+    let Some((_, pending_attempt)) = key_parts(pending_key) else {
+        return false;
+    };
+    match key_parts(receipt_key) {
+        Some((board, attempt)) => board != board_id || attempt < pending_attempt,
+        None => false,
     }
 }
 
@@ -796,6 +818,7 @@ impl KanbanState {
         };
         self.pending = Some(PendingMove {
             before: std::mem::replace(&mut self.cards, candidate),
+            transition: transition.clone(),
             key,
             card_id: card_id.to_owned(),
             expected_board_version,
@@ -852,6 +875,14 @@ impl KanbanState {
             return false;
         };
         if receipt.key != pending.key || receipt.card_id != pending.card_id {
+            if receipt.key != pending.key
+                && stale_receipt_key(&receipt.key, &pending.key, &self.board_id)
+            {
+                return false;
+            }
+            self.error = Some(KanbanError::Rejected(
+                "Owner returned an invalid receipt.".to_owned(),
+            ));
             return false;
         }
         let Some(card) = self.card(&receipt.card_id).cloned() else {
@@ -927,9 +958,22 @@ impl KanbanState {
         let Some(pending) = self.pending.take() else {
             return false;
         };
-        self.cards = pending.before;
+        if pending.expected_board_version == self.base_version {
+            self.cards = pending.before;
+        } else {
+            self.cards = self.base.clone();
+        }
         self.announcement = None;
         true
+    }
+
+    pub fn discard(&mut self) -> bool {
+        if self.rollback() {
+            self.error = None;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn revert(&mut self) -> bool {
@@ -960,6 +1004,59 @@ fn focus_id(id: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn focus_id(_id: &str) {}
 
+fn pending_matches(board: &KanbanState, transition: &KanbanTransition) -> bool {
+    board.pending.as_ref().is_some_and(|pending| {
+        pending.key == transition.key && pending.card_id == transition.card_id
+    })
+}
+
+fn settle_port(
+    board: &mut KanbanState,
+    port: &dyn KanbanPort,
+    transition: &KanbanTransition,
+) -> bool {
+    if !pending_matches(board, transition) {
+        return false;
+    }
+    match port.transition(transition) {
+        Ok(receipt) => {
+            if board.succeed(receipt) {
+                return true;
+            }
+            if pending_matches(board, transition) {
+                board.reject(KanbanError::Rejected(
+                    "Owner returned an invalid receipt.".to_owned(),
+                ));
+            }
+            false
+        }
+        Err(KanbanError::Pending) => {
+            if pending_matches(board, transition) {
+                board.error = Some(KanbanError::Pending);
+            }
+            false
+        }
+        Err(error) => {
+            if pending_matches(board, transition) {
+                board.reject(error);
+            }
+            false
+        }
+    }
+}
+
+fn resume_pending(
+    board: &mut KanbanState,
+    port: &dyn KanbanPort,
+) -> Option<KanbanTransition> {
+    let transition = board.pending_transition()?;
+    if settle_port(board, port, &transition) {
+        Some(transition)
+    } else {
+        None
+    }
+}
+
 fn settle(
     mut state: Signal<KanbanState>,
     outcome: Result<Option<KanbanTransition>, KanbanError>,
@@ -975,26 +1072,39 @@ fn settle(
             .reject(KanbanError::Denied(transition.card_id.clone()));
         return false;
     };
-    match port.0.transition(&transition) {
-        Ok(receipt) => {
-            if !state.write().succeed(receipt) {
-                let mut board = state.write();
-                if board.has_pending() {
-                    board.reject(KanbanError::Rejected(
-                        "Owner returned an invalid receipt.".to_owned(),
-                    ));
-                }
-                return false;
-            }
+    let settled = {
+        let mut board = state.write();
+        settle_port(&mut board, port.0.as_ref(), &transition)
+    };
+    if !settled {
+        return false;
+    }
+    if let Some(handler) = on_change.as_ref() {
+        handler.call(transition);
+    }
+    true
+}
+
+fn resume(
+    mut state: Signal<KanbanState>,
+    port: &Option<KanbanPortHandle>,
+    on_change: &Option<EventHandler<KanbanTransition>>,
+) -> bool {
+    let Some(port) = port.as_ref() else {
+        return false;
+    };
+    let settled = {
+        let mut board = state.write();
+        resume_pending(&mut board, port.0.as_ref())
+    };
+    match settled {
+        Some(transition) => {
             if let Some(handler) = on_change.as_ref() {
                 handler.call(transition);
             }
             true
         }
-        Err(error) => {
-            state.write().reject(error);
-            false
-        }
+        None => false,
     }
 }
 
@@ -1036,7 +1146,7 @@ fn send_move(
 }
 
 fn send_drag(
-    mut state: Signal<KanbanState>,
+    state: Signal<KanbanState>,
     port: Option<KanbanPortHandle>,
     on_change: Option<EventHandler<KanbanTransition>>,
     stamp: Stamp,
@@ -1114,7 +1224,8 @@ fn card_view(
                 drag.set(Some(start_id.clone()));
                 hover.set(Some(start_id.clone()));
             },
-            ondragover: move |_| {
+            ondragover: move |evt| {
+                evt.prevent_default();
                 hover.set(Some(over_id.clone()));
             },
             ondragend: move |_| {
@@ -1165,7 +1276,7 @@ fn card_view(
 }
 
 fn send_key(
-    mut state: Signal<KanbanState>,
+    state: Signal<KanbanState>,
     port: Option<KanbanPortHandle>,
     on_change: Option<EventHandler<KanbanTransition>>,
     stamp: Stamp,
@@ -1257,6 +1368,9 @@ pub fn WorkspaceKanban(
     let column_count = groups.len();
     let card_count: usize = groups.iter().map(|(_, cards)| cards.len()).sum();
     drop(snapshot);
+    let can_retry = port.is_some();
+    let retry_port = port.clone();
+    let retry_change = on_change.clone();
     match schema {
         Some(error) => rsx! {
             div { class: "workspace-kanban", role: "region", aria_label: "Kanban board",
@@ -1271,12 +1385,22 @@ pub fn WorkspaceKanban(
                 div { class: "workspace-kanban-bar",
                     h2 { class: "workspace-kanban-title", "{title}" }
                     span { class: "fx-muted", "{column_count} columns · {card_count} cards · {layout_text}" }
+                    if pending && can_retry {
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            onclick: move |_| {
+                                resume(state, &retry_port, &retry_change);
+                            },
+                            "Retry move"
+                        }
+                    }
                     if pending {
                         button {
                             class: "fx-btn fx-btn-ghost",
                             r#type: "button",
                             onclick: move |_| {
-                                state.write().rollback();
+                                state.write().discard();
                             },
                             "Discard move"
                         }
@@ -1317,6 +1441,9 @@ pub fn WorkspaceKanban(
                                     class: "workspace-kanban-column",
                                     style: "{style}",
                                     aria_label: "{col_title}",
+                                    ondragover: move |evt| {
+                                        evt.prevent_default();
+                                    },
                                     ondrop: move |_| {
                                         let source_card = drag.read().clone();
                                         let hover_card = hover.read().clone();
@@ -1860,6 +1987,69 @@ mod tests {
     }
 
     #[test]
+    fn rejected_move_restores_source_then_late_reject_keeps_newer_refresh() {
+        let mut view = board();
+        view.cards[0] = view.cards[0].clone().position(10);
+        view.cards[1] = view.cards[1].clone().position(20);
+        let mut board_state = KanbanState::new(
+            view,
+            true,
+            vec!["kanban.move".to_owned()],
+            Some("kanban.move".to_owned()),
+            1600,
+        );
+        let transition = board_state.drag_to("b", "done", 0).unwrap().unwrap();
+        assert_eq!(ids(&board_state, "done"), vec!["b", "d"]);
+        assert!(board_state.reject(KanbanError::Rejected(
+            "Owner denied the move.".to_owned()
+        )));
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(ids(&board_state, "done"), vec!["d"]);
+        let todo = board_state.column_cards("todo");
+        assert_eq!(todo[0].position, 10);
+        assert_eq!(todo[1].position, 20);
+        let permissions = vec!["kanban.move".to_owned()];
+        let required = Some("kanban.move".to_owned());
+        let mut refreshed = board();
+        refreshed.version = 4;
+        refreshed.cards[0] = refreshed.cards[0]
+            .clone()
+            .position(3);
+        refreshed.cards[0].title = "Alpha renamed".to_owned();
+        refreshed.cards[1] = refreshed.cards[1].clone().position(9);
+        assert!(board_state.sync(
+            refreshed,
+            true,
+            permissions.clone(),
+            required.clone(),
+        ));
+        assert_eq!(board_state.board_version(), 4);
+        let mut refreshed = board_state.base_view();
+        refreshed.version = 5;
+        refreshed.cards[0].title = "Alpha final".to_owned();
+        assert!(board_state.sync(refreshed, true, permissions, required));
+        assert_eq!(board_state.board_version(), 5);
+        assert!(!board_state.reject(KanbanError::Rejected(
+            "Owner denied the move.".to_owned()
+        )));
+        assert!(!board_state.rollback());
+        assert!(!board_state.succeed(KanbanReceipt {
+            key: transition.key,
+            card_id: "b".to_owned(),
+            card_version: 2,
+            board_version: 6,
+        }));
+        assert!(!board_state.has_pending());
+        assert_eq!(board_state.board_version(), 5);
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(ids(&board_state, "done"), vec!["d"]);
+        let todo = board_state.column_cards("todo");
+        assert_eq!(todo[0].title, "Alpha final");
+        assert_eq!(todo[0].position, 3);
+        assert_eq!(todo[1].position, 9);
+    }
+
+    #[test]
     fn drag_to_clamps_index_and_renumbers_positions() {
         let mut board_state = state();
         let transition = board_state.drag_to("a", "done", 99).unwrap().unwrap();
@@ -2297,18 +2487,695 @@ mod tests {
         );
         assert!(!board_state.succeed(receipt));
         assert!(board_state.has_pending());
-        assert!(board_state.reject(KanbanError::Rejected(
-            "Owner returned an invalid receipt.".to_owned()
-        )));
-        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
-        assert_eq!(ids(&board_state, "done"), vec!["d"]);
-        assert!(!board_state.has_pending());
-        assert!(!board_state.succeed(KanbanReceipt {
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Rejected(
+                "Owner returned an invalid receipt.".to_owned()
+            ))
+        );
+        assert_eq!(
+            board_state.drag_to("b", "done", 0),
+            Err(KanbanError::Pending)
+        );
+        assert_eq!(ids(&board_state, "done"), vec!["a", "d"]);
+        assert_eq!(base_ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(board_state.board_version(), 3);
+        assert!(board_state.succeed(KanbanReceipt {
             key: transition.key,
             card_id: "a".to_owned(),
             card_version: 2,
             board_version: 4,
         }));
+        assert!(!board_state.has_pending());
+        assert_eq!(base_ids(&board_state, "done"), vec!["a", "d"]);
+        assert_eq!(board_state.board_version(), 4);
+    }
+
+    #[test]
+    fn unknown_outcome_receipt_locks_move_until_correct_receipt() {
+        let mut board_state = state();
+        let transition = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        let bogus = KanbanReceipt {
+            key: format!("{}:bogus", transition.key),
+            card_id: "a".to_owned(),
+            card_version: 2,
+            board_version: 4,
+        };
+        assert!(!board_state.succeed(bogus));
+        assert!(board_state.has_pending());
+        assert_eq!(board_state.pending_card(), Some("a"));
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Rejected(
+                "Owner returned an invalid receipt.".to_owned()
+            ))
+        );
+        assert_eq!(board_state.announcement(), Some("Moving Alpha to Done."));
         assert_eq!(board_state.board_version(), 3);
+        assert_eq!(board_state.card("a").unwrap().version, 1);
+        assert_eq!(base_ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(base_ids(&board_state, "done"), vec!["d"]);
+        assert_eq!(
+            board_state.drag_to("b", "todo", 0),
+            Err(KanbanError::Pending)
+        );
+        assert_eq!(
+            board_state.move_by_key("b", &Key::Named(NamedKey::ArrowDown)),
+            Err(KanbanError::Pending)
+        );
+        assert!(board_state.succeed(KanbanReceipt {
+            key: transition.key,
+            card_id: "a".to_owned(),
+            card_version: 2,
+            board_version: 4,
+        }));
+        assert!(!board_state.has_pending());
+        assert_eq!(board_state.error(), None);
+        assert_eq!(board_state.announcement(), Some("Moved Alpha to Done."));
+        assert_eq!(base_ids(&board_state, "done"), vec!["a", "d"]);
+        assert_eq!(board_state.board_version(), 4);
+        assert_eq!(board_state.card("a").unwrap().version, 2);
+    }
+
+    struct FlakyPort {
+        calls: std::sync::atomic::AtomicUsize,
+        mode: u8,
+    }
+
+    impl KanbanPort for FlakyPort {
+        fn transition(
+            &self,
+            transition: &KanbanTransition,
+        ) -> Result<KanbanReceipt, KanbanError> {
+            let call = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.mode == 0 {
+                return Err(KanbanError::Rejected(
+                    "Owner denied the move.".to_owned(),
+                ));
+            }
+            if self.mode == 2 || (self.mode == 1 && call == 0) {
+                return Ok(KanbanReceipt {
+                    key: format!("{}:bogus", transition.key),
+                    card_id: transition.card_id.clone(),
+                    card_version: 2,
+                    board_version: 4,
+                });
+            }
+            Ok(KanbanReceipt {
+                key: transition.key.clone(),
+                card_id: transition.card_id.clone(),
+                card_version: 2,
+                board_version: 4,
+            })
+        }
+    }
+
+    #[test]
+    fn settle_port_failed_transition_restores_position_without_duplicate_call() {
+        let mut view = board();
+        view.cards[0] = view.cards[0].clone().position(10);
+        view.cards[1] = view.cards[1].clone().position(20);
+        let mut board_state = KanbanState::new(
+            view,
+            true,
+            vec!["kanban.move".to_owned()],
+            Some("kanban.move".to_owned()),
+            1600,
+        );
+        let transition = board_state.drag_to("b", "done", 0).unwrap().unwrap();
+        assert_eq!(ids(&board_state, "done"), vec!["b", "d"]);
+        let port = FlakyPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            mode: 1,
+        };
+        assert!(!settle_port(&mut board_state, &port, &transition));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!board_state.has_pending());
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(ids(&board_state, "done"), vec!["d"]);
+        let todo = board_state.column_cards("todo");
+        assert_eq!(todo[0].position, 10);
+        assert_eq!(todo[1].position, 20);
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Rejected(
+                "Owner returned an invalid receipt.".to_owned()
+            ))
+        );
+        assert_eq!(board_state.announcement(), None);
+        assert_eq!(board_state.board_version(), 3);
+        assert_eq!(board_state.card("b").unwrap().version, 1);
+        assert!(!board_state.succeed(KanbanReceipt {
+            key: transition.key.clone(),
+            card_id: "b".to_owned(),
+            card_version: 2,
+            board_version: 4,
+        }));
+        assert_eq!(board_state.board_version(), 3);
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn settle_port_mismatched_receipt_rolls_back_and_unlocks() {
+        let mut board_state = state();
+        let transition = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        let port = FlakyPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            mode: 2,
+        };
+        assert!(!settle_port(&mut board_state, &port, &transition));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!board_state.has_pending());
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(ids(&board_state, "done"), vec!["d"]);
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Rejected(
+                "Owner returned an invalid receipt.".to_owned()
+            ))
+        );
+        assert_eq!(board_state.announcement(), None);
+        assert_eq!(board_state.board_version(), 3);
+        assert_eq!(board_state.card("a").unwrap().version, 1);
+        let mut board_state = state();
+        let transition = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        let port = FlakyPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            mode: 0,
+        };
+        assert!(!settle_port(&mut board_state, &port, &transition));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!board_state.has_pending());
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Rejected(
+                "Owner denied the move.".to_owned()
+            ))
+        );
+    }
+
+    struct PendingPort {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl KanbanPort for PendingPort {
+        fn transition(
+            &self,
+            _transition: &KanbanTransition,
+        ) -> Result<KanbanReceipt, KanbanError> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(KanbanError::Pending)
+        }
+    }
+
+    #[test]
+    fn pending_port_outcome_keeps_move_and_blocks_duplicates_until_receipt() {
+        let mut board_state = state();
+        let transition = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        let port = PendingPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        assert!(!settle_port(&mut board_state, &port, &transition));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(board_state.has_pending());
+        assert_eq!(board_state.pending_card(), Some("a"));
+        assert_eq!(ids(&board_state, "done"), vec!["a", "d"]);
+        assert_eq!(ids(&board_state, "todo"), vec!["b"]);
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Pending)
+        );
+        assert_eq!(
+            board_state.announcement(),
+            Some("Moving Alpha to Done.")
+        );
+        assert_eq!(
+            board_state.drag_to("b", "done", 0),
+            Err(KanbanError::Pending)
+        );
+        assert_eq!(
+            board_state.move_by_key("b", &Key::Named(NamedKey::ArrowDown)),
+            Err(KanbanError::Pending)
+        );
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(board_state.succeed(KanbanReceipt {
+            key: transition.key,
+            card_id: "a".to_owned(),
+            card_version: 2,
+            board_version: 4,
+        }));
+        assert!(!board_state.has_pending());
+        assert_eq!(board_state.error(), None);
+        assert_eq!(base_ids(&board_state, "done"), vec!["a", "d"]);
+        assert_eq!(board_state.board_version(), 4);
+    }
+
+    struct PendingThenOkPort {
+        calls: std::sync::atomic::AtomicUsize,
+        keys: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl KanbanPort for PendingThenOkPort {
+        fn transition(
+            &self,
+            transition: &KanbanTransition,
+        ) -> Result<KanbanReceipt, KanbanError> {
+            let call = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.keys
+                .lock()
+                .unwrap()
+                .push(transition.key.clone());
+            if call == 0 {
+                return Err(KanbanError::Pending);
+            }
+            Ok(KanbanReceipt {
+                key: transition.key.clone(),
+                card_id: transition.card_id.clone(),
+                card_version: 2,
+                board_version: 4,
+            })
+        }
+    }
+
+    #[test]
+    fn pending_resume_re_settles_same_key_and_commits() {
+        let mut board_state = state();
+        let transition = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        assert_eq!(
+            board_state.pending_transition(),
+            Some(transition.clone())
+        );
+        let port = PendingThenOkPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            keys: std::sync::Mutex::new(Vec::new()),
+        };
+        assert!(!settle_port(&mut board_state, &port, &transition));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(board_state.has_pending());
+        assert_eq!(board_state.error(), Some(&KanbanError::Pending));
+        assert_eq!(
+            resume_pending(&mut board_state, &port),
+            Some(transition.clone())
+        );
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            port.keys.lock().unwrap().clone(),
+            vec![transition.key.clone(), transition.key.clone()]
+        );
+        assert!(!board_state.has_pending());
+        assert_eq!(board_state.pending_transition(), None);
+        assert_eq!(board_state.error(), None);
+        assert_eq!(
+            board_state.announcement(),
+            Some("Moved Alpha to Done.")
+        );
+        assert_eq!(base_ids(&board_state, "done"), vec!["a", "d"]);
+        assert_eq!(board_state.board_version(), 4);
+        assert_eq!(board_state.card("a").unwrap().version, 2);
+        assert_eq!(resume_pending(&mut board_state, &port), None);
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn discard_clears_pending_error_and_restores_cards() {
+        let mut board_state = state();
+        let transition = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        let port = PendingPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        assert!(!settle_port(&mut board_state, &port, &transition));
+        assert!(board_state.has_pending());
+        assert_eq!(board_state.error(), Some(&KanbanError::Pending));
+        assert!(board_state.discard());
+        assert!(!board_state.has_pending());
+        assert_eq!(board_state.error(), None);
+        assert_eq!(board_state.announcement(), None);
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(ids(&board_state, "done"), vec!["d"]);
+        assert_eq!(board_state.board_version(), 3);
+        assert!(!board_state.discard());
+        assert!(board_state.drag_to("b", "done", 0).unwrap().is_some());
+        assert!(board_state.reject(KanbanError::Denied("b".to_owned())));
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Denied("b".to_owned()))
+        );
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn late_settle_after_permission_loss_never_recalls_port_or_resurrects() {
+        let mut board_state = state();
+        let transition = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        assert!(board_state.sync(
+            board(),
+            false,
+            vec!["kanban.move".to_owned()],
+            Some("kanban.move".to_owned()),
+        ));
+        assert!(!board_state.has_pending());
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Denied("a".to_owned()))
+        );
+        let port = CountingPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            mode: 1,
+        };
+        assert!(!settle_port(&mut board_state, &port, &transition));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(ids(&board_state, "done"), vec!["d"]);
+        assert_eq!(
+            board_state.error(),
+            Some(&KanbanError::Denied("a".to_owned()))
+        );
+        assert_eq!(board_state.board_version(), 3);
+        assert_eq!(board_state.card("a").unwrap().version, 1);
+    }
+
+    #[test]
+    fn late_settle_for_superseded_transition_preserves_new_pending() {
+        let mut board_state = state();
+        let stale = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        assert!(board_state.reject(KanbanError::Rejected(
+            "Owner denied the move.".to_owned()
+        )));
+        let fresh = board_state.drag_to("b", "done", 0).unwrap().unwrap();
+        assert_eq!(board_state.pending_card(), Some("b"));
+        assert_eq!(board_state.error(), None);
+        let port = CountingPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            mode: 1,
+        };
+        assert!(!settle_port(&mut board_state, &port, &stale));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(board_state.has_pending());
+        assert_eq!(board_state.pending_card(), Some("b"));
+        assert_eq!(board_state.error(), None);
+        assert_eq!(ids(&board_state, "done"), vec!["b", "d"]);
+        assert_eq!(ids(&board_state, "todo"), vec!["a"]);
+        assert!(board_state.succeed(KanbanReceipt {
+            key: fresh.key,
+            card_id: "b".to_owned(),
+            card_version: 2,
+            board_version: 4,
+        }));
+        assert!(!board_state.has_pending());
+        assert_eq!(base_ids(&board_state, "done"), vec!["b", "d"]);
+        assert_eq!(board_state.board_version(), 4);
+    }
+
+    #[test]
+    fn stale_receipt_after_board_switch_does_not_disturb_new_pending() {
+        let mut board_state = state();
+        let stale = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        let other = KanbanBoardView {
+            id: "board-2".to_owned(),
+            title: "Other".to_owned(),
+            version: 1,
+            columns: vec![col("todo", "To do"), col("done", "Done")],
+            cards: vec![
+                card("x", "todo", "Xray", 0),
+                card("y", "done", "Yankee", 0),
+            ],
+        };
+        assert!(board_state.sync(
+            other,
+            true,
+            vec!["kanban.move".to_owned()],
+            Some("kanban.move".to_owned()),
+        ));
+        assert!(!board_state.has_pending());
+        let fresh = board_state.drag_to("x", "done", 0).unwrap().unwrap();
+        assert_eq!(fresh.key, "board-2:1");
+        assert!(!board_state.succeed(KanbanReceipt {
+            key: stale.key.clone(),
+            card_id: "a".to_owned(),
+            card_version: 2,
+            board_version: 2,
+        }));
+        assert!(board_state.has_pending());
+        assert_eq!(board_state.pending_card(), Some("x"));
+        assert_eq!(board_state.error(), None);
+        assert_eq!(board_state.announcement(), Some("Moving Xray to Done."));
+        assert_eq!(ids(&board_state, "done"), vec!["x", "y"]);
+        assert_eq!(board_state.board_version(), 1);
+        assert_eq!(board_state.card("x").unwrap().version, 1);
+        assert!(board_state.succeed(KanbanReceipt {
+            key: fresh.key,
+            card_id: "x".to_owned(),
+            card_version: 2,
+            board_version: 2,
+        }));
+        assert_eq!(base_ids(&board_state, "done"), vec!["x", "y"]);
+        assert_eq!(board_state.board_version(), 2);
+    }
+
+    #[test]
+    fn superseded_receipt_does_not_disturb_new_pending_same_board() {
+        let mut board_state = state();
+        let stale = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        assert!(board_state.reject(KanbanError::Rejected(
+            "Owner denied the move.".to_owned()
+        )));
+        let fresh = board_state.drag_to("b", "done", 0).unwrap().unwrap();
+        assert_eq!(fresh.key, "board-1:1");
+        assert!(!board_state.succeed(KanbanReceipt {
+            key: stale.key,
+            card_id: "a".to_owned(),
+            card_version: 2,
+            board_version: 4,
+        }));
+        assert!(board_state.has_pending());
+        assert_eq!(board_state.pending_card(), Some("b"));
+        assert_eq!(board_state.error(), None);
+        assert_eq!(board_state.announcement(), Some("Moving Beta to Done."));
+        assert_eq!(ids(&board_state, "done"), vec!["b", "d"]);
+        assert_eq!(ids(&board_state, "todo"), vec!["a"]);
+        assert!(board_state.succeed(KanbanReceipt {
+            key: fresh.key,
+            card_id: "b".to_owned(),
+            card_version: 2,
+            board_version: 4,
+        }));
+        assert_eq!(base_ids(&board_state, "done"), vec!["b", "d"]);
+        assert_eq!(board_state.board_version(), 4);
+    }
+
+    #[test]
+    fn late_settle_after_board_switch_never_calls_port_or_loses_cards() {
+        let mut board_state = state();
+        let stale = board_state.drag_to("a", "done", 0).unwrap().unwrap();
+        let other = KanbanBoardView {
+            id: "board-2".to_owned(),
+            title: "Other".to_owned(),
+            version: 1,
+            columns: vec![col("todo", "To do"), col("done", "Done")],
+            cards: vec![
+                card("x", "todo", "Xray", 0),
+                card("y", "done", "Yankee", 0),
+            ],
+        };
+        assert!(board_state.sync(
+            other,
+            true,
+            vec!["kanban.move".to_owned()],
+            Some("kanban.move".to_owned()),
+        ));
+        let port = CountingPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            mode: 1,
+        };
+        assert!(!settle_port(&mut board_state, &port, &stale));
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!board_state.has_pending());
+        assert_eq!(board_state.error(), None);
+        assert_eq!(ids(&board_state, "todo"), vec!["x"]);
+        assert_eq!(ids(&board_state, "done"), vec!["y"]);
+        assert_eq!(board_state.board_version(), 1);
+    }
+
+    #[test]
+    fn settled_attempt_invalidates_pre_move_stamp_after_rollback() {
+        let mut board_state = state();
+        let stamp = board_state.stamp();
+        assert!(board_state.matches_stamp(&stamp));
+        assert!(board_state.drag_to("a", "done", 0).unwrap().is_some());
+        assert!(board_state.reject(KanbanError::Denied("a".to_owned())));
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert!(!board_state.matches_stamp(&stamp));
+        let fresh_stamp = board_state.stamp();
+        assert!(board_state.matches_stamp(&fresh_stamp));
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct SettleProbeProps {
+        port: Option<KanbanPortHandle>,
+        changes: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    fn settle_probe(props: SettleProbeProps) -> Element {
+        let mut state = use_signal(|| {
+            let mut view = board();
+            view.cards[0] = view.cards[0].clone().position(10);
+            view.cards[1] = view.cards[1].clone().position(20);
+            KanbanState::new(
+                view,
+                true,
+                vec!["kanban.move".to_owned()],
+                Some("kanban.move".to_owned()),
+                1600,
+            )
+        });
+        let mut done = use_signal(|| false);
+        if !*done.peek() {
+            *done.write() = true;
+            let changes = props.changes.clone();
+            let on_change = Some(EventHandler::new(move |moved: KanbanTransition| {
+                changes.borrow_mut().push(moved.key);
+            }));
+            let outcome = state.write().move_to("b", "done", 0, 3, 1);
+            settle(state, outcome, &props.port, &on_change);
+        }
+        let snapshot = state.read();
+        let todo: Vec<String> = snapshot
+            .column_cards("todo")
+            .iter()
+            .map(|card| format!("{}@{}", card.id, card.position))
+            .collect();
+        let done_cards: Vec<String> = snapshot
+            .column_cards("done")
+            .iter()
+            .map(|card| format!("{}@{}", card.id, card.position))
+            .collect();
+        let text = format!(
+            "todo:{};done:{};pending:{}",
+            todo.join(","),
+            done_cards.join(","),
+            snapshot.has_pending()
+        );
+        rsx! {
+            div { "{text}" }
+        }
+    }
+
+    #[test]
+    fn mounted_settle_failed_transition_restores_ordering_without_duplicate_command() {
+        let flaky = std::sync::Arc::new(FlakyPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            mode: 0,
+        });
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            settle_probe,
+            SettleProbeProps {
+                port: Some(KanbanPortHandle(flaky.clone())),
+                changes: changes.clone(),
+            },
+        );
+        let text = format!("{:?}", dom.rebuild_to_vec());
+        assert!(text.contains("todo:a@10,b@20"), "{text}");
+        assert!(text.contains("done:d@0"), "{text}");
+        assert!(text.contains("pending:false"), "{text}");
+        assert_eq!(flaky.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(changes.borrow().is_empty());
+    }
+
+    fn resume_probe(props: SettleProbeProps) -> Element {
+        let mut state = use_signal(|| {
+            KanbanState::new(
+                board(),
+                true,
+                vec!["kanban.move".to_owned()],
+                Some("kanban.move".to_owned()),
+                1600,
+            )
+        });
+        let mut done = use_signal(|| false);
+        if !*done.peek() {
+            *done.write() = true;
+            let changes = props.changes.clone();
+            let on_change = Some(EventHandler::new(move |moved: KanbanTransition| {
+                changes.borrow_mut().push(moved.key);
+            }));
+            let outcome = state.write().drag_to("b", "done", 0);
+            settle(state, outcome, &props.port, &on_change);
+            resume(state, &props.port, &on_change);
+        }
+        let snapshot = state.read();
+        let done_ids: Vec<String> = snapshot
+            .column_cards("done")
+            .iter()
+            .map(|card| card.id.clone())
+            .collect();
+        let text = format!(
+            "done:{};pending:{}",
+            done_ids.join(","),
+            snapshot.has_pending()
+        );
+        rsx! {
+            div { "{text}" }
+        }
+    }
+
+    #[test]
+    fn mounted_pending_resume_commits_and_fires_on_change_once() {
+        let port = std::sync::Arc::new(PendingThenOkPort {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            keys: std::sync::Mutex::new(Vec::new()),
+        });
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            resume_probe,
+            SettleProbeProps {
+                port: Some(KanbanPortHandle(port.clone())),
+                changes: changes.clone(),
+            },
+        );
+        let text = format!("{:?}", dom.rebuild_to_vec());
+        assert!(text.contains("done:b,d"), "{text}");
+        assert!(text.contains("pending:false"), "{text}");
+        assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            port.keys.lock().unwrap().clone(),
+            vec!["board-1:0".to_owned(), "board-1:0".to_owned()]
+        );
+        assert_eq!(changes.borrow().clone(), vec!["board-1:0".to_owned()]);
+    }
+
+    #[test]
+    fn card_title_uses_title_limits() {
+        let invalid = KanbanError::Schema("Card a title is invalid.".to_owned());
+        let mut long = board();
+        long.cards[0].title = "x".repeat(MAX_TITLE_CHARS + 1);
+        assert_eq!(
+            KanbanState::new(long, true, Vec::new(), None, 1600).schema(),
+            Some(&invalid)
+        );
+        let mut multiline = board();
+        multiline.cards[0].title = "Alpha\nBeta".to_owned();
+        assert_eq!(
+            KanbanState::new(multiline, true, Vec::new(), None, 1600).schema(),
+            Some(&invalid)
+        );
+        let mut tabbed = board();
+        tabbed.cards[0].title = "Alpha\tBeta".to_owned();
+        assert_eq!(
+            KanbanState::new(tabbed, true, Vec::new(), None, 1600).schema(),
+            Some(&invalid)
+        );
+        let mut at_limit = board();
+        at_limit.cards[0].title = "x".repeat(MAX_TITLE_CHARS);
+        assert_eq!(
+            KanbanState::new(at_limit, true, Vec::new(), None, 1600).schema(),
+            None
+        );
     }
 }
