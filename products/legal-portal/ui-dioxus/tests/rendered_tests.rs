@@ -259,7 +259,7 @@ fn counsel() -> ShareDetail {
             minutes: "30".to_owned(),
             amount: "500".to_owned(),
         }],
-        signing_enabled: true,
+        signing_enabled: false,
         purchase: None,
     }
 }
@@ -490,17 +490,24 @@ impl LegalPortalPort for Fake {
     }
 
     fn get_share<'a>(&'a self, share_id: &'a str) -> Fut<'a, Option<ShareDetail>> {
-        let found = if self.swap {
-            self.details
+        if self.fail.is_none()
+            && self.swap
+            && self
+                .details
                 .iter()
-                .find(|detail| detail.share_id != share_id)
-                .cloned()
-        } else {
-            self.details
-                .iter()
-                .find(|detail| detail.share_id == share_id)
-                .cloned()
-        };
+                .any(|detail| detail.share_id != share_id)
+        {
+            return Box::pin(async {
+                Err(LegalPortalError::Unavailable(
+                    "share id mismatch in Legal portal response".to_owned(),
+                ))
+            });
+        }
+        let found = self
+            .details
+            .iter()
+            .find(|detail| detail.share_id == share_id)
+            .cloned();
         self.ready(found)
     }
 
@@ -508,20 +515,33 @@ impl LegalPortalPort for Fake {
         if share_id.is_some() {
             self.snap_picked.fetch_add(1, Ordering::SeqCst);
         }
+        let problem = if self.fail.is_some() {
+            None
+        } else if let Some(id) = share_id {
+            if self.swap {
+                Some(LegalPortalError::Unavailable(
+                    "share id mismatch in Legal portal response".to_owned(),
+                ))
+            } else if self.details.iter().any(|detail| detail.share_id == id) {
+                None
+            } else {
+                Some(LegalPortalError::NotFound)
+            }
+        } else {
+            None
+        };
         let snap = Snapshot {
             shares: self.shares.clone(),
-            detail: share_id.and_then(|id| {
-                self.details
-                    .iter()
-                    .find(|detail| {
-                        if self.swap {
-                            detail.share_id != id
-                        } else {
-                            detail.share_id == id
-                        }
-                    })
-                    .cloned()
-            }),
+            detail: if problem.is_some() {
+                None
+            } else {
+                share_id.and_then(|id| {
+                    self.details
+                        .iter()
+                        .find(|detail| detail.share_id == id)
+                        .cloned()
+                })
+            },
             preferences: prefs(),
             command_scope: self.snap_scope.clone(),
         };
@@ -529,6 +549,7 @@ impl LegalPortalPort for Fake {
             let flag = self.snap_block.clone();
             let wake = self.snap_wake.clone();
             let fail = self.fail.clone();
+            let problem = problem.clone();
             return Box::pin(async move {
                 std::future::poll_fn(move |cx| {
                     if !flag.load(Ordering::SeqCst) {
@@ -541,9 +562,15 @@ impl LegalPortalPort for Fake {
                 .await;
                 match fail {
                     Some(e) => Err(e),
-                    None => Ok(snap),
+                    None => match problem {
+                        Some(e) => Err(e),
+                        None => Ok(snap),
+                    },
                 }
             });
+        }
+        if let Some(e) = problem {
+            return Box::pin(async move { Err(e) });
         }
         self.ready(snap)
     }
@@ -738,6 +765,35 @@ fn home_preselected_renders_inline_not_found() {
 }
 
 #[test]
+fn home_preselected_missing_shows_not_found_without_other_record_or_actions() {
+    let mut dom =
+        VirtualDom::new_with_props(home_picked, hpp(Fake::sample().arc(), Some("gone")));
+    let text = settle(&mut dom);
+    has(&text, "NDA draft · v2");
+    has(&text, "Shared document not found");
+    has(
+        &text,
+        "It may belong to another account, or it may no longer be available.",
+    );
+    for needle in [
+        "Body text",
+        "Request body",
+        "SHA-256: sum1",
+        "SHA-256: sum2",
+        "Kind: counsel",
+        "Kind: request",
+        "Accept invitation",
+        "Download original",
+        "Send comment",
+        "Submit revised document",
+        "Submit time or fees for review",
+        "I reviewed this document",
+    ] {
+        lacks(&text, needle);
+    }
+}
+
+#[test]
 fn share_record_renders_counsel_detail_and_actions() {
     let mut dom = VirtualDom::new_with_props(record, rp(Fake::sample().arc(), "s1"));
     let text = settle(&mut dom);
@@ -883,11 +939,14 @@ fn share_record_renders_sign_in_required() {
 }
 
 #[test]
-fn share_record_renders_source_changed() {
+fn share_record_renders_share_id_mismatch() {
     let mut dom =
         VirtualDom::new_with_props(record, rp(Fake::mismatched().arc(), "s1"));
     let text = settle(&mut dom);
-    has(&text, "The shared-document source changed.");
+    has(&text, "share id mismatch in Legal portal response");
+    has(&text, "Try again");
+    lacks(&text, "The shared-document source changed.");
+    lacks(&text, "Request body");
 }
 
 #[test]
@@ -1073,7 +1132,7 @@ fn share_record_suppresses_sensitive_detail_for_forbidden_and_stale_source() {
     lacks(&denied, "Decline");
     let mut dom = VirtualDom::new_with_props(record, rp(Fake::mismatched().arc(), "s1"));
     let stale = settle(&mut dom);
-    has(&stale, "The shared-document source changed.");
+    has(&stale, "share id mismatch in Legal portal response");
     for needle in sensitive {
         lacks(&stale, needle);
     }
@@ -1086,7 +1145,7 @@ fn share_record_suppresses_sensitive_detail_for_forbidden_and_stale_source() {
         VirtualDom::new_with_props(home_picked, hpp(Fake::mismatched().arc(), Some("s1")));
     let inline = settle(&mut dom);
     has(&inline, "NDA draft · v2");
-    has(&inline, "The shared-document source changed.");
+    has(&inline, "share id mismatch in Legal portal response");
     for needle in sensitive {
         if needle != "NDA draft · v2" {
             lacks(&inline, needle);
@@ -1175,7 +1234,7 @@ fn share_record_history_denied_for_forbidden_and_stale_but_visible_when_authoriz
     lacks(&denied, "/legal-portal/acme/s1/download");
     let mut dom = VirtualDom::new_with_props(record, rp(Fake::mismatched().arc(), "s1"));
     let stale = settle(&mut dom);
-    has(&stale, "The shared-document source changed.");
+    has(&stale, "share id mismatch in Legal portal response");
     for needle in history {
         lacks(&stale, needle);
     }
@@ -1780,6 +1839,19 @@ fn record_accept_fires_once_despite_repeat_clicks() {
     live.settle();
     assert!(live.showing("The exact shared-document action was saved."));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!live.button_disabled("Accept invitation"));
+}
+
+#[test]
+fn record_command_error_clears_intent_and_keeps_detail() {
+    let fake = Fake::sample();
+    let calls = fake.cmd_calls.clone();
+    let mut live = Live::start(fake);
+    live.click("Accept invitation");
+    assert!(live.showing("Use the original shared-document action."));
+    assert!(live.showing("NDA draft · v2"));
+    assert!(!live.button_disabled("Accept invitation"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -1789,6 +1861,7 @@ fn record_pending_unknown_outcome_shows_recover_only_on_originating_share() {
     let live = Live::start(here);
     assert!(live.showing("The previous action has no confirmed result. Check its original request before submitting different work."));
     assert!(live.showing("Check previous result"));
+    assert!(!live.button_disabled("Check previous result"));
     assert!(live.button_disabled("Accept invitation"));
     assert_eq!(here_calls.load(Ordering::SeqCst), 0);
     let other = Fake::unknown_outcome("s2");
@@ -1798,6 +1871,33 @@ fn record_pending_unknown_outcome_shows_recover_only_on_originating_share() {
     assert!(!live.showing("Check previous result"));
     assert!(live.button_disabled("Accept invitation"));
     assert_eq!(other_calls.load(Ordering::SeqCst), 0);
+    let mut denied = Fake::history_denied();
+    denied.pending_action = Some(PendingAction {
+        kind: PendingKind::Command,
+        share_id: "s1".to_owned(),
+        needs_file: false,
+        name: None,
+    });
+    let denied_calls = denied.cmd_calls.clone();
+    let live = Live::start(denied);
+    assert!(live.showing("Check previous result"));
+    assert!(live.button_disabled("Check previous result"));
+    assert!(live.button_disabled("Accept invitation"));
+    assert_eq!(denied_calls.load(Ordering::SeqCst), 0);
+    let mut upload = Fake::unknown_outcome("s1");
+    upload.pending_action = Some(PendingAction {
+        kind: PendingKind::Upload,
+        share_id: "s1".to_owned(),
+        needs_file: true,
+        name: Some("revised.pdf".to_owned()),
+    });
+    let upload_calls = upload.cmd_calls.clone();
+    let live = Live::start(upload);
+    assert!(live.showing("The previous upload has no confirmed result."));
+    assert!(live.showing("Reselect the same file: revised.pdf."));
+    assert!(live.button_disabled("Check previous result"));
+    assert!(live.button_disabled("Accept invitation"));
+    assert_eq!(upload_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]

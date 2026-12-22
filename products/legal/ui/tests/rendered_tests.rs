@@ -11,15 +11,16 @@ use dioxus::prelude::*;
 use erpx_legal_product_ui::port::{
     CreateReceipt, Fut, KnowledgeResult, LawApplicability, LawCheck, LawCorpus, LawImpact,
     LawRevision, LawSource, LegalCitation, LegalCreate, LegalDetail, LegalError,
-    LegalKnowledgeSource, LegalPort, LegalRecord, LegalReports, RecordPage, ReleaseGate,
-    ReleaseInputs, ReleaseStatus,
-    ReleaseSubmission, ReportAccess, ReportCost, ReportInvitation, ReportJob, ReportRegister,
-    ReportUpcoming, ReportWorkflow, ReportWorkflowRow, RuntimeHealth, RuntimeTask,
+    LegalKnowledgeSource, LegalPort, LegalRecord, LegalReports, RecordFacts, RecordPage,
+    ReleaseGate, ReleaseInputs, ReleaseStatus, ReleaseSubmission, ReportAccess, ReportCost,
+    ReportInvitation, ReportJob, ReportRegister, ReportUpcoming, ReportWorkflow,
+    ReportWorkflowRow, RuntimeHealth, RuntimeTask, TemplateDetail, TransitionReceipt,
 };
 use erpx_legal_product_ui::screens::{
-    CitationList, CitationRecord, ComplianceSectionRecord, ContractList, ContractRecord, DeadlineList,
-    KindCreate, KindList, KindRecord, KnowledgeList, LawsList, LegalHome, MatterList, MatterRecord, MineList,
-    ReleasesList, ReportsList, RequestList, RequestRecord, ThailandList,
+    CitationList, CitationRecord, CitationRecordAt, ComplianceSectionRecord, ContractList, ContractRecord, DeadlineList,
+    KindCreate, KindList, KindRecord, KindSectionRecord, KnowledgeList, LawsList, LegalHome, LicenseRecord, MatterList, MatterRecord, MineList,
+    ReleasesList, ReportsList, RequestList, RequestRecord, RuleRecord, TemplateSectionRecord,
+    ThailandList,
 };
 
 #[derive(Clone)]
@@ -95,12 +96,20 @@ fn contract_record_root(props: RootProps) -> Element {
     ContractRecord(props.port.0, props.holding_slug, props.id)
 }
 
+fn license_record_root(props: RootProps) -> Element {
+    LicenseRecord(props.port.0, props.holding_slug, props.id)
+}
+
 fn kind_list_root(props: RootProps) -> Element {
     KindList(props.port.0, props.holding_slug, props.kind)
 }
 
 fn kind_record_root(props: RootProps) -> Element {
     KindRecord(props.port.0, props.holding_slug, props.kind, props.id)
+}
+
+fn rule_record_root(props: RootProps) -> Element {
+    RuleRecord(props.port.0, props.holding_slug, props.id)
 }
 
 fn thailand_list_root(props: RootProps) -> Element {
@@ -125,6 +134,22 @@ struct SectionProps {
 
 fn compliance_section_root(props: SectionProps) -> Element {
     ComplianceSectionRecord(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn matter_section_root(props: SectionProps) -> Element {
+    KindSectionRecord(props.port.0, props.holding_slug, "matter", props.id, props.section)
+}
+
+fn request_section_root(props: SectionProps) -> Element {
+    KindSectionRecord(props.port.0, props.holding_slug, "request", props.id, props.section)
+}
+
+fn contract_section_root(props: SectionProps) -> Element {
+    KindSectionRecord(props.port.0, props.holding_slug, "contract", props.id, props.section)
+}
+
+fn template_section_root(props: SectionProps) -> Element {
+    TemplateSectionRecord(props.port.0, props.holding_slug, props.id, props.section)
 }
 
 #[derive(Default)]
@@ -233,6 +258,34 @@ fn props_kind(fake: Fake, kind: &'static str) -> RootProps {
     }
 }
 
+fn rule_props(fake: Fake, id: &str) -> RootProps {
+    RootProps {
+        kind: "rule",
+        ..props(fake, id)
+    }
+}
+
+fn license_props(fake: Fake, id: &str) -> RootProps {
+    RootProps {
+        kind: "license",
+        ..props(fake, id)
+    }
+}
+
+fn counsel_props(fake: Fake, id: &str) -> RootProps {
+    RootProps {
+        kind: "counsel",
+        ..props(fake, id)
+    }
+}
+
+fn privacy_props(fake: Fake, id: &str) -> RootProps {
+    RootProps {
+        kind: "privacy",
+        ..props(fake, id)
+    }
+}
+
 fn section_props(fake: Fake, id: &str, section: &str) -> SectionProps {
     SectionProps {
         port: Port(Arc::new(fake)),
@@ -240,6 +293,26 @@ fn section_props(fake: Fake, id: &str, section: &str) -> SectionProps {
         id: id.to_owned(),
         section: section.to_owned(),
     }
+}
+
+fn draft_matter() -> Fake {
+    let mut fake = Fake::sample();
+    for record in &mut fake.records {
+        if record.id == "m1" {
+            record.state = "draft".to_owned();
+        }
+    }
+    fake
+}
+
+fn draft_request() -> Fake {
+    let mut fake = Fake::sample();
+    for record in &mut fake.records {
+        if record.id == "r1" {
+            record.state = "draft".to_owned();
+        }
+    }
+    fake
 }
 
 fn fake_with_compliance() -> Fake {
@@ -255,8 +328,112 @@ fn fake_with_compliance() -> Fake {
     fake
 }
 
+fn fake_with_rule() -> Fake {
+    let mut fake = Fake::sample();
+    fake.records.push(rec(
+        "rule1",
+        "rule",
+        "Labour protection rule",
+        "active",
+        "high",
+        "2026-04-01",
+    ));
+    fake
+}
+
+fn fake_with_license() -> Fake {
+    let mut fake = Fake::sample();
+    fake.records.push(rec(
+        "lic1",
+        "license",
+        "Operating license",
+        "active",
+        "normal",
+        "2026-04-01",
+    ));
+    fake
+}
+
+fn fake_with_other_owner() -> Fake {
+    let mut fake = Fake::sample();
+    let mut other = rec(
+        "r9",
+        "request",
+        "Other owner request",
+        "active",
+        "high",
+        "2026-01-31",
+    );
+    other.owner_id = "u2".to_owned();
+    fake.records.push(other);
+    fake
+}
+
 fn failing_compliance(error: LegalError) -> Fake {
     let mut fake = fake_with_compliance();
+    fake.fail = Some(error);
+    fake
+}
+
+fn fake_with_template() -> Fake {
+    let mut fake = Fake::sample();
+    fake.records.push(rec(
+        "t1",
+        "template",
+        "NDA template",
+        "approved",
+        "normal",
+        "2026-04-01",
+    ));
+    fake
+}
+
+fn failing_template(error: LegalError) -> Fake {
+    let mut fake = fake_with_template();
+    fake.fail = Some(error);
+    fake
+}
+
+fn fake_with_counsel() -> Fake {
+    let mut fake = Fake::sample();
+    fake.records.push(rec(
+        "co1",
+        "counsel",
+        "Outside counsel",
+        "active",
+        "high",
+        "2026-04-01",
+    ));
+    fake
+}
+
+fn failing_counsel(error: LegalError) -> Fake {
+    let mut fake = fake_with_counsel();
+    fake.fail = Some(error);
+    fake
+}
+
+fn failing_license(error: LegalError) -> Fake {
+    let mut fake = fake_with_license();
+    fake.fail = Some(error);
+    fake
+}
+
+fn fake_with_privacy() -> Fake {
+    let mut fake = Fake::sample();
+    fake.records.push(rec(
+        "p1",
+        "privacy",
+        "Privacy review",
+        "active",
+        "high",
+        "2026-04-01",
+    ));
+    fake
+}
+
+fn failing_privacy(error: LegalError) -> Fake {
+    let mut fake = fake_with_privacy();
     fake.fail = Some(error);
     fake
 }
@@ -582,9 +759,15 @@ struct Fake {
     release: ReleaseStatus,
     health: RuntimeHealth,
     fail: Option<LegalError>,
+    pend: bool,
     create_keys: Arc<Mutex<Vec<String>>>,
     create_gate: Arc<CreateGate>,
     create_unknown: Arc<AtomicBool>,
+    trans_keys: Arc<Mutex<Vec<String>>>,
+    trans_gate: Arc<CreateGate>,
+    trans_error: Option<LegalError>,
+    cite_gate: Arc<CreateGate>,
+    cite_hold: Arc<AtomicBool>,
 }
 
 impl Fake {
@@ -649,9 +832,15 @@ impl Fake {
             release: sample_release(),
             health: sample_health(),
             fail: None,
+            pend: false,
             create_keys: Arc::new(Mutex::new(Vec::new())),
             create_gate: Arc::new(CreateGate::new()),
             create_unknown: Arc::new(AtomicBool::new(false)),
+            trans_keys: Arc::new(Mutex::new(Vec::new())),
+            trans_gate: Arc::new(CreateGate::new()),
+            trans_error: None,
+            cite_gate: Arc::new(CreateGate::new()),
+            cite_hold: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -664,15 +853,27 @@ impl Fake {
             release: empty_release(),
             health: empty_health(),
             fail: None,
+            pend: false,
             create_keys: Arc::new(Mutex::new(Vec::new())),
             create_gate: Arc::new(CreateGate::new()),
             create_unknown: Arc::new(AtomicBool::new(false)),
+            trans_keys: Arc::new(Mutex::new(Vec::new())),
+            trans_gate: Arc::new(CreateGate::new()),
+            trans_error: None,
+            cite_gate: Arc::new(CreateGate::new()),
+            cite_hold: Arc::new(AtomicBool::new(false)),
         }
     }
 
     fn failing(error: LegalError) -> Self {
         let mut fake = Self::sample();
         fake.fail = Some(error);
+        fake
+    }
+
+    fn pending() -> Self {
+        let mut fake = Self::sample();
+        fake.pend = true;
         fake
     }
 }
@@ -687,15 +888,20 @@ impl LegalPort for Fake {
             .collect();
         let total = items.len() as i64;
         let fail = self.fail.clone();
+        let pend = self.pend;
         Box::pin(async move {
-            match fail {
-                Some(error) => Err(error),
-                None => Ok(RecordPage {
-                    items,
-                    total,
-                    page,
-                    has_more: false,
-                }),
+            if pend {
+                std::future::pending::<Result<RecordPage, LegalError>>().await
+            } else {
+                match fail {
+                    Some(error) => Err(error),
+                    None => Ok(RecordPage {
+                        items,
+                        total,
+                        page,
+                        has_more: false,
+                    }),
+                }
             }
         })
     }
@@ -777,10 +983,19 @@ impl LegalPort for Fake {
             }),
             _ => None,
         };
+        let mismatched = matches!(source_id, "law:chunk1" | "document:chunk9");
         let fail = self.fail.clone();
+        let cite_gate = self.cite_gate.clone();
+        let cite_hold = self.cite_hold.clone();
         Box::pin(async move {
+            if cite_hold.load(Ordering::Relaxed) {
+                cite_gate.wait().await;
+            }
             match fail {
                 Some(error) => Err(error),
+                None if mismatched => Err(LegalError::Unavailable(
+                    "malformed citation in Legal response".to_owned(),
+                )),
                 None => Ok(found),
             }
         })
@@ -888,6 +1103,81 @@ impl LegalPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn template_detail<'a>(
+        &'a self,
+        template_id: &'a str,
+    ) -> Fut<'a, Option<TemplateDetail>> {
+        let found = self
+            .records
+            .iter()
+            .find(|record| record.kind == "template" && record.id == template_id)
+            .map(|record| TemplateDetail {
+                record: record.clone(),
+                version: 2,
+                body: "For {{company}} at {{city}}".to_owned(),
+                variables: vec!["company".to_owned(), "city".to_owned()],
+            });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn facts_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RecordFacts>> {
+        let found = self
+            .records
+            .iter()
+            .find(|record| record.kind == kind && record.id == id)
+            .map(|record| RecordFacts {
+                id: record.id.clone(),
+                version: 4,
+                state: record.state.clone(),
+                can_edit: true,
+                can_hold: true,
+            });
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn transition_exact<'a>(
+        &'a self,
+        _kind: &'a str,
+        id: &'a str,
+        state: &'a str,
+        _reason: &'a str,
+        expected_version: i64,
+        _expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, TransitionReceipt> {
+        self.trans_keys
+            .lock()
+            .expect("transition keys")
+            .push(key.to_owned());
+        let gate = self.trans_gate.clone();
+        let error = self.trans_error.clone();
+        let id = id.to_owned();
+        let state = state.to_owned();
+        Box::pin(async move {
+            gate.wait().await;
+            match error {
+                Some(error) => Err(error),
+                None => Ok(TransitionReceipt {
+                    id,
+                    version: expected_version + 1,
+                    state,
+                }),
             }
         })
     }
@@ -1011,7 +1301,63 @@ fn kind_list_renders_obligations() {
     assert_has(&rendered, "Regulatory filing");
     assert_has(&rendered, "active · normal");
     assert_has_exact(&rendered, "2026-03-01");
+    assert_has(&rendered, "/holdings/acme/services/legal/obligation/o1");
+    assert_has(&rendered, "New Obligation");
+    assert_has(&rendered, "Saved views");
+    assert_has(&rendered, "Import records");
     assert_lacks(&rendered, "MSA Acme");
+    let forbidden = render(
+        kind_list_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_has(&forbidden, "Try again");
+    assert_lacks(&forbidden, "Regulatory filing");
+    assert_lacks(&forbidden, "No obligations yet");
+    assert_lacks(&forbidden, "New Obligation");
+    assert_lacks(&forbidden, "Saved views");
+    assert_lacks(&forbidden, "Import records");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "MSA Acme");
+    let unauthorized = render(
+        kind_list_root,
+        props(Fake::failing(LegalError::Unauthorized), ""),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_has(&unauthorized, "Try again");
+    assert_lacks(&unauthorized, "Regulatory filing");
+    assert_lacks(&unauthorized, "No obligations yet");
+    assert_lacks(&unauthorized, "New Obligation");
+    assert_lacks(&unauthorized, "Saved views");
+    assert_lacks(&unauthorized, "Import records");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "MSA Acme");
+}
+
+#[test]
+fn kind_list_obligation_failure_and_empty_show_error_or_empty_state() {
+    let failed = render(
+        kind_list_root,
+        props(
+            Fake::failing(LegalError::Unavailable(
+                "Legal obligations unavailable".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&failed, "Legal obligations unavailable");
+    assert_has(&failed, "Try again");
+    assert_lacks(&failed, "Regulatory filing");
+    assert_lacks(&failed, "No obligations yet");
+    assert_lacks(&failed, "Review NDA");
+    assert_lacks(&failed, "MSA Acme");
+    let empty = render(kind_list_root, props(Fake::empty(), ""));
+    assert_has(&empty, "Obligations");
+    assert_has(&empty, "No obligations yet");
+    assert_lacks(&empty, "Regulatory filing");
+    assert_lacks(&empty, "Legal obligations unavailable");
 }
 
 #[test]
@@ -1048,6 +1394,77 @@ fn matter_record_renders_detail() {
 }
 
 #[test]
+fn matter_record_rejects_wrong_id_wrong_kind_and_denied_without_record_details() {
+    let wrong_id = render(matter_record_root, props(Fake::sample(), "gone"));
+    assert_has(&wrong_id, "Matter not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Matter Alpha");
+    assert_lacks(&wrong_id, "Matter Alpha description");
+    assert_lacks(&wrong_id, "confidential");
+    assert_lacks(&wrong_id, "Change state");
+    assert_lacks(&wrong_id, "Preservation hold");
+    assert_lacks(&wrong_id, "Review NDA");
+    assert_lacks(&wrong_id, "MSA Acme");
+    let wrong_kind = render(matter_record_root, props(Fake::sample(), "r1"));
+    assert_has(&wrong_kind, "Matter not found");
+    assert_has(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Review NDA description");
+    assert_lacks(&wrong_kind, "Matter Alpha");
+    assert_lacks(&wrong_kind, "Change state");
+    let forbidden = render(
+        matter_record_root,
+        props(Fake::failing(LegalError::Forbidden), "m1"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Matter Alpha");
+    assert_lacks(&forbidden, "Matter Alpha description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Preservation hold");
+    assert_lacks(&forbidden, "Review NDA");
+}
+
+#[test]
+fn matter_detail_overview_versus_explicit_supplement_sections() {
+    let overview = render(matter_record_root, props(draft_matter(), "m1"));
+    assert_has(&overview, "Matter Alpha");
+    assert_has(&overview, "Edit record");
+    assert_has(&overview, "Add a document…");
+    assert_has(
+        &overview,
+        "Add a new document version to this draft. Your permission is checked again when it is saved.",
+    );
+    let explicit_overview = render(
+        matter_section_root,
+        section_props(draft_matter(), "m1", "overview"),
+    );
+    assert_has(&explicit_overview, "Matter Alpha");
+    assert_has(&explicit_overview, "Edit record");
+    assert_lacks(&explicit_overview, "Add a document…");
+    assert_lacks(
+        &explicit_overview,
+        "Add a new document version to this draft. Your permission is checked again when it is saved.",
+    );
+    assert_lacks(&explicit_overview, "Record section not found");
+    let documents = render(
+        matter_section_root,
+        section_props(draft_matter(), "m1", "documents"),
+    );
+    assert_has(&documents, "Matter Alpha");
+    assert_has(&documents, "Add a document…");
+    assert_has(
+        &documents,
+        "Add a new document version to this draft. Your permission is checked again when it is saved.",
+    );
+    assert_lacks(&documents, "Edit record");
+    assert_lacks(&documents, "Change state");
+    assert_lacks(&documents, "Preservation hold");
+    assert_lacks(&documents, "Record section not found");
+}
+
+#[test]
 fn contract_record_renders_detail() {
     let rendered = render(contract_record_root, props(Fake::sample(), "c1"));
     assert_has(&rendered, "MSA Acme");
@@ -1068,6 +1485,212 @@ fn kind_record_renders_obligation_detail() {
     assert_has_exact(&rendered, "2026-03-01");
     assert_has(&rendered, "Change state");
     assert_lacks(&rendered, "MSA Acme");
+}
+
+#[test]
+fn kind_record_obligation_rejects_wrong_id_wrong_kind_and_denied_without_record_details() {
+    let allowed = render(kind_record_root, props(Fake::sample(), "o1"));
+    assert_has(&allowed, "Regulatory filing");
+    assert_has(&allowed, "Change state");
+    let wrong_id = render(kind_record_root, props(Fake::sample(), "gone"));
+    assert_has(&wrong_id, "Obligation not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Regulatory filing");
+    assert_lacks(&wrong_id, "Regulatory filing description");
+    assert_lacks(&wrong_id, "confidential");
+    assert_lacks(&wrong_id, "Change state");
+    assert_lacks(&wrong_id, "Review NDA");
+    assert_lacks(&wrong_id, "MSA Acme");
+    let wrong_kind = render(kind_record_root, props(Fake::sample(), "r1"));
+    assert_has(&wrong_kind, "Obligation not found");
+    assert_has(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Review NDA description");
+    assert_lacks(&wrong_kind, "Regulatory filing");
+    assert_lacks(&wrong_kind, "Change state");
+    let forbidden = render(
+        kind_record_root,
+        props(Fake::failing(LegalError::Forbidden), "o1"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Regulatory filing");
+    assert_lacks(&forbidden, "Regulatory filing description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Review NDA");
+    let unauthorized = render(
+        kind_record_root,
+        props(Fake::failing(LegalError::Unauthorized), "o1"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Regulatory filing");
+    assert_lacks(&unauthorized, "Regulatory filing description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Change state");
+    assert_lacks(&unauthorized, "Review NDA");
+}
+
+#[test]
+fn license_record_allowed_rejects_wrong_id_wrong_kind_and_denied() {
+    let allowed = render(license_record_root, license_props(fake_with_license(), "lic1"));
+    assert_has(&allowed, "Operating license");
+    assert_has(&allowed, "Operating license description");
+    assert_has(&allowed, "confidential");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "Back to Licenses");
+    assert_lacks(&allowed, "License not found");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    let wrong_id = render(license_record_root, license_props(fake_with_license(), "gone"));
+    assert_has(&wrong_id, "License not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Operating license");
+    assert_lacks(&wrong_id, "Operating license description");
+    assert_lacks(&wrong_id, "confidential");
+    assert_lacks(&wrong_id, "Change state");
+    assert_lacks(&wrong_id, "Review NDA");
+    assert_lacks(&wrong_id, "MSA Acme");
+    let wrong_kind = render(license_record_root, license_props(fake_with_license(), "r1"));
+    assert_has(&wrong_kind, "License not found");
+    assert_has(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Review NDA description");
+    assert_lacks(&wrong_kind, "Operating license");
+    assert_lacks(&wrong_kind, "Change state");
+    let mut denied_fake = fake_with_license();
+    denied_fake.fail = Some(LegalError::Forbidden);
+    let forbidden = render(license_record_root, license_props(denied_fake, "lic1"));
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Operating license");
+    assert_lacks(&forbidden, "Operating license description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Review NDA");
+    let mut expired_fake = fake_with_license();
+    expired_fake.fail = Some(LegalError::Unauthorized);
+    let unauthorized = render(license_record_root, license_props(expired_fake, "lic1"));
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Operating license");
+    assert_lacks(&unauthorized, "Operating license description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Change state");
+    assert_lacks(&unauthorized, "Review NDA");
+}
+
+#[test]
+fn rule_record_allowed_rejects_wrong_id_wrong_kind_and_denied() {
+    let allowed = render(rule_record_root, rule_props(fake_with_rule(), "rule1"));
+    assert_has(&allowed, "Labour protection rule");
+    assert_has(&allowed, "Labour protection rule description");
+    assert_has(&allowed, "confidential");
+    assert_has_exact(&allowed, "TH");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "Change state");
+    assert_has(&allowed, "Rule impact");
+    assert_has(&allowed, "Preview affected records");
+    assert_lacks(&allowed, "Rule not found");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    assert_lacks(&allowed, "Matter Alpha");
+    assert_lacks(&allowed, "Regulatory filing");
+    let wrong_id = render(rule_record_root, rule_props(fake_with_rule(), "gone"));
+    assert_has(&wrong_id, "Rule not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Labour protection rule");
+    assert_lacks(&wrong_id, "Labour protection rule description");
+    assert_lacks(&wrong_id, "confidential");
+    assert_lacks(&wrong_id, "Change state");
+    assert_lacks(&wrong_id, "Rule impact");
+    assert_lacks(&wrong_id, "Preview affected records");
+    assert_lacks(&wrong_id, "Review NDA");
+    assert_lacks(&wrong_id, "MSA Acme");
+    let wrong_kind = render(rule_record_root, rule_props(fake_with_rule(), "r1"));
+    assert_has(&wrong_kind, "Rule not found");
+    assert_has(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Review NDA description");
+    assert_lacks(&wrong_kind, "Labour protection rule");
+    assert_lacks(&wrong_kind, "Change state");
+    assert_lacks(&wrong_kind, "Rule impact");
+    let mut denied_fake = fake_with_rule();
+    denied_fake.fail = Some(LegalError::Forbidden);
+    let forbidden = render(rule_record_root, rule_props(denied_fake, "rule1"));
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Labour protection rule");
+    assert_lacks(&forbidden, "Labour protection rule description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Rule impact");
+    assert_lacks(&forbidden, "Review NDA");
+    let mut expired_fake = fake_with_rule();
+    expired_fake.fail = Some(LegalError::Unauthorized);
+    let unauthorized = render(rule_record_root, rule_props(expired_fake, "rule1"));
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Labour protection rule");
+    assert_lacks(&unauthorized, "Labour protection rule description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Change state");
+    assert_lacks(&unauthorized, "Rule impact");
+    assert_lacks(&unauthorized, "Review NDA");
+}
+
+#[test]
+fn privacy_record_allowed_rejects_wrong_id_wrong_kind_and_denied() {
+    let allowed = render(kind_record_root, privacy_props(fake_with_privacy(), "p1"));
+    assert_has(&allowed, "Privacy review");
+    assert_has(&allowed, "Privacy review description");
+    assert_has(&allowed, "confidential");
+    assert_has_exact(&allowed, "TH");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "Back to Privacy");
+    assert_has(&allowed, "/holdings/acme/services/legal/privacy");
+    assert_lacks(&allowed, "Privacy not found");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    let wrong_id = render(kind_record_root, privacy_props(fake_with_privacy(), "gone"));
+    assert_has(&wrong_id, "Privacy not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Privacy review");
+    assert_lacks(&wrong_id, "Privacy review description");
+    assert_lacks(&wrong_id, "confidential");
+    assert_lacks(&wrong_id, "Change state");
+    assert_lacks(&wrong_id, "Review NDA");
+    assert_lacks(&wrong_id, "MSA Acme");
+    let wrong_kind = render(kind_record_root, privacy_props(fake_with_privacy(), "r1"));
+    assert_has(&wrong_kind, "Privacy not found");
+    assert_has(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Review NDA description");
+    assert_lacks(&wrong_kind, "Privacy review");
+    assert_lacks(&wrong_kind, "Change state");
+    let forbidden = render(
+        kind_record_root,
+        privacy_props(failing_privacy(LegalError::Forbidden), "p1"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Privacy review");
+    assert_lacks(&forbidden, "Privacy review description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Review NDA");
+    let unauthorized = render(
+        kind_record_root,
+        privacy_props(failing_privacy(LegalError::Unauthorized), "p1"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Privacy review");
+    assert_lacks(&unauthorized, "Privacy review description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Change state");
+    assert_lacks(&unauthorized, "Review NDA");
 }
 
 #[test]
@@ -1097,6 +1720,10 @@ fn compliance_section_invalid_renders_not_found_without_record_details() {
         section_props(fake_with_compliance(), "k1", "bogus"),
     );
     assert_has(&rendered, "Record section not found");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/compliance");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/compliance/k1");
     assert_lacks(&rendered, "Compliance review");
     assert_lacks(&rendered, "Compliance review description");
     assert_lacks(&rendered, "confidential");
@@ -1145,6 +1772,549 @@ fn compliance_section_denied_renders_denied_message_without_record_details() {
     assert_lacks(&unauthorized, "MSA Acme");
     assert_lacks(&unauthorized, "Matter Alpha");
     assert_lacks(&unauthorized, "Regulatory filing");
+}
+
+#[test]
+fn compliance_section_wrong_id_renders_not_found_without_record_details() {
+    let rendered = render(
+        compliance_section_root,
+        section_props(fake_with_compliance(), "k_missing", "overview"),
+    );
+    assert_has(&rendered, "Compliance not found");
+    assert_has(&rendered, "It may belong to another workspace");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/compliance");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/compliance/k_missing");
+    assert_lacks(&rendered, "Compliance review");
+    assert_lacks(&rendered, "Compliance review description");
+    assert_lacks(&rendered, "confidential");
+    assert_lacks(&rendered, "Preservation hold");
+    assert_lacks(&rendered, "Hold release");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+}
+
+#[test]
+fn contract_section_valid_overview_renders_record_and_links() {
+    let rendered = render(
+        contract_section_root,
+        section_props(Fake::sample(), "c1", "overview"),
+    );
+    assert_has(&rendered, "MSA Acme");
+    assert_has(&rendered, "MSA Acme description");
+    assert_has(&rendered, "confidential");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/contract");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/contract/c1");
+    assert_lacks(&rendered, "Record section not found");
+    assert_lacks(&rendered, "Contract not found");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+    assert_lacks(&rendered, "Compliance review");
+}
+
+#[test]
+fn contract_section_invalid_renders_not_found_without_record_details() {
+    let rendered = render(
+        contract_section_root,
+        section_props(Fake::sample(), "c1", "bogus"),
+    );
+    assert_has(&rendered, "Record section not found");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/contract");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/contract/c1");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "MSA Acme description");
+    assert_lacks(&rendered, "confidential");
+    assert_lacks(&rendered, "Change state");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+    assert_lacks(&rendered, "Compliance review");
+}
+
+#[test]
+fn contract_section_wrong_id_renders_not_found_without_record_details() {
+    let rendered = render(
+        contract_section_root,
+        section_props(Fake::sample(), "c_missing", "overview"),
+    );
+    assert_has(&rendered, "Contract not found");
+    assert_has(&rendered, "It may belong to another workspace");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/contract");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/contract/c_missing");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "MSA Acme description");
+    assert_lacks(&rendered, "confidential");
+    assert_lacks(&rendered, "Change state");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+}
+
+#[test]
+fn contract_section_denied_renders_denied_message_without_record_details() {
+    let forbidden = render(
+        contract_section_root,
+        section_props(Fake::failing(LegalError::Forbidden), "c1", "overview"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "MSA Acme");
+    assert_lacks(&forbidden, "MSA Acme description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "Matter Alpha");
+    let unauthorized = render(
+        contract_section_root,
+        section_props(
+            Fake::failing(LegalError::Unauthorized),
+            "c1",
+            "overview",
+        ),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "MSA Acme");
+    assert_lacks(&unauthorized, "MSA Acme description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Change state");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "Matter Alpha");
+}
+
+#[test]
+fn template_section_valid_overview_renders_record_and_content() {
+    let rendered = render(
+        template_section_root,
+        section_props(fake_with_template(), "t1", "overview"),
+    );
+    assert_has(&rendered, "NDA template");
+    assert_has(&rendered, "NDA template description");
+    assert_has(&rendered, "Template content");
+    assert_has(&rendered, "For {{company}} at {{city}}");
+    assert_has(&rendered, "company");
+    assert_has(&rendered, "city");
+    assert_has(&rendered, "/holdings/acme/services/legal/template/t1");
+    assert_lacks(&rendered, "Record section not found");
+    assert_lacks(&rendered, "Template not found");
+    assert_lacks(&rendered, "Preservation hold");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+}
+
+#[test]
+fn template_section_wrong_id_renders_not_found_without_record_details() {
+    let rendered = render(
+        template_section_root,
+        section_props(fake_with_template(), "t_missing", "overview"),
+    );
+    assert_has(&rendered, "Template not found");
+    assert_lacks(&rendered, "NDA template");
+    assert_lacks(&rendered, "NDA template description");
+    assert_lacks(&rendered, "confidential");
+    assert_lacks(&rendered, "Template content");
+    assert_lacks(&rendered, "For {{company}} at {{city}}");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+}
+
+#[test]
+fn template_section_invalid_renders_not_found_without_record_details() {
+    let rendered = render(
+        template_section_root,
+        section_props(fake_with_template(), "t1", "bogus"),
+    );
+    assert_has(&rendered, "Record section not found");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/template");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/template/t1");
+    assert_lacks(&rendered, "NDA template");
+    assert_lacks(&rendered, "NDA template description");
+    assert_lacks(&rendered, "confidential");
+    assert_lacks(&rendered, "Template content");
+    assert_lacks(&rendered, "For {{company}} at {{city}}");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+}
+
+#[test]
+fn template_section_denied_renders_denied_message_without_record_details() {
+    let forbidden = render(
+        template_section_root,
+        section_props(failing_template(LegalError::Forbidden), "t1", "overview"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "NDA template");
+    assert_lacks(&forbidden, "NDA template description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Template content");
+    assert_lacks(&forbidden, "For {{company}} at {{city}}");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "MSA Acme");
+    assert_lacks(&forbidden, "Matter Alpha");
+    assert_lacks(&forbidden, "Regulatory filing");
+    let unauthorized = render(
+        template_section_root,
+        section_props(
+            failing_template(LegalError::Unauthorized),
+            "t1",
+            "overview",
+        ),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "NDA template");
+    assert_lacks(&unauthorized, "NDA template description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Template content");
+    assert_lacks(&unauthorized, "For {{company}} at {{city}}");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "MSA Acme");
+    assert_lacks(&unauthorized, "Matter Alpha");
+    assert_lacks(&unauthorized, "Regulatory filing");
+}
+
+#[test]
+fn request_section_valid_overview_renders_record_and_tools() {
+    let rendered = render(
+        request_section_root,
+        section_props(Fake::sample(), "r1", "overview"),
+    );
+    assert_has(&rendered, "Review NDA");
+    assert_has(&rendered, "Review NDA description");
+    assert_has(&rendered, "confidential");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/request");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/request/r1");
+    assert_lacks(&rendered, "Record section not found");
+    assert_lacks(&rendered, "Request not found");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+    let documents = render(
+        request_section_root,
+        section_props(draft_request(), "r1", "documents"),
+    );
+    assert_has(&documents, "Review NDA");
+    assert_has(&documents, "Add a document…");
+    assert_has(
+        &documents,
+        "Add a new document version to this draft. Your permission is checked again when it is saved.",
+    );
+    assert_lacks(&documents, "Edit record");
+    assert_lacks(&documents, "Record section not found");
+    assert_lacks(&documents, "MSA Acme");
+}
+
+#[test]
+fn request_section_invalid_renders_not_found_without_record_details() {
+    let rendered = render(
+        request_section_root,
+        section_props(Fake::sample(), "r1", "bogus"),
+    );
+    assert_has(&rendered, "Record section not found");
+    assert_has(&rendered, "Close record");
+    assert_has(&rendered, "/holdings/acme/services/legal/request");
+    assert_has(&rendered, "Full view");
+    assert_has(&rendered, "/holdings/acme/services/legal/request/r1");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "Review NDA description");
+    assert_lacks(&rendered, "confidential");
+    assert_lacks(&rendered, "Change state");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "Regulatory filing");
+}
+
+#[test]
+fn request_section_wrong_id_renders_not_found_without_record_details() {
+    let rendered = render(
+        request_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&rendered, "Request not found");
+    assert_has(&rendered, "It may belong to another workspace");
+    assert_lacks(&rendered, "Review NDA");
+    assert_lacks(&rendered, "Review NDA description");
+    assert_lacks(&rendered, "confidential");
+    assert_lacks(&rendered, "Change state");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+}
+
+#[test]
+fn request_section_denied_renders_denied_message_without_record_details() {
+    let forbidden = render(
+        request_section_root,
+        section_props(Fake::failing(LegalError::Forbidden), "r1", "overview"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "Review NDA description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Preservation hold");
+    assert_lacks(&forbidden, "MSA Acme");
+    assert_lacks(&forbidden, "Matter Alpha");
+    let unauthorized = render(
+        request_section_root,
+        section_props(
+            Fake::failing(LegalError::Unauthorized),
+            "r1",
+            "overview",
+        ),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "Review NDA description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Change state");
+    assert_lacks(&unauthorized, "Preservation hold");
+    assert_lacks(&unauthorized, "MSA Acme");
+    assert_lacks(&unauthorized, "Matter Alpha");
+}
+
+#[test]
+fn compliance_list_renders_record_and_denies_without_leak() {
+    let allowed = render(
+        kind_list_root,
+        props_kind(fake_with_compliance(), "compliance"),
+    );
+    assert_has(&allowed, "Compliance");
+    assert_has(&allowed, "Compliance review");
+    assert_has(&allowed, "active · high");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "/holdings/acme/services/legal/compliance/k1");
+    assert_has(&allowed, "New Compliance");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    assert_lacks(&allowed, "Matter Alpha");
+    assert_lacks(&allowed, "Regulatory filing");
+    let forbidden = render(
+        kind_list_root,
+        props_kind(failing_compliance(LegalError::Forbidden), "compliance"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Compliance review");
+    assert_lacks(&forbidden, "New Compliance");
+    assert_lacks(&forbidden, "Saved views");
+    assert_lacks(&forbidden, "Import records");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "MSA Acme");
+    let unauthorized = render(
+        kind_list_root,
+        props_kind(failing_compliance(LegalError::Unauthorized), "compliance"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Compliance review");
+    assert_lacks(&unauthorized, "New Compliance");
+    assert_lacks(&unauthorized, "Saved views");
+    assert_lacks(&unauthorized, "Import records");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "MSA Acme");
+}
+
+#[test]
+fn counsel_list_renders_record_and_denies_without_leak() {
+    let allowed = render(kind_list_root, props_kind(fake_with_counsel(), "counsel"));
+    assert_has(&allowed, "Counsel");
+    assert_has(&allowed, "Outside counsel");
+    assert_has(&allowed, "active · high");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "/holdings/acme/services/legal/counsel/co1");
+    assert_has(&allowed, "New Counsel");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    assert_lacks(&allowed, "Matter Alpha");
+    assert_lacks(&allowed, "Regulatory filing");
+    let forbidden = render(
+        kind_list_root,
+        props_kind(failing_counsel(LegalError::Forbidden), "counsel"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Outside counsel");
+    assert_lacks(&forbidden, "New Counsel");
+    assert_lacks(&forbidden, "Saved views");
+    assert_lacks(&forbidden, "Import records");
+    assert_lacks(&forbidden, "No counsel yet");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "MSA Acme");
+    let unauthorized = render(
+        kind_list_root,
+        props_kind(failing_counsel(LegalError::Unauthorized), "counsel"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Outside counsel");
+    assert_lacks(&unauthorized, "New Counsel");
+    assert_lacks(&unauthorized, "Saved views");
+    assert_lacks(&unauthorized, "Import records");
+    assert_lacks(&unauthorized, "No counsel yet");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "MSA Acme");
+}
+
+#[test]
+fn counsel_record_allowed_rejects_wrong_id_wrong_kind_and_denied() {
+    let allowed = render(kind_record_root, counsel_props(fake_with_counsel(), "co1"));
+    assert_has(&allowed, "Outside counsel");
+    assert_has(&allowed, "Outside counsel description");
+    assert_has(&allowed, "confidential");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "Back to Counsel");
+    assert_lacks(&allowed, "Counsel not found");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    let wrong_id = render(
+        kind_record_root,
+        counsel_props(fake_with_counsel(), "gone"),
+    );
+    assert_has(&wrong_id, "Counsel not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Outside counsel");
+    assert_lacks(&wrong_id, "Outside counsel description");
+    assert_lacks(&wrong_id, "confidential");
+    assert_lacks(&wrong_id, "Change state");
+    assert_lacks(&wrong_id, "Review NDA");
+    assert_lacks(&wrong_id, "MSA Acme");
+    let wrong_kind = render(
+        kind_record_root,
+        counsel_props(fake_with_counsel(), "r1"),
+    );
+    assert_has(&wrong_kind, "Counsel not found");
+    assert_has(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Review NDA description");
+    assert_lacks(&wrong_kind, "Outside counsel");
+    assert_lacks(&wrong_kind, "Change state");
+    let forbidden = render(
+        kind_record_root,
+        counsel_props(failing_counsel(LegalError::Forbidden), "co1"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Outside counsel");
+    assert_lacks(&forbidden, "Outside counsel description");
+    assert_lacks(&forbidden, "confidential");
+    assert_lacks(&forbidden, "Change state");
+    assert_lacks(&forbidden, "Review NDA");
+    let unauthorized = render(
+        kind_record_root,
+        counsel_props(failing_counsel(LegalError::Unauthorized), "co1"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Outside counsel");
+    assert_lacks(&unauthorized, "Outside counsel description");
+    assert_lacks(&unauthorized, "confidential");
+    assert_lacks(&unauthorized, "Change state");
+    assert_lacks(&unauthorized, "Review NDA");
+}
+
+#[test]
+fn license_list_renders_record_and_denies_without_leak() {
+    let allowed = render(kind_list_root, props_kind(fake_with_license(), "license"));
+    assert_has(&allowed, "Licenses");
+    assert_has(&allowed, "Operating license");
+    assert_has(&allowed, "active · normal");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "/holdings/acme/services/legal/license/lic1");
+    assert_has(&allowed, "New License");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    assert_lacks(&allowed, "Matter Alpha");
+    assert_lacks(&allowed, "Regulatory filing");
+    let forbidden = render(
+        kind_list_root,
+        props_kind(failing_license(LegalError::Forbidden), "license"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "Operating license");
+    assert_lacks(&forbidden, "New License");
+    assert_lacks(&forbidden, "Saved views");
+    assert_lacks(&forbidden, "Import records");
+    assert_lacks(&forbidden, "No licenses yet");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "MSA Acme");
+    let unauthorized = render(
+        kind_list_root,
+        props_kind(failing_license(LegalError::Unauthorized), "license"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "Operating license");
+    assert_lacks(&unauthorized, "New License");
+    assert_lacks(&unauthorized, "Saved views");
+    assert_lacks(&unauthorized, "Import records");
+    assert_lacks(&unauthorized, "No licenses yet");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "MSA Acme");
+}
+
+#[test]
+fn template_list_renders_record_and_denies_without_leak() {
+    let allowed = render(kind_list_root, props_kind(fake_with_template(), "template"));
+    assert_has(&allowed, "Templates");
+    assert_has(&allowed, "NDA template");
+    assert_has(&allowed, "approved · normal");
+    assert_has_exact(&allowed, "2026-04-01");
+    assert_has(&allowed, "/holdings/acme/services/legal/template/t1");
+    assert_has(&allowed, "New Template");
+    assert_lacks(&allowed, "Review NDA");
+    assert_lacks(&allowed, "MSA Acme");
+    assert_lacks(&allowed, "Matter Alpha");
+    assert_lacks(&allowed, "Regulatory filing");
+    let forbidden = render(
+        kind_list_root,
+        props_kind(failing_template(LegalError::Forbidden), "template"),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_lacks(&forbidden, "NDA template");
+    assert_lacks(&forbidden, "New Template");
+    assert_lacks(&forbidden, "Saved views");
+    assert_lacks(&forbidden, "Import records");
+    assert_lacks(&forbidden, "No templates yet");
+    assert_lacks(&forbidden, "Review NDA");
+    assert_lacks(&forbidden, "MSA Acme");
+    let unauthorized = render(
+        kind_list_root,
+        props_kind(failing_template(LegalError::Unauthorized), "template"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_lacks(&unauthorized, "NDA template");
+    assert_lacks(&unauthorized, "New Template");
+    assert_lacks(&unauthorized, "Saved views");
+    assert_lacks(&unauthorized, "Import records");
+    assert_lacks(&unauthorized, "No templates yet");
+    assert_lacks(&unauthorized, "Review NDA");
+    assert_lacks(&unauthorized, "MSA Acme");
 }
 
 #[test]
@@ -1210,6 +2380,97 @@ fn legal_home_unauthorized_shows_sign_in_message() {
 }
 
 #[test]
+fn request_list_denied_hides_create_save_and_import_tools() {
+    let forbidden = render(
+        request_list_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "Access denied");
+    assert_has(&forbidden, "does not include Legal");
+    assert_has(&forbidden, "Try again");
+    assert_lacks(&forbidden, "New Request…");
+    assert_lacks(&forbidden, "Saved views");
+    assert_lacks(&forbidden, "Import records");
+    assert_lacks(&forbidden, "No requests yet");
+    assert_lacks(&forbidden, "Review NDA");
+    let unauthorized = render(
+        request_list_root,
+        props(Fake::failing(LegalError::Unauthorized), ""),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_has(&unauthorized, "Try again");
+    assert_lacks(&unauthorized, "New Request…");
+    assert_lacks(&unauthorized, "Saved views");
+    assert_lacks(&unauthorized, "Import records");
+    let ready = render(request_list_root, props(Fake::sample(), ""));
+    assert_has(&ready, "Review NDA");
+    assert_has(&ready, "New Request…");
+    assert_has(&ready, "Saved views");
+    assert_has(&ready, "Import records");
+}
+
+#[test]
+fn request_list_stale_conflict_shows_refresh_guidance_and_retry() {
+    let stale = render(
+        request_list_root,
+        props(
+            Fake::failing(LegalError::Conflict("version 4".to_owned())),
+            "",
+        ),
+    );
+    assert_has(&stale, "changed since you loaded it");
+    assert_has(
+        &stale,
+        "Refresh the record, review the current version, then try again",
+    );
+    assert_has(&stale, "(version 4)");
+    assert_has(&stale, "Try again");
+    assert_lacks(&stale, "Review NDA");
+    assert_lacks(&stale, "No requests yet");
+    let missing = render(
+        request_list_root,
+        props(Fake::failing(LegalError::NotFound), ""),
+    );
+    assert_has(&missing, "That record was not found.");
+    assert_lacks(&missing, "Try again");
+    assert_lacks(&missing, "Review NDA");
+}
+
+#[test]
+fn legal_home_denied_tiles_show_recovery_without_empty_states() {
+    let forbidden = render(
+        home_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "does not include Legal");
+    assert_has(&forbidden, "Try again");
+    assert_lacks(&forbidden, "No deadlines yet");
+    assert_lacks(&forbidden, "No matters yet");
+    assert_lacks(&forbidden, "Review NDA");
+    let unauthorized = render(
+        home_root,
+        props(Fake::failing(LegalError::Unauthorized), ""),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_has(&unauthorized, "session has expired");
+    assert_has(&unauthorized, "Try again");
+    assert_lacks(&unauthorized, "No deadlines yet");
+    assert_lacks(&unauthorized, "No matters yet");
+}
+
+#[test]
+fn request_list_loading_hides_tools_until_ready() {
+    let loading = render(request_list_root, props(Fake::pending(), ""));
+    assert_has(&loading, "Loading…");
+    assert_lacks(&loading, "New Request…");
+    assert_lacks(&loading, "Saved views");
+    assert_lacks(&loading, "Import records");
+    assert_lacks(&loading, "No requests yet");
+    assert_lacks(&loading, "Review NDA");
+}
+
+#[test]
 fn mine_list_renders_rows() {
     let rendered = render(mine_root, props(Fake::sample(), ""));
     assert_has(&rendered, "My legal work");
@@ -1221,6 +2482,16 @@ fn mine_list_renders_rows() {
     assert_has_exact(&rendered, "2026-01-31");
     assert_lacks(&rendered, "MSA Acme");
     assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "No legal work assigned to you yet");
+}
+
+#[test]
+fn mine_list_allowed_shows_only_own_records() {
+    let rendered = render(mine_root, props(fake_with_other_owner(), ""));
+    assert_has(&rendered, "Review NDA");
+    assert_has(&rendered, "Undated request");
+    assert_has(&rendered, "2 total");
+    assert_lacks(&rendered, "Other owner request");
     assert_lacks(&rendered, "No legal work assigned to you yet");
 }
 
@@ -1308,12 +2579,410 @@ fn citation_record_forbidden_shows_access_denied_message() {
 }
 
 #[test]
+fn citation_record_allowed_rejects_wrong_id_and_mismatched_kind_without_citation_details() {
+    let allowed = render(
+        citation_record_root,
+        props(Fake::sample(), "document:chunk1"),
+    );
+    assert_has(&allowed, "Review NDA");
+    assert_has(&allowed, "Reviewed passage text");
+    assert_has(&allowed, "SHA-256 abc123");
+    assert_lacks(&allowed, "Citation not found");
+    let wrong_id = render(
+        citation_record_root,
+        props(Fake::sample(), "document:gone"),
+    );
+    assert_has(&wrong_id, "Citation not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Review NDA");
+    assert_lacks(&wrong_id, "nda.txt");
+    assert_lacks(&wrong_id, "Reviewed passage text");
+    assert_lacks(&wrong_id, "Verify the passage.");
+    assert_lacks(&wrong_id, "abc123");
+    assert_lacks(&wrong_id, "Labour Act");
+    assert_lacks(&wrong_id, "Statutory quotation");
+    assert_lacks(&wrong_id, "def456");
+    let wrong_kind = render(citation_record_root, props(Fake::sample(), "law:chunk1"));
+    assert_has(&wrong_kind, "malformed citation in Legal response");
+    assert_has(&wrong_kind, "Try again");
+    assert_lacks(&wrong_kind, "Citation not found");
+    assert_lacks(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Reviewed passage text");
+    assert_lacks(&wrong_kind, "abc123");
+    assert_lacks(&wrong_kind, "Labour Act");
+    assert_lacks(&wrong_kind, "Statutory quotation");
+    assert_lacks(&wrong_kind, "def456");
+    let wrong_kind = render(
+        citation_record_root,
+        props(Fake::sample(), "document:chunk9"),
+    );
+    assert_has(&wrong_kind, "malformed citation in Legal response");
+    assert_has(&wrong_kind, "Try again");
+    assert_lacks(&wrong_kind, "Citation not found");
+    assert_lacks(&wrong_kind, "It may belong to another workspace");
+    assert_lacks(&wrong_kind, "Labour Act");
+    assert_lacks(&wrong_kind, "Statutory quotation");
+    assert_lacks(&wrong_kind, "def456");
+    assert_lacks(&wrong_kind, "Review NDA");
+    assert_lacks(&wrong_kind, "Reviewed passage text");
+    assert_lacks(&wrong_kind, "abc123");
+}
+
+#[test]
 fn citation_list_renders_lookup_form() {
     let rendered = render(citation_list_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Citations");
     assert_has(&rendered, "Open a reviewed passage or a law source");
     assert_has(&rendered, "Open citation");
     assert_lacks(&rendered, "Reviewed passage text");
+}
+
+#[test]
+fn citation_list_denied_port_renders_form_without_citation_details() {
+    let forbidden = render(
+        citation_list_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "Citations");
+    assert_has(&forbidden, "Open citation");
+    assert_lacks(&forbidden, "Reviewed passage text");
+    assert_lacks(&forbidden, "Access denied");
+    assert_lacks(&forbidden, "Labour Act");
+    let failed = render(
+        citation_list_root,
+        props(
+            Fake::failing(LegalError::Unavailable(
+                "Legal citations unavailable".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&failed, "Citations");
+    assert_has(&failed, "Open citation");
+    assert_lacks(&failed, "Reviewed passage text");
+    assert_lacks(&failed, "Legal citations unavailable");
+    assert_lacks(&failed, "Labour Act");
+}
+
+struct CitationLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl CitationLive {
+    fn start(fake: Fake) -> Self {
+        install();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(citation_list_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click_submit(&mut self, needle: &str) {
+        let id = self.tree.submit_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn type_label(&mut self, label: &str, value: &str) {
+        let id = self.tree.field_id(label);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+#[test]
+fn citation_list_open_allowed_denied_and_failure_gate_citation_details() {
+    let mut allowed = CitationLive::start(Fake::sample());
+    assert!(allowed.showing("Open citation"));
+    assert!(!allowed.showing("Reviewed passage text"));
+    allowed.type_label("Citation source", "document:chunk1");
+    allowed.click_submit("Open citation");
+    assert!(allowed.showing("Review NDA"));
+    assert!(allowed.showing("Reviewed passage text"));
+    assert!(!allowed.showing("Access denied"));
+    let mut denied_live = CitationLive::start(Fake::failing(LegalError::Forbidden));
+    denied_live.type_label("Citation source", "document:chunk1");
+    denied_live.click_submit("Open citation");
+    assert!(denied_live.showing("Access denied"));
+    assert!(denied_live.showing("does not include Legal"));
+    assert!(!denied_live.showing("Reviewed passage text"));
+    assert!(!denied_live.showing("nda.txt"));
+    let mut failed_live = CitationLive::start(Fake::failing(LegalError::Unavailable(
+        "Legal citations unavailable".to_owned(),
+    )));
+    failed_live.type_label("Citation source", "document:chunk1");
+    failed_live.click_submit("Open citation");
+    assert!(failed_live.showing("Legal citations unavailable"));
+    assert!(failed_live.showing("Try again"));
+    assert!(!failed_live.showing("Reviewed passage text"));
+    assert!(!failed_live.showing("nda.txt"));
+}
+
+#[derive(Clone)]
+struct CitationSwitchProps {
+    first: Port,
+    second: Port,
+    gate: Arc<AtomicU8>,
+}
+
+impl PartialEq for CitationSwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first
+            && self.second == other.second
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn citation_switch_root(props: CitationSwitchProps) -> Element {
+    let (port, source, as_of): (Port, &'static str, &'static str) =
+        match props.gate.load(Ordering::Relaxed) {
+            1 => (props.first.clone(), "law:chunk9", "2025-01-31"),
+            2 => (props.first.clone(), "document:chunk1", "2025-01-31"),
+            3 => (props.second.clone(), "document:chunk1", "2025-01-31"),
+            _ => (props.first.clone(), "law:chunk9", "2024-02-29"),
+        };
+    CitationRecordAt(port.0, "acme".to_owned(), source.to_owned(), as_of.to_owned())
+}
+
+struct CitationNavLive {
+    dom: VirtualDom,
+    tree: Tree,
+    gate: Arc<AtomicU8>,
+}
+
+impl CitationNavLive {
+    fn start(first: Fake, second: Fake) -> Self {
+        install();
+        let gate = Arc::new(AtomicU8::new(0));
+        let props = CitationSwitchProps {
+            first: Port(Arc::new(first)),
+            second: Port(Arc::new(second)),
+            gate: gate.clone(),
+        };
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(citation_switch_root, props),
+            tree: Tree::new(),
+            gate,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn switch(&mut self, next: u8) {
+        self.gate.store(next, Ordering::Relaxed);
+        self.dom.mark_all_dirty();
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+#[test]
+fn historical_citation_navigation_after_as_of_change_drops_stale_result_and_denial() {
+    let mut live = CitationNavLive::start(Fake::sample(), Fake::failing(LegalError::Forbidden));
+    assert!(live.showing("Labour Act"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Applicable as of"), "{}", live.tree.text_of(0));
+    assert!(live.showing("2024-02-29"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Statutory quotation"), "{}", live.tree.text_of(0));
+    live.switch(1);
+    assert!(live.showing("Labour Act"), "{}", live.tree.text_of(0));
+    assert!(live.showing("2025-01-31"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("2024-02-29"), "{}", live.tree.text_of(0));
+    live.switch(2);
+    assert!(live.showing("Review NDA"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Reviewed passage text"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Labour Act"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Statutory quotation"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("def456"), "{}", live.tree.text_of(0));
+    live.switch(3);
+    assert!(live.showing("Access denied"), "{}", live.tree.text_of(0));
+    assert!(live.showing("does not include Legal"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Reviewed passage text"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("nda.txt"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("abc123"), "{}", live.tree.text_of(0));
+    live.switch(2);
+    assert!(live.showing("Review NDA"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Reviewed passage text"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Access denied"), "{}", live.tree.text_of(0));
+}
+
+#[test]
+fn historical_citation_in_flight_as_of_change_never_presents_stale_result() {
+    let first = Fake::sample();
+    first.cite_hold.store(true, Ordering::Relaxed);
+    let gate = first.cite_gate.clone();
+    let mut live = CitationNavLive::start(first, Fake::failing(LegalError::Forbidden));
+    assert!(live.showing("Loading…"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Labour Act"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("2024-02-29"), "{}", live.tree.text_of(0));
+    live.switch(1);
+    assert!(live.showing("Loading…"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Labour Act"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("2024-02-29"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("2025-01-31"), "{}", live.tree.text_of(0));
+    gate.release();
+    live.settle();
+    assert!(live.showing("Labour Act"), "{}", live.tree.text_of(0));
+    assert!(live.showing("2025-01-31"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Statutory quotation"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("2024-02-29"), "{}", live.tree.text_of(0));
+}
+
+#[derive(Clone)]
+struct RecordSwitchProps {
+    first: Port,
+    second: Port,
+    gate: Arc<AtomicU8>,
+}
+
+impl PartialEq for RecordSwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first
+            && self.second == other.second
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn matter_switch_root(props: RecordSwitchProps) -> Element {
+    let port = if props.gate.load(Ordering::Relaxed) == 1 {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    MatterRecord(port.0, "acme".to_owned(), "m1".to_owned())
+}
+
+struct RecordNavLive {
+    dom: VirtualDom,
+    tree: Tree,
+    gate: Arc<AtomicU8>,
+}
+
+impl RecordNavLive {
+    fn start(first: Fake, second: Fake) -> Self {
+        install();
+        let gate = Arc::new(AtomicU8::new(0));
+        let props = RecordSwitchProps {
+            first: Port(Arc::new(first)),
+            second: Port(Arc::new(second)),
+            gate: gate.clone(),
+        };
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(matter_switch_root, props),
+            tree: Tree::new(),
+            gate,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn switch(&mut self, next: u8) {
+        self.gate.store(next, Ordering::Relaxed);
+        self.dom.mark_all_dirty();
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+#[test]
+fn matter_record_denied_port_after_success_clears_record_and_actions_then_recovers() {
+    let mut live = RecordNavLive::start(Fake::sample(), Fake::failing(LegalError::Forbidden));
+    assert!(live.showing("Matter Alpha"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Matter Alpha description"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Change state"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Preservation hold"), "{}", live.tree.text_of(0));
+    live.switch(1);
+    assert!(live.showing("Access denied"), "{}", live.tree.text_of(0));
+    assert!(live.showing("does not include Legal"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Matter Alpha"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Matter Alpha description"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("confidential"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Change state"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Preservation hold"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Review NDA"), "{}", live.tree.text_of(0));
+    live.switch(0);
+    assert!(live.showing("Matter Alpha"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Matter Alpha description"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Change state"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Preservation hold"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Access denied"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Review NDA"), "{}", live.tree.text_of(0));
 }
 
 #[test]
@@ -1497,6 +3166,62 @@ fn releases_list_forbidden_shows_access_denied_message() {
     assert_has(&rendered, "does not include Legal");
     assert_lacks(&rendered, "Legal review");
     assert_lacks(&rendered, "evidence extract");
+}
+
+#[test]
+fn releases_list_allowed_rejects_expired_session_and_missing_without_details() {
+    let allowed = render(releases_list_root, props(Fake::sample(), ""));
+    assert_has(&allowed, "Company release acceptance");
+    assert_has(&allowed, "1.2.3");
+    assert_has(&allowed, "Legal review");
+    assert_has(&allowed, "evidence extract");
+    let expired = render(
+        releases_list_root,
+        props(Fake::failing(LegalError::Unauthorized), ""),
+    );
+    assert_has(&expired, "Sign-in required");
+    assert_has(&expired, "session has expired");
+    assert_has(&expired, "Try again");
+    assert_lacks(&expired, "Company release pending");
+    assert_lacks(&expired, "1.2.3");
+    assert_lacks(&expired, "u-admin");
+    assert_lacks(&expired, "Legal review");
+    assert_lacks(&expired, "evidence extract");
+    assert_lacks(&expired, "Submit evidence for a new Company release");
+    let missing = render(
+        releases_list_root,
+        props(Fake::failing(LegalError::NotFound), ""),
+    );
+    assert_has(&missing, "That record was not found.");
+    assert_lacks(&missing, "Try again");
+    assert_lacks(&missing, "Company release pending");
+    assert_lacks(&missing, "1.2.3");
+    assert_lacks(&missing, "u-admin");
+    assert_lacks(&missing, "Legal review");
+    assert_lacks(&missing, "evidence extract");
+    assert_lacks(&missing, "Submit evidence for a new Company release");
+}
+
+#[test]
+fn releases_list_failure_shows_error_without_release_details() {
+    let failed = render(
+        releases_list_root,
+        props(
+            Fake::failing(LegalError::Unavailable(
+                "Legal release service unavailable".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&failed, "Legal release service unavailable");
+    assert_has(&failed, "Try again");
+    assert_lacks(&failed, "Company release pending");
+    assert_lacks(&failed, "1.2.3");
+    assert_lacks(&failed, "u-admin");
+    assert_lacks(&failed, "Legal review");
+    assert_lacks(&failed, "evidence extract");
+    assert_lacks(&failed, "Submit evidence for a new Company release");
+    assert_lacks(&failed, "Submit Company release for independent review");
 }
 
 #[test]
@@ -1882,6 +3607,28 @@ impl Tree {
         self.disabled(self.field_idx(label))
     }
 
+    fn find_select(&self, idx: usize) -> Option<usize> {
+        if self.els[idx].tag == "select" {
+            return Some(idx);
+        }
+        for kid in self.els[idx].kids.clone() {
+            if let Some(found) = self.find_select(kid) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn select_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "label" && self.text_of(*idx).contains(label))
+            .and_then(|idx| self.find_select(idx))
+            .expect("select id");
+        self.id_of(node)
+    }
+
     fn submit_id(&self, needle: &str) -> ElementId {
         let node = self
             .live()
@@ -2087,12 +3834,14 @@ impl Live {
     }
 
     fn settle(&mut self) {
+        let mut idle = 0;
         for _ in 0..48 {
             self.dom.process_events();
             let mutations = self.dom.render_immediate_to_vec();
             let done = mutations.edits.is_empty();
             self.tree.apply(mutations);
-            if done {
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
                 break;
             }
         }
@@ -2155,12 +3904,14 @@ impl SubmitLive {
     }
 
     fn settle(&mut self) {
+        let mut idle = 0;
         for _ in 0..48 {
             self.dom.process_events();
             let mutations = self.dom.render_immediate_to_vec();
             let done = mutations.edits.is_empty();
             self.tree.apply(mutations);
-            if done {
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
                 break;
             }
         }
@@ -2351,12 +4102,14 @@ impl CreateLive {
     }
 
     fn settle(&mut self) {
+        let mut idle = 0;
         for _ in 0..48 {
             self.dom.process_events();
             let mutations = self.dom.render_immediate_to_vec();
             let done = mutations.edits.is_empty();
             self.tree.apply(mutations);
-            if done {
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
                 break;
             }
         }
@@ -2478,4 +4231,185 @@ fn kind_create_stale_port_deferred_submit_never_presents_old_outcome() {
     assert!(live.showing(&third_key), "{}", live.tree.text_of(0));
     assert!(!live.showing(&first_key), "{}", live.tree.text_of(0));
     assert!(!live.showing(&second_key), "{}", live.tree.text_of(0));
+}
+
+struct TransLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl TransLive {
+    fn start(fake: Fake) -> Self {
+        install();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(request_record_root, props(fake, "r1")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click_button(&mut self, needle: &str) {
+        let id = self.tree.button_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn click_submit(&mut self, needle: &str) {
+        let id = self.tree.submit_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn choose_state(&mut self, value: &str) {
+        let id = self.tree.select_id("Next state");
+        self.send(
+            "change",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn type_label(&mut self, label: &str, value: &str) {
+        let id = self.tree.field_id(label);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+
+    fn open_transition(&mut self) {
+        self.click_button("Change state…");
+        self.choose_state("review");
+        self.type_label("Reason", "Ready to review");
+    }
+}
+
+#[test]
+fn transition_pending_second_submit_reuses_held_intent() {
+    let fake = draft_request();
+    let keys = fake.trans_keys.clone();
+    let gate = fake.trans_gate.clone();
+    let mut live = TransLive::start(fake);
+    assert!(live.showing("Review NDA"), "{}", live.tree.text_of(0));
+    live.open_transition();
+    assert!(
+        live.showing("Record state change"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.click_submit("Record state change");
+    assert_eq!(keys.lock().expect("transition keys").len(), 1);
+    assert!(live.showing("Recording…"), "{}", live.tree.text_of(0));
+    assert!(
+        live.tree.button_disabled("Recording…"),
+        "pending transition submit must be disabled: {}",
+        live.tree.text_of(0)
+    );
+    assert!(live.tree.button_disabled("Cancel"));
+    assert!(live.tree.field_disabled("Reason"));
+    live.click_submit("Recording…");
+    assert_eq!(
+        keys.lock().expect("transition keys").len(),
+        1,
+        "second activation while pending must not mint a second key"
+    );
+    gate.release();
+    live.settle();
+    assert_eq!(keys.lock().expect("transition keys").len(), 1);
+    assert!(
+        live.showing("State change recorded"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("is now review (version 5)"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[test]
+fn transition_error_retry_only_when_retryable() {
+    let mut denied_fake = draft_request();
+    denied_fake.trans_error = Some(LegalError::Forbidden);
+    denied_fake.trans_gate.release();
+    let mut denied = TransLive::start(denied_fake);
+    denied.open_transition();
+    denied.click_submit("Record state change");
+    assert!(
+        denied.showing("does not include Legal"),
+        "{}",
+        denied.tree.text_of(0)
+    );
+    assert!(
+        denied.showing("Refresh record"),
+        "{}",
+        denied.tree.text_of(0)
+    );
+    assert!(
+        !denied.showing("Try again"),
+        "non-retryable transition error must not offer retry: {}",
+        denied.tree.text_of(0)
+    );
+    assert!(!denied.tree.button_disabled("Record state change"));
+    let mut unknown_fake = draft_request();
+    unknown_fake.trans_error = Some(LegalError::Unavailable(
+        "Connection broke before an answer arrived.".to_owned(),
+    ));
+    unknown_fake.trans_gate.release();
+    let mut unknown = TransLive::start(unknown_fake);
+    unknown.open_transition();
+    unknown.click_submit("Record state change");
+    assert!(
+        unknown.showing("Connection broke before an answer arrived."),
+        "{}",
+        unknown.tree.text_of(0)
+    );
+    assert!(
+        unknown.showing("Try again"),
+        "retryable transition error must offer retry: {}",
+        unknown.tree.text_of(0)
+    );
+    assert!(
+        unknown.tree.button_disabled("Record state change"),
+        "uncertain transition submit must stay locked: {}",
+        unknown.tree.text_of(0)
+    );
+    assert!(unknown.tree.button_disabled("Cancel"));
+    assert!(unknown.tree.field_disabled("Reason"));
 }

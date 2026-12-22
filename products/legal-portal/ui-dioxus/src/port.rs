@@ -545,6 +545,14 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         if (200..300).contains(&status) {
             let data = data_of(&reply.body)?;
             let preference = preference_of(&data)?;
+            let echoed = match (&input.pinned_ids, preference.pinned_ids.as_deref()) {
+                (None, None) => true,
+                (Some(want), Some(got)) => want.as_slice() == got,
+                _ => false,
+            };
+            if !echoed || preference.version < input.expected_version {
+                return Err(malformed());
+            }
             drop_retained_key(&self.pin_key, &key);
             return Ok(preference);
         }
@@ -875,9 +883,13 @@ impl<T: Transport + UploadTransport> HttpLegalPortalPort<T> {
             Attempt::Command { source, .. } => source.share_id.clone(),
             Attempt::Upload { key, .. } => key.clone(),
         };
-        if data.and_then(|value| value.get("id")).and_then(Value::as_str)
-            != Some(expected.as_str())
-        {
+        let ack = match data {
+            Some(value) if exact_keys(value, &["id"]) => {
+                value.get("id").and_then(Value::as_str)
+            }
+            _ => None,
+        };
+        if ack != Some(expected.as_str()) {
             return Err(fail(
                 "The response did not acknowledge this exact shared-document action. Check the previous result."
                     .to_owned(),
@@ -1464,6 +1476,9 @@ fn detail_of(
         Some(_) => return Err(malformed()),
         None => false,
     };
+    if from_snapshot && signing_enabled {
+        return Err(malformed());
+    }
     let doc = data.get("doc").and_then(doc_of).ok_or_else(|| {
         LegalPortalError::Unavailable("shared document unavailable in Legal portal response".into())
     })?;
@@ -2195,6 +2210,17 @@ mod tests {
         }
     }
 
+    impl UploadTransport for Scripted {
+        fn post_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.post(url, headers, &String::from_utf8_lossy(body))
+        }
+    }
+
     fn scripted_reply(status: u16, body: &str) -> Result<TransportResponse, String> {
         Ok(TransportResponse {
             status,
@@ -2909,5 +2935,112 @@ mod tests {
             header(&posts[0].1, "idempotency-key"),
             header(&posts[1].1, "idempotency-key")
         );
+    }
+
+    #[test]
+    fn snapshot_detail_rejects_signing_enabled_true() {
+        let detail = |signing: bool| {
+            serde_json::json!({
+                "billing": [],
+                "comments": [],
+                "doc": {"body": "Body text", "checksum": "sum1", "name": "NDA draft", "version": 2},
+                "envelopes": [],
+                "kind": "counsel",
+                "shareId": "s1",
+                "signingEnabled": signing,
+            })
+        };
+        let snapshot = |signing: bool| {
+            serde_json::json!({
+                "commandScope": "a".repeat(64),
+                "initial": [{
+                    "checksum": "sum1",
+                    "document_id": "d1",
+                    "expires_at": 1800000000000i64,
+                    "id": "s1",
+                    "name": "NDA draft",
+                    "user_id": null,
+                    "version": 2,
+                }],
+                "initialDetail": detail(signing),
+                "preferences": {"pinnedIds": null, "version": 1},
+            })
+        };
+        assert_eq!(snapshot_of(&snapshot(true), Some("s1")), Err(malformed()));
+        let accepted = snapshot_of(&snapshot(false), Some("s1")).expect("snapshot detail");
+        assert!(!accepted.detail.expect("selected detail").signing_enabled);
+        let direct = detail_of(&detail(true), "s1", false).expect("direct detail");
+        assert!(direct.signing_enabled);
+    }
+
+    #[test]
+    fn command_ack_with_extra_success_data_is_rejected_and_key_reused() {
+        let port = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![
+                scripted_reply(200, r#"{"data":{"id":"s1","extra":1}}"#),
+                scripted_reply(200, r#"{"data":{"id":"s1"}}"#),
+            ]),
+        );
+        assert_eq!(
+            port.do_command(&source(), &scope(), &PortalCommandInput::accept()),
+            Err(LegalPortalError::Invalid(
+                "The response did not acknowledge this exact shared-document action. Check the previous result."
+                    .into()
+            ))
+        );
+        assert!(port.pending_action(&scope()).is_some());
+        let ack = port
+            .do_command(&source(), &scope(), &PortalCommandInput::accept())
+            .expect("exact ack replay");
+        assert_eq!(ack.id, "s1");
+        assert_eq!(port.pending_action(&scope()), None);
+        let posts = port.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(
+            header(&posts[0].1, "idempotency-key"),
+            header(&posts[1].1, "idempotency-key")
+        );
+    }
+
+    #[test]
+    fn legal_portal_pins_ack_echo_mismatch_retains_key() {
+        let port = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![
+                scripted_reply(
+                    200,
+                    r#"{"data":{"pinnedIds":["share:other"],"version":2}}"#,
+                ),
+                scripted_reply(200, r#"{"data":{"pinnedIds":["share:s1"],"version":2}}"#),
+                scripted_reply(200, r#"{"data":{"pinnedIds":["share:s1"],"version":1}}"#),
+            ]),
+        );
+        let input = PreferenceInput {
+            pinned_ids: Some(vec!["share:s1".to_owned()]),
+            expected_version: 1,
+        };
+        assert_eq!(port.fetch_save_preferences(&input), Err(malformed()));
+        let saved = port.fetch_save_preferences(&input).expect("pin echo replay");
+        assert_eq!(saved.version, 2);
+        let stale = PreferenceInput {
+            pinned_ids: Some(vec!["share:s1".to_owned()]),
+            expected_version: 2,
+        };
+        assert_eq!(port.fetch_save_preferences(&stale), Err(malformed()));
+        let posts = port.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 3);
+        let key = |index: usize| {
+            header(&posts[index].1, "idempotency-key")
+                .expect("key header")
+                .to_owned()
+        };
+        assert_eq!(key(0), key(1));
+        assert_ne!(key(1), key(2));
+        assert_eq!(posts[0].2, posts[1].2);
     }
 }

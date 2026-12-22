@@ -4,10 +4,10 @@ use dioxus::prelude::*;
 use erpx_client::wire::escape;
 
 use crate::port::{
-    BillingInput, CommandSource, EnrollInput, EnvelopeRow, LegalPortalError, LegalPortalPort,
-    PendingAction, PortalCommandInput, PortalPreference, PortalPurchase, PreferenceInput, Share,
-    ShareDetail,
-    SIGNING_REFUSED, Snapshot, UploadFile, upload_media_type,
+    BillingInput, BillingRow, CommentRow, CommandSource, EnrollInput, EnvelopeRow,
+    LegalPortalError, LegalPortalPort, PendingAction, PendingKind, PortalCommandInput,
+    PortalPreference, PortalPurchase, PreferenceInput, Share, ShareDetail, SIGNING_REFUSED,
+    Snapshot, UploadFile, upload_media_type,
 };
 
 const MAX_PINS: usize = 6;
@@ -54,6 +54,14 @@ pub fn error_line(error: &LegalPortalError) -> String {
         LegalPortalError::Conflict(message) => message.clone(),
         LegalPortalError::Unavailable(message) => message.clone(),
         LegalPortalError::Invalid(message) => message.clone(),
+    }
+}
+
+fn enroll_error_line(error: &LegalPortalError) -> String {
+    match error {
+        LegalPortalError::Unauthorized => "Unable to complete enrollment. Try again.".to_owned(),
+        LegalPortalError::NotFound => "Invitation expired or unavailable.".to_owned(),
+        other => error_line(other),
     }
 }
 
@@ -306,6 +314,31 @@ fn pw_unchanged(current: &str, sent: &str) -> bool {
     current == sent
 }
 
+fn sent_comment_unchanged(sent: &PortalCommandInput, current: &str) -> bool {
+    sent.action == "comment" && sent.body.as_deref().unwrap_or("") == current
+}
+
+fn sent_billing_unchanged(sent: &PortalCommandInput, current: &BillingInput) -> bool {
+    sent.action == "billing.submit" && sent.billing.as_ref() == Some(current)
+}
+
+fn recover_file(kind: PendingKind, file: Option<UploadFile>) -> Option<UploadFile> {
+    match kind {
+        PendingKind::Upload => file,
+        PendingKind::Command => None,
+    }
+}
+
+fn recovered_comment(current: &str, rows: &[CommentRow]) -> bool {
+    !current.is_empty() && rows.iter().any(|row| row.body == current)
+}
+
+fn new_billing<'a>(rows: &'a [BillingRow], seen: &[String]) -> Vec<&'a BillingRow> {
+    rows.iter()
+        .filter(|row| !seen.iter().any(|id| id == &row.id))
+        .collect()
+}
+
 fn form_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -384,11 +417,12 @@ pub fn entry_text(view: EntryView) -> Option<(&'static str, &'static str)> {
 
 pub fn slug_ready(slug: &str) -> bool {
     !slug.is_empty()
+        && slug.len() <= 128
         && slug != "enroll"
         && slug != "continue"
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
 }
 
 pub fn page_meta() -> (&'static str, &'static str, &'static str) {
@@ -483,6 +517,13 @@ pub fn launch_target(host_key: Option<&str>, next: Option<&str>) -> Option<Strin
     Some(target)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecoverSeen {
+    draft: String,
+    comments: Option<usize>,
+    billing: Option<Vec<String>>,
+}
+
 #[derive(Clone, PartialEq)]
 enum Intent {
     Command {
@@ -496,6 +537,8 @@ enum Intent {
     Recover {
         share_id: String,
         file: Option<UploadFile>,
+        kind: PendingKind,
+        seen: RecoverSeen,
     },
 }
 
@@ -782,6 +825,8 @@ fn DetailActions(
     let mut notice = use_signal(String::new);
     let mut error = use_signal(String::new);
     let mut pending = use_signal(|| port.pending(&scope));
+    let mut held_sent = use_signal(|| None::<PortalCommandInput>);
+    let mut recover_seen = use_signal(|| None::<RecoverSeen>);
     let mut live_ctx = use_signal(|| (port.clone(), scope.clone()));
     let mut seq = use_signal(|| 0u64);
     let picked_read = use_resource(move || {
@@ -881,6 +926,43 @@ fn DetailActions(
         notice.set(String::new());
         error.set(String::new());
         pending.set(port.pending(&scope));
+        held_sent.set(None);
+        recover_seen.set(None);
+    }
+    let recover_base = recover_seen.read().clone();
+    if let Some(mut seen) = recover_base {
+        let comments_grew = seen
+            .comments
+            .is_some_and(|count| detail.comments.len() > count);
+        let billing_grew = seen
+            .billing
+            .as_ref()
+            .is_some_and(|ids| !new_billing(&detail.billing, ids).is_empty());
+        let mut consumed = false;
+        if comments_grew {
+            if let Some(count) = seen.comments
+                && *comment.peek() == seen.draft
+                && recovered_comment(
+                    &seen.draft,
+                    detail.comments.get(count..).unwrap_or(&[]),
+                )
+            {
+                comment.set(String::new());
+            }
+            seen.comments = None;
+            consumed = true;
+        }
+        if billing_grew {
+            seen.billing = None;
+            consumed = true;
+        }
+        if consumed {
+            if seen.comments.is_none() && seen.billing.is_none() {
+                recover_seen.set(None);
+            } else {
+                recover_seen.set(Some(seen));
+            }
+        }
     }
     use_effect(move || {
         if seen_id.read().as_str() == cur_id.read().as_str() {
@@ -903,6 +985,8 @@ fn DetailActions(
         picked.set(None);
         notice.set(String::new());
         error.set(String::new());
+        held_sent.set(None);
+        recover_seen.set(None);
         let mut r = picked_read;
         r.restart();
     });
@@ -924,20 +1008,19 @@ fn DetailActions(
             Some(Ok(Some(_ack))) => {
                 match &want {
                     Intent::Command { input, .. } => {
-                        if input.action == "comment"
-                            && comment.read().as_str()
-                                == input.body.as_deref().unwrap_or("")
-                        {
+                        if sent_comment_unchanged(input, &comment.read()) {
                             comment.set(String::new());
                         }
-                        if input.action == "billing.submit"
-                            && let Some(sent) = &input.billing
-                            && entry_type.read().as_str() == sent.entry_type
-                            && description.read().as_str() == sent.description
-                            && minutes.read().as_str() == sent.minutes
-                            && amount.read().as_str() == sent.amount
-                            && evidence.read().as_str() == sent.evidence
-                        {
+                        if sent_billing_unchanged(
+                            input,
+                            &BillingInput {
+                                entry_type: entry_type.read().clone(),
+                                description: description.read().clone(),
+                                minutes: minutes.read().clone(),
+                                amount: amount.read().clone(),
+                                evidence: evidence.read().clone(),
+                            },
+                        ) {
                             entry_type.set("time".to_owned());
                             description.set(String::new());
                             minutes.set("0".to_owned());
@@ -951,7 +1034,36 @@ fn DetailActions(
                             file.set(None);
                         }
                     }
-                    Intent::Recover { file: sent, .. } => {
+                    Intent::Recover {
+                        file: sent,
+                        kind,
+                        seen,
+                        ..
+                    } => {
+                        if let Some(done) = held_sent.read().clone() {
+                            if sent_comment_unchanged(&done, &comment.read()) {
+                                comment.set(String::new());
+                            }
+                            if sent_billing_unchanged(
+                                &done,
+                                &BillingInput {
+                                    entry_type: entry_type.read().clone(),
+                                    description: description.read().clone(),
+                                    minutes: minutes.read().clone(),
+                                    amount: amount.read().clone(),
+                                    evidence: evidence.read().clone(),
+                                },
+                            ) {
+                                entry_type.set("time".to_owned());
+                                description.set(String::new());
+                                minutes.set("0".to_owned());
+                                amount.set("0".to_owned());
+                                evidence.set(String::new());
+                                billing_open.set(false);
+                            }
+                        } else if *kind == PendingKind::Command {
+                            recover_seen.set(Some(seen.clone()));
+                        }
                         if let Some(sent) = sent
                             && file.read().as_ref() == Some(sent)
                         {
@@ -961,16 +1073,32 @@ fn DetailActions(
                 }
                 notice.set("The exact shared-document action was saved.".to_owned());
                 pending.set(live_port.pending(&live_scope));
+                held_sent.set(None);
                 intent.set(None);
                 refresh.call(());
             }
             Some(Ok(None)) => {
-                pending.set(live_port.pending(&live_scope));
+                let now_pending = live_port.pending(&live_scope);
+                if now_pending.is_none() {
+                    held_sent.set(None);
+                }
+                pending.set(now_pending);
                 intent.set(None);
             }
             Some(Err(problem)) => {
                 error.set(error_line(problem));
-                pending.set(live_port.pending(&live_scope));
+                let now_pending = live_port.pending(&live_scope);
+                if now_pending.is_none() {
+                    held_sent.set(None);
+                } else if let Intent::Command { input, .. } = &want {
+                    if now_pending
+                        .as_ref()
+                        .is_some_and(|action| action.kind == crate::port::PendingKind::Command)
+                    {
+                        held_sent.set(Some(input.clone()));
+                    }
+                }
+                pending.set(now_pending);
                 intent.set(None);
             }
             None => {}
@@ -1051,6 +1179,18 @@ fn DetailActions(
         .as_ref()
         .and_then(|action| action.name.clone())
         .unwrap_or_default();
+    let recover_kind = pending_now.as_ref().map(|action| action.kind);
+    let recover_seen = RecoverSeen {
+        draft: comment_now.clone(),
+        comments: Some(detail.comments.len()),
+        billing: Some(
+            detail
+                .billing
+                .iter()
+                .map(|row| row.id.clone())
+                .collect(),
+        ),
+    };
     rsx! {
         div { class: "lp-actions-col",
             if !error_now.is_empty() {
@@ -1078,7 +1218,13 @@ fn DetailActions(
                             class: "lp-btn lp-btn-ghost",
                             disabled: saving || !recover_ok || (pending_action.needs_file && file_now.is_none()),
                             onclick: move |_| {
-                                submit.call(Intent::Recover { share_id: recover_id.clone(), file: file.read().clone() });
+                                let kind = recover_kind.unwrap_or(PendingKind::Command);
+                                submit.call(Intent::Recover {
+                                    share_id: recover_id.clone(),
+                                    file: recover_file(kind, file.read().clone()),
+                                    kind,
+                                    seen: recover_seen.clone(),
+                                });
                             },
                             "Check previous result"
                         }
@@ -1553,12 +1699,7 @@ pub fn LegalEnroll(
             }
             Some(Err(error)) => {
                 notice.set(String::new());
-                problem.set(match error {
-                    LegalPortalError::Unauthorized => {
-                        "Unable to complete enrollment. Try again.".to_owned()
-                    }
-                    other => error_line(other),
-                });
+                problem.set(enroll_error_line(error));
                 intent.set(None);
             }
             None => {}
@@ -2100,14 +2241,16 @@ mod tests {
 
     use super::{
         Intent, LEAVE_IDS, Leave, billing_is_dirty, can_decline, can_download, can_sign,
-        can_view_billing, draft_dirty, guarded_leave, intent_stale, move_pin, needs_leave_confirm,
-        page_meta, pending_matches, pin_id, pw_unchanged, slug_ready, tagged, tagged_pick,
-        trap_next,
+        can_view_billing, draft_dirty, enroll_error_line, guarded_leave, intent_stale, move_pin,
+        needs_leave_confirm,
+        RecoverSeen, new_billing, page_meta, pending_matches, pin_id, pw_unchanged, recover_file,
+        recovered_comment, sent_billing_unchanged, sent_comment_unchanged, slug_ready, tagged,
+        tagged_pick, trap_next,
     };
     use crate::port::LegalPortalError;
     use crate::port::{
-        BillingRow, CommandSource, DocSummary, EnvelopeRow, PendingAction, PendingKind,
-        PortalCommandInput, PortalPurchase, ShareDetail, UploadFile,
+        BillingInput, BillingRow, CommentRow, CommandSource, DocSummary, EnvelopeRow,
+        PendingAction, PendingKind, PortalCommandInput, PortalPurchase, ShareDetail, UploadFile,
     };
 
     #[test]
@@ -2148,6 +2291,9 @@ mod tests {
         assert!(!slug_ready("continue"));
         assert!(!slug_ready("ac/me"));
         assert!(!slug_ready("ac me"));
+        assert!(!slug_ready("ACME"));
+        assert!(slug_ready(&"a".repeat(128)));
+        assert!(!slug_ready(&"a".repeat(129)));
     }
 
     #[test]
@@ -2250,10 +2396,114 @@ mod tests {
     }
 
     #[test]
+    fn enroll_denied_shows_invitation_message_not_shared_document() {
+        assert_eq!(
+            enroll_error_line(&LegalPortalError::NotFound),
+            "Invitation expired or unavailable."
+        );
+        assert_eq!(
+            enroll_error_line(&LegalPortalError::Unauthorized),
+            "Unable to complete enrollment. Try again."
+        );
+        assert_eq!(
+            enroll_error_line(&LegalPortalError::Forbidden(
+                "Continue invitation enrollment on ERPX Account.".to_owned()
+            )),
+            "Continue invitation enrollment on ERPX Account."
+        );
+        assert_eq!(
+            enroll_error_line(&LegalPortalError::Conflict("already accepted".to_owned())),
+            "already accepted"
+        );
+        assert_eq!(
+            enroll_error_line(&LegalPortalError::Invalid("bad name".to_owned())),
+            "bad name"
+        );
+        assert_eq!(
+            enroll_error_line(&LegalPortalError::Unavailable(
+                "Unable to complete enrollment. Try again.".to_owned()
+            )),
+            "Unable to complete enrollment. Try again."
+        );
+    }
+
+    #[test]
     fn enroll_pw_cleared_only_when_field_matches_submitted() {
         assert!(pw_unchanged("correct horse battery", "correct horse battery"));
         assert!(!pw_unchanged("edited mid-flight", "correct horse battery"));
         assert!(!pw_unchanged("", "correct horse battery"));
+    }
+
+    #[test]
+    fn sent_fields_clear_only_when_unchanged() {
+        let comment = PortalCommandInput::comment("hello".to_owned());
+        assert!(sent_comment_unchanged(&comment, "hello"));
+        assert!(!sent_comment_unchanged(&comment, "edited"));
+        assert!(!sent_comment_unchanged(&comment, ""));
+        assert!(!sent_comment_unchanged(&PortalCommandInput::accept(), ""));
+        let billing = BillingInput {
+            entry_type: "time".to_owned(),
+            description: "Work done".to_owned(),
+            minutes: "30".to_owned(),
+            amount: "0".to_owned(),
+            evidence: "Timesheet".to_owned(),
+        };
+        let sent = PortalCommandInput::billing(billing.clone());
+        assert!(sent_billing_unchanged(&sent, &billing));
+        let mut edited = billing.clone();
+        edited.minutes = "31".to_owned();
+        assert!(!sent_billing_unchanged(&sent, &edited));
+        assert!(!sent_billing_unchanged(&comment, &billing));
+    }
+
+    #[test]
+    fn recover_file_only_for_upload_and_recovered_rows_match() {
+        let file = UploadFile {
+            name: "x.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Arc::new(vec![1]),
+        };
+        assert_eq!(
+            recover_file(PendingKind::Command, Some(file.clone())),
+            None
+        );
+        assert_eq!(
+            recover_file(PendingKind::Upload, Some(file.clone())),
+            Some(file)
+        );
+        assert_eq!(recover_file(PendingKind::Upload, None), None);
+        let comments = vec![CommentRow {
+            body: "hello".to_owned(),
+            created_at: 1,
+        }];
+        assert!(recovered_comment("hello", &comments));
+        assert!(!recovered_comment("edited", &comments));
+        assert!(!recovered_comment("", &comments));
+        let rows = vec![
+            BillingRow {
+                id: "b1".to_owned(),
+                title: "Work done".to_owned(),
+                state: "draft".to_owned(),
+                minutes: "30".to_owned(),
+                amount: "0".to_owned(),
+            },
+            BillingRow {
+                id: "b0".to_owned(),
+                title: "Work done".to_owned(),
+                state: "draft".to_owned(),
+                minutes: "30".to_owned(),
+                amount: "0".to_owned(),
+            },
+        ];
+        let fresh = new_billing(&rows, &["b0".to_owned()]);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].id, "b1");
+        assert!(new_billing(&rows, &["b0".to_owned(), "b1".to_owned()]).is_empty());
+        let reversed: Vec<BillingRow> = rows.iter().rev().cloned().collect();
+        let fresh_reversed = new_billing(&reversed, &["b0".to_owned()]);
+        assert_eq!(fresh_reversed.len(), 1);
+        assert_eq!(fresh_reversed[0].id, "b1");
+        assert_eq!(new_billing(&rows, &[]).len(), 2);
     }
 
     #[test]
@@ -2294,6 +2544,12 @@ mod tests {
         let recover = Intent::Recover {
             share_id: "s1".to_owned(),
             file: None,
+            kind: PendingKind::Command,
+            seen: RecoverSeen {
+                draft: String::new(),
+                comments: Some(0),
+                billing: Some(vec!["b0".to_owned()]),
+            },
         };
         assert!(!intent_stale(&recover, "s1"));
         assert!(intent_stale(&recover, "s2"));

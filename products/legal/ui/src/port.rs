@@ -6,7 +6,8 @@ use std::sync::Mutex;
 
 use erpx_client::{Context, ContextIdentity, Transport, TransportResponse, new_intent_nonce};
 use erpx_client::wire::{
-    command_key, error_code, error_fields, error_message, escape, valid_command_key,
+    command_key, data_envelope, error_code, error_fields, error_message, escape,
+    valid_command_key,
 };
 use serde_json::Value;
 
@@ -151,6 +152,20 @@ pub struct WorkRoleChoices {
     pub selected_version: i64,
     pub valid: bool,
     pub options: Vec<WorkRoleOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContinueRequest {
+    pub next: Option<String>,
+    pub company_id: Option<String>,
+    pub resume: bool,
+    pub account: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContinueOutcome {
+    Navigate(String),
+    Resumed { ok: bool, user_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1362,6 +1377,56 @@ pub fn work_role_pick_still_valid(
                 option.assignment_id == assignment_id
                     && option.assignment_version == assignment_version
             })
+}
+
+fn continue_next_ok(next: &str) -> bool {
+    let lowered = next.to_ascii_lowercase();
+    next.starts_with('/')
+        && !next.starts_with("//")
+        && next.chars().count() <= 4096
+        && !lowered.contains("%2f")
+        && !lowered.contains("%5c")
+        && !(0..32).any(|byte| lowered.contains(&format!("%{byte:02x}")))
+        && !next.chars().any(|ch| {
+            ch == '\\' || ch.is_whitespace() || (ch as u32) <= 0x1f || (ch as u32) == 0x7f
+        })
+}
+
+fn continue_account_ok(account: &str) -> bool {
+    !account.is_empty()
+        && account.len() <= 256
+        && account.chars().all(|ch| (' '..='~').contains(&ch))
+}
+
+fn resumed_of(body: &str, expected_origin: &str) -> Result<(bool, String), LegalError> {
+    let malformed = || {
+        LegalError::Unavailable("malformed account continuation in Legal response".into())
+    };
+    if body.len() > 65_536 {
+        return Err(malformed());
+    }
+    let (nonce, content) = body
+        .strip_prefix("<!doctype html><meta charset=\"utf-8\"><script nonce=\"")
+        .and_then(|part| part.split_once("\">parent.postMessage("))
+        .ok_or_else(malformed)?;
+    if nonce.is_empty() || !nonce.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'+' | b'/')) {
+        return Err(malformed());
+    }
+    let args = content.strip_suffix(")</script>").ok_or_else(malformed)?;
+    let (value, origin): (Value, String) =
+        serde_json::from_str(&format!("[{args}]")).map_err(|_| malformed())?;
+    if expected_origin.is_empty() || origin != expected_origin {
+        return Err(malformed());
+    }
+    if value.get("type").and_then(Value::as_str) != Some("erpx:account-resumed") {
+        return Err(malformed());
+    }
+    let ok = value.get("ok").and_then(Value::as_bool).ok_or_else(malformed)?;
+    let user_id = text_of(&value, "userId").ok_or_else(malformed)?;
+    if !continue_account_ok(&user_id) {
+        return Err(malformed());
+    }
+    Ok((ok, user_id))
 }
 
 pub fn checked_reason(reason: &str) -> Option<String> {
@@ -3243,7 +3308,19 @@ pub fn text_review_approve_key(
 
 pub fn checked_source(source: &str) -> Option<String> {
     let source = js_trim(source);
-    if !source.is_empty() && source.chars().count() <= 200 && !source.chars().any(char::is_control) {
+    if !source.is_empty() && source.encode_utf16().count() <= 200 && !source.chars().any(char::is_control) {
+        Some(source.to_owned())
+    } else {
+        None
+    }
+}
+
+fn exact_source(source: &str) -> Option<String> {
+    if !source.is_empty()
+        && !js_trim(source).is_empty()
+        && source.encode_utf16().count() <= 200
+        && !source.chars().any(char::is_control)
+    {
         Some(source.to_owned())
     } else {
         None
@@ -4340,6 +4417,18 @@ pub trait LegalPort: Send + Sync {
         })
     }
 
+    fn account_continue<'a>(
+        &'a self,
+        request: &'a ContinueRequest,
+    ) -> Fut<'a, ContinueOutcome> {
+        let _ = request;
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "account continuation is unavailable".into(),
+            ))
+        })
+    }
+
     fn list_laws<'a>(&'a self, rule_id: &'a str) -> Fut<'a, LawCorpus> {
         let _ = rule_id;
         Box::pin(async move {
@@ -4759,6 +4848,10 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, ReleaseRevokeReceipt> {
         let _ = (expected_version, key);
         self.revoke_release(id, reason)
+    }
+
+    fn inbox_record<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        Box::pin(async { Err(LegalError::Unauthorized) })
     }
 
     fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>>;
@@ -6301,7 +6394,7 @@ impl<T: Transport> HttpLegalPort<T> {
     fn finish_intent<R>(&self, key: &str, reused: bool, result: &Result<R, LegalError>) {
         let drop = match result {
             Ok(_) => true,
-            Err(LegalError::Invalid(_)) => true,
+            Err(LegalError::Invalid(_)) => !reused,
             Err(LegalError::Conflict(_)) => !reused,
             Err(LegalError::NotFound) => !reused,
             Err(LegalError::Forbidden) => !reused,
@@ -6462,6 +6555,93 @@ impl<T: Transport> HttpLegalPort<T> {
         })
     }
 
+    fn continue_url(&self, request: &ContinueRequest) -> Result<String, LegalError> {
+        if let Some(next) = request.next.as_deref() {
+            if !continue_next_ok(next) {
+                return Err(LegalError::Invalid(
+                    "choose a current Legal continuation path".into(),
+                ));
+            }
+        }
+        if let Some(company_id) = request.company_id.as_deref() {
+            if !work_role_company_ok(company_id) {
+                return Err(LegalError::Invalid(
+                    "choose a current Legal company to continue".into(),
+                ));
+            }
+        }
+        if let Some(account) = request.account.as_deref() {
+            if !continue_account_ok(account) {
+                return Err(LegalError::Invalid(
+                    "choose the signed-in Legal account to continue".into(),
+                ));
+            }
+        }
+        if request.resume && request.account.is_none() {
+            return Err(LegalError::Invalid(
+                "resume continuation requires the account".into(),
+            ));
+        }
+        let mut url = format!("{}/account/continue", self.base);
+        let mut query = String::new();
+        if let Some(next) = &request.next {
+            query.push_str(&format!("next={}", escape(next)));
+        }
+        if let Some(company_id) = &request.company_id {
+            if !query.is_empty() {
+                query.push('&');
+            }
+            query.push_str(&format!("companyId={}", escape(company_id)));
+        }
+        if request.resume {
+            if !query.is_empty() {
+                query.push('&');
+            }
+            query.push_str("resume=1");
+            if let Some(account) = &request.account {
+                query.push_str(&format!("&account={}", escape(account)));
+            }
+        }
+        if !query.is_empty() {
+            url.push('?');
+            url.push_str(&query);
+        }
+        Ok(url)
+    }
+
+    fn fetch_account_continue(
+        &self,
+        request: &ContinueRequest,
+    ) -> Result<ContinueOutcome, LegalError> {
+        let url = self.continue_url(request)?;
+        if !request.resume {
+            return Ok(ContinueOutcome::Navigate(url));
+        }
+        let account = request.account.as_deref().unwrap_or_default().to_owned();
+        let reply = self
+            .transport
+            .get(&url, &self.send_headers())
+            .map_err(FetchError::Transport)
+            .map_err(FetchError::into_error);
+        let reply = match reply {
+            Err(error) => return Err(error),
+            Ok(reply) if (200..300).contains(&reply.status) => reply,
+            Ok(reply) => {
+                let status = reply.status;
+                let (code, message) = error_fields(&reply.body);
+                return Err(FetchError::Http {
+                    status,
+                    code,
+                    message: message.unwrap_or_else(|| format!("http {status}")),
+                }
+                .into_error());
+            }
+        };
+        let (ok, user_id) = resumed_of(&reply.body, &self.base)?;
+        let ok = ok && user_id == account;
+        Ok(ContinueOutcome::Resumed { ok, user_id })
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
@@ -6539,6 +6719,9 @@ impl<T: Transport> HttpLegalPort<T> {
             suffix.push_str(&format!("&state={}", escape(state)));
         }
         if mine {
+            if self.context_user.is_none() && !self.slug.is_empty() {
+                return Err(LegalError::Unauthorized);
+            }
             suffix.push_str("&mine=true");
         }
         let reply = self.get(&suffix)?;
@@ -6552,7 +6735,14 @@ impl<T: Transport> HttpLegalPort<T> {
             let record = record_of(row).ok_or_else(|| {
                 LegalError::Unavailable("malformed record row in Legal response".into())
             })?;
-            if record.kind != kind || (!state.is_empty() && record.state != state) {
+            if record.kind != kind
+                || (!state.is_empty() && record.state != state)
+                || (mine
+                    && self
+                        .context_user
+                        .as_deref()
+                        .is_some_and(|user| record.owner_id != user))
+            {
                 return Err(LegalError::Unavailable(
                     "malformed record row in Legal response".into(),
                 ));
@@ -6567,7 +6757,7 @@ impl<T: Transport> HttpLegalPort<T> {
             .get("page")
             .and_then(Value::as_i64)
             .ok_or_else(|| LegalError::Unavailable("missing page in Legal response".into()))?;
-        if total < 0 || shown < 1 || items.len() as i64 > PAGE_SIZE {
+        if total < 0 || shown != page || items.len() as i64 > PAGE_SIZE {
             return Err(LegalError::Unavailable(
                 "malformed page in Legal response".into(),
             ));
@@ -6586,6 +6776,10 @@ impl<T: Transport> HttpLegalPort<T> {
                 "unsupported legal kind: {kind}"
             )));
         }
+        Ok(self.fetch_inbox_record(id)?.filter(|detail| detail.record.kind == kind))
+    }
+
+    fn fetch_inbox_record(&self, id: &str) -> Result<Option<LegalDetail>, LegalError> {
         detail_id(id)?;
         let suffix = format!("/records/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["LEGAL_NOT_FOUND"])? else {
@@ -6603,9 +6797,6 @@ impl<T: Transport> HttpLegalPort<T> {
             return Err(LegalError::Unavailable(
                 "record id mismatch in Legal response".into(),
             ));
-        }
-        if record.kind != kind {
-            return Ok(None);
         }
         Ok(Some(LegalDetail {
             doc_count: count_of(&data, "documents")?,
@@ -6735,10 +6926,9 @@ impl<T: Transport> HttpLegalPort<T> {
         source_id: &str,
         as_of: &str,
     ) -> Result<Option<LegalCitation>, LegalError> {
-        let source = checked_source(source_id).ok_or_else(|| {
+        let source = exact_source(source_id).ok_or_else(|| {
             LegalError::Invalid("choose a current Legal citation source".into())
         })?;
-        let as_of = js_trim(as_of);
         if !as_of.is_empty() && !valid_citation_date(as_of) {
             return Err(LegalError::Invalid(
                 "use a Gregorian date in YYYY-MM-DD form".into(),
@@ -6810,7 +7000,8 @@ impl<T: Transport> HttpLegalPort<T> {
         let reply = self.get(&suffix)?;
         let root: Value = serde_json::from_str(&reply.body)
             .map_err(|error| LegalError::Unavailable(error.to_string()))?;
-        law_corpus_of(&root, &rule_id).ok_or_else(|| {
+        let company_id = self.context.as_ref().map(|context| context.company());
+        law_corpus_of(&root, &rule_id, company_id).ok_or_else(|| {
             LegalError::Unavailable("malformed laws in Legal response".into())
         })
     }
@@ -7484,8 +7675,14 @@ impl<T: Transport> HttpLegalPort<T> {
             .ok_or_else(|| {
                 LegalError::Unavailable("malformed text reviews in Legal response".into())
             })?;
+        let company_id = self.context.as_ref().map(|context| context.company());
         let mut reviews = Vec::with_capacity(rows.len());
         for row in rows {
+            if !law_company_ok(row, company_id) {
+                return Err(LegalError::Unavailable(
+                    "malformed text reviews in Legal response".into(),
+                ));
+            }
             let review = text_review_of(row).ok_or_else(|| {
                 LegalError::Unavailable("malformed text reviews in Legal response".into())
             })?;
@@ -7787,7 +7984,7 @@ impl<T: Transport> HttpLegalPort<T> {
             let row_kind = row.get("kind").and_then(Value::as_str);
             if !row.is_object()
                 || row_owner != Some(owner.as_str())
-                || !row_kind.is_some_and(valid_kind)
+                || !row_kind.is_some_and(|kind| matches!(kind, "rule" | "template"))
             {
                 return Err(LegalError::Invalid(
                     "preview the Thailand drafts before importing them".into(),
@@ -8849,6 +9046,7 @@ impl<T: Transport> HttpLegalPort<T> {
             )));
         }
         detail_id(id)?;
+        self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
         let suffix = format!("/references/{}", escape(id));
         let reply = self.get(&suffix)?;
         let root: Value = serde_json::from_str(&reply.body)
@@ -10885,7 +11083,8 @@ impl<T: Transport> HttpLegalPort<T> {
         let reply = self.get(&suffix)?;
         let root: Value = serde_json::from_str(&reply.body)
             .map_err(|error| LegalError::Unavailable(error.to_string()))?;
-        retention_state_of(&root).ok_or_else(|| {
+        let company_id = self.context.as_ref().map(|context| context.company());
+        retention_state_of(&root, id, company_id).ok_or_else(|| {
             LegalError::Unavailable("malformed retention in Legal response".into())
         })
     }
@@ -11293,22 +11492,27 @@ impl<T: Transport> HttpLegalPort<T> {
         self.retention_receipt(&reply, id, expected_version)
     }
 
-    fn fetch_governance(&self, suffix: &str) -> Result<GovernanceState, LegalError> {
+    fn fetch_governance(
+        &self,
+        suffix: &str,
+        item_id: Option<&str>,
+    ) -> Result<GovernanceState, LegalError> {
         let reply = self.get(suffix)?;
         let root: Value = serde_json::from_str(&reply.body)
             .map_err(|error| LegalError::Unavailable(error.to_string()))?;
-        governance_state_of(&root).ok_or_else(|| {
+        let company_id = self.context.as_ref().map(|context| context.company());
+        governance_state_of(&root, company_id, item_id).ok_or_else(|| {
             LegalError::Unavailable("malformed governance in Legal response".into())
         })
     }
 
     fn fetch_governance_state(&self, id: &str) -> Result<GovernanceState, LegalError> {
         detail_id(id)?;
-        self.fetch_governance(&format!("/governance/{}", escape(id)))
+        self.fetch_governance(&format!("/governance/{}", escape(id)), Some(id))
     }
 
     fn fetch_governance_forms(&self) -> Result<Vec<IntakeForm>, LegalError> {
-        Ok(self.fetch_governance("/governance")?.forms)
+        Ok(self.fetch_governance("/governance", None)?.forms)
     }
 
     fn governance_reason(&self, kind: &str, id: &str, reason: &str) -> Result<String, LegalError> {
@@ -14286,8 +14490,12 @@ fn record_reference_of(row: &Value) -> Option<RecordReference> {
     if !row.is_object() {
         return None;
     }
+    let target_module = nonempty_text(row, "target_module")?;
+    if !valid_reference_kind(&target_module) {
+        return None;
+    }
     Some(RecordReference {
-        target_module: nonempty_text(row, "target_module")?,
+        target_module,
         target_id: nonempty_text(row, "target_id")?,
     })
 }
@@ -14789,10 +14997,20 @@ fn law_impact_of(row: &Value) -> Option<LawImpact> {
     })
 }
 
-fn law_count_of(rows: &[Value], rule_id: &str, item_key: &str, chunk: bool) -> Option<usize> {
+fn law_company_ok(row: &Value, company_id: Option<&str>) -> bool {
+    match company_id {
+        None => true,
+        Some(company_id) => nonempty_text(row, "company_id").as_deref() == Some(company_id),
+    }
+}
+
+fn law_count_of(rows: &[Value], rule_id: &str, item_key: &str, chunk: bool, company_id: Option<&str>) -> Option<usize> {
     let mut count = 0_usize;
     for row in rows {
         if !row.is_object() || nonempty_text(row, "id").is_none() {
+            return None;
+        }
+        if !law_company_ok(row, company_id) {
             return None;
         }
         let item_id = nonempty_text(row, item_key)?;
@@ -14813,7 +15031,7 @@ fn law_count_of(rows: &[Value], rule_id: &str, item_key: &str, chunk: bool) -> O
     Some(count)
 }
 
-fn law_corpus_of(root: &Value, rule_id: &str) -> Option<LawCorpus> {
+fn law_corpus_of(root: &Value, rule_id: &str, company_id: Option<&str>) -> Option<LawCorpus> {
     if !root.is_object() {
         return None;
     }
@@ -14821,6 +15039,9 @@ fn law_corpus_of(root: &Value, rule_id: &str) -> Option<LawCorpus> {
     let mut sources = Vec::new();
     for row in root.get("sources")?.as_array()? {
         let source = law_source_of(row)?;
+        if !law_company_ok(row, company_id) {
+            return None;
+        }
         if !rule_id.is_empty() && source.rule_id != rule_id {
             return None;
         }
@@ -14829,6 +15050,9 @@ fn law_corpus_of(root: &Value, rule_id: &str) -> Option<LawCorpus> {
     let mut revisions = Vec::new();
     for row in root.get("revisions")?.as_array()? {
         let revision = law_revision_of(row)?;
+        if !law_company_ok(row, company_id) {
+            return None;
+        }
         if !rule_id.is_empty() && revision.rule_id != rule_id {
             return None;
         }
@@ -14837,16 +15061,22 @@ fn law_corpus_of(root: &Value, rule_id: &str) -> Option<LawCorpus> {
     let mut applicability = Vec::new();
     for row in root.get("applicability")?.as_array()? {
         let entry = law_applicability_of(row)?;
+        if !law_company_ok(row, company_id) {
+            return None;
+        }
         if !rule_id.is_empty() && entry.rule_id != rule_id {
             return None;
         }
         applicability.push(entry);
     }
-    let text_review_count = law_count_of(root.get("textReviews")?.as_array()?, rule_id, "item_id", false)?;
-    let chunk_count = law_count_of(root.get("chunks")?.as_array()?, rule_id, "item_id", true)?;
+    let text_review_count = law_count_of(root.get("textReviews")?.as_array()?, rule_id, "item_id", false, company_id)?;
+    let chunk_count = law_count_of(root.get("chunks")?.as_array()?, rule_id, "item_id", true, company_id)?;
     let mut checks = Vec::new();
     for row in root.get("checks")?.as_array()? {
         let check = law_check_of(row)?;
+        if !law_company_ok(row, company_id) {
+            return None;
+        }
         if !rule_id.is_empty() && check.rule_id != rule_id {
             return None;
         }
@@ -14854,7 +15084,20 @@ fn law_corpus_of(root: &Value, rule_id: &str) -> Option<LawCorpus> {
     }
     let mut impacts = Vec::new();
     for row in root.get("impacts")?.as_array()? {
-        impacts.push(law_impact_of(row)?);
+        let impact = law_impact_of(row)?;
+        let own = match row.get("rule_id") {
+            Some(_) if !rule_id.is_empty() => {
+                nonempty_text(row, "rule_id").as_deref() == Some(rule_id)
+            }
+            _ if company_id.is_some() => {
+                checks.iter().any(|check| check.id == impact.check_id)
+            }
+            _ => checks.iter().any(|check| check.id == impact.check_id) || checks.len() >= 200,
+        };
+        if !own {
+            return None;
+        }
+        impacts.push(impact);
     }
     Some(LawCorpus {
         notice,
@@ -15139,7 +15382,7 @@ fn destruction_of(row: &Value) -> Option<DestructionRequest> {
     })
 }
 
-fn retention_state_of(root: &Value) -> Option<RetentionState> {
+fn retention_state_of(root: &Value, id: &str, company_id: Option<&str>) -> Option<RetentionState> {
     if !root.is_object() {
         return None;
     }
@@ -15149,11 +15392,27 @@ fn retention_state_of(root: &Value) -> Option<RetentionState> {
     }
     let mut policies = Vec::with_capacity(policy_rows.len());
     for row in policy_rows {
+        if !law_company_ok(row, company_id) {
+            return None;
+        }
         policies.push(retention_policy_of(row)?);
     }
     let assignment = match root.get("assignment")? {
         Value::Null => None,
-        value => Some(retention_assignment_of(value)?),
+        value => {
+            if nonempty_text(value, "item_id").as_deref() != Some(id) {
+                return None;
+            }
+            let assignment = retention_assignment_of(value)?;
+            if company_id.is_some()
+                && !policies
+                    .iter()
+                    .any(|policy| policy.id == assignment.policy_id)
+            {
+                return None;
+            }
+            Some(assignment)
+        }
     };
     let request_rows = root.get("requests")?.as_array()?;
     if request_rows.len() > 100 {
@@ -15161,7 +15420,18 @@ fn retention_state_of(root: &Value) -> Option<RetentionState> {
     }
     let mut requests = Vec::with_capacity(request_rows.len());
     for row in request_rows {
-        requests.push(destruction_of(row)?);
+        if nonempty_text(row, "item_id").as_deref() != Some(id) {
+            return None;
+        }
+        let request = destruction_of(row)?;
+        if company_id.is_some()
+            && !policies
+                .iter()
+                .any(|policy| policy.id == request.policy_id)
+        {
+            return None;
+        }
+        requests.push(request);
     }
     Some(RetentionState {
         policies,
@@ -15249,7 +15519,11 @@ fn signing_authority_of(row: &Value) -> Option<SigningAuthority> {
     })
 }
 
-fn governance_state_of(root: &Value) -> Option<GovernanceState> {
+fn governance_state_of(
+    root: &Value,
+    company_id: Option<&str>,
+    item_id: Option<&str>,
+) -> Option<GovernanceState> {
     if !root.is_object() {
         return None;
     }
@@ -15259,6 +15533,9 @@ fn governance_state_of(root: &Value) -> Option<GovernanceState> {
     }
     let mut forms = Vec::with_capacity(form_rows.len());
     for row in form_rows {
+        if !law_company_ok(row, company_id) {
+            return None;
+        }
         forms.push(intake_form_of(row)?);
     }
     let authority_rows = root.get("authorities")?.as_array()?;
@@ -15267,7 +15544,14 @@ fn governance_state_of(root: &Value) -> Option<GovernanceState> {
     }
     let mut authorities = Vec::with_capacity(authority_rows.len());
     for row in authority_rows {
-        authorities.push(signing_authority_of(row)?);
+        if !law_company_ok(row, company_id) {
+            return None;
+        }
+        let authority = signing_authority_of(row)?;
+        if item_id.is_some_and(|item| authority.item_id != item) {
+            return None;
+        }
+        authorities.push(authority);
     }
     Some(GovernanceState { forms, authorities })
 }
@@ -15471,11 +15755,7 @@ fn thailand_preview_of(data: &Value, sent: usize) -> Option<ThailandPreview> {
 }
 
 fn data_of(body: &str) -> Result<Value, LegalError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| LegalError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| LegalError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(LegalError::Unavailable)
 }
 
 fn auxiliary_of(body: &str) -> Result<Value, LegalError> {
@@ -15622,6 +15902,13 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         company_id: &'a str,
     ) -> Fut<'a, WorkRoleChoices> {
         Box::pin(async move { self.fetch_work_role_choices(company_id) })
+    }
+
+    fn account_continue<'a>(
+        &'a self,
+        request: &'a ContinueRequest,
+    ) -> Fut<'a, ContinueOutcome> {
+        Box::pin(async move { self.fetch_account_continue(request) })
     }
 
     fn list_laws<'a>(&'a self, rule_id: &'a str) -> Fut<'a, LawCorpus> {
@@ -16003,6 +16290,15 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
     ) -> Fut<'a, ReleaseRevokeReceipt> {
         Box::pin(async move {
             self.fetch_revoke_release_exact(id, reason, expected_version, key)
+        })
+    }
+
+    fn inbox_record<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        Box::pin(async move {
+            if self.context.is_none() || self.context_user.is_none() {
+                return Err(LegalError::Unauthorized);
+            }
+            self.fetch_inbox_record(id)
         })
     }
 
@@ -17625,6 +17921,7 @@ mod tests {
     enum SeqStep {
         Fail,
         Malformed,
+        BadRequest,
         Echo,
     }
 
@@ -17667,6 +17964,11 @@ mod tests {
                 Some(SeqStep::Malformed) => Ok(TransportResponse {
                     status: 200,
                     body: "{}".to_owned(),
+                }),
+                Some(SeqStep::BadRequest) => Ok(TransportResponse {
+                    status: 400,
+                    body: r#"{"error":{"code":"VALIDATION","message":"stale version"}}"#
+                        .to_owned(),
                 }),
                 Some(SeqStep::Echo) => {
                     let key = headers
@@ -17736,6 +18038,28 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(key_of(&calls[0].0), key_of(&calls[1].0));
         assert_eq!(calls[0].1, calls[1].1);
+        assert_eq!(done.id, key_of(&calls[0].0).expect("first key"));
+    }
+
+    #[test]
+    fn create_kind_reused_invalid_retry_retains_held_key() {
+        let seq = Seq::new(vec![SeqStep::Fail, SeqStep::BadRequest, SeqStep::Echo]);
+        let p = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], seq.clone());
+        let first = run(p.create_kind(&request_create()))
+            .expect_err("lost create response must fail");
+        assert!(matches!(first, LegalError::Unavailable(_)), "{first:?}");
+        let rejected = run(p.create_kind(&request_create()))
+            .expect_err("replayed create rejected must fail");
+        assert!(matches!(rejected, LegalError::Invalid(_)), "{rejected:?}");
+        let blocked = run(p.create_kind(&matter_create()))
+            .expect_err("changed payload while held must fail");
+        assert!(matches!(blocked, LegalError::Invalid(_)), "{blocked:?}");
+        assert_eq!(seq.calls().len(), 2, "blocked retry must not send");
+        let done = run(p.create_kind(&request_create())).expect("create retry");
+        let calls = seq.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(key_of(&calls[0].0), key_of(&calls[2].0));
+        assert_eq!(calls[0].1, calls[2].1);
         assert_eq!(done.id, key_of(&calls[0].0).expect("first key"));
     }
 
@@ -18676,6 +19000,762 @@ mod tests {
         let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
         assert_eq!(
             run(denied.activity_kind("matter", "m1")).expect_err("denied activity"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_workspace_list_scopes_holding_kind_page_and_denied() {
+        let row = |id: &str, kind: &str| -> String {
+            format!(
+                r#"{{"id":"{id}","kind":"{kind}","title":"Review","description":"d","classification":"internal","jurisdiction":"Thailand","priority":"high","due_date":"2027-01-31","owner_id":"u1","state":"active"}}"#
+            )
+        };
+        let body = |id: &str, kind: &str| -> String {
+            format!(
+                r#"{{"data":{{"records":[{}],"total":1,"page":1}},"context":{{}}}}"#,
+                row(id, kind)
+            )
+        };
+        let dual = Dual::new(&body("r1", "request"), "{}");
+        let page = run(dual_port(dual.clone()).list_requests(1)).expect("request workspace list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "r1");
+        assert_eq!(page.items[0].kind, "request");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.page, 1);
+        assert!(!page.has_more);
+        let calls = dual.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records?kind=request&page=1"
+        );
+        let dual = Dual::new(&body("c1", "contract"), "{}");
+        let page = run(dual_port(dual.clone()).list_contracts(1)).expect("contract workspace list");
+        assert_eq!(page.items[0].kind, "contract");
+        assert_eq!(
+            dual.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records?kind=contract&page=1"
+        );
+        let dual = Dual::new(&body("m1", "matter"), "{}");
+        let page = run(dual_port(dual.clone()).list_kind("matter", 1)).expect("matter workspace list");
+        assert_eq!(page.items[0].kind, "matter");
+        assert_eq!(
+            dual.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records?kind=matter&page=1"
+        );
+        let dual = Dual::new(&body("r1", "request"), "{}");
+        assert_eq!(
+            run(dual_port(dual).list_contracts(1)).expect_err("kind mismatch"),
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        );
+        let dual = Dual::new("{}", "{}");
+        assert_eq!(
+            run(dual_port(dual.clone()).list_kind("bogus", 1)).expect_err("unsupported kind"),
+            LegalError::Invalid("unsupported legal kind: bogus".into())
+        );
+        assert_eq!(
+            run(dual_port(dual.clone()).list_requests(0)).expect_err("page below one"),
+            LegalError::Invalid("page must be at least 1".into())
+        );
+        assert!(dual.calls().is_empty());
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.list_requests(1)).expect_err("denied workspace list"),
+            LegalError::Forbidden
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.list_kind("matter", 1)).expect_err("denied matter list"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_matter_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("matter"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active");
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_kind("matter", "m1"))
+            .expect("matter detail")
+            .expect("matter record present");
+        assert_eq!(detail.record.id, "m1");
+        assert_eq!(detail.record.kind, "matter");
+        assert_eq!(
+            dual.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records/m1"
+        );
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("matter", "m1"))
+            .expect("matter activity")
+            .expect("matter activity present");
+        assert_eq!(act.id, "m1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("matter", "m1"))
+                .expect("matter facts")
+                .expect("matter facts present")
+                .id,
+            "m1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("matter", "other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("contract", "m1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("matter", "m1")).expect_err("denied matter"),
+            LegalError::Forbidden
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.facts_kind("matter", "m1")).expect_err("denied matter facts"),
+            LegalError::Forbidden
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.activity_kind("matter", "m1")).expect_err("denied matter activity"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_obligation_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("obligation"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"obligation""#)
+            .replace(r#""id":"m1""#, r#""id":"o1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual).get_kind("obligation", "o1"))
+            .expect("obligation detail")
+            .expect("obligation record present");
+        assert_eq!(detail.record.id, "o1");
+        assert_eq!(detail.record.kind, "obligation");
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("obligation", "o1"))
+            .expect("obligation activity")
+            .expect("obligation activity present");
+        assert_eq!(act.id, "o1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("obligation", "other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("contract", "o1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("obligation", "o1")).expect_err("denied obligation"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_ip_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("ip"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"ip""#)
+            .replace(r#""id":"m1""#, r#""id":"ip1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_kind("ip", "ip1"))
+            .expect("ip detail")
+            .expect("ip record present");
+        assert_eq!(detail.record.id, "ip1");
+        assert_eq!(detail.record.kind, "ip");
+        assert!(dual.calls()[0].1.ends_with("/legal/records/ip1"));
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("ip", "ip1"))
+            .expect("ip activity")
+            .expect("ip activity present");
+        assert_eq!(act.id, "ip1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("ip", "ip1"))
+                .expect("ip facts")
+                .expect("ip facts present")
+                .id,
+            "ip1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("ip", "other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).activity_kind("contract", "ip1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("ip", "ip1")).expect_err("denied ip"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_request_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("request"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"request""#)
+            .replace(r#""id":"m1""#, r#""id":"r1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_request("r1"))
+            .expect("request detail")
+            .expect("request record present");
+        assert_eq!(detail.record.id, "r1");
+        assert_eq!(detail.record.kind, "request");
+        assert!(dual.calls()[0].1.ends_with("/legal/records/r1"));
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("request", "r1"))
+            .expect("request activity")
+            .expect("request activity present");
+        assert_eq!(act.id, "r1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("request", "r1"))
+                .expect("request facts")
+                .expect("request facts present")
+                .id,
+            "r1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_request("other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("contract", "r1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_request("r1")).expect_err("denied request"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_contract_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("contract"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"contract""#)
+            .replace(r#""id":"m1""#, r#""id":"c1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_contract("c1"))
+            .expect("contract detail")
+            .expect("contract record present");
+        assert_eq!(detail.record.id, "c1");
+        assert_eq!(detail.record.kind, "contract");
+        assert_eq!(detail.doc_count, 1);
+        assert_eq!(detail.event_count, 1);
+        assert_eq!(detail.comment_count, 1);
+        assert!(dual.calls()[0].1.ends_with("/legal/records/c1"));
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("contract", "c1"))
+            .expect("contract activity")
+            .expect("contract activity present");
+        assert_eq!(act.id, "c1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("contract", "c1"))
+                .expect("contract facts")
+                .expect("contract facts present")
+                .id,
+            "c1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_contract("other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("matter", "c1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_contract("c1")).expect_err("denied contract"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_corporate_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("corporate"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"corporate""#)
+            .replace(r#""id":"m1""#, r#""id":"c1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_kind("corporate", "c1"))
+            .expect("corporate detail")
+            .expect("corporate record present");
+        assert_eq!(detail.record.id, "c1");
+        assert_eq!(detail.record.kind, "corporate");
+        assert!(dual.calls()[0].1.ends_with("/legal/records/c1"));
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("corporate", "c1"))
+            .expect("corporate activity")
+            .expect("corporate activity present");
+        assert_eq!(act.id, "c1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("corporate", "c1"))
+                .expect("corporate facts")
+                .expect("corporate facts present")
+                .id,
+            "c1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("corporate", "other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("contract", "c1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("corporate", "c1")).expect_err("denied corporate"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_privacy_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("privacy"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"privacy""#)
+            .replace(r#""id":"m1""#, r#""id":"p1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_kind("privacy", "p1"))
+            .expect("privacy detail")
+            .expect("privacy record present");
+        assert_eq!(detail.record.id, "p1");
+        assert_eq!(detail.record.kind, "privacy");
+        assert!(dual.calls()[0].1.ends_with("/legal/records/p1"));
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("privacy", "p1"))
+            .expect("privacy activity")
+            .expect("privacy activity present");
+        assert_eq!(act.id, "p1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("privacy", "p1"))
+                .expect("privacy facts")
+                .expect("privacy facts present")
+                .id,
+            "p1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("privacy", "other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).activity_kind("contract", "p1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("privacy", "p1")).expect_err("denied privacy"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_counsel_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("counsel"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"counsel""#)
+            .replace(r#""id":"m1""#, r#""id":"coun1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_kind("counsel", "coun1"))
+            .expect("counsel detail")
+            .expect("counsel record present");
+        assert_eq!(detail.record.id, "coun1");
+        assert_eq!(detail.record.kind, "counsel");
+        assert!(dual.calls()[0].1.ends_with("/legal/records/coun1"));
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("counsel", "coun1"))
+            .expect("counsel activity")
+            .expect("counsel activity present");
+        assert_eq!(act.id, "coun1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("counsel", "coun1"))
+                .expect("counsel facts")
+                .expect("counsel facts present")
+                .id,
+            "coun1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("counsel", "other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).activity_kind("contract", "coun1")).expect("kind mismatch"),
+            None
+        );
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = finance_key("coun1", 4, "External counsel filing fees", "12500.50", nonce)
+            .expect("finance key");
+        let dual = Dual::new("{}", r#"{"data":{"id":"other","version":5,"requestId":"req1"}}"#);
+        assert_eq!(
+            run(dual_port(dual).finance_exact(
+                "counsel",
+                "coun1",
+                "External counsel filing fees",
+                "12500.50",
+                4,
+                "active",
+                &key,
+            ))
+            .expect_err("finance id mismatch"),
+            LegalError::Unavailable("unexpected Legal spending handoff response".into())
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("counsel", "coun1")).expect_err("denied counsel"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_license_section_read_scopes_kind_id_and_denied() {
+        assert!(valid_kind("license"));
+        for section in RECORD_SECTIONS {
+            assert!(valid_record_section(section));
+            assert_eq!(record_section(section), Some(section));
+        }
+        assert!(!valid_record_section("bogus"));
+        let body = activity_body("active")
+            .replace(r#""kind":"matter""#, r#""kind":"license""#)
+            .replace(r#""id":"m1""#, r#""id":"lic1""#);
+        let dual = Dual::new(&body, "{}");
+        let detail = run(dual_port(dual.clone()).get_kind("license", "lic1"))
+            .expect("license detail")
+            .expect("license record present");
+        assert_eq!(detail.record.id, "lic1");
+        assert_eq!(detail.record.kind, "license");
+        assert!(dual.calls()[0].1.ends_with("/legal/records/lic1"));
+        let dual = Dual::new(&body, "{}");
+        let act = run(dual_port(dual).activity_kind("license", "lic1"))
+            .expect("license activity")
+            .expect("license activity present");
+        assert_eq!(act.id, "lic1");
+        assert_eq!(act.state, "active");
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("license", "lic1"))
+                .expect("license facts")
+                .expect("license facts present")
+                .id,
+            "lic1"
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("license", "other")).expect_err("id mismatch"),
+            LegalError::Unavailable("record id mismatch in Legal response".into())
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).activity_kind("contract", "lic1")).expect("kind mismatch"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("license", "lic1")).expect_err("denied license"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_privacy_list_scopes_kind_page_and_denied() {
+        let row = r#"{"id":"p1","kind":"privacy","title":"Subject request","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"high","due_date":"2027-01-31","owner_id":"u1","state":"active"}"#;
+        let body = format!(r#"{{"data":{{"records":[{row}],"total":1,"page":1}},"context":{{}}}}"#);
+        let dual = Dual::new(&body, "{}");
+        let page = run(dual_port(dual.clone()).list_kind("privacy", 1)).expect("privacy list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "p1");
+        assert_eq!(page.items[0].kind, "privacy");
+        assert_eq!(page.page, 1);
+        assert_eq!(
+            dual.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records?kind=privacy&page=1"
+        );
+        let wrong_page = body.replace(r#""page":1"#, r#""page":2"#);
+        let dual = Dual::new(&wrong_page, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_kind("privacy", 1)).expect_err("page mismatch"),
+            LegalError::Unavailable("malformed page in Legal response".into())
+        );
+        let wrong_kind = body.replace(r#""kind":"privacy""#, r#""kind":"matter""#);
+        let dual = Dual::new(&wrong_kind, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_kind("privacy", 1)).expect_err("kind mismatch"),
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.list_kind("privacy", 1)).expect_err("denied privacy list"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_corporate_list_scopes_kind_page_and_denied() {
+        let row = r#"{"id":"corp1","kind":"corporate","title":"Annual filing","description":"d","classification":"internal","jurisdiction":"Thailand","priority":"normal","due_date":"2027-01-31","owner_id":"u1","state":"active"}"#;
+        let body = format!(r#"{{"data":{{"records":[{row}],"total":1,"page":1}},"context":{{}}}}"#);
+        let dual = Dual::new(&body, "{}");
+        let page = run(dual_port(dual.clone()).list_kind("corporate", 1)).expect("corporate list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "corp1");
+        assert_eq!(page.items[0].kind, "corporate");
+        assert_eq!(page.items[0].due_date, "2027-01-31");
+        assert_eq!(page.total, 1);
+        assert_eq!(
+            dual.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records?kind=corporate&page=1"
+        );
+        let wrong_page = body.replace(r#""page":1"#, r#""page":2"#);
+        let dual = Dual::new(&wrong_page, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_kind("corporate", 1)).expect_err("page mismatch"),
+            LegalError::Unavailable("malformed page in Legal response".into())
+        );
+        let wrong_kind = body.replace(r#""kind":"corporate""#, r#""kind":"matter""#);
+        let dual = Dual::new(&wrong_kind, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_kind("corporate", 1)).expect_err("kind mismatch"),
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.list_kind("corporate", 1)).expect_err("denied corporate list"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_counsel_list_scopes_kind_page_and_denied() {
+        let row = r#"{"id":"coun1","kind":"counsel","title":"External counsel","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"high","due_date":"2027-01-31","owner_id":"u1","state":"active"}"#;
+        let body = format!(r#"{{"data":{{"records":[{row}],"total":1,"page":1}},"context":{{}}}}"#);
+        let dual = Dual::new(&body, "{}");
+        let page = run(dual_port(dual.clone()).list_kind("counsel", 1)).expect("counsel list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "coun1");
+        assert_eq!(page.items[0].kind, "counsel");
+        assert_eq!(page.items[0].due_date, "2027-01-31");
+        assert_eq!(page.total, 1);
+        assert_eq!(
+            dual.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records?kind=counsel&page=1"
+        );
+        let wrong_page = body.replace(r#""page":1"#, r#""page":2"#);
+        let dual = Dual::new(&wrong_page, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_kind("counsel", 1)).expect_err("page mismatch"),
+            LegalError::Unavailable("malformed page in Legal response".into())
+        );
+        let wrong_kind = body.replace(r#""kind":"counsel""#, r#""kind":"contract""#);
+        let dual = Dual::new(&wrong_kind, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_kind("counsel", 1)).expect_err("kind mismatch"),
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.list_kind("counsel", 1)).expect_err("denied counsel list"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_contract_filtered_list_scopes_state_and_denied() {
+        let row = r#"{"id":"c1","kind":"contract","title":"MSA Acme","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"high","due_date":"2027-01-31","owner_id":"u1","state":"active"}"#;
+        let body = format!(r#"{{"data":{{"records":[{row}],"total":1,"page":1}},"context":{{}}}}"#);
+        let dual = Dual::new(&body, "{}");
+        let page = run(dual_port(dual.clone()).list_filtered("contract", 1, "active"))
+            .expect("active contracts");
+        assert_eq!(page.items[0].kind, "contract");
+        assert_eq!(page.items[0].state, "active");
+        assert_eq!(
+            dual.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records?kind=contract&page=1&state=active"
+        );
+        let wrong_state = body.replace(r#""state":"active""#, r#""state":"draft""#);
+        let dual = Dual::new(&wrong_state, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_filtered("contract", 1, "active")).expect_err("state mismatch"),
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.list_contracts(1)).expect_err("denied contract list"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_deadline_kinds_list_with_due_dates_and_fail_closed() {
+        let row = |id: &str, kind: &str| -> String {
+            format!(
+                r#"{{"id":"{id}","kind":"{kind}","title":"Due item","description":"d","classification":"internal","jurisdiction":"Thailand","priority":"normal","due_date":"2027-01-31","owner_id":"u1","state":"active"}}"#
+            )
+        };
+        for (id, kind) in [("m1", "matter"), ("c1", "contract"), ("r1", "request")] {
+            let body = format!(
+                r#"{{"data":{{"records":[{}],"total":1,"page":1}},"context":{{}}}}"#,
+                row(id, kind)
+            );
+            let dual = Dual::new(&body, "{}");
+            let page = run(dual_port(dual.clone()).list_kind(kind, 1)).expect("deadline kind list");
+            assert_eq!(page.items[0].id, id);
+            assert_eq!(page.items[0].kind, kind);
+            assert_eq!(page.items[0].due_date, "2027-01-31");
+            assert!(dual.calls()[0].1.contains(&format!("kind={kind}&page=1")));
+        }
+        let body = format!(
+            r#"{{"data":{{"records":[{}],"total":1,"page":2}},"context":{{}}}}"#,
+            row("m1", "matter")
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_kind("matter", 1)).expect_err("deadline page mismatch"),
+            LegalError::Unavailable("malformed page in Legal response".into())
+        );
+    }
+
+    #[test]
+    fn http_knowledge_list_scopes_query_asof_and_denied() {
+        let body = r#"{"query":"limitation","asOf":"2026-01-31","notice":"Reviewed sources only.","conflicts":0,"sources":[{"id":"s1","sourceId":"law:s1","kind":"law","item_id":"r1","title":"Civil and Commercial Code","document_id":"d1","checksum":"abc123","version":2,"excerpt":"Prescription period.","section":"193/9","page":null}],"authoredItems":[]}"#;
+        let dual = Dual::new(body, "{}");
+        let found = run(dual_port(dual.clone()).search_knowledge("limitation", "2026-01-31"))
+            .expect("knowledge list");
+        assert_eq!(found.query, "limitation");
+        assert_eq!(found.as_of, "2026-01-31");
+        assert_eq!(found.sources.len(), 1);
+        assert_eq!(found.sources[0].kind, "law");
+        assert_eq!(found.sources[0].source_id, "law:s1");
+        assert_eq!(found.sources[0].item_id, "r1");
+        assert!(dual.calls()[0].1.ends_with("/legal/knowledge?q=limitation&asOf=2026-01-31"));
+        let dual = Dual::new(body, "{}");
+        assert_eq!(
+            run(dual_port(dual.clone()).search_knowledge("x", "")).expect_err("short query"),
+            LegalError::Invalid("search for Legal knowledge with 2 to 200 characters".into())
+        );
+        assert!(dual.calls().is_empty());
+        let dual = Dual::new(body, "{}");
+        assert_eq!(
+            run(dual_port(dual).search_knowledge("limitation", "2026-13-01"))
+                .expect_err("invalid as of"),
+            LegalError::Invalid("use a Gregorian date in YYYY-MM-DD form".into())
+        );
+        let wrong_query = body.replace(r#""query":"limitation""#, r#""query":"other""#);
+        let dual = Dual::new(&wrong_query, "{}");
+        assert_eq!(
+            run(dual_port(dual).search_knowledge("limitation", "2026-01-31"))
+                .expect_err("query mismatch"),
+            LegalError::Unavailable("malformed knowledge in Legal response".into())
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.search_knowledge("limitation", "2026-01-31")).expect_err("denied knowledge"),
+            LegalError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_reports_list_scopes_holding_and_denied() {
+        let body = r#"{"asOf":1700000000,"registers":[{"kind":"contract","state":"active","count":2,"overdue":1,"sla_breached":0}],"upcoming":[{"id":"c1","title":"Renew MSA","kind":"contract","due_date":"2027-01-31","owner_id":"u1","state":"active"}],"workflows":[{"category":"schedule","rows":[{"state":"active","count":1,"overdue":0}]}],"costs":[{"currency":"THB","budget_minor":100000,"fees_minor":2500}],"access":[],"jobs":[],"invitations":[]}"#;
+        let dual = Dual::new(body, "{}");
+        let reports = run(dual_port(dual.clone()).list_reports()).expect("reports list");
+        assert_eq!(reports.registers.len(), 1);
+        assert_eq!(reports.registers[0].kind, "contract");
+        assert_eq!(reports.registers[0].count, 2);
+        assert_eq!(reports.registers[0].overdue, 1);
+        assert_eq!(reports.upcoming[0].id, "c1");
+        assert_eq!(reports.upcoming[0].due_date, "2027-01-31");
+        assert_eq!(reports.workflows[0].category, "schedule");
+        assert_eq!(reports.costs[0].currency, "THB");
+        assert_eq!(reports.costs[0].fees_minor, 2500);
+        assert!(dual.calls()[0].1.ends_with("/legal/reports"));
+        let bad_kind = body.replace(r#""kind":"contract","state""#, r#""kind":"bogus","state""#);
+        let dual = Dual::new(&bad_kind, "{}");
+        assert_eq!(
+            run(dual_port(dual).list_reports()).expect_err("register kind mismatch"),
+            LegalError::Unavailable("malformed reports in Legal response".into())
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.list_reports()).expect_err("denied reports"),
             LegalError::Forbidden
         );
     }
@@ -20190,6 +21270,70 @@ mod tests {
             err,
             LegalError::Unavailable("malformed retention in Legal response".into())
         );
+        let foreign_request = RET_BODY.replace(r#""item_id":"m1""#, r#""item_id":"other""#);
+        let trio = Trio::new(RET_ACT, &foreign_request, RET_RECEIPT);
+        let err = run(trio_port(trio).retention_state("m1")).expect_err("foreign request");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        );
+        let foreign_assignment =
+            RET_ASSIGNED.replace(r#""item_id":"m1""#, r#""item_id":"other""#);
+        let trio = Trio::new(RET_ACT, &foreign_assignment, RET_RECEIPT);
+        let err = run(trio_port(trio).retention_state("m1"))
+            .expect_err("foreign assignment");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        );
+        let trio = Trio::new(RET_ACT, RET_BODY, RET_RECEIPT);
+        let foreign = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], trio)
+            .with_context(Context::new("co2", "as-1", 4, 2, None, None).expect("context"));
+        let err = run(foreign.retention_state("m1")).expect_err("foreign company");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        );
+        let own_assigned = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Trio::new(RET_ACT, RET_ASSIGNED, RET_RECEIPT),
+        )
+        .with_context(stamp_context());
+        let state = run(own_assigned.retention_state("m1")).expect("own assigned state");
+        assert_eq!(
+            state.assignment.expect("own assignment").policy_id,
+            "pol1"
+        );
+        let foreign_request_policy =
+            RET_BODY.replace(r#""policy_id":"pol1""#, r#""policy_id":"polX""#);
+        let port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Trio::new(RET_ACT, &foreign_request_policy, RET_RECEIPT),
+        )
+        .with_context(stamp_context());
+        let err = run(port.retention_state("m1")).expect_err("foreign request policy");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        );
+        let foreign_assignment_policy =
+            RET_ASSIGNED.replace(r#""policy_id":"pol1""#, r#""policy_id":"polX""#);
+        let port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Trio::new(RET_ACT, &foreign_assignment_policy, RET_RECEIPT),
+        )
+        .with_context(stamp_context());
+        let err = run(port.retention_state("m1")).expect_err("foreign assignment policy");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        );
     }
 
     #[test]
@@ -20551,6 +21695,39 @@ mod tests {
         ) -> Result<TransportResponse, String> {
             Err("law sources do not patch".to_owned())
         }
+    }
+
+    #[test]
+    fn http_citation_preserves_exact_law_id_and_date() {
+        let body = r#"{"id":" x ","sourceId":"law: x ","kind":"law","item_id":"rule1","title":"Labour Act","document_id":"d9","version":2,"checksum":"def456","text":"Statutory quotation","excerpt":"Statutory quotation","page":4,"page_mapping":true,"section":"Section 4","revision_id":"rev1","revision_label":"2024 revision","source_url":"https://example.test/law.pdf","published_on":"2024-01-01","effective_from":"2024-02-01","effective_until":null,"asOf":"2024-02-29","href":"/legal?record=rule1","originalUrl":"https://example.test/law.pdf#page=4","notice":"Independent review required."}"#;
+        let echo = Echo::new(body);
+        let citation = run(echo_port(echo.clone()).get_citation("law: x ", "2024-02-29"))
+            .expect("exact law citation")
+            .expect("citation found");
+        assert_eq!(citation.text, "Statutory quotation");
+        assert_eq!(citation.as_of, "2024-02-29");
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/citations?sourceId=law%3A%20x%20&asOf=2024-02-29"
+        );
+        let err = run(echo_port(echo.clone()).get_citation("law: x ", " 2024-02-29 "))
+            .expect_err("padded as-of must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("use a Gregorian date in YYYY-MM-DD form".to_owned())
+        );
+        let long = format!("law:{}", "\u{1F600}".repeat(99));
+        let err = run(echo_port(echo.clone()).get_citation(&long, "2024-02-29"))
+            .expect_err("astral overlong source must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose a current Legal citation source".to_owned())
+        );
+        assert_eq!(exact_source("law: x "), Some("law: x ".to_owned()));
+        assert_eq!(exact_source("   "), None);
+        assert_eq!(echo.calls().len(), 1);
     }
 
     #[test]
@@ -21316,6 +22493,119 @@ mod tests {
             Err(LegalError::Invalid(_))
         ));
         assert!(echo.calls().is_empty());
+
+        let law_check = r#"{"id":"chk1","source_id":"src1","rule_id":"c1","check_date":"2024-03-01","state":"pending_review","attempts":2,"error":null,"checksum":"abc999","checked_at":1709251200000,"record_title":"Rule"}"#;
+        let foreign_impact = format!(
+            r#"{{"notice":"n","sources":[],"revisions":[],"applicability":[],"textReviews":[],"chunks":[],"checks":[{law_check}],"impacts":[{{"check_id":"chk9","item_id":"r9","title":"Impact","state":"active","due_date":"2026-04-01","version":5}}]}}"#
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&foreign_impact));
+        assert!(matches!(
+            run(http.list_laws("c1")),
+            Err(LegalError::Unavailable(_))
+        ));
+        let own_impact = foreign_impact.replace("chk9", "chk1");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&own_impact));
+        let corpus = run(http.list_laws("c1")).expect("own impact laws");
+        assert_eq!(corpus.impacts.len(), 1);
+        assert_eq!(corpus.impacts[0].check_id, "chk1");
+
+        let own_ruled = format!(
+            r#"{{"notice":"n","sources":[],"revisions":[],"applicability":[],"textReviews":[],"chunks":[],"checks":[{law_check}],"impacts":[{{"check_id":"chk9","rule_id":"c1","item_id":"r9","title":"Impact","state":"active","due_date":"2026-04-01","version":5}}]}}"#
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&own_ruled));
+        let corpus = run(http.list_laws("c1")).expect("ruled own impact laws");
+        assert_eq!(corpus.impacts.len(), 1);
+        let foreign_ruled = own_ruled.replace(
+            r#""check_id":"chk9","rule_id":"c1""#,
+            r#""check_id":"chk1","rule_id":"other""#,
+        );
+        let http = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&foreign_ruled),
+        );
+        assert!(matches!(
+            run(http.list_laws("c1")),
+            Err(LegalError::Unavailable(_))
+        ));
+        let mut many = String::new();
+        for n in 1..=200 {
+            if n > 1 {
+                many.push(',');
+            }
+            many.push_str(&format!(
+                r#"{{"id":"chk{n}","source_id":"src1","rule_id":"c1","check_date":"2024-03-01","state":"pending_review","attempts":2,"error":null,"checksum":"abc999","checked_at":1709251200000,"record_title":"Rule"}}"#
+            ));
+        }
+        let capped = format!(
+            r#"{{"notice":"n","sources":[],"revisions":[],"applicability":[],"textReviews":[],"chunks":[],"checks":[{many}],"impacts":[{{"check_id":"chk201","item_id":"r9","title":"Impact","state":"active","due_date":"2026-04-01","version":5}}]}}"#
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&capped));
+        let corpus = run(http.list_laws("c1")).expect("capped own impact laws");
+        assert_eq!(corpus.impacts.len(), 1);
+        assert_eq!(corpus.impacts[0].check_id, "chk201");
+    }
+
+    #[test]
+    fn http_laws_foreign_company_rejected() {
+        let body = |company: &str| {
+            format!(
+                r#"{{"notice":"n","sources":[{{"id":"src1","company_id":"{company}","rule_id":"rule1","title":"Act","source_url":"https://example.test/a.pdf","state":"active","version":2,"record_title":"Rule"}}],"revisions":[{{"id":"rev1","company_id":"{company}","rule_id":"rule1","source_id":"src1","document_id":"d9","revision_label":"2024","published_on":"2024-01-01","effective_from":"2024-02-01","effective_until":null,"state":"pending","version":3,"record_title":"Rule"}}],"applicability":[{{"id":"app1","company_id":"{company}","rule_id":"rule1","revision_id":"rev1","applies":true,"basis":"TH","state":"pending","version":1}}],"textReviews":[{{"id":"tr1","company_id":"{company}","item_id":"rule1","document_id":"d9","extraction_method":"manual","state":"pending","version":1,"record_title":"Rule"}}],"checks":[{{"id":"chk1","source_id":"src1","company_id":"{company}","rule_id":"rule1","check_date":"2024-03-01","state":"pending_review","attempts":2,"error":null,"checksum":"abc","checked_at":1709251200000,"record_title":"Rule"}}],"chunks":[{{"id":"chunk9","company_id":"{company}","item_id":"rule1","document_id":"d9","page":4,"page_mapping":true,"section":"S4","text":"Quote","record_title":"Rule"}}],"impacts":[{{"check_id":"chk1","item_id":"r9","title":"Impact","state":"active","due_date":"2026-04-01","version":5}}]}}"#
+            )
+        };
+        let malformed = LegalError::Unavailable("malformed laws in Legal response".into());
+        let own = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&body("co1")))
+            .with_context(stamp_context());
+        let corpus = run(own.list_laws("rule1")).expect("own company laws");
+        assert_eq!(corpus.sources.len(), 1);
+        assert_eq!(corpus.text_review_count, 1);
+        assert_eq!(corpus.chunk_count, 1);
+        let foreign = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&body("co1")))
+            .with_context(Context::new("co2", "as-2", 4, 2, None, None).expect("context"));
+        assert_eq!(
+            run(foreign.list_laws("rule1")).expect_err("foreign laws"),
+            malformed.clone()
+        );
+        assert_eq!(
+            run(foreign.list_laws("")).expect_err("foreign laws"),
+            malformed.clone()
+        );
+        for needle in [
+            r#""id":"src1","company_id":"co1""#,
+            r#""id":"rev1","company_id":"co1""#,
+            r#""id":"app1","company_id":"co1""#,
+            r#""id":"tr1","company_id":"co1""#,
+            r#""id":"chk1","source_id":"src1","company_id":"co1""#,
+            r#""id":"chunk9","company_id":"co1""#,
+        ] {
+            let mixed = body("co1").replace(needle, &needle.replace("co1", "co2"));
+            let port = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&mixed))
+                .with_context(stamp_context());
+            assert_eq!(
+                run(port.list_laws("rule1")).expect_err("mixed laws"),
+                malformed.clone()
+            );
+        }
+        let missing = body("co1").replace(r#""company_id":"co1","#, "");
+        let port = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&missing))
+            .with_context(stamp_context());
+        assert_eq!(
+            run(port.list_laws("rule1")).expect_err("company missing"),
+            malformed.clone()
+        );
+        let unscoped = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&missing));
+        assert!(run(unscoped.list_laws("rule1")).is_ok());
+        let reviews = r#"{"textReviews":[{"id":"tr1","company_id":"co1","item_id":"c1","document_id":"d9","extraction_method":"manual","state":"pending","version":1,"record_title":"Rule"}]}"#;
+        let foreign = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(reviews))
+            .with_context(Context::new("co2", "as-2", 4, 2, None, None).expect("context"));
+        assert_eq!(
+            run(foreign.reviews_kind("contract", "c1")).expect_err("foreign reviews"),
+            LegalError::Unavailable("malformed text reviews in Legal response".into())
+        );
+        let own = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(reviews))
+            .with_context(stamp_context());
+        assert_eq!(run(own.reviews_kind("contract", "c1")).expect("own reviews").len(), 1);
     }
 
     #[test]
@@ -21822,6 +23112,77 @@ mod tests {
         .expect("transition");
         assert_eq!(ready.version, 4);
         assert!(echo.calls()[0].3.contains("\"feature.transition\""));
+    }
+
+    #[test]
+    fn matter_status_and_filing_receipts_reject_wrong_partial_and_duplicate_data() {
+        let transition = |body: &str| {
+            let rec = Rec::new(200, body);
+            let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+            run(http.transition_exact(
+                "matter",
+                "m1",
+                "review",
+                "Submit for review.",
+                3,
+                "draft",
+                "matter-transition-test-key",
+            ))
+        };
+        let done = transition(r#"{"data":{"id":"m1","version":4,"state":"review"}}"#)
+            .expect("matter transition receipt");
+        assert_eq!(done.id, "m1");
+        assert_eq!(done.version, 4);
+        assert_eq!(done.state, "review");
+        for body in [
+            r#"{"data":{"id":"other","id":"m1","version":4,"state":"review"}}"#,
+            r#"{"data":{"id":"other","version":4,"state":"review"}}"#,
+            r#"{"data":{"id":"m1","version":4}}"#,
+            r#"{"data":{"id":"m1","state":"review"}}"#,
+            r#"{}"#,
+        ] {
+            assert!(
+                matches!(transition(body), Err(LegalError::Unavailable(_))),
+                "matter transition must reject {body}"
+            );
+        }
+        let filing = |body: &str| {
+            let rec = Rec::new(200, body);
+            let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+            run(http.feature_transition_exact(
+                "matter",
+                "m1",
+                "case_event",
+                "f1",
+                2,
+                "review",
+                &feat_data(&[
+                    ("eventType", "filing"),
+                    ("authority", "Court"),
+                    ("details", "Filed the motion"),
+                    ("evidence", "Filing receipt"),
+                ]),
+                "Filed the motion.",
+                3,
+                "draft",
+                "filing-transition-test-key",
+            ))
+        };
+        let done = filing(r#"{"data":{"id":"m1","version":4}}"#).expect("filing receipt");
+        assert_eq!(done.id, "m1");
+        assert_eq!(done.version, 4);
+        for body in [
+            r#"{"data":{"id":"other","id":"m1","version":4}}"#,
+            r#"{"data":{"id":"other","version":4}}"#,
+            r#"{"data":{"id":"m1"}}"#,
+            r#"{"data":{"version":4}}"#,
+            r#"{}"#,
+        ] {
+            assert!(
+                matches!(filing(body), Err(LegalError::Unavailable(_))),
+                "filing transition must reject {body}"
+            );
+        }
     }
 
     #[test]
@@ -22862,7 +24223,12 @@ mod tests {
                 String::new(),
             ));
             let body = if url.contains("/governance") {
-                (*self.governance).clone()
+                let body = (*self.governance).clone();
+                if url.contains("/governance/r1") {
+                    body.replace(r#""item_id":"c1""#, r#""item_id":"r1""#)
+                } else {
+                    body
+                }
             } else {
                 (*self.activity).clone()
             };
@@ -23107,6 +24473,31 @@ mod tests {
             err,
             LegalError::Unavailable("malformed governance in Legal response".into())
         );
+    }
+
+    #[test]
+    fn http_governance_state_rejects_foreign_record_and_company() {
+        let foreign_record = GOV_BODY.replace(r#""item_id":"c1""#, r#""item_id":"other""#);
+        let gov = Gov::new(GOV_CON_ACT, &foreign_record, GOV_CON_RECEIPT);
+        let err = run(gov_port(gov).governance_state("c1")).expect_err("foreign record");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed governance in Legal response".into())
+        );
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let foreign = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], gov)
+            .with_context(Context::new("co2", "as-1", 4, 2, None, None).expect("context"));
+        let err = run(foreign.governance_state("c1")).expect_err("foreign company");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed governance in Legal response".into())
+        );
+        let gov = Gov::new(GOV_CON_ACT, GOV_BODY, GOV_CON_RECEIPT);
+        let own = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], gov)
+            .with_context(Context::new("co1", "as-1", 4, 2, None, None).expect("context"));
+        let state = run(own.governance_state("c1")).expect("own governance state");
+        assert_eq!(state.authorities.len(), 2);
+        assert_eq!(state.forms.len(), 2);
     }
 
     #[test]
@@ -23728,10 +25119,15 @@ mod tests {
         assert_eq!(rows[1].target_module, "expense");
         assert_eq!(rows[1].target_id, "e9");
         let calls = gate.calls();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].0, "GET");
         assert_eq!(
             calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records/r1"
+        );
+        assert_eq!(calls[1].0, "GET");
+        assert_eq!(
+            calls[1].1,
             "http://127.0.0.1:4100/api/v1/holdings/acme/legal/references/r1"
         );
         let gate = RefGate::new(REF_FACTS, "{}", REF_RECEIPT);
@@ -23760,6 +25156,29 @@ mod tests {
             .expect_err("empty id");
         assert_eq!(err, LegalError::Invalid("record id is required".into()));
         assert_eq!(gate.calls().len(), 0);
+    }
+
+    #[test]
+    fn http_references_list_scopes_kind_and_target_modules() {
+        let other_kind = REF_FACTS.replace(r#""kind":"request""#, r#""kind":"contract""#);
+        let gate = RefGate::new(&other_kind, REF_ROWS, REF_RECEIPT);
+        let err = run(ref_port(gate.clone()).references_kind("request", "r1"))
+            .expect_err("kind mismatch must not list references");
+        assert_eq!(err, LegalError::NotFound);
+        let calls = gate.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/legal/records/r1"));
+        let gate = RefGate::new(
+            REF_FACTS,
+            r#"[{"target_module":"record","target_id":"x1"}]"#,
+            REF_RECEIPT,
+        );
+        let err = run(ref_port(gate).references_kind("request", "r1"))
+            .expect_err("unknown target module must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed record references in Legal response".into())
+        );
     }
 
     #[test]
@@ -24892,5 +26311,347 @@ mod tests {
         );
         let refused = run(denied.get_work_role_choices("co1")).expect_err("403 must fail");
         assert_eq!(refused, LegalError::Forbidden);
+    }
+
+    fn continue_request(resume: bool) -> ContinueRequest {
+        ContinueRequest {
+            next: Some("/holdings/acme/services/legal".into()),
+            company_id: Some("co1".into()),
+            resume,
+            account: resume.then(|| "u1".to_owned()),
+        }
+    }
+
+    fn resume_body(ok: bool, user_id: &str) -> String {
+        format!(
+            "<!doctype html><meta charset=\"utf-8\"><script nonce=\"n\">parent.postMessage({{\"type\":\"erpx:account-resumed\",\"ok\":{ok},\"userId\":\"{user_id}\"}},\"http://127.0.0.1:4100\")</script>"
+        )
+    }
+
+    #[test]
+    fn account_resume_requires_the_exact_destination_and_one_message() {
+        let body = resume_body(true, "u1");
+        let origin = "http://127.0.0.1:4100";
+        assert!(resumed_of(&body, "https://other.example").is_err());
+        assert!(resumed_of(&format!("{body}{body}"), origin).is_err());
+        assert!(resumed_of(&body.replace(origin, "*"), origin).is_err());
+        assert!(resumed_of(&body, origin).is_ok());
+    }
+
+    #[test]
+    fn http_account_continue_resume_allow_deny_and_mismatch() {
+        let echo = Echo::new(&resume_body(true, "u1"));
+        let outcome = run(echo_port(echo.clone()).account_continue(&continue_request(true)))
+            .expect("resumed continuation");
+        assert_eq!(
+            outcome,
+            ContinueOutcome::Resumed {
+                ok: true,
+                user_id: "u1".into()
+            }
+        );
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/account/continue?next=%2Fholdings%2Facme%2Fservices%2Flegal&companyId=co1&resume=1&account=u1"
+        );
+
+        let denied = Echo::new(&resume_body(false, "u1"));
+        assert_eq!(
+            run(echo_port(denied).account_continue(&continue_request(true))).expect("denied resume"),
+            ContinueOutcome::Resumed {
+                ok: false,
+                user_id: "u1".into()
+            }
+        );
+
+        let forged = Echo::new(&resume_body(true, "other"));
+        assert_eq!(
+            run(echo_port(forged).account_continue(&continue_request(true))).expect("mismatch resume"),
+            ContinueOutcome::Resumed {
+                ok: false,
+                user_id: "other".into()
+            }
+        );
+    }
+
+    #[test]
+    fn http_account_continue_navigate_url_stays_local() {
+        let echo = Echo::new(&resume_body(true, "u1"));
+        let outcome = run(echo_port(echo.clone()).account_continue(&continue_request(false)))
+            .expect("navigate continuation");
+        assert_eq!(
+            outcome,
+            ContinueOutcome::Navigate(
+                "http://127.0.0.1:4100/account/continue?next=%2Fholdings%2Facme%2Fservices%2Flegal&companyId=co1"
+                    .into()
+            )
+        );
+        assert_eq!(echo.calls().len(), 0, "navigation must not send");
+
+        let bare = run(
+            HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new(""))
+                .account_continue(&ContinueRequest {
+                    next: None,
+                    company_id: None,
+                    resume: false,
+                    account: None,
+                }),
+        )
+        .expect("bare navigate");
+        assert_eq!(
+            bare,
+            ContinueOutcome::Navigate("http://127.0.0.1:4100/account/continue".into())
+        );
+    }
+
+    #[test]
+    fn http_account_continue_maps_denied_and_malformed() {
+        for (status, want) in [
+            (
+                401,
+                LegalError::Unauthorized,
+            ),
+            (403, LegalError::Forbidden),
+            (404, LegalError::NotFound),
+        ] {
+            let refused = HttpLegalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                RoleStatus { status },
+            );
+            assert_eq!(
+                run(refused.account_continue(&continue_request(true)))
+                    .expect_err("denied continuation must fail"),
+                want
+            );
+        }
+
+        let malformed = Echo::new("{}");
+        assert_eq!(
+            run(echo_port(malformed).account_continue(&continue_request(true)))
+                .expect_err("malformed resume must fail"),
+            LegalError::Unavailable(
+                "malformed account continuation in Legal response".into()
+            )
+        );
+
+        let wrong_type = Echo::new(
+            "parent.postMessage({\"type\":\"other\",\"ok\":true,\"userId\":\"u1\"},\"http://127.0.0.1:4100\")",
+        );
+        assert!(matches!(
+            run(echo_port(wrong_type).account_continue(&continue_request(true)))
+                .expect_err("wrong resume type must fail"),
+            LegalError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn http_account_continue_validation_stays_local() {
+        let mut request = continue_request(true);
+        request.next = Some("//evil.example.test/x".into());
+        let echo = Echo::new(&resume_body(true, "u1"));
+        let refused = run(echo_port(echo.clone()).account_continue(&request))
+            .expect_err("open redirect continuation must fail");
+        assert!(matches!(refused, LegalError::Invalid(_)), "{refused:?}");
+        assert_eq!(echo.calls().len(), 0, "invalid next must not send");
+
+        let mut request = continue_request(true);
+        request.next = Some("https://evil.example.test/x".into());
+        let echo = Echo::new(&resume_body(true, "u1"));
+        assert!(matches!(
+            run(echo_port(echo.clone()).account_continue(&request))
+                .expect_err("absolute continuation must fail"),
+            LegalError::Invalid(_)
+        ));
+        assert_eq!(echo.calls().len(), 0, "absolute next must not send");
+
+        for bad in [
+            "/%09/evil.example.test/x",
+            "/%0a/evil.example.test/x",
+            "/%0d/evil.example.test/x",
+            "/%00/evil.example.test/x",
+            "/%1fevil.example.test/x",
+            "/holdings/acme%2f%2fevil.example.test",
+            "/holdings/acme%5cevil.example.test",
+        ] {
+            let mut request = continue_request(true);
+            request.next = Some(bad.into());
+            let echo = Echo::new(&resume_body(true, "u1"));
+            assert!(
+                matches!(
+                    run(echo_port(echo.clone()).account_continue(&request))
+                        .expect_err("encoded continuation must fail"),
+                    LegalError::Invalid(_)
+                ),
+                "{bad}"
+            );
+            assert_eq!(echo.calls().len(), 0, "{bad} must not send");
+        }
+
+        let mut request = continue_request(true);
+        request.company_id = Some(String::new());
+        let echo = Echo::new(&resume_body(true, "u1"));
+        assert!(matches!(
+            run(echo_port(echo.clone()).account_continue(&request))
+                .expect_err("empty company must fail"),
+            LegalError::Invalid(_)
+        ));
+        assert_eq!(echo.calls().len(), 0, "empty company must not send");
+
+        let mut request = continue_request(true);
+        request.account = None;
+        let echo = Echo::new(&resume_body(true, "u1"));
+        assert!(matches!(
+            run(echo_port(echo.clone()).account_continue(&request))
+                .expect_err("resume without account must fail"),
+            LegalError::Invalid(_)
+        ));
+        assert_eq!(echo.calls().len(), 0, "missing account must not send");
+    }
+
+    #[test]
+    fn default_account_continue_fails_closed() {
+        struct Bare;
+
+        impl LegalPort for Bare {
+            fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Err(LegalError::Invalid("bare".into())) })
+            }
+
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Invalid("bare".into())) })
+            }
+        }
+
+        let refused = run(Bare.account_continue(&continue_request(true)))
+            .expect_err("default continuation must fail closed");
+        assert!(matches!(refused, LegalError::Invalid(_)), "{refused:?}");
+    }
+
+    #[test]
+    fn http_mine_list_rejects_other_owner_rows_for_current_actor() {
+        let row = |owner: &str| -> String {
+            format!(
+                r#"{{"data":{{"records":[{{"id":"r1","kind":"request","title":"Review","description":"d","classification":"internal","jurisdiction":"Thailand","priority":"high","due_date":"2027-01-31","owner_id":"{owner}","state":"active"}}],"total":1,"page":1}},"context":{{}}}}"#
+            )
+        };
+        let own = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&row("u1")),
+        )
+        .with_context_user("u1");
+        let page = run(own.list_mine("request", 1)).expect("own mine row");
+        assert_eq!(page.items[0].owner_id, "u1");
+        let foreign = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&row("u2")),
+        )
+        .with_context_user("u1");
+        assert_eq!(
+            run(foreign.list_mine("request", 1)).expect_err("foreign mine row"),
+            LegalError::Unavailable("malformed record row in Legal response".into())
+        );
+        let anonymous = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&row("u2")),
+        );
+        assert_eq!(run(anonymous.list_mine("request", 1)).unwrap_err(), LegalError::Unauthorized);
+    }
+
+    #[test]
+    fn http_laws_unfiltered_rejects_impact_from_foreign_check() {
+        let check = r#"{"id":"chk1","source_id":"src1","rule_id":"rule1","check_date":"2024-03-01","state":"pending_review","attempts":2,"error":null,"checksum":"abc999","checked_at":1709251200000,"record_title":"Rule"}"#;
+        let body = |check_id: &str| -> String {
+            format!(
+                r#"{{"notice":"n","sources":[],"revisions":[],"applicability":[],"textReviews":[],"chunks":[],"checks":[{check}],"impacts":[{{"check_id":"{check_id}","item_id":"r9","title":"Impact","state":"active","due_date":"2026-04-01","version":5}}]}}"#
+            )
+        };
+        let own = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&body("chk1")),
+        );
+        let corpus = run(own.list_laws("")).expect("own impact laws");
+        assert_eq!(corpus.impacts.len(), 1);
+        let foreign = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&body("chk9")),
+        );
+        assert!(matches!(
+            run(foreign.list_laws("")).expect_err("foreign impact laws"),
+            LegalError::Unavailable(_)
+        ));
+        let scoped_checks = (0..200)
+            .map(|index| {
+                format!(
+                    r#"{{"id":"chk{index}","source_id":"src1","company_id":"co1","rule_id":"rule1","check_date":"2024-03-01","state":"pending_review","attempts":2,"error":null,"checksum":"abc999","checked_at":1709251200000,"record_title":"Rule"}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let scoped_body = |check_id: &str| -> String {
+            format!(
+                r#"{{"notice":"n","sources":[],"revisions":[],"applicability":[],"textReviews":[],"chunks":[],"checks":[{scoped_checks}],"impacts":[{{"check_id":"{check_id}","item_id":"r9","title":"Impact","state":"active","due_date":"2026-04-01","version":5}}]}}"#
+            )
+        };
+        let scoped_own = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&scoped_body("chk199")),
+        )
+        .with_context(stamp_context());
+        let corpus = run(scoped_own.list_laws("")).expect("scoped own impact laws");
+        assert_eq!(corpus.checks.len(), 200);
+        assert_eq!(corpus.impacts.len(), 1);
+        let scoped_foreign = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            LawEcho::new(&scoped_body("chkX")),
+        )
+        .with_context(stamp_context());
+        assert!(matches!(
+            run(scoped_foreign.list_laws("")).expect_err("scoped foreign impact laws"),
+            LegalError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn http_thailand_commit_exact_rejects_non_pack_row_kinds_locally() {
+        let digest = "a".repeat(64);
+        let key = thailand_commit_key("u1", &digest, "0123456789abcdef0123456789abcdef")
+            .expect("thailand held key");
+        let rec = Rec::new(200, "{}");
+        let rows = serde_json::json!([
+            {"kind": "request", "title": "Draft", "ownerId": "u1"}
+        ]);
+        let err = run(port(rec.clone()).commit_thailand_exact("u1", &rows, &digest, &key))
+            .expect_err("non-pack thailand row");
+        assert_eq!(
+            err,
+            LegalError::Invalid("preview the Thailand drafts before importing them".into())
+        );
+        assert!(rec.calls().is_empty());
+        let rec = Rec::new(200, "{}");
+        let rows = serde_json::json!([
+            {"kind": "rule", "title": "Draft", "ownerId": "u1"}
+        ]);
+        let err = run(port(rec.clone()).commit_thailand_exact("u1", &rows, &digest, &key))
+            .expect_err("pack thailand row reaches server");
+        assert!(matches!(err, LegalError::Unavailable(_)), "{err:?}");
+        assert_eq!(rec.calls().len(), 1);
     }
 }

@@ -102,12 +102,33 @@ pub fn retryable(error: &LegalError) -> bool {
     )
 }
 
+pub fn read_retryable(error: &LegalError) -> bool {
+    retryable(error)
+        || matches!(
+            error,
+            LegalError::Forbidden | LegalError::Conflict(_)
+        )
+}
+
 fn denied(error: &LegalError) -> bool {
     matches!(error, LegalError::Unauthorized | LegalError::Forbidden)
 }
 
 pub fn abandon_blocked(submitting: bool, uncertain: bool) -> bool {
     submitting || uncertain
+}
+
+pub fn submit_blocked(held: bool, pending: bool) -> bool {
+    held && pending
+}
+
+pub fn route_keeps_intent(
+    same_route: bool,
+    held: bool,
+    old_stamp: &str,
+    new_stamp: &str,
+) -> bool {
+    same_route && held && !old_stamp.is_empty() && old_stamp == new_stamp
 }
 
 pub fn record_row(record: &LegalRecord) -> Row {
@@ -333,7 +354,7 @@ fn fail_block(error: &LegalError, retry: Callback<()>) -> Element {
         rsx! {
             div { class: "leg-load-error",
                 p { class: "leg-error", role: "alert", "{error_line(error)}" }
-                if retryable(error) {
+                if read_retryable(error) {
                     button {
                         class: "leg-btn leg-btn-ghost",
                         onclick: move |_| retry.call(()),
@@ -417,22 +438,33 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
         fresh_scope(&stamp, &live_route.read().clone().0.scope_stamp(), out)
     });
     if route_stale(&live_route, &port, kind) {
+        let (old_port, old_kind) = live_route.peek().clone();
+        let same_kind = old_kind == kind;
+        let held = (*intent.peek()).is_some();
+        let keeps = route_keeps_intent(
+            same_kind,
+            held,
+            &old_port.scope_stamp(),
+            &port.scope_stamp(),
+        );
         live_route.set((port.clone(), kind.to_owned()));
         clear(submit);
-        intent.set(None);
-        validation.set(None);
-        title.set(String::new());
-        description.set(String::new());
-        owner.set(String::new());
-        due.set(String::new());
-        classification.set("confidential".to_owned());
-        priority.set("normal".to_owned());
-        jurisdiction.set("Thailand".to_owned());
-        country.set("TH".to_owned());
-        language.set("th".to_owned());
-        currency.set("THB".to_owned());
-        timezone.set("Asia/Bangkok".to_owned());
-        values.set(vec![String::new(); field_count]);
+        if !keeps {
+            intent.set(None);
+            validation.set(None);
+            title.set(String::new());
+            description.set(String::new());
+            owner.set(String::new());
+            due.set(String::new());
+            classification.set("confidential".to_owned());
+            priority.set("normal".to_owned());
+            jurisdiction.set("Thailand".to_owned());
+            country.set("TH".to_owned());
+            language.set("th".to_owned());
+            currency.set("THB".to_owned());
+            timezone.set("Asia/Bangkok".to_owned());
+            values.set(vec![String::new(); field_count]);
+        }
     }
     let got_submit = submit.read();
     let intent_now = intent.read().clone();
@@ -445,7 +477,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent_now.is_some() && (*got_submit).is_none();
+    let submitting = intent_now.is_some() && receipt.is_none() && submit_error.is_none();
     let uncertain = intent_now.is_some()
         && submit_error
             .as_ref()
@@ -656,6 +688,9 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                     type: "button",
                     disabled: submitting,
                     onclick: move |_| {
+                        if submitting || submit_blocked(intent.read().clone().is_some(), (*submit.read()).is_none()) {
+                            return;
+                        }
                         if uncertain && held.is_some() {
                             validation.set(None);
                             clear(submit);
@@ -801,7 +836,8 @@ fn transition_form(
     let submit = use_resource(move || async move {
         let p = live_port.read().clone();
         let stamp = p.scope_stamp();
-        let out = match intent.read().clone() {
+        let requested = intent.peek().clone();
+        let out = match requested {
             Some(request) => p
                 .transition_exact(
                     &request.kind,
@@ -852,7 +888,7 @@ fn transition_form(
     let submitting = intent_now
         .as_ref()
         .is_some_and(|request| request.id == record.id)
-        && (*got_submit).is_none();
+        && receipt.is_none() && submit_error.is_none();
     let uncertain = intent_now.is_some()
         && submit_error
             .as_ref()
@@ -969,11 +1005,13 @@ fn transition_form(
                         div { class: "leg-load-error",
                             p { class: "leg-error", role: "alert", "{error_line(error)}" }
                             div { class: "leg-form-actions",
-                                button {
-                                    class: "leg-btn leg-btn-ghost",
-                                    type: "button",
-                                    onclick: move |_| retry_submit.call(()),
-                                    "Try again"
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
                                 }
                                 button {
                                     class: "leg-btn leg-btn-ghost",
@@ -1017,6 +1055,9 @@ fn transition_form(
                             type: "button",
                             disabled: locked,
                             onclick: move |_| {
+                                if locked || submit_blocked(intent.read().clone().is_some(), (*submit.read()).is_none()) {
+                                    return;
+                                }
                                 let picked = target.read().clone();
                                 let text = reason.read().clone();
                                 match checked_reason(&text) {
@@ -7692,6 +7733,9 @@ fn governance_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: C
                                     type: "button",
                                     disabled: form_locked,
                                     onclick: move |_| {
+                                        if submit_blocked(form_intent.read().clone().is_some(), (*form_submit.read()).is_none()) {
+                                            return;
+                                        }
                                         let reason = match checked_reason(&form_reason.read().clone()) {
                                             Some(reason) => reason,
                                             None => {
@@ -7856,6 +7900,9 @@ fn governance_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: C
                             type: "button",
                             disabled: form_locked,
                             onclick: move |_| {
+                                if submit_blocked(form_intent.read().clone().is_some(), (*form_submit.read()).is_none()) {
+                                    return;
+                                }
                                 let name = match checked_form_name(&form_name.read().clone()) {
                                     Some(name) => name,
                                     None => {
@@ -9145,6 +9192,7 @@ fn feature_section(
                                 class: if picked_now.as_ref().is_some_and(|seen| seen.id == row.id) { "leg-row leg-row-active" } else { "leg-row" },
                                 aria_pressed: if picked_now.as_ref().is_some_and(|seen| seen.id == row.id) { "true" } else { "false" },
                                 type: "button",
+                                disabled: locked,
                                 onclick: move |_| {
                                     let values = spec_now
                                         .map(|spec| feature_values(spec, &row))
@@ -9182,7 +9230,7 @@ fn feature_section(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
-                            disabled: page_now <= 1,
+                            disabled: locked || page_now <= 1,
                             onclick: move |_| {
                                 let now = page_no.read().clone();
                                 page_no.set((now - 1).max(1));
@@ -9196,7 +9244,7 @@ fn feature_section(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
-                            disabled: page_now * 50 >= group_total,
+                            disabled: locked || page_now * 50 >= group_total,
                             onclick: move |_| {
                                 let now = page_no.read().clone();
                                 page_no.set(now.saturating_add(1).min(10_000));
@@ -9256,6 +9304,9 @@ fn feature_section(
                             type: "button",
                             disabled: locked || members.is_empty(),
                             onclick: move |_| {
+                                if submit_blocked(intent.read().clone().is_some(), (*submit.read()).is_none()) {
+                                    return;
+                                }
                                 let clean_title = checked_feature_title(&create_title.read().clone());
                                 let clean_owner = checked_owner(&create_owner.read().clone());
                                 let clean_due = create_due.read().clone().trim().to_owned();
@@ -9376,6 +9427,9 @@ fn feature_section(
                                     type: "button",
                                     disabled: locked,
                                     onclick: move |_| {
+                                        if submit_blocked(intent.read().clone().is_some(), (*submit.read()).is_none()) {
+                                            return;
+                                        }
                                         let clean_reason = checked_reason(&update_reason.read().clone());
                                         let clean_data = spec_now.and_then(|spec| {
                                             checked_feature_data(
@@ -9500,6 +9554,9 @@ fn feature_section(
                                     type: "button",
                                     disabled: locked,
                                     onclick: move |_| {
+                                        if submit_blocked(intent.read().clone().is_some(), (*submit.read()).is_none()) {
+                                            return;
+                                        }
                                         let clean_reason = checked_reason(&trans_reason.read().clone());
                                         let clean_state = trans_state.read().clone();
                                         let clean_data = spec_now.and_then(|spec| {
@@ -11996,15 +12053,23 @@ pub fn signing_submit_label(action: &str, submitting: bool) -> &'static str {
 
 fn signing_request_matches(
     held: &SigningRequest,
+    kind: &str,
+    id: &str,
     action: &str,
     envelope_id: &str,
     expires_at: i64,
     consent: &str,
+    expected_version: i64,
+    expected_state: &str,
 ) -> bool {
-    held.action == action
+    held.kind == kind
+        && held.id == id
+        && held.action == action
         && held.envelope_id == envelope_id
         && held.expires_at == expires_at
         && held.consent == consent
+        && held.expected_version == expected_version
+        && held.expected_state == expected_state
 }
 
 #[component]
@@ -12306,6 +12371,12 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                             disabled: locked,
                             onclick: move |_| {
                                 let picked = picked_action.read().clone();
+                                if !SIGNING_ACTIONS.contains(&picked.as_str()) {
+                                    validation.set(Some(
+                                        "Choose a signing action.".to_owned(),
+                                    ));
+                                    return;
+                                }
                                 let (clean_envelope, clean_expires, clean_consent) =
                                     if picked == "signing.send" {
                                         let Some(clean_expires) =
@@ -12340,7 +12411,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                         (clean_envelope, 0, String::new())
                                     };
                                 if uncertain
-                                    && matches!(&held_intent, Some(held) if !signing_request_matches(held, &picked, &clean_envelope, clean_expires, &clean_consent))
+                                    && matches!(&held_intent, Some(held) if held.kind != submit_kind || held.id != submit_id || !signing_request_matches(held, &submit_kind, &submit_id, &picked, &clean_envelope, clean_expires, &clean_consent, held.expected_version, &held.expected_state))
                                 {
                                     validation.set(Some(
                                         "Try again with the same signing details, or refresh the record."
@@ -12353,13 +12424,13 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                         "Check this record before trying again.".to_owned(),
                                     )),
                                     Some(facts) => {
-                                        let held_same = uncertain && matches!(&held_intent, Some(held) if signing_request_matches(held, &picked, &clean_envelope, clean_expires, &clean_consent));
-                                        let held_fresh = matches!(&held_intent, Some(held) if held.action == picked && held.expected_version == facts.version && held.expected_state == facts.state);
-                                        if held_same && held_fresh {
+                                        let held_same = uncertain && matches!(&held_intent, Some(held) if signing_request_matches(held, &submit_kind, &submit_id, &picked, &clean_envelope, clean_expires, &clean_consent, facts.version, &facts.state));
+                                        let held_payload = uncertain && matches!(&held_intent, Some(held) if held.kind == submit_kind && held.id == submit_id && held.action == picked && held.envelope_id == clean_envelope && held.expires_at == clean_expires && held.consent == clean_consent);
+                                        if held_same {
                                             validation.set(None);
                                             let mut s = submit;
                                             s.restart();
-                                        } else if held_same {
+                                        } else if held_payload {
                                             validation.set(Some(
                                                 "Check this record before trying again.".to_owned(),
                                             ));
@@ -14610,6 +14681,27 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let (mat_value, mat_caption) = tile(view((*got_matters).as_ref()), |page: &RecordPage| {
         (page.items.len(), page.has_more)
     });
+    let tile_error = board_err(
+        [
+            view((*got_requests).as_ref()),
+            view((*got_contracts).as_ref()),
+            view((*got_matters).as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|seen| match seen {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        })
+        .collect(),
+    );
+    let retry_tiles = Callback::new(move |_: ()| {
+        let mut r = requests;
+        r.restart();
+        let mut c = contracts;
+        c.restart();
+        let mut m = matters;
+        m.restart();
+    });
     let board_now = board.read().clone();
     rsx! {
         div { class: "leg-root",
@@ -14634,6 +14726,9 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                     span { class: "leg-tile-value", "{mat_value}" }
                     span { class: "leg-tile-caption", "{mat_caption}" }
                 }
+            }
+            if let Some(error) = &tile_error {
+                {fail_block(error, retry_tiles)}
             }
             div { class: "leg-tools", role: "group", aria_label: "Legal records by kind",
                 button {
@@ -14786,6 +14881,46 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     }
 }
 
+fn path_segment(value: &str) -> bool {
+    !value.is_empty()
+        && !value.contains(['%', '?', '#'])
+        && value != "."
+        && value != ".."
+        && checked_target(value).as_deref() == Some(value)
+        && !value.chars().any(char::is_whitespace)
+        && !value.contains('/')
+        && !value.contains('\\')
+}
+
+pub fn record_list_href(holding_slug: &str, kind: &str) -> Option<String> {
+    let kind = board_kind(kind)?;
+    if !path_segment(holding_slug) {
+        return None;
+    }
+    Some(format!("/holdings/{holding_slug}/services/legal/{kind}"))
+}
+
+pub fn record_full_href(
+    holding_slug: &str,
+    kind: &str,
+    id: &str,
+    section: Option<&str>,
+) -> Option<String> {
+    let kind = board_kind(kind)?;
+    if !path_segment(holding_slug) || !path_segment(id) {
+        return None;
+    }
+    match section {
+        Some(section) => {
+            let section = record_section(section)?;
+            Some(format!(
+                "/holdings/{holding_slug}/services/legal/{kind}/{id}/{section}"
+            ))
+        }
+        None => Some(format!("/holdings/{holding_slug}/services/legal/{kind}/{id}")),
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "leg-empty",
@@ -14801,7 +14936,7 @@ fn record_detail(
     kind: &'static str,
     id: String,
 ) -> Element {
-    record_detail_at(port, holding_slug, kind, id, None)
+    record_detail_in(port, holding_slug, kind, id, None, None)
 }
 
 fn record_detail_at(
@@ -14810,6 +14945,17 @@ fn record_detail_at(
     kind: &'static str,
     id: String,
     section: Option<&'static str>,
+) -> Element {
+    record_detail_in(port, holding_slug, kind, id, section, section)
+}
+
+fn record_detail_in(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    kind: &'static str,
+    id: String,
+    section: Option<&'static str>,
+    active: Option<&'static str>,
 ) -> Element {
     let name = kind_name(kind);
     let missing = format!("{name} not found");
@@ -14845,6 +14991,8 @@ fn record_detail_at(
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     let refresh_record = Callback::new(move |_: ()| {
         let mut r = record;
@@ -14852,20 +15000,58 @@ fn record_detail_at(
         let mut a = activity;
         a.restart();
     });
+    let back = record_list_href(&holding_slug, kind);
+    let full = if section.is_some() {
+        record_full_href(&holding_slug, kind, &id, None)
+    } else {
+        None
+    };
+    let title = kind_title(kind);
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready(Some(detail)) if detail.record.id == id && detail.record.kind == kind => rsx! {
+            {detail_block(detail)}
+            {record_actions_in(port.clone(), detail.clone(), activity_now.clone(), refresh_record, active)}
+        },
+        View::Ready(Some(_)) => rsx! {
+            p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+            div { class: "leg-form-actions",
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| retry.call(()),
+                    "Reload record"
+                }
+            }
+        },
+        View::Ready(None) => not_found(&missing),
+    };
     rsx! {
         div { class: "leg-root",
             style { "{CSS}" }
             {head(name, &holding_slug)}
-            section { class: "leg-card", aria_label: "{name} record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) if detail.record.id == id && detail.record.kind == kind => rsx! {
-                        {detail_block(detail)}
-                        {record_actions_in(port.clone(), detail.clone(), activity_now.clone(), refresh_record, section)}
-                    },
-                    View::Ready(Some(_)) => rsx! { p { class: "leg-muted", "Loading…" } },
-                    View::Ready(None) => not_found(&missing),
+            if section.is_some() && !matches!((*got).as_ref(), Some(Ok(None))) {
+                section { class: "leg-card", aria_label: "{name} record",
+                    h2 { class: "leg-h2", "{name} record" }
+                    div { class: "leg-tools",
+                        if let Some(back) = &back {
+                            a { class: "leg-btn leg-btn-ghost", href: "{back}", "Close record" }
+                        }
+                        if let Some(full) = &full {
+                            a { class: "leg-btn leg-btn-ghost", href: "{full}", "Full view" }
+                        }
+                    }
+                    {body}
+                }
+            } else {
+                if let Some(back) = &back {
+                    div { class: "leg-tools",
+                        a { class: "leg-btn leg-btn-ghost", href: "{back}", "Back to {title}" }
+                    }
+                }
+                section { class: "leg-card", aria_label: "{name} record",
+                    {body}
                 }
             }
         }
@@ -14934,13 +15120,24 @@ fn saved_views_panel(
         }
     });
     if route_stale(&live_route, &port, kind) {
+        let (old_port, old_kind) = live_route.peek().clone();
+        let same_kind = old_kind == kind;
+        let held = (*intent.peek()).is_some();
+        let keeps = route_keeps_intent(
+            same_kind,
+            held,
+            &old_port.scope_stamp(),
+            &port.scope_stamp(),
+        );
         live_route.set((port.clone(), kind.to_owned()));
         clear(views);
         clear(submit);
-        open.set(false);
-        name.set(String::new());
-        validation.set(None);
-        intent.set(None);
+        if !keeps {
+            open.set(false);
+            name.set(String::new());
+            validation.set(None);
+            intent.set(None);
+        }
     }
     let got_views = views.read();
     let got_submit = submit.read();
@@ -15039,6 +15236,7 @@ fn saved_views_panel(
                             button {
                                 class: "leg-btn leg-btn-ghost",
                                 type: "button",
+                                disabled: abandon_blocked(submitting, uncertain),
                                 onclick: move |_| refresh.call(()),
                                 "Refresh views"
                             }
@@ -15065,6 +15263,9 @@ fn saved_views_panel(
                         type: "button",
                         disabled: locked,
                         onclick: move |_| {
+                            if submit_blocked(intent.read().clone().is_some(), (*submit.read()).is_none()) {
+                                return;
+                            }
                             match checked_view_name(&name.read().clone()) {
                                 None => validation.set(Some(
                                     "Name the view with 1 to 80 characters.".to_owned(),
@@ -15176,14 +15377,23 @@ fn import_panel(port: Arc<dyn LegalPort>, on_done: Callback<()>) -> Element {
         }
     });
     if port_stale(&live_port, &port) {
+        let held = (*commit_intent.peek()).is_some();
+        let keeps = route_keeps_intent(
+            true,
+            held,
+            &live_port.peek().clone().scope_stamp(),
+            &port.scope_stamp(),
+        );
         live_port.set(port.clone());
         clear(preview);
         clear(commit);
-        open.set(false);
-        text.set(String::new());
-        validation.set(None);
-        preview_rows.set(None);
-        commit_intent.set(None);
+        if !keeps {
+            open.set(false);
+            text.set(String::new());
+            validation.set(None);
+            preview_rows.set(None);
+            commit_intent.set(None);
+        }
     }
     let got_preview = preview.read();
     let preview_ready = match view((*got_preview).as_ref()) {
@@ -15330,6 +15540,9 @@ fn import_panel(port: Arc<dyn LegalPort>, on_done: Callback<()>) -> Element {
                                 type: "button",
                                 disabled: committing,
                                 onclick: move |_| {
+                                    if submit_blocked(commit_intent.read().clone().is_some(), (*commit.read()).is_none()) {
+                                        return;
+                                    }
                                     if let (Some(digest), Some(rows)) = (commit_digest.clone(), commit_rows.clone()) {
                                         if uncertain_commit {
                                             let held_same = matches!(&held_commit, Some(seen) if seen.digest == digest && seen.rows == rows);
@@ -15525,22 +15738,26 @@ fn record_list(
         a.restart();
     });
     let ready = !waiting && list_error.is_none();
+    let list_denied = list_error.as_ref().is_some_and(denied);
+    let show_tools = !waiting && !list_denied;
     rsx! {
         div { class: "leg-root",
             style { "{CSS}" }
             {head(title, &holding_slug)}
             section { class: "leg-card", aria_label: "Legal {title}",
                 h2 { class: "leg-h2", "{title}" }
-                div { class: "leg-tools", role: "group", aria_label: "Create a {name}",
-                    button {
-                        class: "leg-btn leg-btn-ghost",
-                        type: "button",
-                        aria_pressed: if show_create_now { "true" } else { "false" },
-                        onclick: move |_| {
-                            let now = show_create.read().clone();
-                            show_create.set(!now);
-                        },
-                        "New {name}…"
+                if show_tools {
+                    div { class: "leg-tools", role: "group", aria_label: "Create a {name}",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            aria_pressed: if show_create_now { "true" } else { "false" },
+                            onclick: move |_| {
+                                let now = show_create.read().clone();
+                                show_create.set(!now);
+                            },
+                            "New {name}…"
+                        }
                     }
                 }
                 if is_contract && !waiting {
@@ -15612,16 +15829,30 @@ fn record_list(
                 }
                 div { class: "leg-rows",
                     for row in rows.clone() {
-                        button {
-                            key: "{row.id}",
-                            class: if want.as_ref() == Some(&row.id) { "leg-row leg-row-active" } else { "leg-row" },
-                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
-                            span {
-                                span { class: "leg-row-title", "{row.title}" }
-                                span { class: "leg-row-sub", "{row.sub}" }
+                        if let Some(href) = record_full_href(&holding_slug, kind, &row.id, None) {
+                            a {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "leg-row leg-row-active" } else { "leg-row" },
+                                href: "{href}",
+                                style: "text-decoration:none",
+                                span {
+                                    span { class: "leg-row-title", "{row.title}" }
+                                    span { class: "leg-row-sub", "{row.sub}" }
+                                }
+                                span { class: "leg-row-amount", "{row.amount}" }
                             }
-                            span { class: "leg-row-amount", "{row.amount}" }
+                        } else {
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "leg-row leg-row-active" } else { "leg-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "leg-row-title", "{row.title}" }
+                                    span { class: "leg-row-sub", "{row.sub}" }
+                                }
+                                span { class: "leg-row-amount", "{row.amount}" }
+                            }
                         }
                     }
                 }
@@ -15651,17 +15882,21 @@ fn record_list(
                     }
                 }
             }
-            SavedViewsPanel {
-                port: FormPort(port.clone()),
-                kind,
-                state: contract_now.clone(),
-                on_apply: apply_view,
+            if show_tools {
+                SavedViewsPanel {
+                    port: FormPort(port.clone()),
+                    kind,
+                    state: contract_now.clone(),
+                    on_apply: apply_view,
+                }
             }
-            ImportPanel {
-                port: FormPort(port.clone()),
-                on_done: refresh_list_only,
+            if show_tools {
+                ImportPanel {
+                    port: FormPort(port.clone()),
+                    on_done: refresh_list_only,
+                }
             }
-            if show_create_now {
+            if show_create_now && !list_denied {
                 section { class: "leg-card", aria_label: "Create {name}",
                     CreateForm {
                         port: FormPort(port.clone()),
@@ -15692,7 +15927,17 @@ fn record_list(
                             {detail_block(detail)}
                             {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
                         },
-                        View::Ready(Some(_)) => rsx! { p { class: "leg-muted", "Loading…" } },
+                        View::Ready(Some(_)) => rsx! {
+                            p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_record.call(()),
+                                    "Reload record"
+                                }
+                            }
+                        },
                         View::Ready(None) => not_found(&missing),
                     }
                 }
@@ -15961,6 +16206,18 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             if want.is_some() {
                 section { class: "leg-card", aria_label: "{detail_name} record",
                     h2 { class: "leg-h2", "{detail_name} {detail_id}" }
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                picked.set(None);
+                                clear(record);
+                                clear(activity);
+                            },
+                            "Close record"
+                        }
+                    }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
@@ -15968,7 +16225,17 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             {detail_block(detail)}
                             {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
                         },
-                        View::Ready(Some(_)) => rsx! { p { class: "leg-muted", "Loading…" } },
+                        View::Ready(Some(_)) => rsx! {
+                            p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_record.call(()),
+                                    "Reload record"
+                                }
+                            }
+                        },
                         View::Ready(None) => not_found(&detail_missing),
                     }
                 }
@@ -16020,12 +16287,21 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let board_now = board.read().clone();
     let got = list.read();
     let (rows, list_error, total, shown, more) = match view((*got).as_ref()) {
-        View::Ready(page) => (
+        View::Ready(page) if deadline_page_ok(page, &board_now, page_no.read().clone()) => (
             page.items.clone(),
             None,
             page.total,
             page.page,
             page.has_more,
+        ),
+        View::Ready(_) => (
+            Vec::new(),
+            Some(LegalError::Unavailable(
+                "A Legal list returned a different page than requested. Try again.".into(),
+            )),
+            0,
+            page_no.read().clone(),
+            false,
         ),
         View::Fail(error) => (Vec::new(), Some(error.clone()), 0, page_no.read().clone(), false),
         View::Wait => (Vec::new(), None, 0, page_no.read().clone(), false),
@@ -16107,16 +16383,30 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                 }
                 div { class: "leg-rows",
                     for row in rows.clone() {
-                        button {
-                            key: "{row.kind}-{row.id}",
-                            class: if picked_is(&want, &row.kind, &row.id) { "leg-row leg-row-active" } else { "leg-row" },
-                            aria_pressed: if picked_is(&want, &row.kind, &row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some((row.kind.clone(), row.id.clone()))),
-                            span {
-                                span { class: "leg-row-title", "{row.title}" }
-                                span { class: "leg-row-sub", "{kind_name(&row.kind)} · {row.state} · {row.priority}" }
+                        if let Some(href) = record_full_href(&holding_slug, &row.kind, &row.id, None) {
+                            a {
+                                key: "{row.kind}-{row.id}",
+                                class: if picked_is(&want, &row.kind, &row.id) { "leg-row leg-row-active" } else { "leg-row" },
+                                href: "{href}",
+                                style: "text-decoration:none",
+                                span {
+                                    span { class: "leg-row-title", "{row.title}" }
+                                    span { class: "leg-row-sub", "{kind_name(&row.kind)} · {row.state} · {row.priority}" }
+                                }
+                                span { class: "leg-row-amount", "{row.due_date}" }
                             }
-                            span { class: "leg-row-amount", "{row.due_date}" }
+                        } else {
+                            button {
+                                key: "{row.kind}-{row.id}",
+                                class: if picked_is(&want, &row.kind, &row.id) { "leg-row leg-row-active" } else { "leg-row" },
+                                aria_pressed: if picked_is(&want, &row.kind, &row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some((row.kind.clone(), row.id.clone()))),
+                                span {
+                                    span { class: "leg-row-title", "{row.title}" }
+                                    span { class: "leg-row-sub", "{kind_name(&row.kind)} · {row.state} · {row.priority}" }
+                                }
+                                span { class: "leg-row-amount", "{row.due_date}" }
+                            }
                         }
                     }
                 }
@@ -16137,9 +16427,11 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             class: "leg-btn leg-btn-ghost",
                             disabled: !more,
                             onclick: move |_| {
-                                let now = page_no.read().clone();
-                                page_no.set(now + 1);
-                                picked.set(None);
+                                if more {
+                                    let now = page_no.read().clone();
+                                    page_no.set(now.saturating_add(1).min(100_000));
+                                    picked.set(None);
+                                }
                             },
                             "Next"
                         }
@@ -16149,6 +16441,18 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             if want.is_some() {
                 section { class: "leg-card", aria_label: "{detail_name} record",
                     h2 { class: "leg-h2", "{detail_name} {detail_id}" }
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                picked.set(None);
+                                clear(record);
+                                clear(activity);
+                            },
+                            "Close record"
+                        }
+                    }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
@@ -16156,7 +16460,17 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             {detail_block(detail)}
                             {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
                         },
-                        View::Ready(Some(_)) => rsx! { p { class: "leg-muted", "Loading…" } },
+                        View::Ready(Some(_)) => rsx! {
+                            p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_record.call(()),
+                                    "Reload record"
+                                }
+                            }
+                        },
                         View::Ready(None) => not_found(&detail_missing),
                     }
                 }
@@ -16165,12 +16479,24 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     }
 }
 
-fn citation_block(citation: &LegalCitation) -> Element {
+fn citation_block(citation: &LegalCitation, holding_slug: &str) -> Element {
     let kind_label = if citation.kind == "law" { "Law" } else { "Document" };
     let document_label = if citation.name.is_empty() {
         citation.document_id.clone()
     } else {
         citation.name.clone()
+    };
+    let download = if path_segment(holding_slug) && path_segment(&citation.document_id) {
+        let base = format!(
+            "/api/v1/holdings/{holding_slug}/legal/documents/{}",
+            citation.document_id
+        );
+        Some(match citation.page {
+            Some(page) => format!("{base}#page={page}"),
+            None => base,
+        })
+    } else {
+        None
     };
     rsx! {
         dl { class: "leg-fields",
@@ -16197,7 +16523,12 @@ fn citation_block(citation: &LegalCitation) -> Element {
         }
         blockquote { "{citation.text}" }
         p { class: "leg-muted", "{citation.notice}" }
-        if !citation.original_url.is_empty() {
+        if let Some(href) = &download {
+            p {
+                a { href: "{href}", "Download the retained original version" }
+            }
+        }
+        if citation.original_url.starts_with("https://") && !citation.original_url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
             p {
                 a { href: "{citation.original_url}", "Official publication" }
             }
@@ -16210,18 +16541,29 @@ fn citation_block(citation: &LegalCitation) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn CitationRecord(port: Arc<dyn LegalPort>, holding_slug: String, source_id: String) -> Element {
-    let mut live_route = use_signal(|| (port.clone(), source_id.clone()));
-    let want = source_id.clone();
-    let citation = use_resource(move || {
-        let want = want.clone();
-        async move {
-            let p = live_route.read().clone().0;
-            p.get_citation(&want, "").await
-        }
+pub fn CitationRecordAt(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    source_id: String,
+    as_of: String,
+) -> Element {
+    let want_as_of = as_of.trim().to_owned();
+    let valid = want_as_of.is_empty() || valid_citation_date(&want_as_of);
+    let mut live = use_signal(|| (port.clone(), source_id.clone(), want_as_of.clone()));
+    let citation = use_resource(move || async move {
+        let cur = live.read().clone();
+        let found = if cur.2.is_empty() || valid_citation_date(&cur.2) {
+            cur.0.get_citation(&cur.1, &cur.2).await
+        } else {
+            Ok(None)
+        };
+        (cur.0, cur.1, cur.2, found)
     });
-    if route_stale(&live_route, &port, &source_id) {
-        live_route.set((port.clone(), source_id.clone()));
+    let stale = !Arc::ptr_eq(&live.peek().0, &port)
+        || live.peek().1 != source_id
+        || live.peek().2 != want_as_of;
+    if stale {
+        live.set((port.clone(), source_id.clone(), want_as_of.clone()));
         clear(citation);
     }
     let got = citation.read();
@@ -16229,20 +16571,45 @@ pub fn CitationRecord(port: Arc<dyn LegalPort>, holding_slug: String, source_id:
         let mut r = citation;
         r.restart();
     });
+    let body = if !valid {
+        rsx! {
+            p { class: "leg-error", role: "alert", "Use a Gregorian date in YYYY-MM-DD form." }
+        }
+    } else {
+        match (*got).as_ref() {
+            None => rsx! { p { class: "leg-muted", "Loading…" } },
+            Some((seen_port, seen_source, seen_as_of, Ok(Some(citation))))
+                if Arc::ptr_eq(seen_port, &port) && seen_source == &source_id && seen_as_of == &want_as_of =>
+            {
+                rsx! { {citation_block(citation, &holding_slug)} }
+            }
+            Some((seen_port, seen_source, seen_as_of, Ok(None)))
+                if Arc::ptr_eq(seen_port, &port) && seen_source == &source_id && seen_as_of == &want_as_of =>
+            {
+                not_found("Citation not found")
+            }
+            Some((seen_port, seen_source, seen_as_of, Err(error)))
+                if Arc::ptr_eq(seen_port, &port) && seen_source == &source_id && seen_as_of == &want_as_of =>
+            {
+                fail_block(error, retry)
+            }
+            Some(_) => rsx! { p { class: "leg-muted", "Loading…" } },
+        }
+    };
     rsx! {
         div { class: "leg-root",
             style { "{CSS}" }
             {head("Citation", &holding_slug)}
             section { class: "leg-card", aria_label: "Legal citation",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(citation)) => rsx! { {citation_block(citation)} },
-                    View::Ready(None) => not_found("Citation not found"),
-                }
+                {body}
             }
         }
     }
+}
+
+#[allow(non_snake_case)]
+pub fn CitationRecord(port: Arc<dyn LegalPort>, holding_slug: String, source_id: String) -> Element {
+    CitationRecordAt(port, holding_slug, source_id, String::new())
 }
 
 #[allow(non_snake_case)]
@@ -16337,7 +16704,7 @@ pub fn CitationList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                     match view((*got).as_ref()) {
                         View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
-                        View::Ready(Some(citation)) => rsx! { {citation_block(citation)} },
+                        View::Ready(Some(citation)) => rsx! { {citation_block(citation, &holding_slug)} },
                         View::Ready(None) => not_found("Citation not found"),
                     }
                 }
@@ -20335,7 +20702,7 @@ struct ThailandCommitIntent {
 }
 
 fn thailand_relist_current(verify_ids: Option<&[String]>, done_ids: &[String]) -> bool {
-    matches!(verify_ids, Some(ids) if ids == done_ids)
+    !done_ids.is_empty() && matches!(verify_ids, Some(ids) if ids == done_ids)
 }
 
 fn thailand_listed_count(
@@ -20384,15 +20751,24 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         }
     });
     if port_stale(&live_port, &port) {
+        let held = (*commit_intent.peek()).is_some();
+        let keeps = route_keeps_intent(
+            true,
+            held,
+            &live_port.peek().clone().scope_stamp(),
+            &port.scope_stamp(),
+        );
         live_port.set(port.clone());
         clear(preview);
         clear(commit);
         clear(listed);
-        owner_input.set(String::new());
-        preview_want.set(None);
-        commit_intent.set(None);
-        validation.set(None);
-        verify_want.set(None);
+        if !keeps {
+            owner_input.set(String::new());
+            preview_want.set(None);
+            commit_intent.set(None);
+            validation.set(None);
+            verify_want.set(None);
+        }
     }
     use_effect(move || {
         let got = commit.read();
@@ -20546,6 +20922,9 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                 type: "button",
                                 disabled: committing,
                                 onclick: move |_| {
+                                    if submit_blocked(commit_intent.read().clone().is_some(), (*commit.read()).is_none()) {
+                                        return;
+                                    }
                                     if let (Some(owner), Some(digest), Some(rows)) =
                                         (commit_owner.clone(), commit_digest.clone(), commit_rows.clone())
                                     {
@@ -21029,25 +21408,36 @@ pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         }
     });
     if port_stale(&live_port, &port) {
+        let held_submit = (*submit_intent.peek()).is_some();
+        let held_review = (*review_intent.peek()).is_some();
+        let held_revoke = (*revoke_intent.peek()).is_some();
+        let keeps = route_keeps_intent(
+            true,
+            held_submit || held_review || held_revoke,
+            &live_port.peek().clone().scope_stamp(),
+            &port.scope_stamp(),
+        );
         live_port.set(port.clone());
         clear(status);
         clear(runtime);
         clear(submitted);
         clear(reviewed);
         clear(revoked);
-        summaries.set(Vec::new());
-        references.set(Vec::new());
-        digests.set(Vec::new());
-        submit_reason.set(String::new());
-        submit_validation.set(None);
-        submit_intent.set(None);
-        review_reasons.set(Vec::new());
-        review_states.set(Vec::new());
-        review_validation.set(None);
-        review_intent.set(None);
-        revoke_reason.set(String::new());
-        revoke_validation.set(None);
-        revoke_intent.set(None);
+        if !keeps {
+            summaries.set(Vec::new());
+            references.set(Vec::new());
+            digests.set(Vec::new());
+            submit_reason.set(String::new());
+            submit_validation.set(None);
+            submit_intent.set(None);
+            review_reasons.set(Vec::new());
+            review_states.set(Vec::new());
+            review_validation.set(None);
+            review_intent.set(None);
+            revoke_reason.set(String::new());
+            revoke_validation.set(None);
+            revoke_intent.set(None);
+        }
     }
     let got_status = status.read();
     let got_runtime = runtime.read();
@@ -21172,6 +21562,7 @@ pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let review_validation_now = review_validation.read().clone();
     let revoke_reason_now = revoke_reason.read().clone();
     let revoke_validation_now = revoke_validation.read().clone();
+    let status_denied = matches!((*got_status).as_ref(), Some(Err(error)) if denied(error));
     rsx! {
         div { class: "leg-root",
             style { "{CSS}" }
@@ -21280,6 +21671,9 @@ pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                         type: "button",
                                         disabled: reviewing,
                                         onclick: move |_| {
+                                            if submit_blocked(review_intent.read().clone().is_some(), (*reviewed.read()).is_none()) {
+                                                return;
+                                            }
                                             let raw = at(&review_reasons.read().clone(), index);
                                             match checked_release_reason(&raw) {
                                                 None => review_validation.set(Some(
@@ -21412,6 +21806,9 @@ pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                     type: "button",
                                     disabled: submitting,
                                     onclick: move |_| {
+                                        if submit_blocked(submit_intent.read().clone().is_some(), (*submitted.read()).is_none()) {
+                                            return;
+                                        }
                                         let entries: Vec<ReleaseEvidence> = gates_now
                                             .iter()
                                             .enumerate()
@@ -21513,6 +21910,9 @@ pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                     type: "button",
                                     disabled: revoking,
                                     onclick: move |_| {
+                                        if submit_blocked(revoke_intent.read().clone().is_some(), (*revoked.read()).is_none()) {
+                                            return;
+                                        }
                                         match checked_release_reason(&revoke_reason.read().clone()) {
                                             None => revoke_validation.set(Some(
                                                 "Record a reason between 3 and 2000 characters.".to_owned(),
@@ -21573,8 +21973,10 @@ pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                     },
                 }
                 match view((*got_runtime).as_ref()) {
+                    _ if status_denied => rsx! {},
                     View::Wait => rsx! { p { class: "leg-muted", "Loading worker health…" } },
-                    View::Fail(error) => fail_block(error, retry_runtime),
+                    View::Fail(error) if !status_denied => fail_block(error, retry_runtime),
+                    View::Fail(_) => rsx! {},
                     View::Ready(result) => runtime_block(result),
                 }
             }
@@ -21598,6 +22000,31 @@ pub fn ContractList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn ObligationList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    record_list(port, holding_slug, "obligation")
+}
+
+#[allow(non_snake_case)]
+pub fn CorporateList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    record_list(port, holding_slug, "corporate")
+}
+
+#[allow(non_snake_case)]
+pub fn CounselList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    record_list(port, holding_slug, "counsel")
+}
+
+#[allow(non_snake_case)]
+pub fn IpList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    record_list(port, holding_slug, "ip")
+}
+
+#[allow(non_snake_case)]
+pub fn PrivacyList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    record_list(port, holding_slug, "privacy")
+}
+
+#[allow(non_snake_case)]
 pub fn RequestRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
     record_detail(port, holding_slug, "request", id)
 }
@@ -21608,8 +22035,33 @@ pub fn MatterRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) 
 }
 
 #[allow(non_snake_case)]
+pub fn MatterSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "matter", id, section)
+}
+
+#[allow(non_snake_case)]
 pub fn ContractRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
     record_detail(port, holding_slug, "contract", id)
+}
+
+#[allow(non_snake_case)]
+pub fn ObligationRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
+    record_detail(port, holding_slug, "obligation", id)
+}
+
+#[allow(non_snake_case)]
+pub fn ObligationSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "obligation", id, section)
 }
 
 #[allow(non_snake_case)]
@@ -21643,6 +22095,31 @@ pub fn LicenseSectionRecord(
 }
 
 #[allow(non_snake_case)]
+pub fn IpSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "ip", id, section)
+}
+
+#[allow(non_snake_case)]
+pub fn PrivacyRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
+    record_detail(port, holding_slug, "privacy", id)
+}
+
+#[allow(non_snake_case)]
+pub fn PrivacySectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "privacy", id, section)
+}
+
+#[allow(non_snake_case)]
 pub fn TemplateRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
     record_detail(port, holding_slug, "template", id)
 }
@@ -21655,6 +22132,36 @@ pub fn TemplateSectionRecord(
     section: String,
 ) -> Element {
     KindSectionRecord(port, holding_slug, "template", id, section)
+}
+
+#[allow(non_snake_case)]
+pub fn CorporateRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
+    record_detail(port, holding_slug, "corporate", id)
+}
+
+#[allow(non_snake_case)]
+pub fn CorporateSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "corporate", id, section)
+}
+
+#[allow(non_snake_case)]
+pub fn RuleRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
+    record_detail(port, holding_slug, "rule", id)
+}
+
+#[allow(non_snake_case)]
+pub fn RuleSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "rule", id, section)
 }
 
 #[allow(non_snake_case)]
@@ -21684,11 +22191,21 @@ pub fn KindSectionRecord(
         Some(valid) => record_detail_at(port, holding_slug, kind, id, Some(valid)),
         None => {
             let name = kind_name(kind);
+            let back = record_list_href(&holding_slug, kind);
+            let full = record_full_href(&holding_slug, kind, &id, None);
             rsx! {
                 div { class: "leg-root",
                     style { "{CSS}" }
                     {head(name, &holding_slug)}
                     section { class: "leg-card", aria_label: "{name} record",
+                        div { class: "leg-tools",
+                            if let Some(back) = &back {
+                                a { class: "leg-btn leg-btn-ghost", href: "{back}", "Close record" }
+                            }
+                            if let Some(full) = &full {
+                                a { class: "leg-btn leg-btn-ghost", href: "{full}", "Full view" }
+                            }
+                        }
                         {not_found("Record section not found")}
                     }
                 }
@@ -21733,7 +22250,8 @@ mod tests {
     use crate::port::{
         DestructionRequest, Fut, LawCorpus, LawSource, RecordComment, RecordDocument,
         RecordEvent, RecordFacts, RecordHold, RecordLink, RecordMember, RecordShare,
-        RetentionPolicy, RetentionState, TemplateDetail, TextReview,
+        ReleaseInputs, ReleaseSubmission, RetentionPolicy, RetentionState, RuntimeTask,
+        TemplateDetail, TextReview,
     };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 
@@ -21981,6 +22499,46 @@ mod tests {
             kept_pick::<(String, String)>(None, Some(&LegalError::Forbidden)),
             None
         );
+    }
+
+    #[test]
+    fn denied_and_conflicting_reads_retry_without_unlocking_mutations() {
+        assert!(read_retryable(&LegalError::Forbidden));
+        assert!(read_retryable(&LegalError::Conflict("changed".to_owned())));
+        assert!(read_retryable(&LegalError::Unavailable("down".to_owned())));
+        assert!(!read_retryable(&LegalError::NotFound));
+        assert!(!read_retryable(&LegalError::Invalid("bad".to_owned())));
+        assert!(!retryable(&LegalError::Forbidden));
+        assert!(!retryable(&LegalError::Conflict("changed".to_owned())));
+    }
+
+    struct HomeDeniedFake;
+
+    impl LegalPort for HomeDeniedFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn legal_home_denied_shows_recovery_without_empty_states() {
+        let texts = render_port(home_root, Arc::new(HomeDeniedFake));
+        assert_has(&texts, "does not include Legal");
+        assert_has(&texts, "Try again");
+        assert_lacks(&texts, "No deadlines yet");
+        assert_lacks(&texts, "No matters yet");
     }
 
     struct DeadlineFake {
@@ -22451,29 +23009,46 @@ mod tests {
     }
 
     #[test]
-    fn record_detail_renders_activity_and_all_action_forms() {
-        let texts = render(Fake {
-            activity: Ok(Some(sample_activity())),
-        });
+    fn deadline_picked_detail_closes_back_to_list() {
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mut live = Live::start(mode);
+        assert!(live.showing("Review NDA"));
+        assert!(!live.showing("Close record"));
+        live.click("Review NDA");
+        assert!(live.showing("Review NDA description"));
+        assert!(live.showing("Close record"));
+        live.click("Close record");
+        assert!(live.showing("Review NDA"));
+        assert!(!live.showing("Review NDA description"));
+        assert!(!live.showing("Change state"));
+        assert!(!live.showing("Close record"));
+    }
+
+    #[test]
+    fn bare_record_renders_only_overview_forms() {
+        let texts = render_vdom(
+            overview_section_root,
+            Fake {
+                activity: Ok(Some(sample_activity())),
+            },
+        );
         assert_has(&texts, "Review NDA");
-        assert_has(&texts, "Record activity");
-        assert_has(&texts, "nda.txt");
-        assert_has(&texts, "Review note");
-        assert_has(&texts, "Linked matter");
-        assert_has(&texts, "Preserve filing");
-        assert_has(&texts, "u2");
-        assert_has(&texts, "outside@example.test");
-        assert_has(&texts, "created");
-        assert_has(&texts, "Change state");
-        assert_has(&texts, "Owner");
-        assert_has(&texts, "Comments");
+        assert_has(&texts, "Edit record");
+        assert_has(&texts, "References…");
         assert_has(&texts, "Links");
-        assert_has(&texts, "Documents");
-        assert_has(&texts, "Preservation hold");
-        assert_has(&texts, "Hold release");
-        assert_has(&texts, "Record access");
-        assert_has(&texts, "External sharing");
-        assert_has(&texts, "Hold acknowledgement");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Full view");
+        assert_lacks(&texts, "Back to Requests");
+        assert_lacks(&texts, "Record activity");
+        assert_lacks(&texts, "nda.txt");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "Preservation hold");
+        assert_lacks(&texts, "Hold release");
+        assert_lacks(&texts, "Record access");
+        assert_lacks(&texts, "External sharing");
+        assert_lacks(&texts, "Hold acknowledgement");
+        assert_lacks(&texts, "AI proposals");
+        assert_lacks(&texts, "Add a document…");
     }
 
     fn sample_contract_record() -> LegalRecord {
@@ -22529,7 +23104,23 @@ mod tests {
     }
 
     fn contract_root(props: Props) -> Element {
-        KindRecord(props.port.0, "acme".to_owned(), "contract", "c1".to_owned())
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "contract",
+            "c1".to_owned(),
+            "workflow".to_owned(),
+        )
+    }
+
+    fn contract_documents_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "contract",
+            "c1".to_owned(),
+            "documents".to_owned(),
+        )
     }
 
     fn render_contract() -> Vec<String> {
@@ -22628,6 +23219,19 @@ mod tests {
         LicenseRecord(props.port.0, "acme".to_owned(), "gone".to_owned())
     }
 
+    fn request_list_root(props: Props) -> Element {
+        RequestList(props.port.0, "acme".to_owned())
+    }
+
+    fn license_overview_root(props: Props) -> Element {
+        LicenseSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "l1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
     fn license_holds_root(props: Props) -> Element {
         LicenseSectionRecord(
             props.port.0,
@@ -22666,9 +23270,9 @@ mod tests {
     }
 
     #[test]
-    fn license_record_renders_detail_and_overview_forms() {
+    fn license_bare_record_renders_only_overview_forms() {
         let texts = render_license(
-            license_root,
+            license_overview_root,
             LicenseFake {
                 error: None,
                 stale: false,
@@ -22683,7 +23287,10 @@ mod tests {
         assert_has(&texts, "Edit record…");
         assert_has(&texts, "Owner");
         assert_has(&texts, "Comments");
-        assert_has(&texts, "Change state");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Full view");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "Preservation hold");
         assert_lacks(&texts, "Review NDA");
         assert_lacks(&texts, "MSA Acme");
         assert_lacks(&texts, "License not found");
@@ -22721,6 +23328,565 @@ mod tests {
         assert_lacks(&unauthorized, "Change state");
     }
 
+    fn sample_obligation_record() -> LegalRecord {
+        LegalRecord {
+            id: "o1".to_owned(),
+            kind: "obligation".to_owned(),
+            title: "Regulatory filing".to_owned(),
+            description: "Regulatory filing description".to_owned(),
+            classification: "confidential".to_owned(),
+            jurisdiction: "Thailand".to_owned(),
+            priority: "normal".to_owned(),
+            due_date: "2026-03-01".to_owned(),
+            owner_id: "u1".to_owned(),
+            state: "active".to_owned(),
+        }
+    }
+
+    struct ObligationFake {
+        error: Option<LegalError>,
+        stale: bool,
+    }
+
+    impl LegalPort for ObligationFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let out = match &self.error {
+                Some(error) => Err(error.clone()),
+                None if kind == "obligation" => Ok(RecordPage {
+                    total: 1,
+                    items: vec![sample_obligation_record()],
+                    page,
+                    has_more: false,
+                }),
+                None => Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                }),
+            };
+            Box::pin(async move { out })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let out = match &self.error {
+                Some(error) => Err(error.clone()),
+                None if kind == "obligation" && id == "o1" => {
+                    let mut record = sample_obligation_record();
+                    if self.stale {
+                        record.id = "other".to_owned();
+                    }
+                    Ok(Some(LegalDetail {
+                        record,
+                        doc_count: 0,
+                        event_count: 0,
+                        comment_count: 0,
+                    }))
+                }
+                None => Ok(None),
+            };
+            Box::pin(async move { out })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn obligation_root(props: Props) -> Element {
+        ObligationRecord(props.port.0, "acme".to_owned(), "o1".to_owned())
+    }
+
+    fn obligation_missing_root(props: Props) -> Element {
+        ObligationRecord(props.port.0, "acme".to_owned(), "gone".to_owned())
+    }
+
+    fn obligation_holds_root(props: Props) -> Element {
+        ObligationSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "o1".to_owned(),
+            "holds".to_owned(),
+        )
+    }
+
+    fn obligation_bogus_root(props: Props) -> Element {
+        ObligationSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "o1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn render_obligation(root_fn: fn(Props) -> Element, fake: ObligationFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root_fn, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn obligation_record_renders_detail_with_back_link() {
+        let texts = render_obligation(
+            obligation_root,
+            ObligationFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Regulatory filing");
+        assert_has(&texts, "Regulatory filing description");
+        assert_has(&texts, "confidential");
+        assert_has(&texts, "2026-03-01");
+        assert_has(&texts, "Change state");
+        assert_has(&texts, "Back to Obligations");
+        assert_lacks(&texts, "Obligation not found");
+        assert_lacks(&texts, "MSA Acme");
+    }
+
+    #[test]
+    fn obligation_record_denied_renders_denied_message_without_record_details() {
+        let forbidden = render_obligation(
+            obligation_root,
+            ObligationFake {
+                error: Some(LegalError::Forbidden),
+                stale: false,
+            },
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_has(&forbidden, "Back to Obligations");
+        assert_lacks(&forbidden, "Regulatory filing");
+        assert_lacks(&forbidden, "Regulatory filing description");
+        assert_lacks(&forbidden, "confidential");
+        assert_lacks(&forbidden, "Edit record");
+        assert_lacks(&forbidden, "Change state");
+        let unauthorized = render_obligation(
+            obligation_root,
+            ObligationFake {
+                error: Some(LegalError::Unauthorized),
+                stale: false,
+            },
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "Regulatory filing");
+        assert_lacks(&unauthorized, "Regulatory filing description");
+        assert_lacks(&unauthorized, "confidential");
+        assert_lacks(&unauthorized, "Edit record");
+        assert_lacks(&unauthorized, "Change state");
+    }
+
+    #[test]
+    fn obligation_section_denied_and_bogus_render_without_record_details() {
+        let denied = render_obligation(
+            obligation_holds_root,
+            ObligationFake {
+                error: Some(LegalError::Forbidden),
+                stale: false,
+            },
+        );
+        assert_has(&denied, "Access denied");
+        assert_has(&denied, "does not include Legal");
+        assert_has(&denied, "Close record");
+        assert_lacks(&denied, "Regulatory filing");
+        assert_lacks(&denied, "Regulatory filing description");
+        assert_lacks(&denied, "Preservation hold");
+        let bogus = render_obligation(
+            obligation_bogus_root,
+            ObligationFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&bogus, "Record section not found");
+        assert_lacks(&bogus, "Regulatory filing");
+        assert_lacks(&bogus, "Regulatory filing description");
+        assert_lacks(&bogus, "Preservation hold");
+    }
+
+    #[test]
+    fn obligation_record_missing_and_stale_are_safe() {
+        let missing = render_obligation(
+            obligation_missing_root,
+            ObligationFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&missing, "Obligation not found");
+        assert_lacks(&missing, "Regulatory filing");
+        let stale = render_obligation(
+            obligation_root,
+            ObligationFake {
+                error: None,
+                stale: true,
+            },
+        );
+        assert_has(&stale, "no longer available in your current scope");
+        assert_has(&stale, "Reload record");
+        assert_lacks(&stale, "Regulatory filing");
+        assert_lacks(&stale, "Obligation not found");
+    }
+
+    fn obligation_list_root(props: Props) -> Element {
+        ObligationList(props.port.0, "acme".to_owned())
+    }
+
+    #[test]
+    fn obligation_list_renders_rows_with_canonical_href() {
+        let texts = render_obligation(
+            obligation_list_root,
+            ObligationFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Obligations");
+        assert_has(&texts, "Regulatory filing");
+        assert_has(&texts, "2026-03-01");
+        assert_has(&texts, "/holdings/acme/services/legal/obligation/o1");
+        assert_has(&texts, "New Obligation");
+        assert_has(&texts, "Page 1 · 1 total");
+        assert_lacks(&texts, "Access denied");
+    }
+
+    #[test]
+    fn obligation_list_denied_renders_denied_message_without_record_details() {
+        let forbidden = render_obligation(
+            obligation_list_root,
+            ObligationFake {
+                error: Some(LegalError::Forbidden),
+                stale: false,
+            },
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_lacks(&forbidden, "Regulatory filing");
+        assert_lacks(&forbidden, "New Obligation");
+        assert_lacks(&forbidden, "/holdings/acme/services/legal/obligation/o1");
+        let unauthorized = render_obligation(
+            obligation_list_root,
+            ObligationFake {
+                error: Some(LegalError::Unauthorized),
+                stale: false,
+            },
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "Regulatory filing");
+        assert_lacks(&unauthorized, "New Obligation");
+        assert_lacks(&unauthorized, "/holdings/acme/services/legal/obligation/o1");
+    }
+
+    fn sample_privacy_record() -> LegalRecord {
+        LegalRecord {
+            id: "p1".to_owned(),
+            kind: "privacy".to_owned(),
+            title: "Data subject request".to_owned(),
+            description: "Data subject request description".to_owned(),
+            classification: "confidential".to_owned(),
+            jurisdiction: "Thailand".to_owned(),
+            priority: "normal".to_owned(),
+            due_date: "2026-05-01".to_owned(),
+            owner_id: "u1".to_owned(),
+            state: "active".to_owned(),
+        }
+    }
+
+    struct PrivacyFake {
+        error: Option<LegalError>,
+    }
+
+    impl LegalPort for PrivacyFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let out = match &self.error {
+                Some(error) => Err(error.clone()),
+                None if kind == "privacy" => Ok(RecordPage {
+                    total: 1,
+                    items: vec![sample_privacy_record()],
+                    page,
+                    has_more: false,
+                }),
+                None => Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                }),
+            };
+            Box::pin(async move { out })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let out = match &self.error {
+                Some(error) => Err(error.clone()),
+                None if kind == "privacy" && id == "p1" => Ok(Some(LegalDetail {
+                    record: sample_privacy_record(),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })),
+                None => Ok(None),
+            };
+            Box::pin(async move { out })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn privacy_list_root(props: Props) -> Element {
+        PrivacyList(props.port.0, "acme".to_owned())
+    }
+
+    fn privacy_root(props: Props) -> Element {
+        PrivacyRecord(props.port.0, "acme".to_owned(), "p1".to_owned())
+    }
+
+    fn privacy_missing_root(props: Props) -> Element {
+        PrivacyRecord(props.port.0, "acme".to_owned(), "gone".to_owned())
+    }
+
+    fn privacy_holds_root(props: Props) -> Element {
+        PrivacySectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "p1".to_owned(),
+            "holds".to_owned(),
+        )
+    }
+
+    fn privacy_bogus_root(props: Props) -> Element {
+        PrivacySectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "p1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn render_privacy(root_fn: fn(Props) -> Element, fake: PrivacyFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root_fn, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn privacy_list_renders_rows_with_canonical_href() {
+        let texts = render_privacy(
+            privacy_list_root,
+            PrivacyFake { error: None },
+        );
+        assert_has(&texts, "Privacy");
+        assert_has(&texts, "Data subject request");
+        assert_has(&texts, "2026-05-01");
+        assert_has(&texts, "/holdings/acme/services/legal/privacy/p1");
+        assert_has(&texts, "New Privacy");
+        assert_has(&texts, "Page 1 · 1 total");
+        assert_lacks(&texts, "Access denied");
+    }
+
+    #[test]
+    fn privacy_list_denied_renders_denied_message_without_record_details() {
+        let forbidden = render_privacy(
+            privacy_list_root,
+            PrivacyFake {
+                error: Some(LegalError::Forbidden),
+            },
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_lacks(&forbidden, "Data subject request");
+        assert_lacks(&forbidden, "New Privacy");
+        assert_lacks(&forbidden, "/holdings/acme/services/legal/privacy/p1");
+        let unauthorized = render_privacy(
+            privacy_list_root,
+            PrivacyFake {
+                error: Some(LegalError::Unauthorized),
+            },
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "Data subject request");
+        assert_lacks(&unauthorized, "New Privacy");
+    }
+
+    #[test]
+    fn privacy_record_renders_detail_with_back_link() {
+        let texts = render_privacy(privacy_root, PrivacyFake { error: None });
+        assert_has(&texts, "Data subject request");
+        assert_has(&texts, "Data subject request description");
+        assert_has(&texts, "confidential");
+        assert_has(&texts, "2026-05-01");
+        assert_has(&texts, "Change state");
+        assert_has(&texts, "Back to Privacy");
+        assert_lacks(&texts, "Privacy not found");
+    }
+
+    #[test]
+    fn privacy_record_denied_missing_and_wrong_kind_are_safe() {
+        let forbidden = render_privacy(
+            privacy_root,
+            PrivacyFake {
+                error: Some(LegalError::Forbidden),
+            },
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_lacks(&forbidden, "Data subject request");
+        assert_lacks(&forbidden, "Data subject request description");
+        assert_lacks(&forbidden, "Change state");
+        let missing = render_privacy(privacy_missing_root, PrivacyFake { error: None });
+        assert_has(&missing, "Privacy not found");
+        assert_lacks(&missing, "Data subject request");
+    }
+
+    #[test]
+    fn privacy_section_denied_and_bogus_render_without_record_details() {
+        let denied = render_privacy(
+            privacy_holds_root,
+            PrivacyFake {
+                error: Some(LegalError::Forbidden),
+            },
+        );
+        assert_has(&denied, "Access denied");
+        assert_has(&denied, "does not include Legal");
+        assert_has(&denied, "Close record");
+        assert_lacks(&denied, "Data subject request");
+        assert_lacks(&denied, "Data subject request description");
+        assert_lacks(&denied, "Preservation hold");
+        let bogus = render_privacy(privacy_bogus_root, PrivacyFake { error: None });
+        assert_has(&bogus, "Record section not found");
+        assert_lacks(&bogus, "Data subject request");
+        assert_lacks(&bogus, "Preservation hold");
+    }
+
+    struct ReqFake {
+        error: Option<LegalError>,
+    }
+
+    impl LegalPort for ReqFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let out = match &self.error {
+                Some(error) => Err(error.clone()),
+                None if kind == "request" && id == "r1" => Ok(Some(LegalDetail {
+                    record: sample_record(),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })),
+                None => Ok(None),
+            };
+            Box::pin(async move { out })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn req_root(props: Props) -> Element {
+        RequestRecord(props.port.0, "acme".to_owned(), "r1".to_owned())
+    }
+
+    fn render_req(fake: ReqFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(req_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn request_record_denied_renders_denied_message_without_record_details() {
+        let forbidden = render_req(ReqFake {
+            error: Some(LegalError::Forbidden),
+        });
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_lacks(&forbidden, "Review NDA");
+        assert_lacks(&forbidden, "Review NDA description");
+        assert_lacks(&forbidden, "confidential");
+        assert_lacks(&forbidden, "Change state");
+        assert_lacks(&forbidden, "Preservation hold");
+        let unauthorized = render_req(ReqFake {
+            error: Some(LegalError::Unauthorized),
+        });
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "Review NDA");
+        assert_lacks(&unauthorized, "Review NDA description");
+        assert_lacks(&unauthorized, "confidential");
+        assert_lacks(&unauthorized, "Change state");
+        assert_lacks(&unauthorized, "Preservation hold");
+        let allowed = render_req(ReqFake { error: None });
+        assert_has(&allowed, "Review NDA");
+        assert_has(&allowed, "Change state");
+        assert_has(&allowed, "Preservation hold");
+    }
+
     #[test]
     fn license_record_missing_shows_not_found() {
         let texts = render_license(
@@ -22734,6 +23900,26 @@ mod tests {
         assert_has(&texts, "It may belong to another workspace");
         assert_lacks(&texts, "Operating license");
         assert_lacks(&texts, "Edit record");
+    }
+
+    #[test]
+    fn license_record_unavailable_shows_retry_without_record_details() {
+        let texts = render_license(
+            license_root,
+            LicenseFake {
+                error: Some(LegalError::Unavailable(
+                    "license service unavailable".to_owned(),
+                )),
+                stale: false,
+            },
+        );
+        assert_has(&texts, "license service unavailable");
+        assert_has(&texts, "Try again");
+        assert_has(&texts, "Back to Licenses");
+        assert_lacks(&texts, "Operating license");
+        assert_lacks(&texts, "Operating license description");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
     }
 
     #[test]
@@ -22795,10 +23981,237 @@ mod tests {
                 stale: true,
             },
         );
-        assert_has(&texts, "Loading…");
+        assert_has(&texts, "no longer available in your current scope");
+        assert_has(&texts, "Reload record");
         assert_lacks(&texts, "Operating license");
         assert_lacks(&texts, "Preservation hold");
         assert_lacks(&texts, "License not found");
+    }
+
+    #[test]
+    fn record_detail_back_links_use_typed_holding_paths() {
+        assert_eq!(
+            record_list_href("acme", "license").as_deref(),
+            Some("/holdings/acme/services/legal/license")
+        );
+        assert_eq!(
+            record_full_href("acme", "license", "l1", None).as_deref(),
+            Some("/holdings/acme/services/legal/license/l1")
+        );
+        assert_eq!(
+            record_full_href("acme", "license", "l1", Some("holds")).as_deref(),
+            Some("/holdings/acme/services/legal/license/l1/holds")
+        );
+        assert_eq!(record_list_href("acme", "bogus"), None);
+        assert_eq!(record_list_href("acme", "License"), None);
+        assert_eq!(record_list_href("acme", "license "), None);
+        assert_eq!(record_list_href("", "license"), None);
+        assert_eq!(record_list_href("a/b", "license"), None);
+        assert_eq!(record_list_href("a b", "license"), None);
+        assert_eq!(record_list_href("a?b", "license"), None);
+        assert_eq!(record_full_href("acme", "license", "l#1", None), None);
+        assert_eq!(record_full_href("acme", "license", "l/1", None), None);
+        assert_eq!(record_full_href("acme", "license", "l1", Some("bogus")), None);
+        assert_eq!(record_full_href("acme", "license", "", None), None);
+    }
+
+    #[test]
+    fn license_record_valid_path_shows_back_link() {
+        let texts = render_license(
+            license_root,
+            LicenseFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Back to Licenses");
+        assert_has(&texts, "Operating license");
+        assert_lacks(&texts, "Close record");
+        assert_lacks(&texts, "Full view");
+    }
+
+    #[test]
+    fn license_record_denied_path_keeps_back_link_without_record_details() {
+        let texts = render_license(
+            license_root,
+            LicenseFake {
+                error: Some(LegalError::Forbidden),
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Back to Licenses");
+        assert_has(&texts, "Access denied");
+        assert_lacks(&texts, "Operating license");
+        assert_lacks(&texts, "Operating license description");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
+    }
+
+    #[test]
+    fn license_section_record_drawer_shows_close_and_full_view() {
+        let texts = render_license(
+            license_holds_root,
+            LicenseFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Full view");
+        assert_has(&texts, "Operating license");
+        assert_has(&texts, "Preservation hold");
+        assert_lacks(&texts, "Back to Licenses");
+    }
+
+    #[test]
+    fn license_section_record_is_plain_card_without_nested_dialog() {
+        let texts = render_license(
+            license_holds_root,
+            LicenseFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert!(!texts.iter().any(|text| text == "leg-drawer"));
+        assert!(!texts.iter().any(|text| text == "dialog"));
+        assert_has(&texts, "/holdings/acme/services/legal/license/l1");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Full view");
+    }
+
+    #[test]
+    fn record_list_rows_use_canonical_record_hrefs() {
+        let props = Props {
+            port: Port(Arc::new(DeadlineFake {
+                mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            })),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(request_list_root, props);
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        assert_has(&texts, "Review NDA");
+        assert_has(&texts, "/holdings/acme/services/legal/request/r1");
+    }
+
+    fn mine_root(props: Props) -> Element {
+        MineList(props.port.0, "acme".to_owned())
+    }
+
+    struct MineFake {
+        wrong_page: bool,
+    }
+
+    impl LegalPort for MineFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn list_mine<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let wrong = self.wrong_page;
+            Box::pin(async move {
+                let items = if kind == "request" {
+                    vec![sample_record()]
+                } else {
+                    Vec::new()
+                };
+                let total = items.len() as i64;
+                Ok(RecordPage {
+                    total,
+                    items,
+                    page: if wrong { page + 1 } else { page },
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "request" && id == "r1" {
+                Some(LegalDetail {
+                    record: sample_record(),
+                    doc_count: 1,
+                    event_count: 1,
+                    comment_count: 1,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn render_mine(fake: MineFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(mine_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mine_list_rows_use_canonical_record_hrefs() {
+        let texts = render_mine(MineFake { wrong_page: false });
+        assert_has(&texts, "Review NDA");
+        assert_has(&texts, "/holdings/acme/services/legal/request/r1");
+        assert_lacks(&texts, "different page than requested");
+    }
+
+    #[test]
+    fn mine_list_wrong_page_shows_retry_recovery() {
+        let texts = render_mine(MineFake { wrong_page: true });
+        assert_has(&texts, "different page than requested");
+        assert_has(&texts, "Try again");
+        assert_lacks(&texts, "Review NDA");
+    }
+
+    #[test]
+    fn license_section_record_drawer_denied_keeps_close_without_record_details() {
+        let texts = render_license(
+            license_holds_root,
+            LicenseFake {
+                error: Some(LegalError::Forbidden),
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Access denied");
+        assert_lacks(&texts, "Operating license");
+        assert_lacks(&texts, "Operating license description");
+        assert_lacks(&texts, "Preservation hold");
     }
 
     fn sample_record_with(id: &str, kind: &str, state: &str) -> LegalRecord {
@@ -22892,7 +24305,7 @@ mod tests {
 
     #[test]
     fn draft_contract_record_renders_template_form() {
-        let texts = render_draft_contract();
+        let texts = render_port(contract_documents_root, Arc::new(DraftContractFake));
         assert_has(&texts, "MSA Acme");
         assert_has(&texts, "Prepare from approved template");
         assert_has(&texts, "Prepare from approved template…");
@@ -23148,9 +24561,12 @@ mod tests {
 
     #[test]
     fn request_record_renders_convert_form() {
-        let texts = render(Fake {
-            activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
-        });
+        let texts = render_vdom(
+            workflow_section_root,
+            Fake {
+                activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
+            },
+        );
         assert_has(&texts, "Review NDA");
         assert_has(&texts, "Convert request");
         assert_has(&texts, "Convert to contract or matter…");
@@ -23164,25 +24580,34 @@ mod tests {
     }
 
     #[test]
-    fn record_detail_without_activity_still_renders_action_forms() {
-        let texts = render(Fake {
-            activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
-        });
+    fn bare_record_without_activity_renders_overview_forms() {
+        let texts = render_vdom(
+            overview_section_root,
+            Fake {
+                activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
+            },
+        );
         assert_has(&texts, "Review NDA");
+        assert_has(&texts, "Edit record");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Full view");
         assert_lacks(&texts, "Record activity");
-        assert_has(&texts, "Change state");
-        assert_has(&texts, "Preservation hold");
-        assert_has(&texts, "Hold release");
-        assert_has(&texts, "Record access");
-        assert_has(&texts, "External sharing");
-        assert_has(&texts, "Hold acknowledgement");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "Preservation hold");
+        assert_lacks(&texts, "Hold release");
+        assert_lacks(&texts, "Record access");
+        assert_lacks(&texts, "External sharing");
+        assert_lacks(&texts, "Hold acknowledgement");
     }
 
     #[test]
     fn record_detail_renders_retention_form() {
-        let texts = render(Fake {
-            activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
-        });
+        let texts = render_vdom(
+            retention_section_root,
+            Fake {
+                activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
+            },
+        );
         assert_has(&texts, "Retention & destruction");
         assert_has(&texts, "Manage retention");
     }
@@ -23367,9 +24792,12 @@ mod tests {
 
     #[test]
     fn request_record_renders_workflow_items_section() {
-        let texts = render(Fake {
-            activity: Ok(Some(sample_activity())),
-        });
+        let texts = render_vdom(
+            tasks_section_root,
+            Fake {
+                activity: Ok(Some(sample_activity())),
+            },
+        );
         assert_has(&texts, "Workflow items");
         assert_has(&texts, "Workflow items…");
     }
@@ -23400,17 +24828,47 @@ mod tests {
     }
 
     #[test]
-    fn request_record_renders_new_panels_closed() {
-        let texts = render(Fake {
-            activity: Ok(Some(sample_activity())),
-        });
+    fn bare_record_lacks_supplementary_panels() {
+        let texts = render_vdom(
+            overview_section_root,
+            Fake {
+                activity: Ok(Some(sample_activity())),
+            },
+        );
         assert_has(&texts, "Edit record");
         assert_has(&texts, "Edit record…");
-        assert_has(&texts, "Preserve existing attachment");
-        assert_has(&texts, "AI proposals");
         assert_has(&texts, "Company reminders and rollout");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Full view");
+        assert_lacks(&texts, "Preserve existing attachment");
+        assert_lacks(&texts, "AI proposals");
         assert_lacks(&texts, "Spending handoff");
         assert_lacks(&texts, "Rule impact");
+    }
+
+    #[test]
+    fn ai_section_renders_only_ai_group() {
+        let texts = render_vdom(
+            ai_section_root,
+            Fake {
+                activity: Ok(Some(sample_activity())),
+            },
+        );
+        assert_has(&texts, "Review NDA");
+        assert_has(&texts, "AI proposals");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "Preservation hold");
+    }
+
+    fn overview_section_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "request",
+            "r1".to_owned(),
+            "overview".to_owned(),
+        )
     }
 
     fn section_root(props: Props) -> Element {
@@ -23430,6 +24888,56 @@ mod tests {
             "request",
             "r1".to_owned(),
             "bogus".to_owned(),
+        )
+    }
+
+    fn workflow_section_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "request",
+            "r1".to_owned(),
+            "workflow".to_owned(),
+        )
+    }
+
+    fn retention_section_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "request",
+            "r1".to_owned(),
+            "retention".to_owned(),
+        )
+    }
+
+    fn tasks_section_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "request",
+            "r1".to_owned(),
+            "tasks".to_owned(),
+        )
+    }
+
+    fn ai_section_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "request",
+            "r1".to_owned(),
+            "ai".to_owned(),
+        )
+    }
+
+    fn request_documents_section_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "request",
+            "r1".to_owned(),
+            "documents".to_owned(),
         )
     }
 
@@ -23560,6 +25068,55 @@ mod tests {
         }
     }
 
+    struct CounselDeniedFake {
+        error: LegalError,
+    }
+
+    impl LegalPort for CounselDeniedFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let error = self.error.clone();
+            Box::pin(async move { Err(error) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn render_counsel_denied(fake: CounselDeniedFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(counsel_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
     fn counsel_root(props: Props) -> Element {
         KindRecord(props.port.0, "acme".to_owned(), "counsel", "co1".to_owned())
     }
@@ -23583,6 +25140,26 @@ mod tests {
         }
         assert_has(&out, "Spending handoff");
         assert_has(&out, "Prepare purchase request…");
+    }
+
+    #[test]
+    fn counsel_record_denied_renders_denied_message_without_spending_handoff() {
+        let forbidden = render_counsel_denied(CounselDeniedFake {
+            error: LegalError::Forbidden,
+        });
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_lacks(&forbidden, "Review NDA");
+        assert_lacks(&forbidden, "Spending handoff");
+        assert_lacks(&forbidden, "Prepare purchase request…");
+        let unauthorized = render_counsel_denied(CounselDeniedFake {
+            error: LegalError::Unauthorized,
+        });
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "Review NDA");
+        assert_lacks(&unauthorized, "Spending handoff");
+        assert_lacks(&unauthorized, "Prepare purchase request…");
     }
 
     fn sample_executed_copy() -> ExecutedCopy {
@@ -23679,7 +25256,13 @@ mod tests {
     }
 
     fn executed_root(props: Props) -> Element {
-        KindRecord(props.port.0, "acme".to_owned(), "contract", "c1".to_owned())
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "contract",
+            "c1".to_owned(),
+            "documents".to_owned(),
+        )
     }
 
     fn render_executed(fake: ExecutedFake) -> Vec<String> {
@@ -23832,11 +25415,21 @@ mod tests {
         }
     }
 
+    fn text_review_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "request",
+            "r1".to_owned(),
+            "documents".to_owned(),
+        )
+    }
+
     fn render_text_review(fake: TextReviewFake) -> Vec<String> {
         let props = Props {
             port: Port(Arc::new(fake)),
         };
-        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props);
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(text_review_root, props);
         let mut out = Vec::new();
         collect(&mut out, &dom.rebuild_to_vec());
         for _ in 0..48 {
@@ -23876,6 +25469,42 @@ mod tests {
         assert!(!abandon_blocked(false, false));
         assert!(!abandon_blocked(false, retryable(&LegalError::Invalid("x".to_owned()))));
         assert!(abandon_blocked(false, retryable(&LegalError::Unavailable("x".to_owned()))));
+    }
+
+    #[test]
+    fn submit_blocked_only_while_held_intent_pending() {
+        assert!(submit_blocked(true, true));
+        assert!(!submit_blocked(true, false));
+        assert!(!submit_blocked(false, true));
+        assert!(!submit_blocked(false, false));
+        assert!(!submit_blocked(
+            retryable(&LegalError::Unavailable("x".to_owned())),
+            false
+        ));
+        assert!(!retryable(&LegalError::Conflict("x".to_owned())));
+    }
+
+    #[test]
+    fn route_keeps_intent_only_on_same_route_with_held_request() {
+        assert!(route_keeps_intent(true, true, "scope-a", "scope-a"));
+        assert!(!route_keeps_intent(true, false, "scope-a", "scope-a"));
+        assert!(!route_keeps_intent(false, true, "scope-a", "scope-a"));
+        assert!(!route_keeps_intent(false, false, "scope-a", "scope-a"));
+        assert!(!route_keeps_intent(true, true, "", ""));
+        assert!(!route_keeps_intent(true, true, "scope-a", ""));
+        assert!(!route_keeps_intent(true, true, "scope-a", "scope-b"));
+        assert!(route_keeps_intent(
+            true,
+            retryable(&LegalError::Unavailable("x".to_owned())),
+            "scope-a",
+            "scope-a"
+        ));
+        assert!(!route_keeps_intent(
+            false,
+            retryable(&LegalError::Unauthorized),
+            "scope-a",
+            "scope-a"
+        ));
     }
 
     #[test]
@@ -23991,46 +25620,113 @@ mod tests {
         };
         assert!(signing_request_matches(
             &held,
+            "contract",
+            "c1",
             "signing.send",
             "",
             1767225600000,
-            &consent
+            &consent,
+            2,
+            "pending_signature"
         ));
         assert!(!signing_request_matches(
             &held,
+            "request",
+            "c1",
+            "signing.send",
+            "",
+            1767225600000,
+            &consent,
+            2,
+            "pending_signature"
+        ));
+        assert!(!signing_request_matches(
+            &held,
+            "contract",
+            "c2",
+            "signing.send",
+            "",
+            1767225600000,
+            &consent,
+            2,
+            "pending_signature"
+        ));
+        assert!(!signing_request_matches(
+            &held,
+            "contract",
+            "c1",
             "signing.view",
             "",
             1767225600000,
-            &consent
+            &consent,
+            2,
+            "pending_signature"
         ));
         assert!(!signing_request_matches(
             &held,
+            "contract",
+            "c1",
             "signing.send",
             "env1",
             1767225600000,
-            &consent
+            &consent,
+            2,
+            "pending_signature"
         ));
         assert!(!signing_request_matches(
             &held,
+            "contract",
+            "c1",
             "signing.send",
             "",
             1767312000000,
-            &consent
+            &consent,
+            2,
+            "pending_signature"
         ));
         assert!(!signing_request_matches(
             &held,
+            "contract",
+            "c1",
             "signing.send",
             "",
             1767225600000,
-            "short"
+            "short",
+            2,
+            "pending_signature"
+        ));
+        assert!(!signing_request_matches(
+            &held,
+            "contract",
+            "c1",
+            "signing.send",
+            "",
+            1767225600000,
+            &consent,
+            3,
+            "pending_signature"
+        ));
+        assert!(!signing_request_matches(
+            &held,
+            "contract",
+            "c1",
+            "signing.send",
+            "",
+            1767225600000,
+            &consent,
+            2,
+            "active"
         ));
     }
 
     #[test]
     fn record_renders_signing_actions_entry() {
-        let texts = render(Fake {
-            activity: Ok(Some(sample_activity())),
-        });
+        let texts = render_vdom(
+            request_documents_section_root,
+            Fake {
+                activity: Ok(Some(sample_activity())),
+            },
+        );
         assert_has(&texts, "Signing");
         assert_has(&texts, "Signing envelope actions…");
         assert_has(&texts, "Send a signing envelope for this record");
@@ -24535,6 +26231,191 @@ mod tests {
         assert_has(&texts, "Releases");
     }
 
+    fn sample_release_status() -> ReleaseStatus {
+        ReleaseStatus {
+            state: "pending".to_owned(),
+            inputs: ReleaseInputs {
+                scope_version: "scope-2026-01".to_owned(),
+                software_version: "1.2.3".to_owned(),
+                configuration_revision: 7,
+                setup_version: 3,
+                setup_accepted: true,
+                establishment_count: 2,
+                currency_compatible: true,
+            },
+            release: Some(ReleaseSubmission {
+                id: "rel1".to_owned(),
+                version: 1,
+                requested_by: "u-admin".to_owned(),
+                reason: "Initial Company acceptance".to_owned(),
+                scope_version: "scope-2026-01".to_owned(),
+                software_version: "1.2.3".to_owned(),
+                configuration_revision: 7,
+                setup_version: 3,
+                evidence_sha256: "abc123".to_owned(),
+                evidence: Default::default(),
+                revoked_at: None,
+                created_at: 1_770_000_000_000,
+            }),
+            gates: vec![ReleaseGate {
+                id: "legal-review".to_owned(),
+                label: "Legal review".to_owned(),
+                owner: "Legal lead".to_owned(),
+                permission: "legal.release.review".to_owned(),
+                state: "pending".to_owned(),
+                reviewer_id: None,
+                reason: None,
+                reviewed_at: None,
+            }],
+            blockers: vec!["Legal evidence review is pending.".to_owned()],
+        }
+    }
+
+    fn sample_runtime_health() -> RuntimeHealth {
+        RuntimeHealth {
+            company_ready: true,
+            notice: "Attributed workers reporting.".to_owned(),
+            tasks: vec![RuntimeTask {
+                task: "evidence_extract".to_owned(),
+                stale: false,
+                failure_count: 0,
+                last_error: None,
+            }],
+        }
+    }
+
+    struct ReleaseFake;
+
+    impl LegalPort for ReleaseFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn release_status<'a>(&'a self) -> Fut<'a, ReleaseStatus> {
+            Box::pin(async move { Ok(sample_release_status()) })
+        }
+
+        fn runtime_health<'a>(&'a self) -> Fut<'a, RuntimeHealth> {
+            Box::pin(async move { Ok(sample_runtime_health()) })
+        }
+    }
+
+    struct ReleaseDeniedFake;
+
+    impl LegalPort for ReleaseDeniedFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn release_status<'a>(&'a self) -> Fut<'a, ReleaseStatus> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn runtime_health<'a>(&'a self) -> Fut<'a, RuntimeHealth> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+    }
+
+    struct ReleaseExpiredFake;
+
+    impl LegalPort for ReleaseExpiredFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move { Err(LegalError::Unauthorized) })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Err(LegalError::Unauthorized) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn release_status<'a>(&'a self) -> Fut<'a, ReleaseStatus> {
+            Box::pin(async move { Err(LegalError::Unauthorized) })
+        }
+
+        fn runtime_health<'a>(&'a self) -> Fut<'a, RuntimeHealth> {
+            Box::pin(async move { Err(LegalError::Unauthorized) })
+        }
+    }
+
+    #[test]
+    fn releases_list_allowed_denied_and_expired_session() {
+        let texts = render_port(releases_root, Arc::new(ReleaseFake));
+        assert_has(&texts, "Company release pending");
+        assert_has(&texts, "1.2.3");
+        assert_has(&texts, "Legal review");
+        assert_has(&texts, "legal.release.review");
+        assert_has(&texts, "Record acceptance decision");
+        assert_has(&texts, "Submit Company release for independent review");
+        assert_has(&texts, "Revoke Company release acceptance");
+        assert_has(&texts, "evidence extract");
+        assert_has(&texts, "Recent heartbeat");
+        let texts = render_port(releases_root, Arc::new(ReleaseDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.contains("Access denied"))
+                .count(),
+            1
+        );
+        assert_has(&texts, "does not include Legal");
+        assert_lacks(&texts, "Legal review");
+        assert_lacks(&texts, "evidence extract");
+        assert_lacks(&texts, "Record acceptance decision");
+        let texts = render_port(releases_root, Arc::new(ReleaseExpiredFake));
+        assert_has(&texts, "Sign-in required");
+        assert_has(&texts, "session has expired");
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.contains("session has expired"))
+                .count(),
+            1
+        );
+        assert_has(&texts, "Try again");
+        assert_lacks(&texts, "Legal review");
+        assert_lacks(&texts, "evidence extract");
+        assert_lacks(&texts, "Record acceptance decision");
+    }
+
     struct ComplianceFake;
 
     impl LegalPort for ComplianceFake {
@@ -24622,6 +26503,15 @@ mod tests {
         out
     }
 
+    fn compliance_overview_root(props: Props) -> Element {
+        ComplianceSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "k1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
     fn compliance_holds_root(props: Props) -> Element {
         ComplianceSectionRecord(
             props.port.0,
@@ -24649,6 +26539,10 @@ mod tests {
         )
     }
 
+    fn compliance_record_root(props: Props) -> Element {
+        ComplianceRecord(props.port.0, "acme".to_owned(), "k1".to_owned())
+    }
+
     #[test]
     fn compliance_section_shows_only_its_group() {
         let texts = render_port(compliance_holds_root, Arc::new(ComplianceFake));
@@ -24661,6 +26555,10 @@ mod tests {
         assert_lacks(&texts, "Record section not found");
         let texts = render_port(compliance_bogus_root, Arc::new(ComplianceFake));
         assert_has(&texts, "Record section not found");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "/holdings/acme/services/legal/compliance");
+        assert_has(&texts, "Full view");
+        assert_has(&texts, "/holdings/acme/services/legal/compliance/k1");
         assert_lacks(&texts, "Compliance review");
         assert_lacks(&texts, "Preservation hold");
     }
@@ -24672,6 +26570,150 @@ mod tests {
         assert_lacks(&texts, "Compliance review");
         assert_lacks(&texts, "Preservation hold");
         assert_lacks(&texts, "Edit record");
+    }
+
+    #[test]
+    fn compliance_bare_record_renders_only_overview_forms() {
+        let texts = render_port(compliance_overview_root, Arc::new(ComplianceFake));
+        assert_has(&texts, "Compliance review");
+        assert_has(&texts, "confidential");
+        assert_has(&texts, "Thailand");
+        assert_has(&texts, "2026-01-31");
+        assert_has(&texts, "Edit record");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "Full view");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "Preservation hold");
+        assert_lacks(&texts, "Compliance not found");
+    }
+
+    #[test]
+    fn compliance_record_denied_without_legal_access() {
+        let texts = render_port(compliance_record_root, Arc::new(ComplianceDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_has(&texts, "does not include Legal");
+        assert_lacks(&texts, "Compliance review");
+        assert_lacks(&texts, "confidential");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
+    }
+
+    struct CorporateFake;
+
+    impl LegalPort for CorporateFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "corporate" && id == "c1" {
+                let mut record = sample_record();
+                record.id = "c1".to_owned();
+                record.kind = "corporate".to_owned();
+                record.title = "Board resolution".to_owned();
+                record.description = "Annual filing pack".to_owned();
+                Some(LegalDetail {
+                    record,
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct CorporateDeniedFake;
+
+    impl LegalPort for CorporateDeniedFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn corporate_overview_root(props: Props) -> Element {
+        CorporateSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "c1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    fn corporate_bogus_root(props: Props) -> Element {
+        CorporateSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "c1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn corporate_denied_root(props: Props) -> Element {
+        CorporateSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "c1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    #[test]
+    fn corporate_section_overview_shows_content() {
+        let texts = render_port(corporate_overview_root, Arc::new(CorporateFake));
+        assert_has(&texts, "Board resolution");
+        assert_has(&texts, "Annual filing pack");
+        assert_lacks(&texts, "Record section not found");
+        let texts = render_port(corporate_bogus_root, Arc::new(CorporateFake));
+        assert_has(&texts, "Record section not found");
+        assert_lacks(&texts, "Board resolution");
+        assert_lacks(&texts, "Annual filing pack");
+    }
+
+    #[test]
+    fn corporate_section_denied_without_legal_access() {
+        let texts = render_port(corporate_denied_root, Arc::new(CorporateDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_lacks(&texts, "Board resolution");
+        assert_lacks(&texts, "Annual filing pack");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Record section not found");
     }
 
     struct TemplateDeniedFake;
@@ -24753,6 +26795,316 @@ mod tests {
         assert_has(&texts, "Access denied");
         assert_lacks(&texts, "Template content");
         assert_lacks(&texts, "Record section not found");
+    }
+
+    fn template_missing_root(props: Props) -> Element {
+        TemplateSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "t_missing".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    #[test]
+    fn template_section_unavailable_shows_not_found_without_content() {
+        let texts = render_port(
+            template_missing_root,
+            Arc::new(TemplateRecordFake { denied: false }),
+        );
+        assert_has(&texts, "Template not found");
+        assert_lacks(&texts, "Template content");
+        assert_lacks(&texts, "For {{company}} at {{city}}");
+    }
+
+    struct TemplateStaleFake;
+
+    impl LegalPort for TemplateStaleFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move {
+                Ok(Some(LegalDetail {
+                    record: sample_record_with("t_other", "template", "approved"),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                }))
+            })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn template_section_stale_detail_is_not_rendered() {
+        let texts = render_port(template_overview_root, Arc::new(TemplateStaleFake));
+        assert_has(&texts, "no longer available in your current scope");
+        assert_has(&texts, "Reload record");
+        assert_lacks(&texts, "Template not found");
+        assert_lacks(&texts, "Template content");
+        assert_lacks(&texts, "Title t_other");
+    }
+
+    struct TemplatePreviewMissingFake;
+
+    impl LegalPort for TemplatePreviewMissingFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "template" && id == "t1" {
+                Some(LegalDetail {
+                    record: sample_record_with("t1", "template", "approved"),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn template_detail<'a>(
+            &'a self,
+            _template_id: &'a str,
+        ) -> Fut<'a, Option<TemplateDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn template_section_preview_unavailable_shows_safe_recovery() {
+        let texts = render_port(
+            template_overview_root,
+            Arc::new(TemplatePreviewMissingFake),
+        );
+        assert_has(&texts, "Template content");
+        assert_has(&texts, "no longer available");
+        assert_has(&texts, "Reload record");
+        assert_lacks(&texts, "For {{company}} at {{city}}");
+    }
+
+    struct RuleFake;
+
+    impl LegalPort for RuleFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "rule" && id == "rule1" {
+                Some(LegalDetail {
+                    record: sample_rule(),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct RuleDeniedFake;
+
+    impl LegalPort for RuleDeniedFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn rule_overview_root(props: Props) -> Element {
+        RuleSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "rule1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    fn rule_bogus_root(props: Props) -> Element {
+        RuleSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "rule1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn rule_denied_root(props: Props) -> Element {
+        RuleSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "rule1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    #[test]
+    fn rule_section_overview_shows_content() {
+        let texts = render_port(rule_overview_root, Arc::new(RuleFake));
+        assert_has(&texts, "Labour protection rule");
+        assert_has(&texts, "confidential");
+        assert_has(&texts, "Thailand");
+        assert_lacks(&texts, "Record section not found");
+        assert_lacks(&texts, "Rule not found");
+        let texts = render_port(rule_bogus_root, Arc::new(RuleFake));
+        assert_has(&texts, "Record section not found");
+        assert_lacks(&texts, "Labour protection rule");
+    }
+
+    #[test]
+    fn rule_section_denied_without_legal_access() {
+        let texts = render_port(rule_denied_root, Arc::new(RuleDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_has(&texts, "does not include Legal");
+        assert_lacks(&texts, "Labour protection rule");
+        assert_lacks(&texts, "confidential");
+        assert_lacks(&texts, "Record section not found");
+    }
+
+    struct RuleUnavailableFake;
+
+    impl LegalPort for RuleUnavailableFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Err(LegalError::Unavailable("rule service unavailable".to_owned())) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn rule_record_root(props: Props) -> Element {
+        RuleRecord(props.port.0, "acme".to_owned(), "rule1".to_owned())
+    }
+
+    fn rule_record_denied_root(props: Props) -> Element {
+        RuleRecord(props.port.0, "acme".to_owned(), "rule1".to_owned())
+    }
+
+    fn rule_record_missing_root(props: Props) -> Element {
+        RuleRecord(props.port.0, "acme".to_owned(), "missing9".to_owned())
+    }
+
+    #[test]
+    fn rule_record_shows_detail_and_rule_impact() {
+        let texts = render_port(rule_record_root, Arc::new(RuleFake));
+        assert_has(&texts, "Labour protection rule");
+        assert_has(&texts, "confidential");
+        assert_has(&texts, "Thailand");
+        assert_has(&texts, "Back to Rules");
+        assert_has(&texts, "/holdings/acme/services/legal/rule");
+        assert_has(&texts, "Rule impact");
+        assert_lacks(&texts, "Access denied");
+        assert_lacks(&texts, "Rule not found");
+        assert_lacks(&texts, "Record section not found");
+    }
+
+    #[test]
+    fn rule_record_denied_without_legal_access() {
+        let texts = render_port(rule_record_denied_root, Arc::new(RuleDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_has(&texts, "does not include Legal");
+        assert_lacks(&texts, "Labour protection rule");
+        assert_lacks(&texts, "confidential");
+        assert_lacks(&texts, "Rule impact");
+    }
+
+    #[test]
+    fn rule_record_missing_and_unavailable_fail_safely() {
+        let texts = render_port(rule_record_missing_root, Arc::new(RuleFake));
+        assert_has(&texts, "Rule not found");
+        assert_has(&texts, "It may belong to another workspace");
+        assert_lacks(&texts, "Labour protection rule");
+        let texts = render_port(rule_record_root, Arc::new(RuleUnavailableFake));
+        assert_has(&texts, "rule service unavailable");
+        assert_has(&texts, "Try again");
+        assert_lacks(&texts, "Labour protection rule");
+        assert_lacks(&texts, "Rule impact");
     }
 
     struct TemplateSwitchFake;
@@ -24848,5 +27200,632 @@ mod tests {
         assert_has(&first, "Body {{company}}");
         assert_has(&second, "Body {{city}}");
         assert_lacks(&second, "no longer available");
+    }
+
+    struct IpFake {
+        error: Option<LegalError>,
+    }
+
+    impl LegalPort for IpFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let error = self.error.clone();
+            Box::pin(async move {
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                let items = if kind == "ip" {
+                    vec![LegalRecord {
+                        title: "Trademark filing".to_owned(),
+                        ..sample_record_with("ip1", "ip", "active")
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn ip_list_root(props: Props) -> Element {
+        IpList(props.port.0, "acme".to_owned())
+    }
+
+    #[test]
+    fn ip_list_denied_without_legal_access() {
+        let forbidden = render_port(
+            ip_list_root,
+            Arc::new(IpFake {
+                error: Some(LegalError::Forbidden),
+            }),
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_has(&forbidden, "Try again");
+        assert_lacks(&forbidden, "Trademark filing");
+        assert_lacks(&forbidden, "No ip yet");
+        assert_lacks(&forbidden, "New IP");
+        assert_lacks(&forbidden, "Saved views");
+        assert_lacks(&forbidden, "Import records");
+        let unauthorized = render_port(
+            ip_list_root,
+            Arc::new(IpFake {
+                error: Some(LegalError::Unauthorized),
+            }),
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "No ip yet");
+        assert_lacks(&unauthorized, "New IP");
+        assert_lacks(&unauthorized, "Saved views");
+        assert_lacks(&unauthorized, "Import records");
+        let ready = render_port(ip_list_root, Arc::new(IpFake { error: None }));
+        assert_has(&ready, "Trademark filing");
+        assert_has(&ready, "New IP");
+        assert_has(&ready, "Saved views");
+        assert_has(&ready, "Import records");
+    }
+
+    struct IpSectionFake;
+
+    impl LegalPort for IpSectionFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "ip" && id == "ip1" {
+                let mut record = sample_record();
+                record.id = "ip1".to_owned();
+                record.kind = "ip".to_owned();
+                record.title = "Trademark filing".to_owned();
+                Some(LegalDetail {
+                    record,
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn ip_holds_root(props: Props) -> Element {
+        IpSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "ip1".to_owned(),
+            "holds".to_owned(),
+        )
+    }
+
+    fn ip_bogus_root(props: Props) -> Element {
+        IpSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "ip1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    #[test]
+    fn ip_section_shows_only_its_group() {
+        let texts = render_port(ip_holds_root, Arc::new(IpSectionFake));
+        assert_has(&texts, "Trademark filing");
+        assert_has(&texts, "Preservation hold");
+        assert_has(&texts, "Hold release");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "AI proposals");
+        assert_lacks(&texts, "Record section not found");
+        let texts = render_port(ip_bogus_root, Arc::new(IpSectionFake));
+        assert_has(&texts, "Record section not found");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "/holdings/acme/services/legal/ip");
+        assert_has(&texts, "Full view");
+        assert_has(&texts, "/holdings/acme/services/legal/ip/ip1");
+        assert_lacks(&texts, "Trademark filing");
+        assert_lacks(&texts, "Preservation hold");
+    }
+
+    struct MatterSectionFake;
+
+    impl LegalPort for MatterSectionFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "matter" && id == "m1" {
+                let mut record = sample_record();
+                record.id = "m1".to_owned();
+                record.kind = "matter".to_owned();
+                record.title = "Labour dispute".to_owned();
+                Some(LegalDetail {
+                    record,
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn matter_holds_root(props: Props) -> Element {
+        MatterSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "m1".to_owned(),
+            "holds".to_owned(),
+        )
+    }
+
+    fn matter_bogus_root(props: Props) -> Element {
+        MatterSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "m1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn matter_record_root(props: Props) -> Element {
+        MatterRecord(props.port.0, "acme".to_owned(), "m1".to_owned())
+    }
+
+    fn matter_wrong_root(props: Props) -> Element {
+        MatterRecord(props.port.0, "acme".to_owned(), "other".to_owned())
+    }
+
+    #[test]
+    fn matter_section_shows_only_its_group() {
+        let texts = render_port(matter_holds_root, Arc::new(MatterSectionFake));
+        assert_has(&texts, "Labour dispute");
+        assert_has(&texts, "Preservation hold");
+        assert_has(&texts, "Hold release");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "AI proposals");
+        assert_lacks(&texts, "Record section not found");
+        let texts = render_port(matter_bogus_root, Arc::new(MatterSectionFake));
+        assert_has(&texts, "Record section not found");
+        assert_has(&texts, "Close record");
+        assert_has(&texts, "/holdings/acme/services/legal/matter");
+        assert_has(&texts, "Full view");
+        assert_has(&texts, "/holdings/acme/services/legal/matter/m1");
+        assert_lacks(&texts, "Labour dispute");
+        assert_lacks(&texts, "Preservation hold");
+    }
+
+    #[test]
+    fn matter_bare_record_allowed_wrong_id_and_denied() {
+        let texts = render_port(matter_record_root, Arc::new(MatterSectionFake));
+        assert_has(&texts, "Labour dispute");
+        assert_has(&texts, "Change state");
+        assert_has(&texts, "Preservation hold");
+        assert_has(&texts, "/holdings/acme/services/legal/matter");
+        let texts = render_port(matter_wrong_root, Arc::new(MatterSectionFake));
+        assert_has(&texts, "Matter not found");
+        assert_lacks(&texts, "Labour dispute");
+        assert_lacks(&texts, "Change state");
+        let texts = render_port(matter_record_root, Arc::new(ComplianceDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_lacks(&texts, "Labour dispute");
+        assert_lacks(&texts, "Change state");
+    }
+
+    struct CorporateListFake {
+        error: Option<LegalError>,
+    }
+
+    impl LegalPort for CorporateListFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let error = self.error.clone();
+            Box::pin(async move {
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                let items = if kind == "corporate" {
+                    vec![LegalRecord {
+                        title: "Board resolution".to_owned(),
+                        ..sample_record_with("c1", "corporate", "active")
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn corporate_list_root(props: Props) -> Element {
+        CorporateList(props.port.0, "acme".to_owned())
+    }
+
+    #[test]
+    fn corporate_list_denied_without_legal_access() {
+        let forbidden = render_port(
+            corporate_list_root,
+            Arc::new(CorporateListFake {
+                error: Some(LegalError::Forbidden),
+            }),
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_has(&forbidden, "Try again");
+        assert_lacks(&forbidden, "Board resolution");
+        assert_lacks(&forbidden, "No corporate yet");
+        assert_lacks(&forbidden, "New Corporate");
+        assert_lacks(&forbidden, "Saved views");
+        assert_lacks(&forbidden, "Import records");
+        let unauthorized = render_port(
+            corporate_list_root,
+            Arc::new(CorporateListFake {
+                error: Some(LegalError::Unauthorized),
+            }),
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "Board resolution");
+        assert_lacks(&unauthorized, "No corporate yet");
+        assert_lacks(&unauthorized, "New Corporate");
+        assert_lacks(&unauthorized, "Saved views");
+        assert_lacks(&unauthorized, "Import records");
+        let ready = render_port(
+            corporate_list_root,
+            Arc::new(CorporateListFake { error: None }),
+        );
+        assert_has(&ready, "Board resolution");
+        assert_has(&ready, "New Corporate");
+        assert_has(&ready, "Saved views");
+        assert_has(&ready, "Import records");
+    }
+
+    struct TemplateListFake {
+        error: Option<LegalError>,
+    }
+
+    impl LegalPort for TemplateListFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let error = self.error.clone();
+            Box::pin(async move {
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                let items = if kind == "template" {
+                    vec![LegalRecord {
+                        title: "NDA template".to_owned(),
+                        ..sample_record_with("t1", "template", "approved")
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn template_list_root(props: Props) -> Element {
+        KindList(props.port.0, "acme".to_owned(), "template")
+    }
+
+    #[test]
+    fn template_list_denied_without_legal_access() {
+        let forbidden = render_port(
+            template_list_root,
+            Arc::new(TemplateListFake {
+                error: Some(LegalError::Forbidden),
+            }),
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_has(&forbidden, "Try again");
+        assert_lacks(&forbidden, "NDA template");
+        assert_lacks(&forbidden, "No templates yet");
+        assert_lacks(&forbidden, "New Template");
+        assert_lacks(&forbidden, "Saved views");
+        assert_lacks(&forbidden, "Import records");
+        let unauthorized = render_port(
+            template_list_root,
+            Arc::new(TemplateListFake {
+                error: Some(LegalError::Unauthorized),
+            }),
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "NDA template");
+        assert_lacks(&unauthorized, "No templates yet");
+        assert_lacks(&unauthorized, "New Template");
+        assert_lacks(&unauthorized, "Saved views");
+        assert_lacks(&unauthorized, "Import records");
+        let ready = render_port(
+            template_list_root,
+            Arc::new(TemplateListFake { error: None }),
+        );
+        assert_has(&ready, "NDA template");
+        assert_has(&ready, "New Template");
+        assert_has(&ready, "Saved views");
+        assert_has(&ready, "Import records");
+    }
+
+    struct ComplianceListFake {
+        error: Option<LegalError>,
+    }
+
+    impl LegalPort for ComplianceListFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let error = self.error.clone();
+            Box::pin(async move {
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                let items = if kind == "compliance" {
+                    vec![LegalRecord {
+                        title: "Compliance review".to_owned(),
+                        ..sample_record_with("k1", "compliance", "active")
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn compliance_list_root(props: Props) -> Element {
+        KindList(props.port.0, "acme".to_owned(), "compliance")
+    }
+
+    #[test]
+    fn compliance_list_denied_without_legal_access() {
+        let forbidden = render_port(
+            compliance_list_root,
+            Arc::new(ComplianceListFake {
+                error: Some(LegalError::Forbidden),
+            }),
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_has(&forbidden, "Try again");
+        assert_lacks(&forbidden, "Compliance review");
+        assert_lacks(&forbidden, "No compliance yet");
+        assert_lacks(&forbidden, "New Compliance");
+        assert_lacks(&forbidden, "Saved views");
+        assert_lacks(&forbidden, "Import records");
+        let unauthorized = render_port(
+            compliance_list_root,
+            Arc::new(ComplianceListFake {
+                error: Some(LegalError::Unauthorized),
+            }),
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_has(&unauthorized, "Try again");
+        assert_lacks(&unauthorized, "Compliance review");
+        assert_lacks(&unauthorized, "No compliance yet");
+        assert_lacks(&unauthorized, "New Compliance");
+        assert_lacks(&unauthorized, "Saved views");
+        assert_lacks(&unauthorized, "Import records");
+        let unavailable = render_port(
+            compliance_list_root,
+            Arc::new(ComplianceListFake {
+                error: Some(LegalError::Unavailable(
+                    "Legal is temporarily unavailable".to_owned(),
+                )),
+            }),
+        );
+        assert_has(&unavailable, "Legal is temporarily unavailable");
+        assert_has(&unavailable, "Try again");
+        assert_lacks(&unavailable, "Compliance review");
+        assert_lacks(&unavailable, "No compliance yet");
+        let ready = render_port(
+            compliance_list_root,
+            Arc::new(ComplianceListFake { error: None }),
+        );
+        assert_has(&ready, "Compliance review");
+        assert_has(&ready, "/holdings/acme/services/legal/compliance/k1");
+        assert_has(&ready, "New Compliance");
+        assert_has(&ready, "Saved views");
+        assert_has(&ready, "Import records");
+    }
+
+    struct CounselListFake {
+        error: Option<LegalError>,
+    }
+
+    impl LegalPort for CounselListFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let error = self.error.clone();
+            Box::pin(async move {
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                let items = if kind == "counsel" {
+                    vec![LegalRecord {
+                        title: "Outside counsel engagement".to_owned(),
+                        ..sample_record_with("co1", "counsel", "active")
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(RecordPage {
+                    total: items.len() as i64,
+                    items,
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn counsel_list_root(props: Props) -> Element {
+        CounselList(props.port.0, "acme".to_owned())
+    }
+
+    #[test]
+    fn counsel_list_allowed_denied_and_failure() {
+        let forbidden = render_port(
+            counsel_list_root,
+            Arc::new(CounselListFake {
+                error: Some(LegalError::Forbidden),
+            }),
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_has(&forbidden, "Try again");
+        assert_lacks(&forbidden, "Outside counsel engagement");
+        assert_lacks(&forbidden, "No counsel yet");
+        assert_lacks(&forbidden, "New Counsel");
+        assert_lacks(&forbidden, "Saved views");
+        assert_lacks(&forbidden, "Import records");
+        let unauthorized = render_port(
+            counsel_list_root,
+            Arc::new(CounselListFake {
+                error: Some(LegalError::Unauthorized),
+            }),
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_has(&unauthorized, "Try again");
+        assert_lacks(&unauthorized, "Outside counsel engagement");
+        assert_lacks(&unauthorized, "No counsel yet");
+        assert_lacks(&unauthorized, "New Counsel");
+        assert_lacks(&unauthorized, "Saved views");
+        assert_lacks(&unauthorized, "Import records");
+        let unavailable = render_port(
+            counsel_list_root,
+            Arc::new(CounselListFake {
+                error: Some(LegalError::Unavailable(
+                    "Legal is temporarily unavailable".to_owned(),
+                )),
+            }),
+        );
+        assert_has(&unavailable, "Legal is temporarily unavailable");
+        assert_has(&unavailable, "Try again");
+        assert_lacks(&unavailable, "Outside counsel engagement");
+        assert_lacks(&unavailable, "No counsel yet");
+        let ready = render_port(
+            counsel_list_root,
+            Arc::new(CounselListFake { error: None }),
+        );
+        assert_has(&ready, "Outside counsel engagement");
+        assert_has(&ready, "/holdings/acme/services/legal/counsel/co1");
+        assert_has(&ready, "New Counsel");
+        assert_has(&ready, "Saved views");
+        assert_has(&ready, "Import records");
     }
 }

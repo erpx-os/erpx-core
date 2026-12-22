@@ -370,6 +370,7 @@ struct Map {
     post_by: Arc<HashMap<String, (u16, String)>>,
     fail_first_post: Arc<Mutex<bool>>,
     upload_mode: Arc<Mutex<u8>>,
+    scripted: Arc<Mutex<Vec<(u16, String)>>>,
 }
 
 impl Map {
@@ -382,6 +383,7 @@ impl Map {
             post_by: Arc::new(HashMap::new()),
             fail_first_post: Arc::new(Mutex::new(false)),
             upload_mode: Arc::new(Mutex::new(0)),
+            scripted: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -404,6 +406,18 @@ impl Map {
                 .map(|(url, status, body)| ((*url).to_owned(), (*status, (*body).to_owned())))
                 .collect(),
         );
+        *map.fail_first_post.lock().expect("post flag lock") = fail_first;
+        map
+    }
+
+    fn scripted(replies: &[(u16, &str)], fail_first: bool) -> Self {
+        let mut map = Self::blank();
+        map.scripted = Arc::new(Mutex::new(
+            replies
+                .iter()
+                .map(|(status, body)| (*status, (*body).to_owned()))
+                .collect(),
+        ));
         *map.fail_first_post.lock().expect("post flag lock") = fail_first;
         map
     }
@@ -444,6 +458,13 @@ impl Map {
             if *flag {
                 *flag = false;
                 return Err("connection refused".to_owned());
+            }
+        }
+        {
+            let mut queue = self.scripted.lock().expect("scripted lock");
+            if !queue.is_empty() {
+                let (status, reply_body) = queue.remove(0);
+                return Ok(TransportResponse { status, body: reply_body });
             }
         }
         if let Some((status, reply_body)) = self.post_by.get(url) {
@@ -1309,6 +1330,27 @@ fn http_snapshot_rejects_detail_without_selection_and_bad_scope() {
 }
 
 #[test]
+fn http_snapshot_rejects_signing_enabled_detail_on_scoped_request() {
+    let url = format!("{BASE}/presentation-snapshot?share=s1");
+    let body = snapshot_body(Some("s1"))
+        .replace("\"signingEnabled\":false", "\"signingEnabled\":true");
+    let map = Map::new(&[(&url, 200, &body)]);
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(port.snapshot(Some("s1"))),
+        Err(LegalPortalError::Unavailable(
+            "malformed row in Legal portal response".to_owned()
+        ))
+    );
+    assert_eq!(map.urls(), vec![url]);
+    let calls = map.calls();
+    assert_eq!(
+        header_value(&calls[0].2, "x-erpx-context-company"),
+        Some("company-1")
+    );
+}
+
+#[test]
 fn http_preferences_hit_quick_access_route() {
     let url = format!("{BASE}/quick-access");
     let body = r#"{"data":{"pinnedIds":["share:s1","share:s2"],"version":4}}"#;
@@ -1776,6 +1818,70 @@ fn http_uncertain_command_retains_key_blocks_change_and_recovers() {
 }
 
 #[test]
+fn http_uncertain_command_denied_retry_keeps_key_and_selection() {
+    let map = Map::scripted(
+        &[
+            (
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"No access."}}"#,
+            ),
+            (200, r#"{"data":{"id":"s1"}}"#),
+        ],
+        true,
+    );
+    let port = http_map(map.clone());
+    let held = Some(PendingAction {
+        kind: PendingKind::Command,
+        share_id: "s1".to_owned(),
+        needs_file: false,
+        name: None,
+    });
+    assert_eq!(
+        run(port.command(&cmd_source(), &cmd_scope(), &PortalCommandInput::accept())),
+        Err(LegalPortalError::Unavailable(
+            "connection refused".to_owned()
+        ))
+    );
+    assert_eq!(port.pending(&cmd_scope()), held.clone());
+    assert_eq!(
+        run(
+            port.command(
+                &cmd_source(),
+                &cmd_scope(),
+                &PortalCommandInput::comment("changed".to_owned())
+            )
+        ),
+        Err(LegalPortalError::Invalid(
+            "A previous action has an uncertain result. Check its original details before sending a different action."
+                .into()
+        ))
+    );
+    assert_eq!(map.post_calls().len(), 1);
+    assert_eq!(
+        run(port.recover(&cmd_scope(), None)),
+        Err(LegalPortalError::Invalid("No access.".into()))
+    );
+    assert_eq!(port.pending(&cmd_scope()), held);
+    let ack = run(port.recover(&cmd_scope(), None))
+        .expect("recover read")
+        .expect("recover ack");
+    assert_eq!(ack.id, "s1");
+    assert_eq!(port.pending(&cmd_scope()), None);
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[0].2, posts[1].2);
+    assert_eq!(posts[1].2, posts[2].2);
+    assert_eq!(
+        header_value(&posts[0].1, "idempotency-key"),
+        header_value(&posts[1].1, "idempotency-key")
+    );
+    assert_eq!(
+        header_value(&posts[1].1, "idempotency-key"),
+        header_value(&posts[2].1, "idempotency-key")
+    );
+}
+
+#[test]
 fn http_uncertain_source_change_blocks_same_body() {
     let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], true);
     let port = http_map(map.clone());
@@ -1819,6 +1925,16 @@ fn http_definitive_rejection_clears_and_ack_mismatch_keeps() {
     assert_eq!(port.pending(&cmd_scope()), None);
     let mismatched = Map::posting(&[(BASE, 200, r#"{"data":{"id":"other"}}"#)], false);
     let port = http_map(mismatched);
+    assert_eq!(
+        run(port.command(&cmd_source(), &cmd_scope(), &PortalCommandInput::accept())),
+        Err(LegalPortalError::Invalid(
+            "The response did not acknowledge this exact shared-document action. Check the previous result."
+                .into()
+        ))
+    );
+    assert!(port.pending(&cmd_scope()).is_some());
+    let extra = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1","extra":1}}"#)], false);
+    let port = http_map(extra);
     assert_eq!(
         run(port.command(&cmd_source(), &cmd_scope(), &PortalCommandInput::accept())),
         Err(LegalPortalError::Invalid(
@@ -2030,8 +2146,11 @@ fn pin_input(pins: Option<Vec<String>>, version: i64) -> PreferenceInput {
 #[test]
 fn http_save_preferences_posts_exact_body_key_and_saved_value() {
     let url = format!("{BASE}/quick-access");
-    let map = Map::posting(
-        &[(&url, 200, r#"{"data":{"pinnedIds":["share:s2"],"version":5}}"#)],
+    let map = Map::scripted(
+        &[
+            (200, r#"{"data":{"pinnedIds":["share:s2"],"version":5}}"#),
+            (200, r#"{"data":{"pinnedIds":null,"version":6}}"#),
+        ],
         false,
     );
     let port = http_map(map.clone());
@@ -2059,7 +2178,8 @@ fn http_save_preferences_posts_exact_body_key_and_saved_value() {
         Some("company-1")
     );
     let cleared = run(port.save_preferences(&pin_input(None, 5))).expect("clear pins");
-    assert_eq!(cleared.version, 5);
+    assert_eq!(cleared.pinned_ids, None);
+    assert_eq!(cleared.version, 6);
     let posts = map.post_calls();
     assert_eq!(posts.len(), 2);
     let body = String::from_utf8_lossy(&posts[1].2);

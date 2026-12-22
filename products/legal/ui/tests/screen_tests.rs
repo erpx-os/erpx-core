@@ -8,7 +8,8 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
     Fut, HttpLegalPort, KINDS, RECORD_SECTIONS, LEGAL_RELEASE_SCOPE, LegalDetail, LegalError,
     LegalPort,
-    LegalRecord, RELATIONS, RecordActivity, RecordFacts, RecordHold, RecordPage, ReleaseEvidence,
+    LegalRecord, RELATIONS, RecordActivity, RecordFacts, RecordHold, RecordPage, RecordReference,
+    ReleaseEvidence,
     THAILAND_PACK_VERSION,
     THAILAND_REVIEW_PACK, THAILAND_TEMPLATES,
     assign_key, checked_digest, checked_knowledge_query, checked_name, checked_owner,
@@ -19,7 +20,14 @@ use erpx_legal_product_ui::port::{
 };
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use erpx_legal_product_ui::screens::{
-    ComplianceSectionRecord, board_kind, error_line, kind_title, record_rows, retryable,
+    ComplianceRecord, ComplianceSectionRecord, ContractRecord, CorporateRecord,
+    CorporateSectionRecord, KindRecord, KindSectionRecord, LicenseRecord, LicenseSectionRecord,
+    MatterRecord, ObligationRecord, ObligationSectionRecord, RequestRecord, RuleRecord,
+    RuleSectionRecord,
+    TemplateRecord, TemplateSectionRecord, View,
+    board_kind, error_line,
+    executed_review_locked, kind_title, read_retryable, record_list_href, record_rows, retryable,
+    text_review_approve_locked, view,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -305,12 +313,12 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 fn http_list_requests_request_shape() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"records":[],"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#,
+        r#"{"data":{"records":[],"total":0,"page":2,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_requests(2)).expect("page");
     assert!(page.items.is_empty());
-    assert_eq!(page.page, 1);
+    assert_eq!(page.page, 2);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "GET");
@@ -332,6 +340,19 @@ fn http_list_requests_request_shape() {
     );
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_wrong_page_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[],"total":0,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_requests(2)).expect_err("stale page must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed page in Legal response".to_owned())
+    );
 }
 
 #[test]
@@ -1556,6 +1577,180 @@ fn license_detail_valid_then_hidden_after_company_switch() {
         assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
         assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
     }
+}
+
+#[test]
+fn privacy_detail_valid_then_hidden_after_company_switch() {
+    assert_eq!(board_kind("privacy"), Some("privacy"));
+    assert_eq!(kind_title("privacy"), "Privacy");
+    assert_eq!(record_section("overview"), Some("overview"));
+    let hidden = r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("privacy", "p1", "active")),
+        (200, det("privacy", "p1", "active")),
+        (404, hidden.to_owned()),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let detail = run(port.get_kind("privacy", "p1"))
+        .expect("privacy read")
+        .expect("some privacy detail");
+    assert_eq!(detail.record.kind, "privacy");
+    assert_eq!(detail.record.id, "p1");
+    assert_eq!(detail.record.title, "Title p1");
+    assert_eq!(
+        (detail.doc_count, detail.event_count, detail.comment_count),
+        (1, 2, 3)
+    );
+    let rows = record_rows(&RecordPage {
+        items: vec![detail.record.clone()],
+        total: 1,
+        page: 1,
+        has_more: false,
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Title p1");
+    assert_eq!(rows[0].sub, "active · high");
+    assert_eq!(rows[0].amount, "2026-01-31");
+    let facts = run(port.facts_kind("privacy", "p1"))
+        .expect("privacy facts")
+        .expect("some privacy facts");
+    assert_eq!(
+        facts,
+        RecordFacts {
+            id: "p1".to_owned(),
+            version: 2,
+            state: "active".to_owned(),
+            can_edit: true,
+            can_hold: true,
+        }
+    );
+    let stale_id = http(Rec::new(200, &det("privacy", "p9", "active")));
+    assert_eq!(
+        run(stale_id.get_kind("privacy", "p1")).expect_err("stale id must fail"),
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_kind("privacy", "p1")).expect("other-company read"),
+        None
+    );
+    assert_eq!(
+        run(port.facts_kind("privacy", "p1")).expect("other-company facts"),
+        None
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 4);
+    for call in &calls {
+        assert_eq!(call.1, api("/records/p1"));
+    }
+    for call in &calls[..2] {
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u1"));
+    }
+    for call in &calls[2..] {
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
+    }
+}
+
+#[test]
+fn privacy_board_list_valid_then_scoped_after_company_switch() {
+    assert_eq!(
+        record_list_href("acme", "privacy").as_deref(),
+        Some("/holdings/acme/services/legal/privacy")
+    );
+    let turn = Turn::new(vec![
+        (200, listb("privacy", "p1", "active", 1, 1)),
+        (200, listb("privacy", "p2", "active", 1, 1)),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let page = run(port.list_kind("privacy", 1)).expect("privacy board page");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "p1");
+    assert_eq!(page.items[0].kind, "privacy");
+    let rows = record_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Title p1");
+    assert_eq!(rows[0].sub, "active · high");
+    assert_eq!(rows[0].amount, "2026-01-31");
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    let scoped = run(port.list_kind("privacy", 1)).expect("scoped privacy board page");
+    assert_eq!(
+        scoped
+            .items
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["p2"]
+    );
+    assert!(scoped.items.iter().all(|record| record.id != "p1"));
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.0, "GET");
+        assert_eq!(call.1, api("/records?kind=privacy&page=1"));
+    }
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u1"));
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u2"));
 }
 
 #[test]
@@ -2958,6 +3153,75 @@ fn http_transition_exact_result_unknown_and_unexpected_lock() {
         err,
         LegalError::Unavailable("unexpected Legal transition response".to_owned())
     );
+    let port = http_cmd(CmdRec::new(
+        200,
+        r#"{"data":{"id":"other","id":"r1","version":3,"state":"review"}}"#,
+    ));
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("duplicate id receipt must fail");
+    assert_eq!(err, LegalError::Unavailable("duplicate key".to_owned()));
+}
+
+#[test]
+fn http_transition_retry_reuses_held_key_and_maps_permission_loss_to_invalid() {
+    let key = held_transition_key();
+    let (pair, port) = pair_port(&[
+        (
+            503,
+            r#"{"error":{"code":"LEGAL_COMMAND_UNAVAILABLE","message":"The Legal register is unavailable."}}"#,
+        ),
+        (200, r#"{"data":{"id":"r1","version":3,"state":"review"}}"#),
+    ]);
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("unavailable transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("The Legal register is unavailable.".to_owned())
+    );
+    assert!(retryable(&err));
+    assert!(read_retryable(&err));
+    let done = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect("retry with held key");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "review");
+    let calls = pair.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    assert!(calls[0].3.contains("\"action\":\"transition\""));
+    assert!(calls[0].3.contains("\"state\":\"review\""));
+    assert!(calls[0].3.contains("\"reason\":\"ready for review\""));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+
+    let (pair, port) = pair_port(&[
+        (
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+        ),
+        (200, r#"{"data":{"id":"r1","version":3,"state":"review"}}"#),
+    ]);
+    let err = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &key))
+        .expect_err("denied transition must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Your selected role does not grant this permission.".to_owned())
+    );
+    assert!(!retryable(&err));
+    assert!(!read_retryable(&err));
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    let fresh = transition_key("r1", 2, "review", "ready for review", &nonce).expect("command key");
+    assert_ne!(fresh, key);
+    let done = run(port.transition_exact("request", "r1", "review", "ready for review", 2, "draft", &fresh))
+        .expect("retry with fresh key");
+    assert_eq!(done.state, "review");
+    let calls = pair.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some(fresh.as_str()));
 }
 
 #[test]
@@ -3640,10 +3904,14 @@ fn http_hold_exact_result_unknown_and_unexpected_lock() {
     assert!(retryable(&err));
 }
 
+fn mine_http(rec: Rec) -> HttpLegalPort<Rec> {
+    http(rec).with_context_user("u1")
+}
+
 #[test]
 fn http_mine_list_request_shape() {
     let rec = Rec::new(200, &listb("request", "r1", "active", 61, 2));
-    let port = http(rec.clone());
+    let port = mine_http(rec.clone());
     let page = run(port.list_mine("request", 2)).expect("mine page");
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].kind, "request");
@@ -3666,7 +3934,7 @@ fn http_mine_list_request_shape() {
 fn http_mine_list_every_kind_request_shape() {
     for kind in KINDS {
         let rec = Rec::new(200, &listb(kind, "x1", "active", 61, 2));
-        let port = http(rec.clone());
+        let port = mine_http(rec.clone());
         let page = run(port.list_mine(kind, 2)).expect("mine kind page");
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].kind, kind);
@@ -3678,7 +3946,7 @@ fn http_mine_list_every_kind_request_shape() {
             calls[0].1,
             api(&format!("/records?kind={kind}&page=2&mine=true"))
         );
-        let port = http(Rec::new(200, &listb(other(kind), "x1", "active", 1, 1)));
+        let port = mine_http(Rec::new(200, &listb(other(kind), "x1", "active", 1, 1)));
         let err = run(port.list_mine(kind, 1)).expect_err("wrong-kind row must fail");
         assert_eq!(
             err,
@@ -3688,9 +3956,23 @@ fn http_mine_list_every_kind_request_shape() {
 }
 
 #[test]
+fn http_mine_list_rejects_row_owned_by_another_user() {
+    let own = http(Rec::new(200, &listb("request", "r1", "active", 1, 1))).with_context_user("u1");
+    let page = run(own.list_mine("request", 1)).expect("own mine page");
+    assert_eq!(page.items[0].owner_id, "u1");
+    let foreign =
+        http(Rec::new(200, &listb("request", "r1", "active", 1, 1))).with_context_user("u2");
+    let err = run(foreign.list_mine("request", 1)).expect_err("other-owner mine row must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+}
+
+#[test]
 fn http_mine_list_validation_stays_local() {
     let rec = Rec::new(200, "{}");
-    let port = http(rec.clone());
+    let port = mine_http(rec.clone());
     let err = run(port.list_mine("bogus", 1)).expect_err("bad kind must fail");
     assert_eq!(
         err,
@@ -3719,7 +4001,7 @@ fn http_mine_list_validation_stays_local() {
 
 #[test]
 fn http_mine_list_denied_and_malformed() {
-    let port = http(Rec::new(
+    let port = mine_http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
     ));
@@ -3727,7 +4009,7 @@ fn http_mine_list_denied_and_malformed() {
     assert_eq!(err, LegalError::Unauthorized);
     assert!(retryable(&err));
     assert!(error_line(&err).contains("Sign-in required"));
-    let port = http(Rec::new(
+    let port = mine_http(Rec::new(
         403,
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
     ));
@@ -3735,13 +4017,13 @@ fn http_mine_list_denied_and_malformed() {
     assert_eq!(err, LegalError::Forbidden);
     assert!(!retryable(&err));
     assert!(error_line(&err).contains("does not include Legal"));
-    let port = http(Rec::down("connection refused"));
+    let port = mine_http(Rec::down("connection refused"));
     let err = run(port.list_mine("matter", 1)).expect_err("mine transport must fail");
     assert_eq!(
         err,
         LegalError::Unavailable("connection refused".to_owned())
     );
-    let port = http(Rec::new(
+    let port = mine_http(Rec::new(
         200,
         r#"{"data":{"total":0,"page":1},"context":{}}"#,
     ));
@@ -3983,6 +4265,76 @@ fn mock_default_citation_fails_closed() {
     );
 }
 
+#[test]
+fn http_citation_allowed_then_other_company_hidden() {
+    let hidden =
+        r#"{"error":{"code":"LEGAL_CITATION_UNAVAILABLE","message":"Citation is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, CITATION_DOC.to_owned()),
+        (404, hidden.to_owned()),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let citation = run(port.get_citation("document:chunk1", ""))
+        .expect("allowed citation")
+        .expect("citation found");
+    assert_eq!(citation.title, "Review NDA");
+    assert_eq!(citation.item_id, "r1");
+    assert_eq!(citation.document_id, "d1");
+    assert_eq!(citation.version, 3);
+    assert_eq!(citation.checksum, "abc123");
+    assert_eq!(
+        run(port.get_citation("document:gone", "")).expect("wrong id read"),
+        None
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_citation("document:chunk1", "")).expect("other-company read"),
+        None
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/citations?sourceId=document%3Achunk1"));
+    assert_eq!(calls[1].1, api("/citations?sourceId=document%3Agone"));
+    assert_eq!(calls[2].1, api("/citations?sourceId=document%3Achunk1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u1"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u1"));
+    assert_eq!(
+        calls[2]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[2].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(&calls[2].2, "x-erpx-context-assignment"), Some("asg2"));
+    assert_eq!(header(&calls[2].2, "x-erpx-context-user"), Some("u2"));
+}
+
 const KNOWLEDGE_DOC: &str = r#"{"id":"chunk1","sourceId":"document:chunk1","kind":"document","item_id":"r1","title":"Review NDA","document_id":"d1","name":"nda.txt","version":3,"checksum":"abc123","text":"Reviewed passage text","excerpt":"Reviewed passage excerpt","page":null,"page_mapping":false,"section":"","text_review_id":"t1","rank":0.5}"#;
 
 const KNOWLEDGE_LAW: &str = r#"{"id":"chunk9","sourceId":"law:chunk9","kind":"law","item_id":"rule1","title":"Labour Act","document_id":"d9","version":2,"checksum":"def456","text":"Statutory quotation","excerpt":"Statutory quotation","page":4,"page_mapping":true,"section":"Section 4","revision_id":"rev1","revision_label":"2024 revision","source_url":"https://example.test/law.pdf","published_on":"2024-01-01","effective_from":"2024-02-01","effective_until":null,"rank":0.9}"#;
@@ -4163,6 +4515,26 @@ fn http_knowledge_denied_and_malformed() {
     let err = run(port.search_knowledge("nda", "2024-01-31"))
         .expect_err("as-of mismatch must fail");
     assert_eq!(err, LegalError::Unavailable(malformed));
+}
+
+#[test]
+fn http_knowledge_wrong_source_id_and_page_rejected() {
+    let malformed = "malformed knowledge in Legal response".to_owned();
+    let port = http(Rec::new(200, &knowledge_body()));
+    let ok = run(port.search_knowledge("nda", "2024-02-29")).expect("allowed knowledge");
+    assert_eq!(ok.sources[1].source_id, "law:chunk9");
+    assert_eq!(ok.authored_items[0].source_id, "d7");
+    for body in [
+        knowledge_body().replace(r#""sourceId":"law:chunk9""#, r#""sourceId":"chunk9""#),
+        knowledge_body().replace(r#""sourceId":"d7""#, r#""sourceId":"document:other""#),
+        knowledge_body().replace(r#""page":4"#, r#""page":-1"#),
+        knowledge_body().replace(r#""asOf":"2024-02-29""#, r#""asOf":"2024-02-30""#),
+    ] {
+        let port = http(Rec::new(200, &body));
+        let err =
+            run(port.search_knowledge("nda", "")).expect_err("wrong source identity must fail");
+        assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    }
 }
 
 #[test]
@@ -4396,6 +4768,51 @@ fn http_laws_replay_is_read_only() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn http_laws_by_rule_allowed_then_other_company_not_found() {
+    let turn = Turn::new(vec![
+        (200, laws_body()),
+        (
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.to_owned(),
+        ),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let corpus = run(port.list_laws("rule1")).expect("laws corpus");
+    assert_eq!(corpus.sources.len(), 1);
+    assert_eq!(corpus.sources[0].id, "src1");
+    assert_eq!(corpus.sources[0].rule_id, "rule1");
+    assert_eq!(corpus.revisions.len(), 1);
+    assert_eq!(corpus.revisions[0].rule_id, "rule1");
+    assert_eq!(corpus.text_review_count, 1);
+    assert_eq!(corpus.chunk_count, 1);
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    let hidden = run(port.list_laws("rule1")).expect_err("other-company laws must be not found");
+    assert_eq!(hidden, LegalError::NotFound);
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.0, "GET");
+        assert_eq!(call.1, api("/laws?ruleId=rule1"));
+    }
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u1"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u2"));
 }
 
 #[test]
@@ -6751,4 +7168,2988 @@ fn compliance_record_section_navigation_denies_without_access() {
     nav_has(&missing, "Compliance not found");
     nav_lacks(&missing, "Compliance review");
     nav_lacks(&missing, "Edit record");
+}
+
+#[test]
+fn scope_stamp_change_and_failed_reload_yield_no_actionable_facts() {
+    let hidden = r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+    let down = r#"{"error":{"code":"LEGAL_READ_UNAVAILABLE","message":"The Legal register is unavailable."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("contract", "c1", "active")),
+        (404, hidden.to_owned()),
+        (403, denied.to_owned()),
+        (503, down.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let stamp_before = port.scope_stamp();
+    let first = run(port.facts_kind("contract", "c1"));
+    match view(Some(&first)) {
+        View::Ready(Some(facts)) => {
+            assert!(facts.id == "c1" && facts.can_edit && !executed_review_locked(false, true))
+        }
+        _ => panic!("first scope must yield actionable facts"),
+    }
+    let port = port
+        .with_context(
+            Context::new(
+                "co2",
+                "asg2",
+                11,
+                5,
+                Some("hn".to_owned()),
+                Some("finance".to_owned()),
+            )
+            .expect("second workspace context"),
+        )
+        .with_context_user("u2");
+    assert_ne!(port.scope_stamp(), stamp_before);
+    let hidden_reload = run(port.facts_kind("contract", "c1"));
+    assert_eq!(hidden_reload, Ok(None));
+    match view(Some(&hidden_reload)) {
+        View::Ready(None) => {}
+        _ => panic!("hidden reload must not yield actionable facts"),
+    }
+    assert!(text_review_approve_locked(false, false, true));
+    let denied_reload = run(port.facts_kind("contract", "c1"));
+    assert_eq!(denied_reload, Err(LegalError::Forbidden));
+    match view(Some(&denied_reload)) {
+        View::Fail(error) => {
+            assert!(error_line(error).contains("does not include Legal"));
+            assert!(read_retryable(error));
+            assert!(!retryable(error));
+        }
+        _ => panic!("denied reload must fail the read view"),
+    }
+    assert!(executed_review_locked(false, false));
+    let failed_reload = run(port.facts_kind("contract", "c1"));
+    assert_eq!(
+        failed_reload,
+        Err(LegalError::Unavailable(
+            "The Legal register is unavailable.".to_owned()
+        ))
+    );
+    match view(Some(&failed_reload)) {
+        View::Fail(error) => assert!(read_retryable(error)),
+        _ => panic!("failed reload must fail the read view"),
+    }
+    assert!(executed_review_locked(false, false));
+    assert!(text_review_approve_locked(false, false, true));
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    for call in &calls[1..] {
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
+        assert_eq!(header(&call.2, "x-erpx-workspace-branch"), Some("hn"));
+    }
+}
+
+#[test]
+fn http_references_scoped_facts_then_rows_and_denied() {
+    let refs =
+        r#"[{"target_module":"person","target_id":"p1"},{"target_module":"expense","target_id":"e9"}]"#;
+    let facts_url = api("/records/r1");
+    let refs_url = api("/references/r1");
+    let map = Map::new(&[
+        (facts_url.as_str(), 200, &det("request", "r1", "active")),
+        (refs_url.as_str(), 200, refs),
+    ]);
+    let port = http_map(map.clone());
+    let rows = run(port.references_kind("request", "r1")).expect("references");
+    assert_eq!(
+        rows,
+        vec![
+            RecordReference {
+                target_module: "person".to_owned(),
+                target_id: "p1".to_owned(),
+            },
+            RecordReference {
+                target_module: "expense".to_owned(),
+                target_id: "e9".to_owned(),
+            },
+        ]
+    );
+    let calls = map.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, facts_url);
+    assert_eq!(calls[1].1, refs_url);
+    for call in &calls {
+        assert_eq!(call.0, "GET");
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&call.2, "x-erpx-context-assignment"), Some("asg1"));
+    }
+    let map = Map::new(&[
+        (facts_url.as_str(), 200, &det("contract", "r1", "active")),
+        (refs_url.as_str(), 200, refs),
+    ]);
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(port.references_kind("request", "r1")).expect_err("kind mismatch"),
+        LegalError::NotFound
+    );
+    assert_eq!(map.calls().len(), 1);
+    let map = Map::new(&[
+        (facts_url.as_str(), 200, &det("request", "r2", "active")),
+        (refs_url.as_str(), 200, refs),
+    ]);
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(port.references_kind("request", "r1")).expect_err("stale id"),
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+    assert_eq!(map.calls().len(), 1);
+    let hidden =
+        r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let map = Map::new(&[
+        (facts_url.as_str(), 404, hidden),
+        (refs_url.as_str(), 200, refs),
+    ]);
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(port.references_kind("request", "r1")).expect_err("hidden record"),
+        LegalError::NotFound
+    );
+    assert_eq!(map.calls().len(), 1);
+    let denied =
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+    let map = Map::new(&[
+        (facts_url.as_str(), 403, denied),
+        (refs_url.as_str(), 200, refs),
+    ]);
+    let port = http_map(map.clone());
+    assert_eq!(
+        run(port.references_kind("request", "r1")).expect_err("denied facts"),
+        LegalError::Forbidden
+    );
+    assert_eq!(map.calls().len(), 1);
+    let bad = r#"[{"target_module":"record","target_id":"x1"}]"#;
+    let map = Map::new(&[
+        (facts_url.as_str(), 200, &det("request", "r1", "active")),
+        (refs_url.as_str(), 200, bad),
+    ]);
+    let port = http_map(map);
+    assert_eq!(
+        run(port.references_kind("request", "r1"))
+            .expect_err("unknown target module"),
+        LegalError::Unavailable("malformed record references in Legal response".to_owned())
+    );
+    let turn = Turn::new(vec![
+        (200, det("request", "r1", "active")),
+        (200, refs.to_owned()),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    assert_eq!(
+        run(port.references_kind("request", "r1"))
+            .expect("scoped references")
+            .len(),
+        2
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.references_kind("request", "r1")).expect_err("other company"),
+        LegalError::NotFound
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].1, facts_url);
+    assert_eq!(header(&calls[2].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(&calls[2].2, "x-erpx-context-user"), Some("u2"));
+}
+
+struct CounselSectionFake;
+
+impl LegalPort for CounselSectionFake {
+    fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move {
+            Ok(RecordPage {
+                total: 0,
+                items: Vec::new(),
+                page,
+                has_more: false,
+            })
+        })
+    }
+
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        let mut record = sample_record("co1", "counsel", "Outside counsel");
+        record.state = "draft".to_owned();
+        let found = if kind == "counsel" && id == "co1" {
+            Some(LegalDetail {
+                record,
+                doc_count: 0,
+                event_count: 0,
+                comment_count: 0,
+            })
+        } else {
+            None
+        };
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn activity_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RecordActivity>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn counsel_section_root(props: NavProps) -> dioxus::prelude::Element {
+    KindSectionRecord(
+        props.port.0,
+        "acme".to_owned(),
+        "counsel",
+        props.id,
+        props.section,
+    )
+}
+
+fn render_counsel_section(port: Arc<dyn LegalPort>, id: &str, section: &str) -> Vec<String> {
+    let props = NavProps {
+        port: NavPort(port),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(counsel_section_root, props);
+    let mut out = Vec::new();
+    nav_collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        nav_collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn counsel_record_section_allowed_wrong_id_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(CounselSectionFake);
+    let overview = render_counsel_section(allowed.clone(), "co1", "overview");
+    nav_has(&overview, "Outside counsel");
+    nav_has(&overview, "Spending handoff");
+    nav_lacks(&overview, "Record section not found");
+    nav_lacks(&overview, "Counsel not found");
+    let documents = render_counsel_section(allowed.clone(), "co1", "documents");
+    nav_has(&documents, "Add a document…");
+    nav_lacks(&documents, "Record section not found");
+    nav_lacks(&documents, "Counsel not found");
+    let wrong_id = render_counsel_section(allowed.clone(), "gone", "overview");
+    nav_has(&wrong_id, "Counsel not found");
+    nav_lacks(&wrong_id, "Outside counsel");
+    nav_lacks(&wrong_id, "Spending handoff");
+    let bogus = render_counsel_section(allowed, "co1", "bogus");
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Outside counsel");
+    nav_lacks(&bogus, "Spending handoff");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_counsel_section(denied, "co1", "overview");
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Outside counsel");
+    nav_lacks(&texts, "Spending handoff");
+}
+
+struct LicenseSectionFake;
+
+impl LegalPort for LicenseSectionFake {
+    fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move {
+            Ok(RecordPage {
+                total: 0,
+                items: Vec::new(),
+                page,
+                has_more: false,
+            })
+        })
+    }
+
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        let found = if kind == "license" && id == "lic1" {
+            Some(LegalDetail {
+                record: sample_record("lic1", "license", "Operating license"),
+                doc_count: 0,
+                event_count: 0,
+                comment_count: 0,
+            })
+        } else {
+            None
+        };
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn activity_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RecordActivity>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn license_section_root(props: NavProps) -> dioxus::prelude::Element {
+    LicenseSectionRecord(
+        props.port.0,
+        "acme".to_owned(),
+        props.id,
+        props.section,
+    )
+}
+
+fn render_license_section(port: Arc<dyn LegalPort>, id: &str, section: &str) -> Vec<String> {
+    let props = NavProps {
+        port: NavPort(port),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(license_section_root, props);
+    let mut out = Vec::new();
+    nav_collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        nav_collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn license_record_section_allowed_wrong_id_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(LicenseSectionFake);
+    let overview = render_license_section(allowed.clone(), "lic1", "overview");
+    nav_has(&overview, "Operating license");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Record section not found");
+    nav_lacks(&overview, "License not found");
+    let holds = render_license_section(allowed.clone(), "lic1", "holds");
+    nav_has(&holds, "Operating license");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "License not found");
+    let wrong_id = render_license_section(allowed.clone(), "gone", "overview");
+    nav_has(&wrong_id, "License not found");
+    nav_lacks(&wrong_id, "Operating license");
+    nav_lacks(&wrong_id, "Edit record");
+    let bogus = render_license_section(allowed, "lic1", "bogus");
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Operating license");
+    nav_lacks(&bogus, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_license_section(denied, "lic1", "overview");
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Operating license");
+    nav_lacks(&texts, "Edit record");
+    nav_lacks(&texts, "Preservation hold");
+}
+
+#[test]
+fn http_counsel_by_id_allowed_then_other_company_hidden() {
+    let hidden =
+        r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("counsel", "co1", "active")),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let detail = run(port.get_kind("counsel", "co1"))
+        .expect("counsel read")
+        .expect("some detail");
+    assert_eq!(detail.record.kind, "counsel");
+    assert_eq!(detail.record.title, "Title co1");
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(run(port.get_kind("counsel", "co1")).expect("hidden read"), None);
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/records/co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(calls[1].1, api("/records/co1"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u2"));
+}
+
+#[test]
+fn request_board_and_by_id_allowed_then_other_company_hidden() {
+    assert_eq!(board_kind("request"), Some("request"));
+    assert_eq!(kind_title("request"), "Requests");
+    assert_eq!(
+        record_list_href("acme", "request").as_deref(),
+        Some("/holdings/acme/services/legal/request")
+    );
+    let hidden = r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, listb("request", "r1", "active", 1, 1)),
+        (200, det("request", "r1", "active")),
+        (200, det("request", "r1", "active")),
+        (404, hidden.to_owned()),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let page = run(port.list_kind("request", 1)).expect("request board page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].kind, "request");
+    let rows = record_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Title r1");
+    assert_eq!(rows[0].sub, "active · high");
+    assert_eq!(rows[0].amount, "2026-01-31");
+    let detail = run(port.get_kind("request", "r1"))
+        .expect("request read")
+        .expect("some request detail");
+    assert_eq!(detail.record.kind, "request");
+    assert_eq!(detail.record.id, "r1");
+    assert_eq!(detail.record.title, "Title r1");
+    assert_eq!(
+        (detail.doc_count, detail.event_count, detail.comment_count),
+        (1, 2, 3)
+    );
+    let facts = run(port.facts_kind("request", "r1"))
+        .expect("request facts")
+        .expect("some request facts");
+    assert_eq!(
+        facts,
+        RecordFacts {
+            id: "r1".to_owned(),
+            version: 2,
+            state: "active".to_owned(),
+            can_edit: true,
+            can_hold: true,
+        }
+    );
+    let wrong_kind = http(Rec::new(200, &det(other("request"), "r1", "active")));
+    assert_eq!(
+        run(wrong_kind.get_kind("request", "r1")).expect("wrong-kind read"),
+        None
+    );
+    let stale_id = http(Rec::new(200, &det("request", "r9", "active")));
+    assert_eq!(
+        run(stale_id.get_kind("request", "r1")).expect_err("stale id must fail"),
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_kind("request", "r1")).expect("other-company read"),
+        None
+    );
+    assert_eq!(
+        run(port.facts_kind("request", "r1")).expect("other-company facts"),
+        None
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[0].1, api("/records?kind=request&page=1"));
+    for call in &calls[1..] {
+        assert_eq!(call.1, api("/records/r1"));
+    }
+    for call in &calls[..3] {
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u1"));
+    }
+    for call in &calls[3..] {
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
+    }
+}
+
+struct MatterDetailFake;
+
+impl LegalPort for MatterDetailFake {
+    fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move {
+            Ok(RecordPage {
+                total: 0,
+                items: Vec::new(),
+                page,
+                has_more: false,
+            })
+        })
+    }
+
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        let found = if kind == "matter" && id == "m1" {
+            Some(LegalDetail {
+                record: sample_record("m1", "matter", "Labour dispute"),
+                doc_count: 0,
+                event_count: 0,
+                comment_count: 0,
+            })
+        } else {
+            None
+        };
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn activity_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RecordActivity>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn matter_record_root(props: NavProps) -> dioxus::prelude::Element {
+    MatterRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn render_matter_record(port: Arc<dyn LegalPort>, id: &str) -> Vec<String> {
+    let props = NavProps {
+        port: NavPort(port),
+        id: id.to_owned(),
+        section: "overview".to_owned(),
+    };
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(matter_record_root, props);
+    let mut out = Vec::new();
+    nav_collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        nav_collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn matter_record_allowed_wrong_id_and_denied() {
+    assert_eq!(
+        record_list_href("acme", "matter").as_deref(),
+        Some("/holdings/acme/services/legal/matter")
+    );
+    let allowed: Arc<dyn LegalPort> = Arc::new(MatterDetailFake);
+    let detail = render_matter_record(allowed.clone(), "m1");
+    nav_has(&detail, "Labour dispute");
+    nav_has(&detail, "Change state");
+    nav_has(&detail, "Preservation hold");
+    nav_lacks(&detail, "Matter not found");
+    nav_lacks(&detail, "Access denied");
+    let wrong_id = render_matter_record(allowed, "gone");
+    nav_has(&wrong_id, "Matter not found");
+    nav_lacks(&wrong_id, "Labour dispute");
+    nav_lacks(&wrong_id, "Change state");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_matter_record(denied, "m1");
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Labour dispute");
+    nav_lacks(&texts, "Change state");
+    nav_lacks(&texts, "Matter not found");
+}
+
+struct IpDetailFake;
+
+impl LegalPort for IpDetailFake {
+    fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move {
+            Ok(RecordPage {
+                total: 0,
+                items: Vec::new(),
+                page,
+                has_more: false,
+            })
+        })
+    }
+
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        let found = if kind == "ip" && id == "ip1" {
+            Some(LegalDetail {
+                record: sample_record("ip1", "ip", "Trademark filing"),
+                doc_count: 0,
+                event_count: 0,
+                comment_count: 0,
+            })
+        } else {
+            None
+        };
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn activity_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RecordActivity>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn ip_record_root(props: NavProps) -> dioxus::prelude::Element {
+    KindRecord(props.port.0, "acme".to_owned(), "ip", props.id)
+}
+
+fn render_ip_record(port: Arc<dyn LegalPort>, id: &str) -> Vec<String> {
+    let props = NavProps {
+        port: NavPort(port),
+        id: id.to_owned(),
+        section: "overview".to_owned(),
+    };
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(ip_record_root, props);
+    let mut out = Vec::new();
+    nav_collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        nav_collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn ip_record_allowed_wrong_id_and_denied() {
+    assert_eq!(board_kind("ip"), Some("ip"));
+    assert_eq!(kind_title("ip"), "IP");
+    assert_eq!(
+        record_list_href("acme", "ip").as_deref(),
+        Some("/holdings/acme/services/legal/ip")
+    );
+    let allowed: Arc<dyn LegalPort> = Arc::new(IpDetailFake);
+    let detail = render_ip_record(allowed.clone(), "ip1");
+    nav_has(&detail, "Trademark filing");
+    nav_has(&detail, "Change state");
+    nav_has(&detail, "Preservation hold");
+    nav_has(&detail, "/holdings/acme/services/legal/ip");
+    nav_lacks(&detail, "IP not found");
+    nav_lacks(&detail, "Access denied");
+    let wrong_id = render_ip_record(allowed, "gone");
+    nav_has(&wrong_id, "IP not found");
+    nav_has(&wrong_id, "It may belong to another workspace");
+    nav_lacks(&wrong_id, "Trademark filing");
+    nav_lacks(&wrong_id, "Change state");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_ip_record(denied, "ip1");
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Trademark filing");
+    nav_lacks(&texts, "Change state");
+    nav_lacks(&texts, "IP not found");
+}
+
+#[test]
+fn http_contract_by_id_allowed_then_other_company_hidden() {
+    assert_eq!(board_kind("contract"), Some("contract"));
+    assert_eq!(kind_title("contract"), "Contracts");
+    assert_eq!(
+        record_list_href("acme", "contract").as_deref(),
+        Some("/holdings/acme/services/legal/contract")
+    );
+    let hidden =
+        r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("contract", "c1", "active")),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let detail = run(port.get_contract("c1"))
+        .expect("contract read")
+        .expect("some contract detail");
+    assert_eq!(detail.record.kind, "contract");
+    assert_eq!(detail.record.id, "c1");
+    assert_eq!(detail.record.title, "Title c1");
+    assert_eq!(
+        (detail.doc_count, detail.event_count, detail.comment_count),
+        (1, 2, 3)
+    );
+    let stale_id = http(Rec::new(200, &det("contract", "c9", "active")));
+    assert_eq!(
+        run(stale_id.get_contract("c1")).expect_err("stale id must fail"),
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_contract("c1")).expect("other-company read"),
+        None
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.1, api("/records/c1"));
+    }
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u1"));
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u2"));
+}
+
+struct AliasFake {
+    records: Vec<LegalRecord>,
+}
+
+fn alias_fake() -> AliasFake {
+    let mut corporate = sample_record("c1", "corporate", "Board resolution");
+    corporate.description = "Annual filing pack".to_owned();
+    let mut rule = sample_record("ru1", "rule", "Labour protection rule");
+    rule.description = "Statutory obligation register".to_owned();
+    let mut template = sample_record("tpl1", "template", "Service agreement template");
+    template.description = "Approved clause library".to_owned();
+    AliasFake {
+        records: vec![
+            sample_record("k1", "compliance", "Compliance review"),
+            sample_record("c1", "contract", "MSA Acme"),
+            corporate,
+            sample_record("co1", "counsel", "Outside counsel"),
+            sample_record("ip1", "ip", "Trademark filing"),
+            sample_record("lic1", "license", "Operating license"),
+            sample_record("m1", "matter", "Labour dispute"),
+            sample_record("o1", "obligation", "Regulatory filing"),
+            sample_record("p1", "privacy", "Privacy register"),
+            sample_record("r1", "request", "Review NDA"),
+            rule,
+            template,
+        ],
+    }
+}
+
+impl LegalPort for AliasFake {
+    fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move {
+            Ok(RecordPage {
+                total: 0,
+                items: Vec::new(),
+                page,
+                has_more: false,
+            })
+        })
+    }
+
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        let found = self
+            .records
+            .iter()
+            .find(|record| record.kind == kind && record.id == id)
+            .map(|record| LegalDetail {
+                record: record.clone(),
+                doc_count: 0,
+                event_count: 0,
+                comment_count: 0,
+            });
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn activity_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RecordActivity>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn nav_props(port: Arc<dyn LegalPort>, id: &str, section: &str) -> NavProps {
+    NavProps {
+        port: NavPort(port),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    }
+}
+
+fn render_alias<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> dioxus::prelude::Element,
+    props: P,
+) -> Vec<String> {
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props);
+    let mut out = Vec::new();
+    nav_collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        nav_collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+fn compliance_record_root(props: NavProps) -> dioxus::prelude::Element {
+    ComplianceRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn contract_record_root(props: NavProps) -> dioxus::prelude::Element {
+    ContractRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn contract_section_root(props: NavProps) -> dioxus::prelude::Element {
+    KindSectionRecord(
+        props.port.0,
+        "acme".to_owned(),
+        "contract",
+        props.id,
+        props.section,
+    )
+}
+
+fn corporate_record_root(props: NavProps) -> dioxus::prelude::Element {
+    CorporateRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn corporate_section_root(props: NavProps) -> dioxus::prelude::Element {
+    CorporateSectionRecord(props.port.0, "acme".to_owned(), props.id, props.section)
+}
+
+fn counsel_record_root(props: NavProps) -> dioxus::prelude::Element {
+    KindRecord(props.port.0, "acme".to_owned(), "counsel", props.id)
+}
+
+fn ip_section_root(props: NavProps) -> dioxus::prelude::Element {
+    KindSectionRecord(
+        props.port.0,
+        "acme".to_owned(),
+        "ip",
+        props.id,
+        props.section,
+    )
+}
+
+fn license_record_root(props: NavProps) -> dioxus::prelude::Element {
+    LicenseRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn matter_section_root(props: NavProps) -> dioxus::prelude::Element {
+    KindSectionRecord(
+        props.port.0,
+        "acme".to_owned(),
+        "matter",
+        props.id,
+        props.section,
+    )
+}
+
+fn obligation_record_root(props: NavProps) -> dioxus::prelude::Element {
+    ObligationRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn obligation_section_root(props: NavProps) -> dioxus::prelude::Element {
+    ObligationSectionRecord(props.port.0, "acme".to_owned(), props.id, props.section)
+}
+
+fn privacy_record_root(props: NavProps) -> dioxus::prelude::Element {
+    KindRecord(props.port.0, "acme".to_owned(), "privacy", props.id)
+}
+
+fn privacy_section_root(props: NavProps) -> dioxus::prelude::Element {
+    KindSectionRecord(
+        props.port.0,
+        "acme".to_owned(),
+        "privacy",
+        props.id,
+        props.section,
+    )
+}
+
+fn request_record_root(props: NavProps) -> dioxus::prelude::Element {
+    RequestRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn request_section_root(props: NavProps) -> dioxus::prelude::Element {
+    KindSectionRecord(
+        props.port.0,
+        "acme".to_owned(),
+        "request",
+        props.id,
+        props.section,
+    )
+}
+
+fn rule_record_root(props: NavProps) -> dioxus::prelude::Element {
+    RuleRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn rule_section_root(props: NavProps) -> dioxus::prelude::Element {
+    RuleSectionRecord(props.port.0, "acme".to_owned(), props.id, props.section)
+}
+
+fn template_record_root(props: NavProps) -> dioxus::prelude::Element {
+    TemplateRecord(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn template_section_root(props: NavProps) -> dioxus::prelude::Element {
+    TemplateSectionRecord(props.port.0, "acme".to_owned(), props.id, props.section)
+}
+
+#[test]
+fn compliance_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        compliance_record_root,
+        nav_props(allowed.clone(), "k1", "overview"),
+    );
+    nav_has(&detail, "Compliance review");
+    nav_has(&detail, "Edit record");
+    nav_has(&detail, "Change state");
+    nav_has(&detail, "/holdings/acme/services/legal/compliance");
+    nav_lacks(&detail, "Compliance not found");
+    nav_lacks(&detail, "Close record");
+    let wrong_id = render_alias(
+        compliance_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Compliance not found");
+    nav_lacks(&wrong_id, "Compliance review");
+    nav_lacks(&wrong_id, "Edit record");
+    nav_lacks(&wrong_id, "Change state");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        compliance_record_root,
+        nav_props(denied, "k1", "overview"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Compliance review");
+    nav_lacks(&texts, "Edit record");
+    nav_lacks(&texts, "Change state");
+}
+
+#[test]
+fn contract_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        contract_record_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&detail, "MSA Acme");
+    nav_has(&detail, "Change state");
+    nav_has(&detail, "Preservation hold");
+    nav_has(&detail, "/holdings/acme/services/legal/contract");
+    nav_lacks(&detail, "Contract not found");
+    nav_lacks(&detail, "Board resolution");
+    let wrong_id = render_alias(
+        contract_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Contract not found");
+    nav_lacks(&wrong_id, "MSA Acme");
+    nav_lacks(&wrong_id, "Change state");
+    let wrong_kind = render_alias(
+        contract_record_root,
+        nav_props(allowed.clone(), "k1", "overview"),
+    );
+    nav_has(&wrong_kind, "Contract not found");
+    nav_lacks(&wrong_kind, "Compliance review");
+    nav_lacks(&wrong_kind, "MSA Acme");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(contract_record_root, nav_props(denied, "c1", "overview"));
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "MSA Acme");
+    nav_lacks(&texts, "Change state");
+    nav_lacks(&texts, "Preservation hold");
+}
+
+#[test]
+fn contract_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(
+        contract_section_root,
+        nav_props(allowed.clone(), "c1", "holds"),
+    );
+    nav_has(&holds, "MSA Acme");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Change state");
+    nav_lacks(&holds, "Record section not found");
+    let overview = render_alias(
+        contract_section_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&overview, "MSA Acme");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Change state");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(
+        contract_section_root,
+        nav_props(allowed.clone(), "c1", "bogus"),
+    );
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "MSA Acme");
+    nav_lacks(&bogus, "Preservation hold");
+    let wrong_id = render_alias(
+        contract_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Contract not found");
+    nav_lacks(&wrong_id, "MSA Acme");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(contract_section_root, nav_props(denied, "c1", "holds"));
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "MSA Acme");
+    nav_lacks(&texts, "Preservation hold");
+}
+
+#[test]
+fn corporate_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        corporate_record_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&detail, "Board resolution");
+    nav_has(&detail, "Annual filing pack");
+    nav_has(&detail, "Edit record");
+    nav_has(&detail, "Change state");
+    nav_has(&detail, "Preservation hold");
+    nav_lacks(&detail, "Corporate not found");
+    nav_lacks(&detail, "MSA Acme");
+    let wrong_id = render_alias(
+        corporate_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Corporate not found");
+    nav_lacks(&wrong_id, "Board resolution");
+    nav_lacks(&wrong_id, "Annual filing pack");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(corporate_record_root, nav_props(denied, "c1", "overview"));
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Board resolution");
+    nav_lacks(&texts, "Annual filing pack");
+    nav_lacks(&texts, "Edit record");
+    nav_lacks(&texts, "Change state");
+}
+
+#[test]
+fn corporate_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let overview = render_alias(
+        corporate_section_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&overview, "Board resolution");
+    nav_has(&overview, "Annual filing pack");
+    nav_has(&overview, "Edit record");
+    nav_has(&overview, "Close record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Record section not found");
+    let holds = render_alias(
+        corporate_section_root,
+        nav_props(allowed.clone(), "c1", "holds"),
+    );
+    nav_has(&holds, "Board resolution");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    let bogus = render_alias(
+        corporate_section_root,
+        nav_props(allowed.clone(), "c1", "bogus"),
+    );
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Board resolution");
+    nav_lacks(&bogus, "Annual filing pack");
+    let wrong_id = render_alias(
+        corporate_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Corporate not found");
+    nav_lacks(&wrong_id, "Board resolution");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(corporate_section_root, nav_props(denied, "c1", "overview"));
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Board resolution");
+    nav_lacks(&texts, "Annual filing pack");
+    nav_lacks(&texts, "Edit record");
+}
+
+#[test]
+fn counsel_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        counsel_record_root,
+        nav_props(allowed.clone(), "co1", "overview"),
+    );
+    nav_has(&detail, "Outside counsel");
+    nav_has(&detail, "Spending handoff");
+    nav_has(&detail, "Prepare purchase request…");
+    nav_lacks(&detail, "Counsel not found");
+    nav_lacks(&detail, "Trademark filing");
+    let wrong_id = render_alias(
+        counsel_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Counsel not found");
+    nav_lacks(&wrong_id, "Outside counsel");
+    nav_lacks(&wrong_id, "Spending handoff");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(counsel_record_root, nav_props(denied, "co1", "overview"));
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Outside counsel");
+    nav_lacks(&texts, "Spending handoff");
+    nav_lacks(&texts, "Prepare purchase request…");
+}
+
+#[test]
+fn ip_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(ip_section_root, nav_props(allowed.clone(), "ip1", "holds"));
+    nav_has(&holds, "Trademark filing");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "IP not found");
+    let overview = render_alias(
+        ip_section_root,
+        nav_props(allowed.clone(), "ip1", "overview"),
+    );
+    nav_has(&overview, "Trademark filing");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(ip_section_root, nav_props(allowed.clone(), "ip1", "bogus"));
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Trademark filing");
+    nav_lacks(&bogus, "Preservation hold");
+    let wrong_id = render_alias(
+        ip_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "IP not found");
+    nav_has(&wrong_id, "It may belong to another workspace");
+    nav_lacks(&wrong_id, "Trademark filing");
+    nav_lacks(&wrong_id, "Change state");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(ip_section_root, nav_props(denied, "ip1", "holds"));
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Trademark filing");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "IP not found");
+}
+
+#[test]
+fn license_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        license_record_root,
+        nav_props(allowed.clone(), "lic1", "overview"),
+    );
+    nav_has(&detail, "Operating license");
+    nav_has(&detail, "Back to Licenses");
+    nav_has(&detail, "/holdings/acme/services/legal/license");
+    nav_lacks(&detail, "License not found");
+    nav_lacks(&detail, "Close record");
+    let wrong_id = render_alias(
+        license_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "License not found");
+    nav_lacks(&wrong_id, "Operating license");
+    let wrong_kind = render_alias(
+        license_record_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&wrong_kind, "License not found");
+    nav_lacks(&wrong_kind, "MSA Acme");
+    nav_lacks(&wrong_kind, "Operating license");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        license_record_root,
+        nav_props(denied, "lic1", "overview"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Back to Licenses");
+    nav_lacks(&texts, "Operating license");
+    nav_lacks(&texts, "License not found");
+}
+
+#[test]
+fn matter_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(
+        matter_section_root,
+        nav_props(allowed.clone(), "m1", "holds"),
+    );
+    nav_has(&holds, "Labour dispute");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "Matter not found");
+    let overview = render_alias(
+        matter_section_root,
+        nav_props(allowed.clone(), "m1", "overview"),
+    );
+    nav_has(&overview, "Labour dispute");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(
+        matter_section_root,
+        nav_props(allowed.clone(), "m1", "bogus"),
+    );
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Labour dispute");
+    nav_lacks(&bogus, "Preservation hold");
+    let wrong_id = render_alias(
+        matter_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Matter not found");
+    nav_lacks(&wrong_id, "Labour dispute");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        matter_section_root,
+        nav_props(denied, "m1", "holds"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Labour dispute");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "Matter not found");
+}
+
+#[test]
+fn obligation_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        obligation_record_root,
+        nav_props(allowed.clone(), "o1", "overview"),
+    );
+    nav_has(&detail, "Regulatory filing");
+    nav_has(&detail, "Back to Obligations");
+    nav_has(&detail, "/holdings/acme/services/legal/obligation");
+    nav_has(&detail, "Change state");
+    nav_has(&detail, "Preservation hold");
+    nav_lacks(&detail, "Obligation not found");
+    nav_lacks(&detail, "Close record");
+    let wrong_id = render_alias(
+        obligation_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Obligation not found");
+    nav_lacks(&wrong_id, "Regulatory filing");
+    nav_lacks(&wrong_id, "Change state");
+    let wrong_kind = render_alias(
+        obligation_record_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&wrong_kind, "Obligation not found");
+    nav_lacks(&wrong_kind, "MSA Acme");
+    nav_lacks(&wrong_kind, "Regulatory filing");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        obligation_record_root,
+        nav_props(denied, "o1", "overview"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Back to Obligations");
+    nav_lacks(&texts, "Regulatory filing");
+    nav_lacks(&texts, "Obligation not found");
+    nav_lacks(&texts, "Change state");
+    nav_lacks(&texts, "Preservation hold");
+}
+
+#[test]
+fn obligation_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(
+        obligation_section_root,
+        nav_props(allowed.clone(), "o1", "holds"),
+    );
+    nav_has(&holds, "Regulatory filing");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "Obligation not found");
+    let overview = render_alias(
+        obligation_section_root,
+        nav_props(allowed.clone(), "o1", "overview"),
+    );
+    nav_has(&overview, "Regulatory filing");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(
+        obligation_section_root,
+        nav_props(allowed.clone(), "o1", "bogus"),
+    );
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Regulatory filing");
+    nav_lacks(&bogus, "Preservation hold");
+    let wrong_id = render_alias(
+        obligation_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Obligation not found");
+    nav_lacks(&wrong_id, "Regulatory filing");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        obligation_section_root,
+        nav_props(denied, "o1", "holds"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Close record");
+    nav_lacks(&texts, "Regulatory filing");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "Obligation not found");
+}
+
+#[test]
+fn privacy_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        privacy_record_root,
+        nav_props(allowed.clone(), "p1", "overview"),
+    );
+    nav_has(&detail, "Privacy register");
+    nav_has(&detail, "Back to Privacy");
+    nav_has(&detail, "/holdings/acme/services/legal/privacy");
+    nav_lacks(&detail, "Privacy not found");
+    nav_lacks(&detail, "Close record");
+    let wrong_id = render_alias(
+        privacy_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Privacy not found");
+    nav_lacks(&wrong_id, "Privacy register");
+    let wrong_kind = render_alias(
+        privacy_record_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&wrong_kind, "Privacy not found");
+    nav_lacks(&wrong_kind, "MSA Acme");
+    nav_lacks(&wrong_kind, "Privacy register");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        privacy_record_root,
+        nav_props(denied, "p1", "overview"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Back to Privacy");
+    nav_lacks(&texts, "Privacy register");
+    nav_lacks(&texts, "Privacy not found");
+}
+
+#[test]
+fn privacy_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(
+        privacy_section_root,
+        nav_props(allowed.clone(), "p1", "holds"),
+    );
+    nav_has(&holds, "Privacy register");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "Privacy not found");
+    let overview = render_alias(
+        privacy_section_root,
+        nav_props(allowed.clone(), "p1", "overview"),
+    );
+    nav_has(&overview, "Privacy register");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(
+        privacy_section_root,
+        nav_props(allowed.clone(), "p1", "bogus"),
+    );
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Privacy register");
+    nav_lacks(&bogus, "Preservation hold");
+    let wrong_id = render_alias(
+        privacy_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Privacy not found");
+    nav_lacks(&wrong_id, "Privacy register");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        privacy_section_root,
+        nav_props(denied, "p1", "holds"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Privacy register");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "Privacy not found");
+}
+
+#[test]
+fn request_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        request_record_root,
+        nav_props(allowed.clone(), "r1", "overview"),
+    );
+    nav_has(&detail, "Review NDA");
+    nav_has(&detail, "Back to Requests");
+    nav_has(&detail, "/holdings/acme/services/legal/request");
+    nav_lacks(&detail, "Request not found");
+    nav_lacks(&detail, "Close record");
+    let wrong_id = render_alias(
+        request_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Request not found");
+    nav_lacks(&wrong_id, "Review NDA");
+    let wrong_kind = render_alias(
+        request_record_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&wrong_kind, "Request not found");
+    nav_lacks(&wrong_kind, "MSA Acme");
+    nav_lacks(&wrong_kind, "Review NDA");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        request_record_root,
+        nav_props(denied, "r1", "overview"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Back to Requests");
+    nav_lacks(&texts, "Review NDA");
+    nav_lacks(&texts, "Request not found");
+}
+
+#[test]
+fn request_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(
+        request_section_root,
+        nav_props(allowed.clone(), "r1", "holds"),
+    );
+    nav_has(&holds, "Review NDA");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "Request not found");
+    let overview = render_alias(
+        request_section_root,
+        nav_props(allowed.clone(), "r1", "overview"),
+    );
+    nav_has(&overview, "Review NDA");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Hold release");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(
+        request_section_root,
+        nav_props(allowed.clone(), "r1", "bogus"),
+    );
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Review NDA");
+    nav_lacks(&bogus, "Preservation hold");
+    let wrong_id = render_alias(
+        request_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Request not found");
+    nav_lacks(&wrong_id, "Review NDA");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        request_section_root,
+        nav_props(denied, "r1", "holds"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Review NDA");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "Request not found");
+}
+
+#[test]
+fn rule_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(rule_record_root, nav_props(allowed.clone(), "ru1", "overview"));
+    nav_has(&detail, "Labour protection rule");
+    nav_has(&detail, "Statutory obligation register");
+    nav_has(&detail, "Edit record");
+    nav_has(&detail, "Change state");
+    nav_has(&detail, "Rule impact");
+    nav_has(&detail, "Back to Rules");
+    nav_has(&detail, "/holdings/acme/services/legal/rule");
+    nav_lacks(&detail, "Rule not found");
+    nav_lacks(&detail, "Close record");
+    let wrong_id = render_alias(rule_record_root, nav_props(allowed.clone(), "gone", "overview"));
+    nav_has(&wrong_id, "Rule not found");
+    nav_lacks(&wrong_id, "Labour protection rule");
+    nav_lacks(&wrong_id, "Statutory obligation register");
+    nav_lacks(&wrong_id, "Rule impact");
+    let wrong_kind = render_alias(rule_record_root, nav_props(allowed.clone(), "c1", "overview"));
+    nav_has(&wrong_kind, "Rule not found");
+    nav_lacks(&wrong_kind, "MSA Acme");
+    nav_lacks(&wrong_kind, "Labour protection rule");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(rule_record_root, nav_props(denied, "ru1", "overview"));
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Back to Rules");
+    nav_lacks(&texts, "Labour protection rule");
+    nav_lacks(&texts, "Statutory obligation register");
+    nav_lacks(&texts, "Rule impact");
+    nav_lacks(&texts, "Rule not found");
+}
+
+#[test]
+fn rule_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(rule_section_root, nav_props(allowed.clone(), "ru1", "holds"));
+    nav_has(&holds, "Labour protection rule");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Change state");
+    nav_lacks(&holds, "Rule impact");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "Rule not found");
+    let overview = render_alias(
+        rule_section_root,
+        nav_props(allowed.clone(), "ru1", "overview"),
+    );
+    nav_has(&overview, "Labour protection rule");
+    nav_has(&overview, "Statutory obligation register");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Rule impact");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(rule_section_root, nav_props(allowed.clone(), "ru1", "bogus"));
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Labour protection rule");
+    nav_lacks(&bogus, "Preservation hold");
+    let wrong_id = render_alias(
+        rule_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Rule not found");
+    nav_lacks(&wrong_id, "Labour protection rule");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(rule_section_root, nav_props(denied, "ru1", "holds"));
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Close record");
+    nav_lacks(&texts, "Labour protection rule");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "Rule not found");
+}
+
+#[test]
+fn template_bare_record_identity_and_denied() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let detail = render_alias(
+        template_record_root,
+        nav_props(allowed.clone(), "tpl1", "overview"),
+    );
+    nav_has(&detail, "Service agreement template");
+    nav_has(&detail, "Approved clause library");
+    nav_has(&detail, "Template content");
+    nav_has(&detail, "Back to Templates");
+    nav_has(&detail, "/holdings/acme/services/legal/template");
+    nav_lacks(&detail, "Template not found");
+    nav_lacks(&detail, "Close record");
+    let wrong_id = render_alias(
+        template_record_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Template not found");
+    nav_lacks(&wrong_id, "Service agreement template");
+    nav_lacks(&wrong_id, "Approved clause library");
+    nav_lacks(&wrong_id, "Template content");
+    let wrong_kind = render_alias(
+        template_record_root,
+        nav_props(allowed.clone(), "c1", "overview"),
+    );
+    nav_has(&wrong_kind, "Template not found");
+    nav_lacks(&wrong_kind, "MSA Acme");
+    nav_lacks(&wrong_kind, "Service agreement template");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        template_record_root,
+        nav_props(denied, "tpl1", "overview"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_has(&texts, "Back to Templates");
+    nav_lacks(&texts, "Service agreement template");
+    nav_lacks(&texts, "Approved clause library");
+    nav_lacks(&texts, "Template content");
+    nav_lacks(&texts, "Template not found");
+}
+
+#[test]
+fn template_section_record_shows_only_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let holds = render_alias(
+        template_section_root,
+        nav_props(allowed.clone(), "tpl1", "holds"),
+    );
+    nav_has(&holds, "Service agreement template");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_has(&holds, "Close record");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Template content");
+    nav_lacks(&holds, "Record section not found");
+    nav_lacks(&holds, "Template not found");
+    let overview = render_alias(
+        template_section_root,
+        nav_props(allowed.clone(), "tpl1", "overview"),
+    );
+    nav_has(&overview, "Service agreement template");
+    nav_has(&overview, "Template content");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+    nav_lacks(&overview, "Record section not found");
+    let bogus = render_alias(
+        template_section_root,
+        nav_props(allowed.clone(), "tpl1", "bogus"),
+    );
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Service agreement template");
+    nav_lacks(&bogus, "Template content");
+    let wrong_id = render_alias(
+        template_section_root,
+        nav_props(allowed.clone(), "gone", "overview"),
+    );
+    nav_has(&wrong_id, "Template not found");
+    nav_lacks(&wrong_id, "Service agreement template");
+    nav_lacks(&wrong_id, "Edit record");
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_alias(
+        template_section_root,
+        nav_props(denied, "tpl1", "holds"),
+    );
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Service agreement template");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "Template not found");
+}
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct NavEl {
+    text: String,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct NavTree {
+    els: Vec<NavEl>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl NavTree {
+    fn new() -> Self {
+        Self {
+            els: vec![NavEl {
+                text: String::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = NavEl {
+            text: src.text.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { .. } | Mutation::CreateText { .. } => {
+                    let text = match &edit {
+                        Mutation::CreateText { value } => value.clone(),
+                        _ => String::new(),
+                    };
+                    let at = self.els.len();
+                    self.els.push(NavEl {
+                        text,
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self.els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self.els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self.els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { .. } => {}
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut out = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            out.push_str(&self.text_of(kid));
+        }
+        out
+    }
+}
+
+type NavTarget = (NavPort, &'static str, String, String);
+
+#[derive(Clone)]
+struct AliasNavProps {
+    gate: Arc<AtomicUsize>,
+    targets: Vec<NavTarget>,
+}
+
+impl PartialEq for AliasNavProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.gate, &other.gate)
+            && self.targets.len() == other.targets.len()
+            && self
+                .targets
+                .iter()
+                .zip(&other.targets)
+                .all(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3)
+    }
+}
+
+fn alias_nav_root(props: AliasNavProps) -> dioxus::prelude::Element {
+    let stage = props
+        .gate
+        .load(Ordering::Relaxed)
+        .min(props.targets.len() - 1);
+    let (port, kind, id, section) = props.targets[stage].clone();
+    if section.is_empty() {
+        KindRecord(port.0, "acme".to_owned(), kind, id)
+    } else {
+        KindSectionRecord(port.0, "acme".to_owned(), kind, id, section)
+    }
+}
+
+struct AliasLive {
+    dom: dioxus::dioxus_vdom::VirtualDom,
+    tree: NavTree,
+    gate: Arc<AtomicUsize>,
+}
+
+impl AliasLive {
+    fn start(targets: Vec<NavTarget>) -> Self {
+        let gate = Arc::new(AtomicUsize::new(0));
+        let props = AliasNavProps {
+            gate: gate.clone(),
+            targets,
+        };
+        let mut live = Self {
+            dom: dioxus::dioxus_vdom::VirtualDom::new_with_props(alias_nav_root, props),
+            tree: NavTree::new(),
+            gate,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn go(&mut self, stage: usize) {
+        self.gate.store(stage, Ordering::Relaxed);
+        self.dom.mark_all_dirty();
+        self.settle();
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+#[test]
+fn ip_section_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (NavPort(allowed.clone()), "ip", "ip1".to_owned(), "holds".to_owned()),
+        (
+            NavPort(allowed.clone()),
+            "ip",
+            "ip1".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "ip",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (NavPort(denied), "ip", "ip1".to_owned(), "overview".to_owned()),
+    ]);
+    assert!(live.showing("Trademark filing"));
+    assert!(live.showing("Preservation hold"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Trademark filing"));
+    assert!(live.showing("Edit record"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("IP not found"));
+    assert!(!live.showing("Trademark filing"));
+    assert!(!live.showing("Edit record"));
+    assert!(!live.showing("Change state"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Trademark filing"));
+    assert!(!live.showing("IP not found"));
+    assert!(!live.showing("Edit record"));
+}
+
+#[test]
+fn contract_bare_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (NavPort(allowed.clone()), "contract", "c1".to_owned(), String::new()),
+        (
+            NavPort(allowed.clone()),
+            "contract",
+            "gone".to_owned(),
+            String::new(),
+        ),
+        (NavPort(denied), "contract", "c1".to_owned(), String::new()),
+    ]);
+    assert!(live.showing("MSA Acme"));
+    assert!(live.showing("Change state"));
+    assert!(live.showing("Preservation hold"));
+    live.go(1);
+    assert!(live.showing("Contract not found"));
+    assert!(!live.showing("MSA Acme"));
+    assert!(!live.showing("Change state"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("MSA Acme"));
+    assert!(!live.showing("Contract not found"));
+    assert!(!live.showing("Change state"));
+}
+
+#[test]
+fn license_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "license",
+            "lic1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "license",
+            "lic1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "license",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "license",
+            "lic1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Operating license"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Operating license"));
+    assert!(live.showing("Back to Licenses"));
+    assert!(!live.showing("Close record"));
+    assert!(!live.showing("Full view"));
+    live.go(2);
+    assert!(live.showing("License not found"));
+    assert!(!live.showing("Operating license"));
+    assert!(!live.showing("Close record"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Operating license"));
+    assert!(!live.showing("License not found"));
+}
+
+#[test]
+fn matter_section_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "matter",
+            "m1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "matter",
+            "m1".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "matter",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "matter",
+            "m1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Labour dispute"));
+    assert!(live.showing("Preservation hold"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Labour dispute"));
+    assert!(live.showing("Edit record"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("Matter not found"));
+    assert!(!live.showing("Labour dispute"));
+    assert!(!live.showing("Edit record"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Labour dispute"));
+    assert!(!live.showing("Matter not found"));
+    assert!(!live.showing("Edit record"));
+}
+
+#[test]
+fn matter_bare_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (NavPort(allowed.clone()), "matter", "m1".to_owned(), String::new()),
+        (NavPort(allowed.clone()), "matter", "c1".to_owned(), String::new()),
+        (NavPort(denied), "matter", "m1".to_owned(), String::new()),
+    ]);
+    assert!(live.showing("Labour dispute"));
+    assert!(live.showing("Back to Matters"));
+    assert!(live.showing("Change state"));
+    assert!(live.showing("Preservation hold"));
+    live.go(1);
+    assert!(live.showing("Matter not found"));
+    assert!(!live.showing("Labour dispute"));
+    assert!(!live.showing("MSA Acme"));
+    assert!(!live.showing("Change state"));
+    live.go(2);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Labour dispute"));
+    assert!(!live.showing("Matter not found"));
+    assert!(!live.showing("Change state"));
+}
+
+#[test]
+fn obligation_section_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "obligation",
+            "o1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "obligation",
+            "o1".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "obligation",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "obligation",
+            "o1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Regulatory filing"));
+    assert!(live.showing("Preservation hold"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Regulatory filing"));
+    assert!(live.showing("Edit record"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("Obligation not found"));
+    assert!(!live.showing("Regulatory filing"));
+    assert!(!live.showing("Edit record"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Regulatory filing"));
+    assert!(!live.showing("Obligation not found"));
+    assert!(!live.showing("Edit record"));
+}
+
+#[test]
+fn obligation_bare_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "obligation",
+            "o1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "obligation",
+            "gone".to_owned(),
+            String::new(),
+        ),
+        (NavPort(denied), "obligation", "o1".to_owned(), String::new()),
+    ]);
+    assert!(live.showing("Regulatory filing"));
+    assert!(live.showing("Back to Obligations"));
+    assert!(live.showing("Change state"));
+    assert!(live.showing("Preservation hold"));
+    live.go(1);
+    assert!(live.showing("Obligation not found"));
+    assert!(!live.showing("Regulatory filing"));
+    assert!(!live.showing("Change state"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Regulatory filing"));
+    assert!(!live.showing("Obligation not found"));
+    assert!(!live.showing("Change state"));
+}
+
+#[test]
+fn privacy_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "privacy",
+            "p1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "privacy",
+            "p1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "privacy",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "privacy",
+            "p1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Privacy register"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Privacy register"));
+    assert!(live.showing("Back to Privacy"));
+    assert!(!live.showing("Close record"));
+    assert!(!live.showing("Full view"));
+    live.go(2);
+    assert!(live.showing("Privacy not found"));
+    assert!(!live.showing("Privacy register"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Privacy register"));
+    assert!(!live.showing("Privacy not found"));
+}
+
+#[test]
+fn request_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "request",
+            "r1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "request",
+            "r1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "request",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "request",
+            "r1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Review NDA"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Review NDA"));
+    assert!(live.showing("Back to Requests"));
+    assert!(!live.showing("Close record"));
+    assert!(!live.showing("Full view"));
+    live.go(2);
+    assert!(live.showing("Request not found"));
+    assert!(!live.showing("Review NDA"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Review NDA"));
+    assert!(!live.showing("Request not found"));
+}
+
+#[test]
+fn rule_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "rule",
+            "ru1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "rule",
+            "ru1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "rule",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "rule",
+            "ru1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Labour protection rule"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Edit record"));
+    assert!(!live.showing("Rule impact"));
+    live.go(1);
+    assert!(live.showing("Labour protection rule"));
+    assert!(live.showing("Back to Rules"));
+    assert!(live.showing("Rule impact"));
+    assert!(!live.showing("Close record"));
+    assert!(!live.showing("Full view"));
+    live.go(2);
+    assert!(live.showing("Rule not found"));
+    assert!(!live.showing("Labour protection rule"));
+    assert!(!live.showing("Rule impact"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Labour protection rule"));
+    assert!(!live.showing("Rule not found"));
+}
+
+#[test]
+fn template_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "template",
+            "tpl1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "template",
+            "tpl1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "template",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "template",
+            "tpl1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Service agreement template"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Edit record"));
+    assert!(!live.showing("Template content"));
+    live.go(1);
+    assert!(live.showing("Service agreement template"));
+    assert!(live.showing("Back to Templates"));
+    assert!(!live.showing("Close record"));
+    assert!(!live.showing("Full view"));
+    live.go(2);
+    assert!(live.showing("Template not found"));
+    assert!(!live.showing("Service agreement template"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Service agreement template"));
+    assert!(!live.showing("Template not found"));
+}
+
+#[test]
+fn compliance_section_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "compliance",
+            "k1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "compliance",
+            "k1".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "compliance",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "compliance",
+            "k1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Compliance review"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Compliance review"));
+    assert!(live.showing("Edit record"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("Compliance not found"));
+    assert!(!live.showing("Compliance review"));
+    assert!(!live.showing("Edit record"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Compliance review"));
+    assert!(!live.showing("Compliance not found"));
+    assert!(!live.showing("Edit record"));
+}
+
+#[test]
+fn contract_section_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "contract",
+            "c1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "contract",
+            "c1".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "contract",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "contract",
+            "c1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("MSA Acme"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Close record"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("MSA Acme"));
+    assert!(live.showing("Edit record"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("Contract not found"));
+    assert!(!live.showing("MSA Acme"));
+    assert!(!live.showing("Edit record"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("MSA Acme"));
+    assert!(!live.showing("Contract not found"));
+    assert!(!live.showing("Edit record"));
+}
+
+#[test]
+fn corporate_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "corporate",
+            "c1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "corporate",
+            "c1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "corporate",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "corporate",
+            "c1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Board resolution"));
+    assert!(live.showing("Preservation hold"));
+    assert!(live.showing("Hold release"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Board resolution"));
+    assert!(live.showing("Annual filing pack"));
+    assert!(!live.showing("Close record"));
+    assert!(!live.showing("Full view"));
+    live.go(2);
+    assert!(live.showing("Corporate not found"));
+    assert!(!live.showing("Board resolution"));
+    assert!(!live.showing("Annual filing pack"));
+    assert!(!live.showing("Edit record"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Board resolution"));
+    assert!(!live.showing("Corporate not found"));
+    assert!(!live.showing("Edit record"));
+}
+
+#[test]
+fn counsel_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (
+            NavPort(allowed.clone()),
+            "counsel",
+            "co1".to_owned(),
+            "holds".to_owned(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "counsel",
+            "co1".to_owned(),
+            String::new(),
+        ),
+        (
+            NavPort(allowed.clone()),
+            "counsel",
+            "gone".to_owned(),
+            "overview".to_owned(),
+        ),
+        (
+            NavPort(denied),
+            "counsel",
+            "co1".to_owned(),
+            "overview".to_owned(),
+        ),
+    ]);
+    assert!(live.showing("Outside counsel"));
+    assert!(live.showing("Preservation hold"));
+    assert!(!live.showing("Edit record"));
+    live.go(1);
+    assert!(live.showing("Outside counsel"));
+    assert!(live.showing("Spending handoff"));
+    assert!(!live.showing("Close record"));
+    assert!(!live.showing("Full view"));
+    live.go(2);
+    assert!(live.showing("Counsel not found"));
+    assert!(!live.showing("Outside counsel"));
+    assert!(!live.showing("Spending handoff"));
+    live.go(3);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Outside counsel"));
+    assert!(!live.showing("Counsel not found"));
+    assert!(!live.showing("Spending handoff"));
+}
+
+#[test]
+fn ip_bare_navigation_drops_stale_context() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(alias_fake());
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let mut live = AliasLive::start(vec![
+        (NavPort(allowed.clone()), "ip", "ip1".to_owned(), String::new()),
+        (NavPort(allowed.clone()), "ip", "gone".to_owned(), String::new()),
+        (NavPort(denied), "ip", "ip1".to_owned(), String::new()),
+    ]);
+    assert!(live.showing("Trademark filing"));
+    assert!(live.showing("Change state"));
+    assert!(live.showing("Preservation hold"));
+    live.go(1);
+    assert!(live.showing("IP not found"));
+    assert!(!live.showing("Trademark filing"));
+    assert!(!live.showing("Change state"));
+    assert!(!live.showing("Preservation hold"));
+    live.go(2);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Trademark filing"));
+    assert!(!live.showing("IP not found"));
+    assert!(!live.showing("Change state"));
+}
+
+#[test]
+fn corporate_detail_valid_then_hidden_after_company_switch() {
+    assert_eq!(board_kind("corporate"), Some("corporate"));
+    assert_eq!(kind_title("corporate"), "Corporate");
+    assert_eq!(
+        record_list_href("acme", "corporate").as_deref(),
+        Some("/holdings/acme/services/legal/corporate")
+    );
+    let hidden = r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("corporate", "corp1", "active")),
+        (200, det("corporate", "corp1", "active")),
+        (404, hidden.to_owned()),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let detail = run(port.get_kind("corporate", "corp1"))
+        .expect("corporate read")
+        .expect("some corporate detail");
+    assert_eq!(detail.record.kind, "corporate");
+    assert_eq!(detail.record.id, "corp1");
+    assert_eq!(detail.record.title, "Title corp1");
+    assert_eq!(
+        (detail.doc_count, detail.event_count, detail.comment_count),
+        (1, 2, 3)
+    );
+    let rows = record_rows(&RecordPage {
+        items: vec![detail.record.clone()],
+        total: 1,
+        page: 1,
+        has_more: false,
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Title corp1");
+    assert_eq!(rows[0].sub, "active · high");
+    assert_eq!(rows[0].amount, "2026-01-31");
+    let facts = run(port.facts_kind("corporate", "corp1"))
+        .expect("corporate facts")
+        .expect("some corporate facts");
+    assert_eq!(
+        facts,
+        RecordFacts {
+            id: "corp1".to_owned(),
+            version: 2,
+            state: "active".to_owned(),
+            can_edit: true,
+            can_hold: true,
+        }
+    );
+    let wrong_kind = http(Rec::new(200, &det("contract", "corp1", "active")));
+    assert_eq!(
+        run(wrong_kind.get_kind("corporate", "corp1")).expect("wrong-kind read"),
+        None
+    );
+    let stale_id = http(Rec::new(200, &det("corporate", "corp9", "active")));
+    assert_eq!(
+        run(stale_id.get_kind("corporate", "corp1")).expect_err("stale id must fail"),
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_kind("corporate", "corp1")).expect("other-company read"),
+        None
+    );
+    assert_eq!(
+        run(port.facts_kind("corporate", "corp1")).expect("other-company facts"),
+        None
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 4);
+    for call in &calls {
+        assert_eq!(call.1, api("/records/corp1"));
+    }
+    for call in &calls[..2] {
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u1"));
+    }
+    for call in &calls[2..] {
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
+    }
+}
+
+#[test]
+fn rule_detail_valid_then_hidden_after_company_switch() {
+    assert_eq!(board_kind("rule"), Some("rule"));
+    assert_eq!(kind_title("rule"), "Rules");
+    assert_eq!(record_section("overview"), Some("overview"));
+    let hidden = r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("rule", "ru1", "active")),
+        (200, det("rule", "ru1", "active")),
+        (404, hidden.to_owned()),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let detail = run(port.get_kind("rule", "ru1"))
+        .expect("rule read")
+        .expect("some rule detail");
+    assert_eq!(detail.record.kind, "rule");
+    assert_eq!(detail.record.id, "ru1");
+    assert_eq!(detail.record.title, "Title ru1");
+    assert_eq!(
+        (detail.doc_count, detail.event_count, detail.comment_count),
+        (1, 2, 3)
+    );
+    let rows = record_rows(&RecordPage {
+        items: vec![detail.record.clone()],
+        total: 1,
+        page: 1,
+        has_more: false,
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Title ru1");
+    assert_eq!(rows[0].sub, "active · high");
+    assert_eq!(rows[0].amount, "2026-01-31");
+    let facts = run(port.facts_kind("rule", "ru1"))
+        .expect("rule facts")
+        .expect("some rule facts");
+    assert_eq!(
+        facts,
+        RecordFacts {
+            id: "ru1".to_owned(),
+            version: 2,
+            state: "active".to_owned(),
+            can_edit: true,
+            can_hold: true,
+        }
+    );
+    let wrong_kind = http(Rec::new(200, &det("contract", "ru1", "active")));
+    assert_eq!(
+        run(wrong_kind.get_kind("rule", "ru1")).expect("wrong-kind read"),
+        None
+    );
+    let stale_id = http(Rec::new(200, &det("rule", "ru9", "active")));
+    assert_eq!(
+        run(stale_id.get_kind("rule", "ru1")).expect_err("stale id must fail"),
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_kind("rule", "ru1")).expect("other-company read"),
+        None
+    );
+    assert_eq!(
+        run(port.facts_kind("rule", "ru1")).expect("other-company facts"),
+        None
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 4);
+    for call in &calls {
+        assert_eq!(call.1, api("/records/ru1"));
+    }
+    for call in &calls[..2] {
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u1"));
+    }
+    for call in &calls[2..] {
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
+    }
+}
+
+#[test]
+fn rule_board_list_valid_then_scoped_after_company_switch() {
+    assert_eq!(board_kind("rule"), Some("rule"));
+    assert_eq!(kind_title("rule"), "Rules");
+    assert_eq!(
+        record_list_href("acme", "rule").as_deref(),
+        Some("/holdings/acme/services/legal/rule")
+    );
+    let turn = Turn::new(vec![
+        (200, listb("rule", "ru1", "active", 1, 1)),
+        (200, listb("rule", "ru2", "active", 1, 1)),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let page = run(port.list_kind("rule", 1)).expect("rule board page");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "ru1");
+    assert_eq!(page.items[0].kind, "rule");
+    let rows = record_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Title ru1");
+    assert_eq!(rows[0].sub, "active · high");
+    assert_eq!(rows[0].amount, "2026-01-31");
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    let scoped = run(port.list_kind("rule", 1)).expect("scoped rule board page");
+    assert_eq!(
+        scoped
+            .items
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ru2"]
+    );
+    assert!(scoped.items.iter().all(|record| record.id != "ru1"));
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.0, "GET");
+        assert_eq!(call.1, api("/records?kind=rule&page=1"));
+    }
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u1"));
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u2"));
 }
