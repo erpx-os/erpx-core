@@ -40,15 +40,21 @@ for (const [binding, connectionString] of Object.entries(migration.databases)) {
     const receiptNames = async () => (await db.prepare("SELECT name FROM erpx_migrations ORDER BY name").all<{name:string}>()).results.map(row=>row.name);
     const before = await receiptNames();
     await migrateDatabase(db,track,undefined,planner);
-    for (const [manifest,kind] of [[app,"app"],[jobs,"jobs"]] as const) {
-      const role = new URL(manifest.databases[binding]!).username;
-      if (!new RegExp(`^erpx_dev_[a-z0-9_]+_${kind}$`).test(role)) throw new Error("DEVELOPMENT_RUNTIME_IDENTITY_REQUIRED");
-      const privileges = readOnly && kind==="app" ? "SELECT" : "SELECT,INSERT,UPDATE,DELETE";
-      await db.exec(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ${privileges} ON TABLES TO "${role}"`);
-      await db.exec(`GRANT ${privileges} ON ALL TABLES IN SCHEMA public TO "${role}"`);
-      await db.exec(`REVOKE ALL ON erpx_migrations FROM "${role}"`);
-      if (!readOnly || kind==="jobs") await db.exec(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "${role}"`);
-    }
+    await db.transaction(async tx => {
+      for (const [manifest,kind] of [[app,"app"],[jobs,"jobs"]] as const) {
+        const role = new URL(manifest.databases[binding]!).username;
+        if (!new RegExp(`^erpx_dev_[a-z0-9_]+_${kind}$`).test(role)) throw new Error("DEVELOPMENT_RUNTIME_IDENTITY_REQUIRED");
+        const privileges = readOnly && kind==="app" ? "SELECT" : "SELECT,INSERT,UPDATE,DELETE";
+        await tx.exec(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ${privileges} ON TABLES TO "${role}"`);
+        await tx.exec(`GRANT ${privileges} ON ALL TABLES IN SCHEMA public TO "${role}"`);
+        await tx.exec(`REVOKE ALL ON erpx_migrations FROM "${role}"`);
+        if (track==="holding-write") {
+          await tx.exec(`REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.workspace_document_activation_grants FROM "${role}"`);
+          await tx.exec(`REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.workspace_document_activation_grants FROM "${role}"`);
+        }
+        if (!readOnly || kind==="jobs") await tx.exec(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "${role}"`);
+      }
+    });
     const after = await receiptNames(), files = (await readdir(join(process.cwd(),"migrations/postgres",track))).filter(name=>name.endsWith(".sql"));
     reports.push({binding,database:current.name,track,applied:after.filter(name=>!before.includes(name)),receiptCount:after.length,remaining:files.filter(name=>!after.includes(name))});
   } finally { await db.close(); }
