@@ -2,8 +2,9 @@ use dioxus::prelude::*;
 use std::fmt;
 
 use crate::workspace_grid::{
-    columns_for_width, compact_layout, move_widget, remap_layout, GridError, Layout, MoveDir,
-    Widget, COMPACT_COLS, MAX_SPAN, MEDIUM_COLS, MEDIUM_MIN_WIDTH, WIDE_COLS, WIDE_MIN_WIDTH,
+    columns_for_width, compact_layout, keyboard_order, move_widget, remap_layout, GridError,
+    Layout, MoveDir, Widget, COMPACT_COLS, MAX_SPAN, MEDIUM_COLS, MEDIUM_MIN_WIDTH, WIDE_COLS,
+    WIDE_MIN_WIDTH,
 };
 
 pub const MAX_HISTORY: usize = 64;
@@ -133,6 +134,38 @@ pub fn key_history(key: &Key, modifiers: Modifiers) -> Option<HistoryKey> {
     }
 }
 
+pub fn escape_handled(state: &EditorState) -> bool {
+    state.editable() && (state.drag_capture().is_some() || state.has_pending())
+}
+
+pub fn history_handled(state: &EditorState, action: HistoryKey) -> bool {
+    match action {
+        HistoryKey::Undo => state.can_undo(),
+        HistoryKey::Redo => state.can_redo(),
+    }
+}
+
+fn sync_layout(
+    state: &mut EditorState,
+    seen: (u32, u32),
+    width: u32,
+    max_rows: u32,
+) -> ((u32, u32), bool) {
+    if seen == (width, max_rows) {
+        return (seen, false);
+    }
+    let applied = matches!(state.set_layout(width, max_rows), Ok(true));
+    ((width, max_rows), applied)
+}
+
+fn retry_layout_seen(state: &EditorState, prev: (u32, u32), synced: bool) -> (u32, u32) {
+    if synced && state.layout_rejected && (state.width(), state.max_rows()) != prev {
+        (state.width(), state.max_rows())
+    } else {
+        prev
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorState {
     base: Vec<Widget>,
@@ -146,6 +179,7 @@ pub struct EditorState {
     max_rows: u32,
     selected: Option<String>,
     error: Option<GridError>,
+    layout_rejected: bool,
     revision: u64,
     drag: Option<(String, u64)>,
 }
@@ -164,6 +198,7 @@ impl EditorState {
             max_rows,
             selected: None,
             error: None,
+            layout_rejected: false,
             revision: 0,
             drag: None,
         }
@@ -250,7 +285,9 @@ impl EditorState {
         self.editable = editable;
         if !editable {
             self.selected = None;
-            self.drag = None;
+            if self.drag.is_some() {
+                self.bump();
+            }
         }
     }
 
@@ -284,12 +321,21 @@ impl EditorState {
         if cols != self.cols() || max_rows != self.max_rows {
             if let Err(error) = remap_layout(&self.widgets, cols, max_rows) {
                 self.error = Some(error.clone());
+                self.layout_rejected = true;
                 return Err(EditorError::Rejected(error));
+            }
+            if let Some(before) = &self.pending {
+                if let Err(error) = remap_layout(before, cols, max_rows) {
+                    self.error = Some(error.clone());
+                    self.layout_rejected = true;
+                    return Err(EditorError::Rejected(error));
+                }
             }
         }
         self.width = width;
         self.max_rows = max_rows;
         self.error = None;
+        self.layout_rejected = false;
         self.bump();
         Ok(true)
     }
@@ -327,15 +373,27 @@ impl EditorState {
     }
 
     pub fn move_by(&mut self, id: &str, dir: MoveDir) -> Result<bool, EditorError> {
+        self.select(id);
         if let Err(error) = self.guard(id) {
             return Err(error);
         }
+        let before = self.order();
         let mut candidate = self.widgets.clone();
         if let Err(error) = move_widget(&mut candidate, id, dir) {
             self.error = Some(error.clone());
             return Err(EditorError::Rejected(error));
         }
-        let changed = self.apply(candidate, true)?;
+        let mut sorted: Vec<&Widget> = candidate.iter().collect();
+        sorted.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
+        if sorted.len() == before.len()
+            && sorted
+                .iter()
+                .zip(before.iter())
+                .all(|(widget, id)| &widget.id == id)
+        {
+            return Ok(false);
+        }
+        let changed = self.apply(candidate)?;
         if changed {
             self.selected = Some(id.to_owned());
             self.pending_id = Some(id.to_owned());
@@ -343,19 +401,41 @@ impl EditorState {
         Ok(changed)
     }
 
+    pub fn move_by_captured(
+        &mut self,
+        revision: u64,
+        id: &str,
+        dir: MoveDir,
+    ) -> Result<bool, EditorError> {
+        if !self.editable {
+            return Err(EditorError::Locked);
+        }
+        if self.pending.is_some() {
+            return Err(EditorError::Pending);
+        }
+        if revision != self.revision {
+            return Ok(false);
+        }
+        self.move_by(id, dir)
+    }
+
     pub fn drag_to(&mut self, id: &str, index: usize) -> Result<bool, EditorError> {
+        self.select(id);
         if let Err(error) = self.guard(id) {
             return Err(error);
         }
         let ids = self.order();
         let from = ids.iter().position(|existing| existing == id).unwrap_or(0);
         let to = index.min(ids.len().saturating_sub(1));
+        if to == from {
+            return Ok(false);
+        }
         let mut candidate = self.widgets.clone();
         let mut next: Vec<String> = ids.clone();
         let moved = next.remove(from);
         next.insert(to, moved);
         set_orders(&mut candidate, &next);
-        let changed = self.apply(candidate, true)?;
+        let changed = self.apply(candidate)?;
         if changed {
             self.selected = Some(id.to_owned());
             self.pending_id = Some(id.to_owned());
@@ -365,12 +445,19 @@ impl EditorState {
 
     pub fn begin_drag(&mut self, id: &str) -> Result<u64, EditorError> {
         self.guard(id)?;
+        if self.drag.is_some() {
+            self.bump();
+        }
         self.drag = Some((id.to_owned(), self.revision));
         Ok(self.revision)
     }
 
     pub fn cancel_drag(&mut self) -> bool {
-        self.drag.take().is_some()
+        if self.drag.is_none() {
+            return false;
+        }
+        self.bump();
+        true
     }
 
     pub fn drag_to_captured(&mut self, revision: u64, index: usize) -> Result<bool, EditorError> {
@@ -395,6 +482,7 @@ impl EditorState {
     }
 
     pub fn resize(&mut self, id: &str, col_span: u32, row_span: u32) -> Result<bool, EditorError> {
+        self.select(id);
         if let Err(error) = self.guard(id) {
             return Err(error);
         }
@@ -403,7 +491,7 @@ impl EditorState {
             widget.col_span = col_span;
             widget.row_span = row_span;
         }
-        let changed = self.apply(candidate, false)?;
+        let changed = self.apply(candidate)?;
         if changed {
             self.selected = Some(id.to_owned());
             self.pending_id = Some(id.to_owned());
@@ -417,6 +505,7 @@ impl EditorState {
         cols_delta: i32,
         rows_delta: i32,
     ) -> Result<bool, EditorError> {
+        self.select(id);
         if let Err(error) = self.guard(id) {
             return Err(error);
         }
@@ -439,7 +528,29 @@ impl EditorState {
         self.resize(id, next_cols, next_rows)
     }
 
+    pub fn resize_by_captured(
+        &mut self,
+        revision: u64,
+        id: &str,
+        cols_delta: i32,
+        rows_delta: i32,
+    ) -> Result<bool, EditorError> {
+        if !self.editable {
+            return Err(EditorError::Locked);
+        }
+        if self.pending.is_some() {
+            return Err(EditorError::Pending);
+        }
+        if revision != self.revision {
+            return Ok(false);
+        }
+        self.resize_by(id, cols_delta, rows_delta)
+    }
+
     pub fn accept(&mut self) -> bool {
+        if !self.editable {
+            return false;
+        }
         if self.pending.take().is_some() {
             self.pending_id = None;
             self.base = self.widgets.clone();
@@ -452,7 +563,7 @@ impl EditorState {
     }
 
     pub fn reject(&mut self, reason: GridError) -> bool {
-        if self.pending.is_none() {
+        if !self.editable || self.pending.is_none() {
             return false;
         }
         self.error = Some(reason);
@@ -460,6 +571,9 @@ impl EditorState {
     }
 
     pub fn rollback(&mut self) -> bool {
+        if !self.editable {
+            return false;
+        }
         let Some(before) = self.pending.as_ref() else {
             return false;
         };
@@ -541,6 +655,9 @@ impl EditorState {
     }
 
     pub fn revert(&mut self) -> bool {
+        if !self.editable {
+            return false;
+        }
         let changed = self.is_dirty() || self.pending.is_some();
         self.widgets = self.base.clone();
         self.undo.clear();
@@ -565,22 +682,27 @@ impl EditorState {
         Ok(())
     }
 
-    fn apply(
-        &mut self,
-        candidate: Vec<Widget>,
-        reject_overflow: bool,
-    ) -> Result<bool, EditorError> {
+    fn apply(&mut self, candidate: Vec<Widget>) -> Result<bool, EditorError> {
         if candidate == self.widgets {
             return Ok(false);
         }
-        let validated = if reject_overflow {
-            remap_layout(&candidate, self.cols(), self.max_rows).map(|_| ())
-        } else {
-            compact_layout(&candidate, self.cols(), self.max_rows).map(|_| ())
+        let current_overflows = matches!(
+            compact_layout(&self.widgets, self.cols(), self.max_rows),
+            Ok(layout) if !layout.overflow.is_empty()
+        );
+        let candidate_layout = match compact_layout(&candidate, self.cols(), self.max_rows) {
+            Ok(layout) => layout,
+            Err(error) => {
+                self.error = Some(error.clone());
+                return Err(EditorError::Rejected(error));
+            }
         };
-        if let Err(error) = validated {
-            self.error = Some(error.clone());
-            return Err(EditorError::Rejected(error));
+        if !current_overflows {
+            if let Some(id) = candidate_layout.overflow.first() {
+                let error = GridError::Overflow(id.clone());
+                self.error = Some(error.clone());
+                return Err(EditorError::Rejected(error));
+            }
         }
         self.push_undo(self.widgets.clone());
         self.redo.clear();
@@ -617,8 +739,68 @@ fn emit(on_change: &Option<EventHandler<Vec<Widget>>>, state: Signal<EditorState
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    use web_sys::wasm_bindgen::JsCast;
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+    {
+        if !el.has_attribute("disabled") {
+            if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
+                let _ = el.focus();
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_id(_id: &str) {}
+
+static NEXT_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_scope() -> u64 {
+    NEXT_SCOPE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn dom_id(scope: u64, id: &str) -> String {
+    format!("workspace-editor-{scope}-tile-{id}")
+}
+
+fn focus_selected(state: Signal<EditorState>, scope: u64) {
+    if let Some(id) = state.read().selected().map(|id| id.to_owned()) {
+        focus_id(&dom_id(scope, &id));
+    }
+}
+
+fn tile_styles(layout: &Layout) -> Vec<(String, String)> {
+    keyboard_order(layout)
+        .into_iter()
+        .map(|id| {
+            let style = if let Some(placed) = layout.placed.iter().find(|p| p.id == id) {
+                format!(
+                    "grid-column:{} / span {};grid-row:{} / span {};",
+                    placed.col.saturating_add(1),
+                    placed.col_span,
+                    placed.row.saturating_add(1),
+                    placed.row_span
+                )
+            } else {
+                let index = layout.overflow.iter().position(|o| o == &id).unwrap_or(0);
+                let row = layout
+                    .rows
+                    .saturating_add(u32::try_from(index).unwrap_or(u32::MAX))
+                    .saturating_add(1);
+                format!("grid-column:1 / -1;grid-row:{row};")
+            };
+            (id, style)
+        })
+        .collect()
+}
+
 fn tile(
     id: &str,
+    scope: u64,
     style: &str,
     logical: &[String],
     mut state: Signal<EditorState>,
@@ -627,6 +809,7 @@ fn tile(
     on_change: Option<EventHandler<Vec<Widget>>>,
 ) -> Element {
     let wid = id.to_owned();
+    let dom = dom_id(scope, &wid);
     let position = logical
         .iter()
         .position(|existing| existing == id)
@@ -637,6 +820,7 @@ fn tile(
     let busy = snapshot.has_pending();
     let (col_span, row_span) = snapshot.span(id).unwrap_or((1, 1));
     let cols = snapshot.cols();
+    let key_revision = snapshot.revision();
     let shown_cols = col_span.min(cols).max(1);
     let is_drag = drag.read().as_deref() == Some(id);
     drop(snapshot);
@@ -660,7 +844,6 @@ fn tile(
     let short_id = wid.clone();
     let drop_change = on_change.clone();
     let key_change = on_change.clone();
-    let history_change = on_change.clone();
     let resize_change = on_change.clone();
     let earlier = on_change.clone();
     let later = on_change.clone();
@@ -670,7 +853,11 @@ fn tile(
     let shorter = on_change.clone();
     let label = format!("Move {wid} earlier");
     let later_label = format!("Move {wid} later");
-    let size_label = format!("{wid}, {shown_cols} columns wide, {row_span} rows tall");
+    let size_label = format!(
+        "{wid}, position {} of {}, {shown_cols} columns wide, {row_span} rows tall",
+        position + 1,
+        logical.len()
+    );
     let wider_label = format!("Widen {wid}");
     let narrower_label = format!("Narrow {wid}");
     let taller_label = format!("Make {wid} taller");
@@ -678,6 +865,8 @@ fn tile(
     rsx! {
         div {
             key: "{wid}",
+            id: "{dom}",
+            role: "group",
             class: "{tile_class}",
             style: "{style}",
             draggable: "{drag_attr}",
@@ -695,7 +884,8 @@ fn tile(
                     hover.set(None);
                 }
             },
-            ondragover: move |_| {
+            ondragover: move |evt| {
+                evt.prevent_default();
                 hover.set(Some(over_id.clone()));
             },
             ondragend: move |_| {
@@ -723,43 +913,26 @@ fn tile(
                 }
             },
             onkeydown: move |evt| {
-                if evt.key() == Key::Named(NamedKey::Escape) {
-                    evt.prevent_default();
-                    drag.set(None);
-                    hover.set(None);
-                    let mut editor = state.write();
-                    editor.cancel_drag();
-                    editor.cancel_pending();
-                } else if let Some(action) = key_history(&evt.key(), evt.modifiers()) {
+                if let Some((cols_delta, rows_delta)) = key_resize(&evt.key(), evt.modifiers()) {
                     evt.prevent_default();
                     let changed = {
                         let mut editor = state.write();
-                        match action {
-                            HistoryKey::Undo => editor.undo(),
-                            HistoryKey::Redo => editor.redo(),
-                        }
-                    };
-                    if changed {
-                        emit(&history_change, state);
-                    }
-                } else if let Some((cols_delta, rows_delta)) = key_resize(&evt.key(), evt.modifiers()) {
-                    evt.prevent_default();
-                    let changed = {
-                        let mut editor = state.write();
-                        matches!(editor.resize_by(&key_id, cols_delta, rows_delta), Ok(true))
+                        matches!(editor.resize_by_captured(key_revision, &key_id, cols_delta, rows_delta), Ok(true))
                     };
                     if changed {
                         emit(&resize_change, state);
                     }
+                    focus_selected(state, scope);
                 } else if let Some(dir) = key_move(&evt.key(), evt.modifiers()) {
                     evt.prevent_default();
                     let changed = {
                         let mut editor = state.write();
-                        matches!(editor.move_by(&key_id, dir), Ok(true))
+                        matches!(editor.move_by_captured(key_revision, &key_id, dir), Ok(true))
                     };
                     if changed {
                         emit(&key_change, state);
                     }
+                    focus_selected(state, scope);
                 }
             },
             span { class: "workspace-grid-label", "{wid}" }
@@ -777,6 +950,7 @@ fn tile(
                         if changed {
                             emit(&earlier, state);
                         }
+                        focus_selected(state, scope);
                     },
                     "Earlier"
                 }
@@ -793,6 +967,7 @@ fn tile(
                         if changed {
                             emit(&later, state);
                         }
+                        focus_selected(state, scope);
                     },
                     "Later"
                 }
@@ -809,6 +984,7 @@ fn tile(
                         if changed {
                             emit(&wider, state);
                         }
+                        focus_selected(state, scope);
                     },
                     "Wider"
                 }
@@ -825,6 +1001,7 @@ fn tile(
                         if changed {
                             emit(&narrower, state);
                         }
+                        focus_selected(state, scope);
                     },
                     "Narrower"
                 }
@@ -841,6 +1018,7 @@ fn tile(
                         if changed {
                             emit(&taller, state);
                         }
+                        focus_selected(state, scope);
                     },
                     "Taller"
                 }
@@ -857,6 +1035,7 @@ fn tile(
                         if changed {
                             emit(&shorter, state);
                         }
+                        focus_selected(state, scope);
                     },
                     "Shorter"
                 }
@@ -879,6 +1058,8 @@ pub fn WorkspaceEditor(
         use_signal(|| (widgets.clone(), editable, preview_width, max_rows));
     let mut drag = use_signal(|| None::<String>);
     let mut hover = use_signal(|| None::<String>);
+    let scope = use_signal(next_scope);
+    let scope_id = *scope.read();
     let props_changed = {
         let prev = seen.peek();
         prev.0 != widgets || prev.1 != editable || prev.2 != preview_width || prev.3 != max_rows
@@ -894,25 +1075,15 @@ pub fn WorkspaceEditor(
         if prev.1 != editable {
             current.set_editable(editable);
         }
-        let mut seen_width = prev.2;
-        let mut seen_rows = prev.3;
-        if prev.2 != preview_width || prev.3 != max_rows {
-            match current.set_layout(preview_width, max_rows) {
-                Ok(true) => {
-                    seen_width = preview_width;
-                    seen_rows = max_rows;
-                    synced = true;
-                }
-                Ok(false) => {
-                    seen_width = preview_width;
-                    seen_rows = max_rows;
-                }
-                Err(_) => {}
-            }
+        let layout_seen = retry_layout_seen(&current, (prev.2, prev.3), synced);
+        let ((seen_width, seen_rows), applied) =
+            sync_layout(&mut *current, layout_seen, preview_width, max_rows);
+        if applied {
+            synced = true;
         }
         drop(current);
         seen.set((widgets.clone(), editable, seen_width, seen_rows));
-        if synced {
+        if synced || !editable {
             drag.set(None);
             hover.set(None);
         }
@@ -933,6 +1104,8 @@ pub fn WorkspaceEditor(
     let redo_change = on_change.clone();
     let accept_change = on_change.clone();
     let discard_change = on_change.clone();
+    let root_history_change = on_change.clone();
+    let root_escape_change = on_change.clone();
     match layout {
         Err(layout_error) => rsx! {
             div { class: "workspace-editor", role: "region", aria_label: "Layout editor",
@@ -942,8 +1115,48 @@ pub fn WorkspaceEditor(
                 }
             }
         },
-        Ok(layout) => rsx! {
+        Ok(layout) => {
+            let tiles = tile_styles(&layout);
+            rsx! {
             div { class: "workspace-editor", role: "region", aria_label: "Layout editor",
+                onkeydown: move |evt| {
+                    if evt.key() == Key::Named(NamedKey::Escape) {
+                        let handled = escape_handled(&state.read());
+                        if handled {
+                            evt.prevent_default();
+                            drag.set(None);
+                            hover.set(None);
+                            let (dragged, cancelled) = {
+                                let mut editor = state.write();
+                                let dragged = editor.cancel_drag();
+                                let cancelled = editor.cancel_pending();
+                                (dragged, cancelled)
+                            };
+                            if cancelled {
+                                emit(&root_escape_change, state);
+                            }
+                            if dragged || cancelled {
+                                focus_selected(state, scope_id);
+                            }
+                        }
+                    } else if let Some(action) = key_history(&evt.key(), evt.modifiers()) {
+                        let handled = history_handled(&state.read(), action);
+                        if handled {
+                            evt.prevent_default();
+                            let changed = {
+                                let mut editor = state.write();
+                                match action {
+                                    HistoryKey::Undo => editor.undo(),
+                                    HistoryKey::Redo => editor.redo(),
+                                }
+                            };
+                            if changed {
+                                emit(&root_history_change, state);
+                                focus_selected(state, scope_id);
+                            }
+                        }
+                    }
+                },
                 div { class: "workspace-editor-bar",
                     span { class: "fx-muted", "Preview" }
                     for breakpoint_item in [
@@ -969,7 +1182,11 @@ pub fn WorkspaceEditor(
                                     aria_label: "{breakpoint_note}",
                                     aria_pressed: "{pressed}",
                                     onclick: move |_| {
-                                        let _ = state.write().set_breakpoint(breakpoint_item);
+                                        if matches!(state.write().set_breakpoint(breakpoint_item), Ok(true)) {
+                                            drag.set(None);
+                                            hover.set(None);
+                                            focus_selected(state, scope_id);
+                                        }
                                     },
                                     "{breakpoint_label}"
                                 }
@@ -989,6 +1206,7 @@ pub fn WorkspaceEditor(
                                 let changed = state.write().undo();
                                 if changed {
                                     emit(&undo_change, state);
+                                    focus_selected(state, scope_id);
                                 }
                             },
                             "Undo"
@@ -1001,6 +1219,7 @@ pub fn WorkspaceEditor(
                                 let changed = state.write().redo();
                                 if changed {
                                     emit(&redo_change, state);
+                                    focus_selected(state, scope_id);
                                 }
                             },
                             "Redo"
@@ -1013,6 +1232,7 @@ pub fn WorkspaceEditor(
                                     let changed = state.write().accept();
                                     if changed {
                                         emit(&accept_change, state);
+                                        focus_selected(state, scope_id);
                                     }
                                 },
                                 "Accept"
@@ -1021,9 +1241,10 @@ pub fn WorkspaceEditor(
                                 class: "fx-btn fx-btn-ghost",
                                 r#type: "button",
                                 onclick: move |_| {
-                                    let changed = state.write().rollback();
+                                    let changed = state.write().cancel_pending();
                                     if changed {
                                         emit(&discard_change, state);
+                                        focus_selected(state, scope_id);
                                     }
                                 },
                                 "Discard"
@@ -1040,32 +1261,25 @@ pub fn WorkspaceEditor(
                     style: format!(
                         "display:grid;grid-template-columns:repeat({cols},minmax(0,1fr));gap:0.75rem;"
                     ),
-                    for placed in &layout.placed {
+                    for (wid, style) in &tiles {
                         {
-                            let style = format!(
-                                "grid-column:{} / span {};grid-row:{} / span {};",
-                                placed.col.saturating_add(1),
-                                placed.col_span,
-                                placed.row.saturating_add(1),
-                                placed.row_span
-                            );
-                            tile(&placed.id, &style, &logical, state, drag, hover, on_change.clone())
-                        }
-                    }
-                }
-                if !layout.overflow.is_empty() {
-                    div { class: "workspace-grid-overflow", role: "region", aria_label: "Additional widgets",
-                        p { class: "fx-muted", "Additional widgets" }
-                        for wid in &layout.overflow {
-                            {
-                                tile(wid, "", &logical, state, drag, hover, on_change.clone())
-                            }
+                            tile(
+                                wid.as_str(),
+                                scope_id,
+                                style.as_str(),
+                                &logical,
+                                state,
+                                drag,
+                                hover,
+                                on_change.clone(),
+                            )
                         }
                     }
                 }
                 if current.is_empty() {
                     p { class: "fx-muted", "Nothing to arrange" }
                 }
+            }
             }
         },
     }
@@ -1236,6 +1450,39 @@ mod tests {
     }
 
     #[test]
+    fn boundary_keyboard_move_is_noop_and_preserves_pending() {
+        let mut state = EditorState::new(
+            vec![w("a", 10), w("b", 20), w("c", 30)],
+            true,
+            1600,
+            0,
+        );
+        let persisted = state.widgets().to_vec();
+        let revision = state.revision();
+        assert_eq!(state.move_by("a", MoveDir::Earlier), Ok(false));
+        assert_eq!(state.move_by("a", MoveDir::First), Ok(false));
+        assert_eq!(state.move_by("c", MoveDir::Later), Ok(false));
+        assert_eq!(state.move_by("c", MoveDir::Last), Ok(false));
+        assert_eq!(state.widgets(), persisted.as_slice());
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.selected(), Some("c"));
+        assert!(!state.has_pending());
+        assert!(!state.can_undo());
+        assert_eq!(state.move_by("b", MoveDir::Later), Ok(true));
+        let pending_widgets = state.widgets().to_vec();
+        assert!(state.has_pending());
+        assert_eq!(state.move_by("b", MoveDir::Last), Err(EditorError::Pending));
+        assert_eq!(state.move_by("a", MoveDir::First), Err(EditorError::Pending));
+        assert_eq!(state.resize_by("a", -1, -1), Err(EditorError::Pending));
+        assert_eq!(state.widgets(), pending_widgets.as_slice());
+        assert!(state.has_pending());
+        assert_eq!(state.selected(), Some("a"));
+        assert!(state.accept());
+        assert_eq!(state.base(), pending_widgets.as_slice());
+        assert!(!state.is_dirty());
+    }
+
+    #[test]
     fn pending_blocks_further_moves_until_settled() {
         let mut state = abc();
         assert_eq!(state.move_by("b", MoveDir::Later), Ok(true));
@@ -1249,6 +1496,31 @@ mod tests {
         assert_eq!(ids(&state), vec!["a", "b", "c"]);
         assert!(!state.has_pending());
         assert!(!state.can_undo());
+    }
+
+    #[test]
+    fn drag_to_self_with_sparse_orders_is_noop() {
+        let mut state = EditorState::new(
+            vec![w("a", 10), w("b", 20), w("c", 30)],
+            true,
+            1600,
+            0,
+        );
+        let persisted = state.widgets().to_vec();
+        let revision = state.revision();
+        assert_eq!(state.drag_to("a", 0), Ok(false));
+        assert_eq!(state.drag_to("b", 1), Ok(false));
+        assert_eq!(state.drag_to("c", 2), Ok(false));
+        assert_eq!(state.drag_to("c", 99), Ok(false));
+        assert_eq!(state.widgets(), persisted.as_slice());
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.selected(), Some("c"));
+        assert!(!state.has_pending());
+        assert!(!state.can_undo());
+        assert!(!state.is_dirty());
+        assert_eq!(state.drag_to("a", 2), Ok(true));
+        assert_eq!(ids(&state), vec!["b", "c", "a"]);
+        assert!(state.has_pending());
     }
 
     #[test]
@@ -1549,15 +1821,58 @@ mod tests {
     }
 
     #[test]
-    fn resize_overflow_stays_reachable_for_keyboard_and_controls() {
+    fn resize_overflow_rejected_like_drag_and_stays_reachable() {
         use crate::workspace_grid::keyboard_order;
         let mut state = EditorState::new(vec![w("a", 0), w("b", 1)], true, 1600, 1);
-        assert_eq!(state.resize("a", 1, 2), Ok(true));
+        assert!(state.select("b"));
+        assert_eq!(
+            state.resize("a", 1, 2),
+            Err(EditorError::Rejected(GridError::Overflow("a".to_owned())))
+        );
+        assert_eq!(state.span("a"), Some((1, 1)));
+        assert_eq!(state.selected(), Some("a"));
+        assert!(!state.has_pending());
+        assert!(!state.can_undo());
         let layout = state.layout().unwrap();
-        assert_eq!(layout.overflow, vec!["a".to_owned()]);
+        assert_eq!(layout.overflow, Vec::<String>::new());
         assert!(keyboard_order(&layout).contains(&"a".to_owned()));
+    }
+
+    #[test]
+    fn synced_overflow_allows_incremental_shrink_recovery() {
+        let mut state = EditorState::new(
+            vec![
+                Widget::spanned("a", 6, 2, 0),
+                Widget::spanned("b", 6, 1, 1),
+                Widget::spanned("c", 6, 1, 2),
+            ],
+            true,
+            1600,
+            1,
+        );
+        assert_eq!(state.layout().unwrap().overflow, vec!["a".to_owned()]);
+        assert_eq!(
+            state.resize("a", 0, 1),
+            Err(EditorError::Rejected(GridError::ZeroSpan("a".to_owned())))
+        );
+        assert_eq!(state.span("a"), Some((6, 2)));
+        assert!(!state.has_pending());
+        assert_eq!(state.resize_by("a", 0, -1), Ok(true));
+        assert_eq!(state.span("a"), Some((6, 1)));
+        assert_eq!(state.selected(), Some("a"));
+        assert!(state.has_pending());
+        assert_eq!(state.layout().unwrap().overflow, vec!["c".to_owned()]);
         assert!(state.accept());
-        assert_eq!(state.span("a"), Some((1, 2)));
+        assert_eq!(state.resize_by("c", -5, 0), Ok(true));
+        assert_eq!(state.span("c"), Some((1, 1)));
+        assert_eq!(state.layout().unwrap().overflow, vec!["c".to_owned()]);
+        assert!(state.accept());
+        assert_eq!(state.resize_by("b", -1, 0), Ok(true));
+        assert_eq!(state.span("b"), Some((5, 1)));
+        assert_eq!(state.layout().unwrap().overflow, Vec::<String>::new());
+        assert!(state.rollback());
+        assert_eq!(state.span("b"), Some((6, 1)));
+        assert_eq!(state.layout().unwrap().overflow, vec!["c".to_owned()]);
     }
 
     #[test]
@@ -1869,6 +2184,40 @@ mod tests {
     }
 
     #[test]
+    fn stale_keyboard_edit_does_not_overwrite_reloaded_placement() {
+        let mut state = abc();
+        let revision = state.revision();
+        state.sync(vec![w("b", 0), w("c", 1), w("a", 2)]);
+        let reloaded = state.widgets().to_vec();
+        assert!(state.select("c"));
+        assert_eq!(
+            state.move_by_captured(revision, "a", MoveDir::First),
+            Ok(false)
+        );
+        assert_eq!(state.resize_by_captured(revision, "a", 1, 1), Ok(false));
+        assert_eq!(state.widgets(), reloaded.as_slice());
+        assert_eq!(state.base(), reloaded.as_slice());
+        assert_eq!(ids(&state), vec!["b", "c", "a"]);
+        assert_eq!(state.selected(), Some("c"));
+        assert_eq!(state.span("a"), Some((1, 1)));
+        assert!(!state.has_pending());
+        assert!(!state.can_undo());
+        assert_eq!(
+            state.move_by_captured(state.revision(), "a", MoveDir::Earlier),
+            Ok(true)
+        );
+        assert_eq!(ids(&state), vec!["b", "a", "c"]);
+        assert!(state.accept());
+        assert_eq!(
+            state.resize_by_captured(state.revision(), "a", 1, 0),
+            Ok(true)
+        );
+        assert_eq!(state.span("a"), Some((2, 1)));
+        assert!(state.rollback());
+        assert_eq!(state.span("a"), Some((1, 1)));
+    }
+
+    #[test]
     fn escape_and_lock_cancel_captured_drag() {
         let mut state = abc();
         let revision = state.begin_drag("c").unwrap();
@@ -1883,6 +2232,51 @@ mod tests {
         assert_eq!(ids(&state), vec!["a", "b", "c"]);
         assert!(!state.has_pending());
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn keyboard_cancel_and_permission_loss_invalidate_obsolete_drag_revision() {
+        let mut state = abc();
+        let revision = state.begin_drag("a").unwrap();
+        assert!(escape_handled(&state));
+        assert!(state.cancel_drag());
+        assert!(!state.cancel_pending());
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(base_ids(&state), vec!["a", "b", "c"]);
+        assert!(!state.has_pending());
+        assert!(!state.is_dirty());
+        let current = state.begin_drag("b").unwrap();
+        assert_ne!(current, revision);
+        assert_eq!(state.drag_to_captured(revision, 2), Ok(false));
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert!(!state.has_pending());
+        assert_eq!(state.drag_capture(), Some(("b", current)));
+        assert!(state.cancel_drag());
+        assert_eq!(state.drag_to_captured(current, 2), Ok(false));
+        let revision = state.begin_drag("a").unwrap();
+        state.set_editable(false);
+        assert_eq!(
+            state.drag_to_captured(revision, 2),
+            Err(EditorError::Locked)
+        );
+        state.set_editable(true);
+        let current = state.begin_drag("c").unwrap();
+        assert_ne!(current, revision);
+        assert_eq!(state.drag_to_captured(revision, 0), Ok(false));
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert!(!state.has_pending());
+        assert!(!state.is_dirty());
+        assert_eq!(state.drag_capture(), Some(("c", current)));
+        assert!(state.cancel_drag());
+        assert_eq!(state.drag_to_captured(current, 0), Ok(false));
+        let revision = state.begin_drag("a").unwrap();
+        let current = state.begin_drag("b").unwrap();
+        assert_ne!(current, revision);
+        assert_eq!(state.drag_to_captured(revision, 2), Ok(false));
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert!(!state.has_pending());
+        assert_eq!(state.drag_capture(), Some(("b", current)));
+        assert!(state.cancel_drag());
     }
 
     #[test]
@@ -2106,6 +2500,106 @@ mod tests {
     }
 
     #[test]
+    fn sync_layout_records_attempted_layout_on_reject() {
+        let mut state = EditorState::new(
+            vec![
+                Widget::spanned("a", 6, 1, 0),
+                Widget::spanned("b", 6, 1, 1),
+            ],
+            true,
+            1600,
+            1,
+        );
+        assert!(state.select("a"));
+        let revision = state.begin_drag("a").unwrap();
+        let (seen, applied) = sync_layout(&mut state, (1600, 1), 100, 1);
+        assert_eq!(seen, (100, 1));
+        assert!(!applied);
+        assert_eq!(state.width(), 1600);
+        assert_eq!(state.max_rows(), 1);
+        assert_eq!(
+            state.error(),
+            Some(&GridError::Overflow("b".to_owned()))
+        );
+        assert_eq!(state.drag_capture(), Some(("a", revision)));
+        assert_eq!(state.selected(), Some("a"));
+        let (seen, applied) = sync_layout(&mut state, seen, 100, 1);
+        assert_eq!(seen, (100, 1));
+        assert!(!applied);
+        assert_eq!(state.width(), 1600);
+        assert_eq!(state.revision(), revision);
+        let (seen, applied) = sync_layout(&mut state, seen, 1300, 2);
+        assert_eq!(seen, (1300, 2));
+        assert!(applied);
+        assert_eq!(state.width(), 1300);
+        assert_eq!(state.max_rows(), 2);
+        assert_eq!(state.error(), None);
+        assert_eq!(state.drag_capture(), None);
+        assert_eq!(state.selected(), Some("a"));
+        let revision = state.revision();
+        let (seen, applied) = sync_layout(&mut state, seen, 1300, 2);
+        assert_eq!(seen, (1300, 2));
+        assert!(!applied);
+        assert_eq!(state.revision(), revision);
+    }
+
+    #[test]
+    fn sync_layout_retries_rejected_layout_after_widget_sync() {
+        let mut state = EditorState::new(
+            vec![
+                Widget::spanned("a", 6, 1, 0),
+                Widget::spanned("b", 6, 1, 1),
+            ],
+            true,
+            1600,
+            1,
+        );
+        let (seen, applied) = sync_layout(&mut state, (1600, 1), 100, 1);
+        assert_eq!(seen, (100, 1));
+        assert!(!applied);
+        assert_eq!(state.width(), 1600);
+        state.sync(vec![Widget::spanned("a", 6, 1, 0)]);
+        assert_eq!(state.width(), 1600);
+        assert_eq!(ids(&state), vec!["a"]);
+        assert_eq!(retry_layout_seen(&state, seen, false), seen);
+        let layout_seen = retry_layout_seen(&state, seen, true);
+        let (seen, applied) = sync_layout(&mut state, layout_seen, 100, 1);
+        assert_eq!(seen, (100, 1));
+        assert!(applied);
+        assert_eq!(state.width(), 100);
+        assert_eq!(state.max_rows(), 1);
+        assert_eq!(state.error(), None);
+        assert_eq!(ids(&state), vec!["a"]);
+        let revision = state.revision();
+        let (seen, applied) = sync_layout(&mut state, seen, 100, 1);
+        assert_eq!(seen, (100, 1));
+        assert!(!applied);
+        assert_eq!(state.revision(), revision);
+    }
+
+    #[test]
+    fn widget_sync_preserves_local_breakpoint() {
+        let mut state = EditorState::new(vec![w("a", 0), w("b", 1)], true, 1600, 0);
+        assert_eq!(
+            state.set_breakpoint(WorkspaceBreakpoint::Compact),
+            Ok(true)
+        );
+        assert_eq!(state.width(), WorkspaceBreakpoint::Compact.width());
+        assert!(state.resize("a", 0, 1).is_err());
+        assert!(state.error().is_some());
+        state.sync(vec![w("a", 0), w("b", 1), w("c", 2)]);
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        let layout_seen = retry_layout_seen(&state, (1600, 0), true);
+        assert_eq!(layout_seen, (1600, 0));
+        let (seen, applied) = sync_layout(&mut state, layout_seen, 1600, 0);
+        assert_eq!(seen, (1600, 0));
+        assert!(!applied);
+        assert_eq!(state.width(), WorkspaceBreakpoint::Compact.width());
+        assert_eq!(state.breakpoint(), WorkspaceBreakpoint::Compact);
+        assert_eq!(state.error(), None);
+    }
+
+    #[test]
     fn key_move_ignores_alt() {
         assert_eq!(
             key_move(&Key::Named(NamedKey::ArrowLeft), Modifiers::ALT),
@@ -2277,5 +2771,320 @@ mod tests {
         assert_eq!(ids(&state), vec!["b", "a", "c"]);
         assert!(state.rollback());
         assert_eq!(ids(&state), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn keyboard_resize_and_move_reject_overflow_and_retain_attempted_focus() {
+        let mut state = EditorState::new(
+            vec![
+                Widget::spanned("a", 6, 2, 0),
+                Widget::spanned("b", 6, 1, 1),
+                Widget::spanned("c", 6, 1, 2),
+            ],
+            true,
+            1600,
+            2,
+        );
+        assert!(state.layout().unwrap().overflow.is_empty());
+        assert!(state.select("c"));
+        assert_eq!(
+            state.resize_by("b", 0, 1),
+            Err(EditorError::Rejected(GridError::Overflow(
+                "c".to_owned()
+            )))
+        );
+        assert_eq!(state.span("b"), Some((6, 1)));
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(state.selected(), Some("b"));
+        assert!(!state.has_pending());
+        assert!(!state.can_undo());
+        assert_eq!(
+            state.move_by("a", MoveDir::Last),
+            Err(EditorError::Rejected(GridError::Overflow(
+                "a".to_owned()
+            )))
+        );
+        assert_eq!(state.selected(), Some("a"));
+        assert_eq!(
+            state.drag_to("a", 2),
+            Err(EditorError::Rejected(GridError::Overflow(
+                "a".to_owned()
+            )))
+        );
+        assert_eq!(state.selected(), Some("a"));
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        let mut bounds = abc();
+        assert!(bounds.select("c"));
+        assert_eq!(bounds.move_by("a", MoveDir::Earlier), Ok(false));
+        assert_eq!(bounds.selected(), Some("a"));
+        assert_eq!(bounds.resize_by("a", -1, -1), Ok(false));
+        assert_eq!(bounds.selected(), Some("a"));
+        assert!(!bounds.has_pending());
+        assert_eq!(bounds.move_by("b", MoveDir::Later), Ok(true));
+        assert_eq!(bounds.move_by("a", MoveDir::Later), Err(EditorError::Pending));
+        assert_eq!(bounds.selected(), Some("a"));
+        assert!(bounds.rollback());
+        bounds.set_editable(false);
+        assert_eq!(bounds.selected(), None);
+        assert_eq!(bounds.move_by("a", MoveDir::Later), Err(EditorError::Locked));
+        assert_eq!(bounds.resize_by("a", 1, 0), Err(EditorError::Locked));
+        assert_eq!(bounds.selected(), None);
+    }
+
+    #[test]
+    fn keyboard_undo_redo_and_escape_track_drag_selection() {
+        let ctrl = Modifiers::CONTROL;
+        let mut state = abc();
+        assert_eq!(state.drag_to("a", 2), Ok(true));
+        assert_eq!(state.selected(), Some("a"));
+        assert!(state.cancel_pending());
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(state.selected(), Some("a"));
+        assert!(!state.has_pending());
+        assert_eq!(state.drag_to("a", 2), Ok(true));
+        assert!(state.accept());
+        assert_eq!(
+            key_history(&Key::Character("z".to_owned()), ctrl),
+            Some(HistoryKey::Undo)
+        );
+        assert!(state.undo());
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(state.selected(), Some("a"));
+        assert!(state.can_redo());
+        assert_eq!(
+            key_history(&Key::Character("Z".to_owned()), ctrl | Modifiers::SHIFT),
+            Some(HistoryKey::Redo)
+        );
+        assert!(state.redo());
+        assert_eq!(ids(&state), vec!["b", "c", "a"]);
+        assert_eq!(state.selected(), Some("a"));
+    }
+
+    #[test]
+    fn tile_dom_ids_scoped_per_instance() {
+        assert_eq!(dom_id(1, "a"), "workspace-editor-1-tile-a");
+        assert_eq!(dom_id(2, "a"), "workspace-editor-2-tile-a");
+        assert_ne!(dom_id(1, "a"), dom_id(2, "a"));
+        assert_eq!(dom_id(7, "a"), dom_id(7, "a"));
+        let duplicate = EditorState::new(vec![w("a", 0), w("a", 1)], true, 1600, 0);
+        assert_eq!(
+            duplicate.layout().err(),
+            Some(GridError::Duplicate("a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn root_keys_scoped_to_editor_state() {
+        let mut state = abc();
+        let revision = state.revision();
+        assert!(!escape_handled(&state));
+        assert!(!history_handled(&state, HistoryKey::Undo));
+        assert!(!history_handled(&state, HistoryKey::Redo));
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.move_by("b", MoveDir::Later), Ok(true));
+        assert!(escape_handled(&state));
+        assert!(history_handled(&state, HistoryKey::Undo));
+        assert!(!history_handled(&state, HistoryKey::Redo));
+        assert!(state.rollback());
+        assert!(!escape_handled(&state));
+        assert!(state.begin_drag("a").is_ok());
+        assert!(escape_handled(&state));
+        assert!(state.cancel_drag());
+        assert!(!escape_handled(&state));
+        assert_eq!(state.move_by("c", MoveDir::First), Ok(true));
+        assert!(state.accept());
+        assert!(state.undo());
+        assert!(!history_handled(&state, HistoryKey::Undo));
+        assert!(history_handled(&state, HistoryKey::Redo));
+        state.set_editable(false);
+        assert!(!escape_handled(&state));
+        assert!(!history_handled(&state, HistoryKey::Undo));
+        assert!(!history_handled(&state, HistoryKey::Redo));
+        state.set_editable(true);
+        assert!(history_handled(&state, HistoryKey::Redo));
+        assert_eq!(state.move_by("b", MoveDir::Earlier), Ok(true));
+        state.set_editable(false);
+        assert!(!escape_handled(&state));
+        assert!(!history_handled(&state, HistoryKey::Undo));
+        state.set_editable(true);
+        assert!(escape_handled(&state));
+        assert!(state.rollback());
+        assert_eq!(
+            key_history(
+                &Key::Character("z".to_owned()),
+                Modifiers::CONTROL | Modifiers::ALT
+            ),
+            None
+        );
+        assert_eq!(
+            key_history(
+                &Key::Character("y".to_owned()),
+                Modifiers::META | Modifiers::ALT
+            ),
+            None
+        );
+        assert_eq!(
+            key_history(&Key::Character("z".to_owned()), Modifiers::META),
+            Some(HistoryKey::Undo)
+        );
+        assert_eq!(
+            key_history(
+                &Key::Character("Z".to_owned()),
+                Modifiers::META | Modifiers::SHIFT
+            ),
+            Some(HistoryKey::Redo)
+        );
+    }
+
+    #[test]
+    fn locked_settlement_paths_stay_frozen_until_reenabled() {
+        let mut state = abc();
+        assert_eq!(state.move_by("b", MoveDir::Later), Ok(true));
+        assert_eq!(ids(&state), vec!["a", "c", "b"]);
+        state.set_editable(false);
+        let revision = state.revision();
+        assert!(!state.accept());
+        assert!(!state.rollback());
+        assert!(!state.reject(GridError::Unknown("owner".to_owned())));
+        assert!(!state.revert());
+        assert_eq!(state.revision(), revision);
+        assert!(state.has_pending());
+        assert!(state.is_dirty());
+        assert_eq!(ids(&state), vec!["a", "c", "b"]);
+        assert_eq!(base_ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(state.error(), None);
+        state.set_editable(true);
+        assert!(state.revert());
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert!(!state.has_pending());
+        assert!(!state.can_undo());
+        assert_eq!(state.move_by("b", MoveDir::Later), Ok(true));
+        assert!(state.accept());
+        assert_eq!(base_ids(&state), vec!["a", "c", "b"]);
+        assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn keyboard_cancel_restores_order_and_focus_across_breakpoints() {
+        let mut state = abc();
+        assert_eq!(state.move_by("b", MoveDir::Later), Ok(true));
+        assert_eq!(state.selected(), Some("b"));
+        assert!(state.select("a"));
+        assert_eq!(
+            state.set_breakpoint(WorkspaceBreakpoint::Compact),
+            Ok(true)
+        );
+        assert_eq!(state.cols(), COMPACT_COLS);
+        assert_eq!(state.selected(), Some("a"));
+        assert!(state.has_pending());
+        assert!(state.cancel_pending());
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(base_ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(state.selected(), Some("b"));
+        assert!(!state.has_pending());
+        assert!(!state.is_dirty());
+        assert_eq!(state.move_by("a", MoveDir::Later), Ok(true));
+        assert_eq!(ids(&state), vec!["b", "a", "c"]);
+        assert!(state.rollback());
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(state.selected(), Some("a"));
+        assert_eq!(
+            state.set_breakpoint(WorkspaceBreakpoint::Medium),
+            Ok(true)
+        );
+        assert_eq!(state.cols(), MEDIUM_COLS);
+        assert_eq!(state.selected(), Some("a"));
+        state.set_editable(false);
+        assert_eq!(state.move_by("a", MoveDir::Later), Err(EditorError::Locked));
+        assert_eq!(state.drag_to("a", 2), Err(EditorError::Locked));
+        assert_eq!(ids(&state), vec!["a", "b", "c"]);
+        assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn breakpoint_switch_during_pending_validates_restore_target_at_compact() {
+        let mut state = EditorState::new(
+            vec![
+                Widget::spanned("a", 6, 2, 0),
+                Widget::spanned("b", 6, 1, 1),
+                Widget::spanned("c", 6, 1, 2),
+            ],
+            true,
+            1600,
+            3,
+        );
+        assert_eq!(state.layout().unwrap().overflow, Vec::<String>::new());
+        assert_eq!(state.resize_by("a", 0, -1), Ok(true));
+        assert!(state.has_pending());
+        assert_eq!(
+            state.set_breakpoint(WorkspaceBreakpoint::Compact),
+            Err(EditorError::Rejected(GridError::Overflow(
+                "c".to_owned()
+            )))
+        );
+        assert_eq!(state.width(), 1600);
+        assert_eq!(state.breakpoint(), WorkspaceBreakpoint::Wide);
+        assert_eq!(state.span("a"), Some((6, 1)));
+        assert!(state.has_pending());
+        assert_eq!(
+            state.error(),
+            Some(&GridError::Overflow("c".to_owned()))
+        );
+        assert!(state.rollback());
+        assert_eq!(state.span("a"), Some((6, 2)));
+        assert!(!state.has_pending());
+        assert_eq!(state.resize_by("a", 0, -1), Ok(true));
+        assert!(state.accept());
+        assert_eq!(
+            state.set_breakpoint(WorkspaceBreakpoint::Compact),
+            Ok(true)
+        );
+        assert_eq!(state.cols(), COMPACT_COLS);
+        assert_eq!(state.layout().unwrap().overflow, Vec::<String>::new());
+        assert_eq!(placed_span(&state, "a"), Some((COMPACT_COLS, 1)));
+        let mut drag = abc();
+        assert_eq!(drag.drag_to("a", 2), Ok(true));
+        assert!(drag.has_pending());
+        assert_eq!(
+            drag.set_breakpoint(WorkspaceBreakpoint::Compact),
+            Ok(true)
+        );
+        assert!(drag.has_pending());
+        assert!(drag.rollback());
+        assert_eq!(ids(&drag), vec!["a", "b", "c"]);
+        assert_eq!(drag.cols(), COMPACT_COLS);
+        assert_eq!(drag.drag_to("c", 0), Ok(true));
+        assert_eq!(ids(&drag), vec!["c", "a", "b"]);
+        assert!(drag.rollback());
+        assert_eq!(ids(&drag), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn tile_styles_follow_keyboard_order_with_overflow_below_placed() {
+        let state = EditorState::new(
+            vec![
+                Widget::spanned("a", 6, 2, 0),
+                Widget::spanned("b", 6, 1, 1),
+                Widget::spanned("c", 6, 1, 2),
+            ],
+            true,
+            1600,
+            1,
+        );
+        let layout = state.layout().unwrap();
+        assert_eq!(layout.overflow, vec!["a".to_owned()]);
+        let tiles = tile_styles(&layout);
+        assert_eq!(
+            tiles.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+            keyboard_order(&layout)
+        );
+        assert_eq!(
+            tiles.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+            vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]
+        );
+        assert_eq!(tiles[0].1, "grid-column:1 / -1;grid-row:2;");
+        assert_eq!(tiles[1].1, "grid-column:1 / span 6;grid-row:1 / span 1;");
+        assert_eq!(tiles[2].1, "grid-column:7 / span 6;grid-row:1 / span 1;");
+        assert_eq!(layout.rows, 1);
     }
 }
