@@ -1343,8 +1343,7 @@ fn target_assignment_command_is_immutable_replayable_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("a different identity for the same key conflicts");
+        .expect_err("a different identity for the same key conflicts");
         assert_eq!(business(changed).code, "KEY_CONFLICT");
 
         let duplicate = run_assign(
@@ -1355,8 +1354,7 @@ fn target_assignment_command_is_immutable_replayable_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("the month assignment is immutable");
+        .expect_err("the month assignment is immutable");
         assert_eq!(business(duplicate).code, "TARGET_ASSIGNMENT_EXISTS");
         let backdate = run_assign(
             &pool,
@@ -1372,8 +1370,7 @@ fn target_assignment_command_is_immutable_replayable_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("sandbox invoice assignments cannot be backdated");
+        .expect_err("sandbox invoice assignments cannot be backdated");
         assert_eq!(business(backdate).code, "TARGET_BACKDATE_FORBIDDEN");
         let not_ready = run_assign(
             &pool,
@@ -1389,8 +1386,7 @@ fn target_assignment_command_is_immutable_replayable_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("sandbox assignment needs designation or rollout evidence");
+        .expect_err("sandbox assignment needs designation or rollout evidence");
         assert_eq!(business(not_ready).code, "TARGET_ROLLOUT_NOT_READY");
         sqlx::query(
             "INSERT INTO billing_target_sandbox_holdings(holding_id,designated_by,reason,designated_at) \
@@ -1445,8 +1441,7 @@ fn target_assignment_command_is_immutable_replayable_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("h002 has no designation or rollout yet");
+        .expect_err("h002 has no designation or rollout yet");
         assert_eq!(business(h002_not_ready).code, "TARGET_ROLLOUT_NOT_READY");
         sqlx::query(
             "INSERT INTO billing_target_rollout_approvals\
@@ -1491,8 +1486,7 @@ fn target_assignment_command_is_immutable_replayable_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("a Holding owner cannot assign another Holding");
+        .expect_err("a Holding owner cannot assign another Holding");
         assert_eq!(business(cross_holding).code, "FORBIDDEN");
         let platform = BillingActor {
             platform: true,
@@ -1514,8 +1508,7 @@ fn target_assignment_command_is_immutable_replayable_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("target assignment is a Holding-owner command");
+        .expect_err("target assignment is a Holding-owner command");
         assert_eq!(business(platform_denied).code, "FORBIDDEN");
         let assignments: i64 =
             sqlx::query_scalar("SELECT count(*) FROM billing_target_assignments")
@@ -1636,8 +1629,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("operating cost evidence is immutable");
+        .expect_err("operating cost evidence is immutable");
         assert_eq!(business(duplicate).code, "OPERATING_COST_ALREADY_VERIFIED");
         let open_month = run_evidence(
             &pool,
@@ -1647,8 +1639,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("operating costs are recorded only after month end");
+        .expect_err("operating costs are recorded only after month end");
         assert_eq!(business(open_month).code, "MONTH_NOT_CLOSED");
         let bad_evidence = run_evidence(
             &pool,
@@ -1658,8 +1649,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("quarantined evidence is not available");
+        .expect_err("quarantined evidence is not available");
         assert_eq!(business(bad_evidence).code, "EVIDENCE_REQUIRED");
         let cross_holding = run_evidence(
             &pool,
@@ -1669,8 +1659,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("h001 evidence is not visible to h002");
+        .expect_err("h001 evidence is not visible to h002");
         assert_eq!(business(cross_holding).code, "EVIDENCE_REQUIRED");
 
         let capacity_ok = run_evidence(
@@ -1699,8 +1688,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("capacity evidence is immutable");
+        .expect_err("capacity evidence is immutable");
         assert_eq!(
             business(duplicate_capacity).code,
             "CAPACITY_ALREADY_REVIEWED"
@@ -1713,8 +1701,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("capacity review must precede the effective month");
+        .expect_err("capacity review must precede the effective month");
         assert_eq!(business(current_month).code, "FUTURE_MONTH_REQUIRED");
         let platform = BillingActor {
             platform: true,
@@ -1730,8 +1717,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("target evidence is a Holding-owner command");
+        .expect_err("target evidence is a Holding-owner command");
         assert_eq!(business(platform_denied).code, "FORBIDDEN");
         let stale = run_evidence(
             &pool,
@@ -1741,8 +1727,7 @@ fn target_evidence_commands_are_immutable_month_gated_and_owner_scoped() {
             now,
         )
         .await
-        .err()
-        .expect("stale account version conflicts");
+        .expect_err("stale account version conflicts");
         assert_eq!(business(stale).code, "VERSION_CONFLICT");
         let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM billing_audit")
             .fetch_one(pool.raw())
@@ -1894,8 +1879,7 @@ fn approve_target_extra_requires_assignment_evidence_dates_and_records_audit() {
             now,
         )
         .await
-        .err()
-        .expect("extra service dates must stay inside the month");
+        .expect_err("extra service dates must stay inside the month");
         assert_eq!(business(dates).code, "EXTRA_SERVICE_DATES");
         let missing_assignment = run_evidence(
             &pool,
@@ -1913,8 +1897,7 @@ fn approve_target_extra_requires_assignment_evidence_dates_and_records_audit() {
             now,
         )
         .await
-        .err()
-        .expect("target assignment is required before extra approval");
+        .expect_err("target assignment is required before extra approval");
         assert_eq!(
             business(missing_assignment).code,
             "TARGET_ASSIGNMENT_REQUIRED"
@@ -1935,8 +1918,7 @@ fn approve_target_extra_requires_assignment_evidence_dates_and_records_audit() {
             now,
         )
         .await
-        .err()
-        .expect("quarantined evidence is not available");
+        .expect_err("quarantined evidence is not available");
         assert_eq!(business(bad_evidence).code, "EVIDENCE_REQUIRED");
         let stale = run_evidence(
             &pool,
@@ -1954,8 +1936,7 @@ fn approve_target_extra_requires_assignment_evidence_dates_and_records_audit() {
             now,
         )
         .await
-        .err()
-        .expect("stale account version conflicts");
+        .expect_err("stale account version conflicts");
         assert_eq!(business(stale).code, "VERSION_CONFLICT");
         let platform = BillingActor {
             platform: true,
@@ -1979,8 +1960,7 @@ fn approve_target_extra_requires_assignment_evidence_dates_and_records_audit() {
             now,
         )
         .await
-        .err()
-        .expect("extra approval is a Holding-owner command");
+        .expect_err("extra approval is a Holding-owner command");
         assert_eq!(business(denied).code, "FORBIDDEN");
         let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM billing_audit")
             .fetch_one(pool.raw())
@@ -2131,8 +2111,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("provider must match the reconciled meter");
+        .expect_err("provider must match the reconciled meter");
         assert_eq!(business(unverified).code, "PROVIDER_COST_UNVERIFIED");
         let fx = run_provider(
             &pool,
@@ -2153,8 +2132,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("FX mismatch is rejected");
+        .expect_err("FX mismatch is rejected");
         assert_eq!(business(fx).code, "FX_MISMATCH");
         let bad_evidence = run_provider(
             &pool,
@@ -2175,8 +2153,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("quarantined evidence is not available");
+        .expect_err("quarantined evidence is not available");
         assert_eq!(business(bad_evidence).code, "EVIDENCE_REQUIRED");
         let duplicate = run_provider(
             &pool,
@@ -2197,8 +2174,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("verified provider cost is immutable");
+        .expect_err("verified provider cost is immutable");
         assert_eq!(business(duplicate).code, "PROVIDER_COST_ALREADY_VERIFIED");
         let cross = run_provider(
             &pool,
@@ -2219,8 +2195,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("h002 cannot use h001 meter");
+        .expect_err("h002 cannot use h001 meter");
         assert_eq!(business(cross).code, "PROVIDER_COST_UNVERIFIED");
 
         let statement_ok = run_provider(
@@ -2263,8 +2238,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("statement verification is immutable");
+        .expect_err("statement verification is immutable");
         assert_eq!(business(statement_dup).code, "STATEMENT_ALREADY_VERIFIED");
         let statement_mismatch = run_provider(
             &pool,
@@ -2281,8 +2255,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("statement total must match source costs");
+        .expect_err("statement total must match source costs");
         assert_eq!(business(statement_mismatch).code, "STATEMENT_MISMATCH");
         let currency_mismatch = run_provider(
             &pool,
@@ -2299,8 +2272,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("statement currency must match source costs");
+        .expect_err("statement currency must match source costs");
         assert_eq!(business(currency_mismatch).code, "STATEMENT_MISMATCH");
         let platform = BillingActor {
             platform: true,
@@ -2323,8 +2295,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("provider evidence is a Holding-owner command");
+        .expect_err("provider evidence is a Holding-owner command");
         assert_eq!(business(platform_denied).code, "FORBIDDEN");
         let stale = run_provider(
             &pool,
@@ -2341,8 +2312,7 @@ fn target_provider_cost_and_statement_commands_verify_fx_evidence_and_totals() {
             now,
         )
         .await
-        .err()
-        .expect("stale account version conflicts");
+        .expect_err("stale account version conflicts");
         assert_eq!(business(stale).code, "VERSION_CONFLICT");
         let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM billing_audit")
             .fetch_one(pool.raw())
@@ -2497,8 +2467,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             now,
         )
         .await
-        .err()
-        .expect("rate-target is a Holding-owner command");
+        .expect_err("rate-target is a Holding-owner command");
         assert_eq!(business(denied).code, "FORBIDDEN");
         let stale = run_rate_administrator(
             &pool,
@@ -2508,8 +2477,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             now,
         )
         .await
-        .err()
-        .expect("stale account version conflicts");
+        .expect_err("stale account version conflicts");
         assert_eq!(business(stale).code, "VERSION_CONFLICT");
         let cross = run_rate_administrator(
             &pool,
@@ -2519,8 +2487,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             now,
         )
         .await
-        .err()
-        .expect("h002 has no assignment");
+        .expect_err("h002 has no assignment");
         assert_eq!(business(cross).code, "TARGET_ASSIGNMENT_REQUIRED");
         let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM billing_audit")
             .fetch_one(pool.raw())
@@ -2580,8 +2547,7 @@ fn rate_target_without_license_entitlement_is_denied_without_run_or_receipt() {
             TimestampMillis::new(1_802_667_600_000),
         )
         .await
-        .err()
-        .expect("rate-target without a license entitlement is denied");
+        .expect_err("rate-target without a license entitlement is denied");
         assert_eq!(business(denied).code, "LICENSE_REQUIRED");
         assert_eq!(
             count(
@@ -2617,8 +2583,7 @@ fn rate_target_without_license_entitlement_is_denied_without_run_or_receipt() {
             TimestampMillis::new(1_802_667_600_000),
         )
         .await
-        .err()
-        .expect("rate-target with suspended holding entitlement is denied");
+        .expect_err("rate-target with suspended holding entitlement is denied");
         assert_eq!(business(denied_admin).code, "LICENSE_REQUIRED");
         assert_eq!(
             count(
@@ -2711,8 +2676,7 @@ fn approve_target_rollout_uses_completed_shadow_months_storage_cap_and_records_a
             1_000_000_000,
         )
         .await
-        .err()
-        .expect("the trusted Beta storage cap must cover the included allowance");
+        .expect_err("the trusted Beta storage cap must cover the included allowance");
         assert_eq!(business(low_storage).code, "ROLLOUT_EVIDENCE_INCOMPLETE");
         let approvals: i64 =
             sqlx::query_scalar("SELECT count(*) FROM billing_target_rollout_approvals")
@@ -2765,8 +2729,7 @@ fn approve_target_rollout_uses_completed_shadow_months_storage_cap_and_records_a
             now,
         )
         .await
-        .err()
-        .expect("an approved rollout is immutable");
+        .expect_err("an approved rollout is immutable");
         assert_eq!(business(duplicate).code, "ROLLOUT_ALREADY_APPROVED");
         let h002 = HoldingId::new("h002").unwrap();
         let incomplete = run_evidence(
@@ -2777,8 +2740,7 @@ fn approve_target_rollout_uses_completed_shadow_months_storage_cap_and_records_a
             now,
         )
         .await
-        .err()
-        .expect("two completed shadow cycles are required");
+        .expect_err("two completed shadow cycles are required");
         assert_eq!(business(incomplete).code, "ROLLOUT_EVIDENCE_INCOMPLETE");
         let current = run_evidence(
             &pool,
@@ -2788,8 +2750,7 @@ fn approve_target_rollout_uses_completed_shadow_months_storage_cap_and_records_a
             now,
         )
         .await
-        .err()
-        .expect("the effective month must be in the future");
+        .expect_err("the effective month must be in the future");
         assert_eq!(business(current).code, "FUTURE_MONTH_REQUIRED");
         let platform = BillingActor {
             platform: true,
@@ -2805,8 +2766,7 @@ fn approve_target_rollout_uses_completed_shadow_months_storage_cap_and_records_a
             now,
         )
         .await
-        .err()
-        .expect("target rollout is a Holding-owner command");
+        .expect_err("target rollout is a Holding-owner command");
         assert_eq!(business(denied).code, "FORBIDDEN");
         let stale = run_evidence(
             &pool,
@@ -2816,8 +2776,7 @@ fn approve_target_rollout_uses_completed_shadow_months_storage_cap_and_records_a
             now,
         )
         .await
-        .err()
-        .expect("stale account version conflicts");
+        .expect_err("stale account version conflicts");
         assert_eq!(business(stale).code, "VERSION_CONFLICT");
         let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM billing_audit")
             .fetch_one(pool.raw())
@@ -2941,8 +2900,7 @@ fn retry_requeues_exactly_one_owned_job_or_legacy_event_and_replays_receipt() {
             &retry("billing:retry:foreign", "job-foreign"),
         )
         .await
-        .err()
-        .expect("foreign job is not owned by h001");
+        .expect_err("foreign job is not owned by h001");
         assert_eq!(business(foreign).code, "JOB_MISSING");
         sqlx::query(
             "UPDATE billing_jobs SET last_error='IDEMPOTENCY_WINDOW_EXPIRED' WHERE id='job-1'",
@@ -2957,8 +2915,7 @@ fn retry_requeues_exactly_one_owned_job_or_legacy_event_and_replays_receipt() {
             &retry("billing:retry:ambiguous", "job-1"),
         )
         .await
-        .err()
-        .expect("ambiguous Stripe job must not be retried");
+        .expect_err("ambiguous Stripe job must not be retried");
         assert_eq!(business(ambiguous).code, "MANUAL_RECONCILIATION_REQUIRED");
         sqlx::query("UPDATE billing_jobs SET last_error=NULL WHERE id='job-1'")
             .execute(pool.raw())
@@ -2987,8 +2944,7 @@ fn retry_requeues_exactly_one_owned_job_or_legacy_event_and_replays_receipt() {
             &retry("billing:retry:inbox-foreign", "inbox-foreign"),
         )
         .await
-        .err()
-        .expect("foreign inbox event is not owned by h001");
+        .expect_err("foreign inbox event is not owned by h001");
         assert_eq!(business(foreign_event).code, "JOB_MISSING");
     });
 }
