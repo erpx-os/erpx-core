@@ -11,7 +11,7 @@ use erpx_platform_composition::project_read::ProjectReadBackend;
 use erpx_platform_composition::projects::{
     ProjectsBackend, ProjectsConfiguration, ProjectsService,
 };
-use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
 use erpx_projects_server::public::project_actuals::today_utc;
 use erpx_projects_server::public::project_actuals_http::{
     ProjectActualsHttpTarget, project_actuals_router,
@@ -22,7 +22,17 @@ use erpx_projects_server::public::project_members_http::{
 use erpx_projects_server::public::project_read_http::{
     ProjectReadHttpTarget, projects_read_router,
 };
+use erpx_projects_server::public::project_commands_http::{
+    ProjectCommandHttpTarget, project_milestone_commands_router,
+};
 use erpx_projects_server::public::project_save_http::{ProjectSaveHttpTarget, project_save_router};
+use erpx_identity_access_server::public::account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request};
+use erpx_identity_access_server::public::command_metadata::project_command_iam;
+use erpx_identity_access_server::public::effective_authority::{HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest, WorkPermissionRequirement};
+use erpx_identity_access_server::public::{AccountPolicy, RequestAudience};
+use erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend;
+use erpx_people_payroll_server::public::native_r3_project_worker_startup::{PgWorkerStartupStore, ProjectWorkerStartupEngine, SealedWorkAuthority, WorkerStartupActor, WorkerStartupAuthority, WorkerStartupAuthorityRequest, WorkerStartupEnginePort, WorkerStartupFuture, WorkerStartupPorts, WorkerStartupStorePort, WorkerStartupTarget, router_with_authority};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -225,7 +235,16 @@ fn router(p: &review::Prepared) -> axum::Router {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
-            backend: actuals_backend,
+            backend: actuals_backend.clone(),
+        }])
+        .unwrap(),
+    )
+    .merge(
+        project_milestone_commands_router(vec![ProjectCommandHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: actuals_backend.clone(),
         }])
         .unwrap(),
     )
@@ -541,7 +560,7 @@ async fn projects_live_create_edit_read_round_trip_and_denied_role() {
         assert_eq!(status, 200, "{replayed_edit}");
         assert_eq!(replayed_edit["data"]["id"], id, "{replayed_edit}");
         assert_eq!(replayed_edit["data"]["version"], 2, "{replayed_edit}");
-        assert_eq!(replayed_edit["data"]["title"], "Live delivery revised", "{replayed_edit}");
+        assert_eq!(replayed_edit["data"], edited["data"], "{replayed_edit}");
 
         let member_edit_body = r#"{"title":"Member hijack","description":"Member must not edit","memberUserIds":["fixture-b"],"expectedVersion":2}"#;
         let (status, member_edit) = call(
@@ -675,6 +694,144 @@ async fn projects_live_create_edit_read_round_trip_and_denied_role() {
             .filter_map(|row| row["user_id"].as_str())
             .collect();
         assert_eq!(reduced_member_rows, vec!["fixture-b"], "{reduced_members}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn projects_cross_company_same_id_denied_and_unchanged() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &["records.read", "records.write", "module.projects.read"],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+        let foreign_id = "project-projects-live-foreign-1";
+        sqlx::raw_sql(
+            "INSERT INTO staff_projects(id,company_id,branch_id,department_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status) VALUES \
+             ('project-projects-live-foreign-1','other-company',NULL,NULL,'Foreign delivery','Foreign company project','fixture-a',1,0,0,'active');\
+             INSERT INTO staff_project_members(project_id,user_id,added_by,created_at) VALUES \
+             ('project-projects-live-foreign-1','fixture-a','fixture-a',0);\
+             INSERT INTO staff_project_milestones(id,company_id,project_id,title,description,due_at,owner_user_id,state,version,created_by,completed_at,created_at,updated_at,parent_milestone_id,ordinal_position) VALUES \
+             ('milestone-projects-live-foreign-1','other-company','project-projects-live-foreign-1','Foreign milestone','Foreign company milestone',2000,'fixture-a','planned',1,'fixture-a',NULL,0,0,NULL,0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let (status, foreign_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{foreign_id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_detail}");
+        assert_eq!(foreign_detail["error"]["code"], "PROJECT_NOT_FOUND", "{foreign_detail}");
+
+        let (status, foreign_milestones) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{foreign_id}/milestones"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_milestones}");
+        assert_eq!(foreign_milestones["error"]["code"], "PROJECT_NOT_FOUND", "{foreign_milestones}");
+
+        let (status, foreign_members) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{foreign_id}/members"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_members}");
+
+        let (status, list) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/projects",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{list}");
+        let listed: Vec<&str> = list["data"]
+            .as_array()
+            .expect("project list")
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert!(!listed.contains(&foreign_id), "{list}");
+
+        let foreign_edit_body = r#"{"title":"Foreign hijack","description":"Foreign company must not edit","memberUserIds":["fixture-b"],"expectedVersion":1}"#;
+        let (status, foreign_edit) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{foreign_id}"),
+            json_headers(hdrs(&p, "4", Some("projects-live-foreign-edit-denied"))),
+            Some(foreign_edit_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_edit}");
+        assert_eq!(foreign_edit["error"]["code"], "PROJECT_NOT_FOUND", "{foreign_edit}");
+
+        let foreign_row: (String, String, String, i64) = sqlx::query_as(
+            "SELECT company_id,title,owner_user_id,version::bigint FROM staff_projects WHERE id=$1",
+        )
+        .bind(foreign_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            foreign_row,
+            (
+                "other-company".to_owned(),
+                "Foreign delivery".to_owned(),
+                "fixture-a".to_owned(),
+                1
+            )
+        );
+        let foreign_members_stored: Vec<String> = sqlx::query_scalar(
+            "SELECT user_id FROM staff_project_members WHERE project_id=$1 ORDER BY user_id",
+        )
+        .bind(foreign_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_members_stored, vec!["fixture-a".to_owned()]);
+        let foreign_milestones_stored: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_project_milestones WHERE project_id=$1",
+        )
+        .bind(foreign_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_milestones_stored, 1);
+        let company_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_projects WHERE company_id='company'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(company_rows, 0);
+        let denied_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='projects-live-foreign-edit-denied'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(denied_receipts, 0);
     })
     .await;
 }
@@ -1420,6 +1577,501 @@ async fn projects_live_exact_actuals_round_trip_and_permission_denials() {
         .await
         .unwrap();
         assert_eq!(final_counts, (2, 1, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn projects_live_milestone_create_persists_under_project_and_re_reads() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &["records.read", "records.write", "module.projects.read"],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+
+        let create_body = r#"{"title":"Milestone delivery","description":"Standalone milestone create","memberUserIds":["fixture-b"],"expectedVersion":1}"#;
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/projects",
+            json_headers(hdrs(&p, "4", Some("projects-live-milestone-project-1"))),
+            Some(create_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("project id").to_owned();
+        assert_eq!(id, "project-projects-live-milestone-project-1", "{created}");
+
+        let milestone_body = r#"{"title":"Live milestone delivery","description":"Standalone milestone create","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b"}"#;
+        let (status, milestone) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            json_headers(hdrs(&p, "4", Some("projects-live-milestone-1"))),
+            Some(milestone_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{milestone}");
+        assert_eq!(milestone["data"]["id"], "milestone-projects-live-milestone-1", "{milestone}");
+        assert_eq!(milestone["data"]["version"], 1, "{milestone}");
+        assert_eq!(milestone["context"]["userId"], "fixture-a", "{milestone}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            json_headers(hdrs(&p, "4", Some("projects-live-milestone-1"))),
+            Some(milestone_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"], milestone["data"], "{replayed}");
+
+        let (status, listed) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{listed}");
+        let rows = listed["data"].as_array().expect("milestone rows");
+        assert_eq!(rows.len(), 1, "{listed}");
+        assert_eq!(rows[0]["id"], "milestone-projects-live-milestone-1", "{listed}");
+        assert_eq!(rows[0]["project_id"], id.as_str(), "{listed}");
+        assert_eq!(rows[0]["title"], "Live milestone delivery", "{listed}");
+        assert_eq!(rows[0]["owner_user_id"], "fixture-b", "{listed}");
+        assert_eq!(rows[0]["state"], "planned", "{listed}");
+        assert_eq!(rows[0]["version"], 1, "{listed}");
+
+        let stored: (String, String, String, String, i64) = sqlx::query_as(
+            "SELECT company_id,project_id,title,state,version::bigint FROM staff_project_milestones WHERE id='milestone-projects-live-milestone-1'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                "company".to_owned(),
+                id.clone(),
+                "Live milestone delivery".to_owned(),
+                "planned".to_owned(),
+                1,
+            )
+        );
+        let receipts: (String, String) = sqlx::query_as(
+            "SELECT operation,record_id FROM command_receipts WHERE command_id='projects-live-milestone-1'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            receipts,
+            (
+                "project.milestone.create".to_owned(),
+                "milestone-projects-live-milestone-1".to_owned(),
+            )
+        );
+
+        let (status, member_milestone) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            json_headers(hdrs_member_key(&p, "projects-live-milestone-member-denied")),
+            Some(milestone_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 403, "{member_milestone}");
+        assert_eq!(member_milestone["error"]["code"], "PROJECT_OWNER_REQUIRED", "{member_milestone}");
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM staff_project_milestones WHERE project_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='projects-live-milestone-member-denied')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 0));
+
+        let foreign_id = "project-projects-live-milestone-foreign-1";
+        sqlx::raw_sql(
+            "INSERT INTO staff_projects(id,company_id,branch_id,department_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status) VALUES \
+             ('project-projects-live-milestone-foreign-1','other-company',NULL,NULL,'Foreign delivery','Foreign company project','fixture-a',1,0,0,'active')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let (status, foreign_milestone) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{foreign_id}/milestones"),
+            json_headers(hdrs(&p, "4", Some("projects-live-milestone-foreign-denied"))),
+            Some(milestone_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_milestone}");
+        assert_eq!(foreign_milestone["error"]["code"], "PROJECT_NOT_FOUND", "{foreign_milestone}");
+        let foreign_counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM staff_project_milestones WHERE project_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='projects-live-milestone-foreign-denied')",
+        )
+        .bind(foreign_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(foreign_counts, (0, 0));
+    })
+    .await;
+}
+
+struct WorkerSettingsBackend {
+    policy: Arc<AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    company: CompanyId,
+}
+
+#[derive(Clone, Copy)]
+struct WorkerSettingsSources;
+
+impl HoldingWorkSourcePreparation for WorkerSettingsSources {
+    fn prepare<'c>(
+        &'c self,
+        _: &'c mut sqlx::PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn worker_settings_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PROJECT_WORKER_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn worker_settings_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PEOPLE_PAYROLL_WORKER_STARTUP_UNAVAILABLE",
+        "The native People Payroll worker-startup service is unavailable.",
+    )
+}
+
+fn worker_settings_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => worker_settings_unavailable(),
+    }
+}
+
+impl WorkerStartupAuthority for WorkerSettingsBackend {
+    fn authorize<'a>(
+        &'a self,
+        request: &'a WorkerStartupAuthorityRequest,
+    ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, &request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch, department) = FinanceJournalReadScopeHeaders.slugs(&request.headers)?;
+            let captured = CapturedHoldingMutation::capture(&request.headers, branch, department);
+            let holding_id = self.holding_id.clone();
+            let company = self.company.clone();
+            self.authorizer
+                .execute_with_sources_deferred(
+                    &request.host,
+                    inbound.into_proof(),
+                    move || captured.resolve_rendered_read(),
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: Some("people_payroll".to_owned()),
+                        destination: "people/project-worker-startup".to_owned(),
+                        api: true,
+                    },
+                    WorkerSettingsSources,
+                    move |_connection, current| {
+                        let holding_id = holding_id.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding_id {
+                                return Err(PgTransactionError::Business(worker_settings_scope()));
+                            }
+                            let selected = current.selection();
+                            let workspace = selected.workspace();
+                            if workspace.company_id != company {
+                                return Err(PgTransactionError::Business(worker_settings_scope()));
+                            }
+                            let assignment = selected.assignment();
+                            let iam = project_command_iam(&current)
+                                .map_err(PgTransactionError::Business)?;
+                            let iam = serde_json::to_value(iam).map_err(|_| {
+                                PgTransactionError::Business(worker_settings_unavailable())
+                            })?;
+                            Ok(WorkerStartupActor {
+                                company_id: workspace.company_id.as_str().to_owned(),
+                                user_id: current.user_id().as_str().to_owned(),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                                permissions: current.command_iam_metadata().permissions.clone(),
+                                role: assignment.role.clone(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                department_id: workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                authority: Some(SealedWorkAuthority {
+                                    session_id: current.session_id().as_str().to_owned(),
+                                    revision: selected.revision(),
+                                    assignment_version: assignment.version,
+                                }),
+                                iam,
+                                assignment_scope_kind: assignment.scope_kind.as_str().to_owned(),
+                                assignment_scope_node_id: assignment
+                                    .scope_node_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(worker_settings_business)
+        })
+    }
+}
+
+fn worker_settings_router(p: &review::Prepared) -> axum::Router {
+    let pool = p.system.holdings[0].clone();
+    let backend = Arc::new(PgWsPoolBackend::new(
+        pool.clone(),
+        p.system.control.clone(),
+        current_package_catalogue().unwrap(),
+        "h001",
+    ));
+    let writes: Arc<dyn WorkerStartupStorePort> =
+        Arc::new(PgWorkerStartupStore::new(pool.clone()));
+    let engine: Arc<dyn WorkerStartupEnginePort> =
+        Arc::new(ProjectWorkerStartupEngine::new(backend, writes));
+    let authority: Arc<dyn WorkerStartupAuthority> = Arc::new(WorkerSettingsBackend {
+        policy: Arc::new(review::account::fixture::account::policy()),
+        authorizer: p.authorizer.clone(),
+        holding_id: HoldingId::new("h001").unwrap(),
+        company: CompanyId::new("company").unwrap(),
+    });
+    router_with_authority(vec![(
+        WorkerStartupTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+        },
+        WorkerStartupPorts::with_pg(pool, engine),
+        authority,
+    )])
+    .unwrap()
+}
+
+async fn grant_worker_admin(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
+    let permissions = [
+        "people.manage",
+        "organization.manage",
+        "records.read",
+        "module.projects.read",
+        "module.people_payroll.read",
+    ];
+    sqlx::query(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',2,$1::jsonb,'[]','[\"holding\",\"branch\"]','fixture',0)",
+    )
+    .bind(serde_json::to_string(&permissions).unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';\
+         UPDATE assignments SET modules_json='[\"finance\",\"projects\",\"people_payroll\"]',version=5,valid_from=0 WHERE id='finance-fixture-a';\
+         UPDATE active_work_contexts SET assignment_version=5 WHERE assignment_id='finance-fixture-a'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let before: serde_json::Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence) FROM company_package_grants WHERE company_id='company' AND package_id='projects'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE company_package_grants SET starts_at=0 WHERE company_id='company' AND package_id='projects'",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT 'evt-projects-live-worker-start',company_id,package_id,'fixture-a','test',$1,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id='projects'",
+    )
+    .bind(before)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn grant_worker_ordinary(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::raw_sql(
+        "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_projects_worker','Current projects worker',false,1,'active');\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_projects_worker',1,'[\"records.read\",\"module.projects.read\",\"module.people_payroll.read\"]','[]','[\"holding\",\"branch\"]','fixture',0);\
+         UPDATE assignments SET role='custom_projects_worker',modules_json='[\"finance\",\"projects\",\"people_payroll\"]',valid_from=0 WHERE id='finance-fixture-b'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn projects_live_worker_settings_admin_vs_ordinary_get_authority() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        grant_worker_admin(&p).await;
+        grant_worker_ordinary(&p).await;
+        let pool = p.system.holdings[0].raw();
+        let snapshot = "SELECT (SELECT count(*)::bigint FROM hr_people),(SELECT count(*)::bigint FROM hr_engagements),(SELECT count(*)::bigint FROM command_receipts),(SELECT count(*)::bigint FROM staff_projects)";
+        let before: (i64, i64, i64, i64) = sqlx::query_as(snapshot)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let addr = serve(worker_settings_router(&p)).await;
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+
+        let (status, admin_view) = call(addr, "GET", base, hdrs(&p, "5", None), None).await;
+        assert_eq!(status, 200, "{admin_view}");
+        assert_eq!(admin_view["data"]["companyId"], "company", "{admin_view}");
+        assert_eq!(admin_view["data"]["available"], true, "{admin_view}");
+        assert_eq!(admin_view["data"]["readiness"], "selection-required", "{admin_view}");
+        assert_eq!(admin_view["data"]["account"], serde_json::Value::Null, "{admin_view}");
+        assert_eq!(admin_view["data"]["person"], serde_json::Value::Null, "{admin_view}");
+        assert_eq!(admin_view["data"]["engagement"], serde_json::Value::Null, "{admin_view}");
+        assert_eq!(admin_view["data"]["contextKey"], serde_json::Value::Null, "{admin_view}");
+        assert_eq!(admin_view["data"]["canPrepare"], false, "{admin_view}");
+
+        let (status, admin_detail) = call(
+            addr,
+            "GET",
+            &format!("{base}?accountId=fixture-a"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{admin_detail}");
+        assert_eq!(admin_detail["data"]["available"], true, "{admin_detail}");
+        assert_eq!(admin_detail["data"]["account"]["id"], "fixture-a", "{admin_detail}");
+        assert_eq!(admin_detail["data"]["person"]["id"], "person-fixture-a", "{admin_detail}");
+        assert_eq!(
+            admin_detail["data"]["engagement"]["id"],
+            "engagement-fixture-a",
+            "{admin_detail}"
+        );
+        assert_eq!(admin_detail["data"]["readiness"], "ready", "{admin_detail}");
+
+        let (status, admin_accounts) = call(
+            addr,
+            "GET",
+            &format!("{base}/accounts"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{admin_accounts}");
+        assert_eq!(admin_accounts["data"]["companyId"], "company", "{admin_accounts}");
+        let account_ids: Vec<&str> = admin_accounts["data"]["accounts"]
+            .as_array()
+            .expect("accounts array")
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert!(account_ids.contains(&"fixture-a"), "{admin_accounts}");
+        assert!(account_ids.contains(&"fixture-b"), "{admin_accounts}");
+
+        let (status, ordinary_view) = call(addr, "GET", base, hdrs_member(&p), None).await;
+        assert_eq!(status, 200, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["companyId"], "company", "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["available"], false, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["readiness"], "authority-required", "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["account"], serde_json::Value::Null, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["person"], serde_json::Value::Null, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["engagement"], serde_json::Value::Null, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["placement"], serde_json::Value::Null, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["contextKey"], serde_json::Value::Null, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["branches"], serde_json::json!([]), "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["departments"], serde_json::json!([]), "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["levels"], serde_json::json!([]), "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["positions"], serde_json::json!([]), "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["managers"], serde_json::json!([]), "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["canPrepare"], false, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["canLink"], false, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["canPreviewPlacement"], false, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["canSubmitPlacement"], false, "{ordinary_view}");
+        assert_eq!(ordinary_view["data"]["canCancelPlacement"], false, "{ordinary_view}");
+
+        let (status, ordinary_detail) = call(
+            addr,
+            "GET",
+            &format!("{base}?accountId=fixture-a"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{ordinary_detail}");
+        assert_eq!(ordinary_detail["data"]["available"], false, "{ordinary_detail}");
+        assert_eq!(ordinary_detail["data"]["readiness"], "authority-required", "{ordinary_detail}");
+        assert_eq!(ordinary_detail["data"]["account"], serde_json::Value::Null, "{ordinary_detail}");
+        assert_eq!(ordinary_detail["data"]["person"], serde_json::Value::Null, "{ordinary_detail}");
+        assert_eq!(ordinary_detail["data"]["engagement"], serde_json::Value::Null, "{ordinary_detail}");
+
+        let (status, ordinary_accounts) = call(
+            addr,
+            "GET",
+            &format!("{base}/accounts"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{ordinary_accounts}");
+        assert_eq!(ordinary_accounts["error"]["code"], "COMPANY_HR_REQUIRED", "{ordinary_accounts}");
+
+        for ordinary in [&ordinary_view, &ordinary_detail, &ordinary_accounts] {
+            let wire = serde_json::to_string(ordinary).unwrap();
+            assert!(!wire.contains("person-fixture-a"), "{wire}");
+            assert!(!wire.contains("engagement-fixture-a"), "{wire}");
+            assert!(!wire.contains("a@example.test"), "{wire}");
+            assert!(!wire.contains("Fixture A"), "{wire}");
+        }
+
+        let after: (i64, i64, i64, i64) = sqlx::query_as(snapshot)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(after, before);
     })
     .await;
 }

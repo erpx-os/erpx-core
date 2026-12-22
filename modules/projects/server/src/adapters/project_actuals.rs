@@ -13,7 +13,7 @@ use crate::domain::project_actuals::{
     ExpenseLineFact, StoredActualReceipt, WorkLogFact, WorkLogPlan, WorkLogRow,
     cost_cap_exceeded, cost_not_editable, cost_not_found, cost_review_stale, cost_source_invalid,
     cost_source_stale, idempotency_conflict, missing_project, structure_frozen,
-    time_daily_limit, time_not_editable,
+    time_daily_limit, time_not_editable, time_review_stale,
 };
 use crate::domain::project_commands::ProjectCommandProject;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -617,7 +617,7 @@ impl ProjectActualsCommandRepository for PgProjectActualsCommands<'_> {
             if other + plan.minutes > 1_440 {
                 return Err(time_daily_limit().into());
             }
-            if plan.existing {
+            if plan.existing && plan.event_action == "revised" {
                 let updated = sqlx::query(
                     "UPDATE staff_project_work_logs \
                      SET minutes=$1,state='submitted',reviewed_by=NULL,reviewed_at=NULL,\
@@ -637,6 +637,30 @@ impl ProjectActualsCommandRepository for PgProjectActualsCommands<'_> {
                 .map_err(sql_error)?;
                 if updated.rows_affected() != 1 {
                     return Err(time_not_editable().into());
+                }
+            } else if plan.existing {
+                let approved = plan.result.state == "approved";
+                let updated = sqlx::query(
+                    "UPDATE staff_project_work_logs \
+                     SET state=$1,reviewed_by=$2,reviewed_at=$3,rejection_reason=$4,\
+                         version=version+1,updated_at=$5 \
+                     WHERE id=$6 AND company_id=$7 AND project_id=$8 AND version=$9 \
+                       AND state='submitted'",
+                )
+                .bind(&plan.result.state)
+                .bind(approved.then_some(plan.actor_id.as_str()))
+                .bind(approved.then_some(plan.now))
+                .bind(if approved { "" } else { plan.reason.as_str() })
+                .bind(plan.now)
+                .bind(&plan.log_id)
+                .bind(plan.company_id.as_str())
+                .bind(&plan.project_id)
+                .bind(plan.version - 1)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(sql_error)?;
+                if updated.rows_affected() != 1 {
+                    return Err(time_review_stale().into());
                 }
             } else {
                 sqlx::query(
