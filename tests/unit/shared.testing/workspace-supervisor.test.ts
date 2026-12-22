@@ -7,6 +7,7 @@ import { createServer, request, type ClientRequest, type IncomingMessage } from 
 import { connect, type Socket } from 'node:net';
 import { expect, it } from 'vitest';
 import { appDefinition, appIds } from '@erpx/platform-contracts/apps';
+import { activeHoldingHosts } from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { consoleWorkspaceCutoverBlockers } from '../../../scripts/local/console-workspace-cutover';
 import { directHoldingResourceRoute } from '../../../scripts/local/native-cutover-routes';
 import { startWorkspaceGateway, developmentApplicationBudget, developmentApplicationBundler } from '../../../scripts/local/workspace-gateway-runtime';
@@ -2789,3 +2790,57 @@ it('compiled gateway rejects cross-holding native requests', async () => {
     }
   }
 }, 15_000);
+it('injects the scoped native Marketing read config into the Forms child only from the loopback development gateway', async () => {
+  const script = `const{createServer}=require('node:http');if(process.env.ERPX_APP_ID!=='forms')process.exit(2);createServer((req,res)=>{res.setHeader('X-ERPX-App','forms');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({appId:process.env.ERPX_APP_ID??null,read:process.env.ERPX_NATIVE_MARKETING_READ_CONFIG??null,marketing:process.env.ERPX_NATIVE_MARKETING_CONFIG??null,lead:process.env.ERPX_NATIVE_MARKETING_LEAD_CONFIG??null}));}).listen(Number(process.env.ERPX_APP_PORT),'127.0.0.1');`;
+  const launch = async (environment: NodeJS.ProcessEnv) => {
+    for (const port of [3104, 3295]) await free(port);
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-forms-read-config-')));
+    let gateway: Awaited<ReturnType<typeof startWorkspaceGateway>> | undefined;
+    try {
+      await mkdir(join(root, 'node_modules/next/dist/bin'), { recursive: true });
+      await mkdir(join(root, 'apps/forms'), { recursive: true });
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+      await writeFile(join(root, 'node_modules/next/package.json'), JSON.stringify({ name: 'next', type: 'commonjs' }));
+      await writeFile(join(root, 'node_modules/next/dist/bin/next'), script);
+      gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
+        appPorts: new Map([['forms', 3295]]),
+        environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ...environment },
+        settings: () => ({ version: 1, activeApps: ['forms'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
+      await gateway.prewarm('forms');
+      const portal = activeHoldingHosts().find(holding => holding.holdingId === 'h001')!;
+      const result = await get(3104, portal.hostname, `/forms/${portal.holdingSlug}/form-1`);
+      expect(result.status).toBe(200);
+      return JSON.parse(result.body) as { appId: string | null; read: string | null; marketing: string | null; lead: string | null };
+    } finally { await gateway?.close(); await rm(root, { recursive: true, force: true }); }
+  };
+  const baseEnv = { ERPX_DEV_NATIVE_API: 'http://127.0.0.1:3411' };
+  const profileHoldings = activeHoldingHosts().map(({ hostname, holdingSlug, holdingId }) => ({ origin: `https://${hostname}`, holdingSlug, holdingId }));
+  const portalHolding = profileHoldings.find(holding => holding.holdingId === 'h001')!;
+  const expectedRead = { privateBaseUrl: 'http://127.0.0.1:3411', timeoutMs: 10000, holdings: profileHoldings };
+  const expectedLead = { privateBaseUrl: 'http://127.0.0.1:3411', timeoutMs: 10000, holdings: [portalHolding] };
+  const synthesized = await launch(baseEnv);
+  expect(synthesized.appId).toBe('forms');
+  expect(synthesized.marketing).toBeNull();
+  expect(JSON.parse(synthesized.read!)).toEqual(expectedRead);
+  expect(JSON.parse(synthesized.lead!)).toEqual(expectedLead);
+  const explicitRead = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3412', timeoutMs: 5000, holdings: [{ origin: 'https://northstar.jesadakorn.com', holdingSlug: 'northstar', holdingId: 'h002' }] });
+  const explicitMarketing = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3413', timeoutMs: 6000, holdings: [{ origin: 'https://northstar.jesadakorn.com', holdingSlug: 'northstar', holdingId: 'h002' }] });
+  const explicit = await launch({ ...baseEnv, ERPX_NATIVE_MARKETING_READ_CONFIG: explicitRead, ERPX_NATIVE_MARKETING_CONFIG: explicitMarketing });
+  expect(explicit.read).toBe(explicitRead);
+  expect(explicit.marketing).toBe(explicitMarketing);
+  expect(JSON.parse(explicit.lead!)).toEqual(expectedLead);
+  const legacy = await launch({ ...baseEnv, ERPX_NATIVE_MARKETING_CONFIG: explicitMarketing });
+  expect(legacy.read).toBeNull();
+  expect(legacy.marketing).toBe(explicitMarketing);
+  expect(JSON.parse(legacy.lead!)).toEqual(expectedLead);
+  const invalid = await launch({ ...baseEnv, ERPX_NATIVE_MARKETING_READ_CONFIG: 'invalid' });
+  expect(invalid.read).toBe('invalid');
+  expect(invalid.marketing).toBeNull();
+  expect(JSON.parse(invalid.lead!)).toEqual(expectedLead);
+  for (const nativeApi of [undefined, 'http://localhost:3411', 'http://user:pass@127.0.0.1:3411'] as const) {
+    const blocked = await launch(nativeApi === undefined ? {} : { ERPX_DEV_NATIVE_API: nativeApi });
+    expect(blocked.read).toBeNull();
+    expect(blocked.marketing).toBeNull();
+    expect(blocked.lead).toBeNull();
+  }
+}, 60_000);

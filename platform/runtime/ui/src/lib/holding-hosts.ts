@@ -1,10 +1,20 @@
 /** Runtime-only selection of an explicitly bounded origin profile. */
 import * as hosts from '@erpx/platform-contracts/holding-hosts';
 export * from '@erpx/platform-contracts/holding-hosts';
+export function originProfileForEnvironment(environment: NodeJS.ProcessEnv): hosts.OriginProfile {
+  if (hosts.oasisDemoStagingEnabled(environment)) return 'oasis-demo-staging';
+  if (environment.NODE_ENV === 'development' && (environment.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE === 'loopback' || environment.ERPX_NATIVE_ORIGIN_PROFILE === 'loopback')) return 'loopback';
+  return environment.NODE_ENV === 'development' && environment.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE === 'container-localhost' ? 'contributor' : 'public';
+}
 export function originProfile(): hosts.OriginProfile {
-  if (hosts.oasisDemoStagingEnabled(process.env)) return 'oasis-demo-staging';
-  if (process.env.NODE_ENV === 'development' && (process.env.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE === 'loopback' || process.env.ERPX_NATIVE_ORIGIN_PROFILE === 'loopback')) return 'loopback';
-  return process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE === 'container-localhost' ? 'contributor' : 'public';
+  return originProfileForEnvironment({
+    NODE_ENV: process.env.NODE_ENV,
+    NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE: process.env.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE,
+    ERPX_NATIVE_ORIGIN_PROFILE: process.env.ERPX_NATIVE_ORIGIN_PROFILE,
+    ERPX_OASIS_DEMO_STAGING: process.env.ERPX_OASIS_DEMO_STAGING,
+    ERPX_ENVIRONMENT: process.env.ERPX_ENVIRONMENT,
+    ERPX_PRODUCT_ENVIRONMENT: process.env.ERPX_PRODUCT_ENVIRONMENT,
+  });
 }
 export function contributorOriginProfile() { return originProfile() === 'contributor'; }
 export function activeHoldingHosts() { return hosts.activeHoldingHosts(originProfile()); }

@@ -10,7 +10,7 @@ import { recoverGatewayApps, inspectProcessIdentity, assertRetiredLeasePortsAvai
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {readContributorActionKey, type ContributorActionApp} from "./contributor-action-keys";
 import { appDefinitions, appDirectory, appForHost, unregisteredDevelopmentProductHost } from "@erpx/platform-contracts/apps";
-import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile} from '@erpx/platform-runtime-ui/lib/holding-hosts';
+import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile,originProfileForEnvironment} from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile } from "@erpx/platform-contracts/holding-hosts";
 import { accountGatewayRoute, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
 import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
@@ -37,7 +37,6 @@ export function developmentApplicationBundler(id:string,configured:string,enviro
  const contributor=environment.NODE_ENV==='development'&&environment.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE==='container-localhost';
  return contributor&&["account","apps","service"].includes(id)?"webpack":configured;
 }
-
 export type WorkspaceGatewaySettings = { version: number; activeApps: string[]; maxApps: number; idleMinutes: number; bundlers: Record<string, string>; defaultBundler: string };
 type RunningApp = { id: string; port: number; child: ChildProcess; started: Promise<void>; requests: number; upgraded: Set<Duplex>; lastUsed: number; identity: ProcessIdentity; startupAttempt: number; ready: boolean; servedRequest: boolean; intentionalStop: boolean };
 export type WorkspaceGatewayOptions = {
@@ -179,6 +178,20 @@ async function acquire(id: string, startupAttempt = 0): Promise<RunningApp> {
           privateBaseUrl: base.origin,
           timeoutMs: 5000,
           holdings,
+        });
+      }
+    }
+  }
+  if (id === 'forms' && holdingRoutingEnabled(environment) && environment.ERPX_ENVIRONMENT === 'local' && environment.ERPX_PRODUCT_ENVIRONMENT === 'development') {
+    const base = nativeApiBase(environment);
+    if (base && base.hostname === '127.0.0.1' && base.port && !base.username && !base.password) {
+      if (environment.ERPX_NATIVE_MARKETING_READ_CONFIG === undefined && environment.ERPX_NATIVE_MARKETING_CONFIG === undefined) {
+        childEnvironment.ERPX_NATIVE_MARKETING_READ_CONFIG = JSON.stringify({
+          privateBaseUrl: base.origin,
+          timeoutMs: 10000,
+          holdings: activeHoldingHosts(originProfileForEnvironment(environment)).map(({ hostname, holdingSlug, holdingId }) => ({
+            origin: `https://${hostname}`, holdingSlug, holdingId,
+          })),
         });
       }
     }
