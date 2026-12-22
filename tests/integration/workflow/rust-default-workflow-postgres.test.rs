@@ -405,6 +405,51 @@ async fn concurrent_current_default_winner_is_already_default_during_replacement
 }
 
 #[tokio::test]
+async fn concurrent_other_tenant_touch_does_not_block_retired_default_replacement() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "approve", 2, "default").await;
+        insert_selection(&pool, "company-2", "approve", 2, "default").await;
+        let outcome = initialize_racing_rival(
+            &pool,
+            "UPDATE default_workflow_selections SET workflow='custom',version=2,origin='published' \
+             WHERE company_id='company-2' AND product='finance'",
+        )
+        .await;
+        assert!(
+            matches!(outcome, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(count_for(&pool, "company-2").await, 1);
+        let after = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(after, Outcome::AlreadyDefault(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{after:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        assert_eq!(count_for(&pool, "company-2").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn initialize_replacement_is_tenant_scoped() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
