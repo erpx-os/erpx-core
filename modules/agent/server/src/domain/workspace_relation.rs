@@ -115,10 +115,84 @@ fn field_of<'a>(definition: &'a MenuDefinition, name: &str) -> Option<&'a MenuFi
 
 fn key_text(value: &Value) -> Option<String> {
     match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => number.as_i64().map(|number| number.to_string()),
+        Value::String(text) => Some(format!("t:{text}")),
+        Value::Number(number) => {
+            if number.is_f64() {
+                let value = number.as_f64()?;
+                if !value.is_finite() {
+                    return None;
+                }
+                if value == 0.0 {
+                    return Some("n:0".to_owned());
+                }
+                if value.fract() == 0.0
+                    && value >= i64::MIN as f64
+                    && value < 9_223_372_036_854_775_808.0
+                {
+                    return Some(format!("n:{}", value as i64));
+                }
+                if value.fract() == 0.0 {
+                    return Some(format!("n:{value:.0}"));
+                }
+                return Some(format!("n:{value}"));
+            }
+            if let Some(value) = number.as_i64() {
+                return Some(format!("n:{value}"));
+            }
+            number.as_u64().map(|value| format!("n:{value}"))
+        }
         _ => None,
     }
+}
+
+fn insert_edge(
+    edges: &mut BTreeMap<String, String>,
+    key: String,
+    next: String,
+) -> Result<(), BusinessError> {
+    if edges.contains_key(&key) {
+        return Err(ambiguous_reference());
+    }
+    edges.insert(key, next);
+    Ok(())
+}
+
+fn mark_seen(
+    seen_keys: &mut BTreeSet<String>,
+    seen_records: &mut Vec<CollectionRecord>,
+    record: &CollectionRecord,
+    relation: &CollectionRelation,
+) -> bool {
+    if self_relation(relation) {
+        if let Some(key) = record
+            .values
+            .get(&relation.target_key_field)
+            .and_then(key_text)
+        {
+            return seen_keys.insert(key);
+        }
+    }
+    if seen_records.contains(record) {
+        return false;
+    }
+    seen_records.push(record.clone());
+    true
+}
+
+fn same_target(
+    relation: &CollectionRelation,
+    target: &CollectionRecord,
+    target_key: &str,
+    record: &CollectionRecord,
+) -> bool {
+    record == target
+        || (self_relation(relation)
+            && record
+                .values
+                .get(&relation.target_key_field)
+                .and_then(key_text)
+                .as_deref()
+                == Some(target_key))
 }
 
 fn records_bounded(records: &[CollectionRecord]) -> Result<(), BusinessError> {
@@ -275,9 +349,18 @@ fn match_target<'a>(
     targets: &'a [CollectionRecord],
     key: &Value,
 ) -> Result<&'a CollectionRecord, BusinessError> {
+    let Some(wanted) = key_text(key) else {
+        return Err(type_mismatch());
+    };
     let mut matched: Option<&CollectionRecord> = None;
     for target in targets {
-        if target.values.get(&relation.target_key_field) == Some(key) {
+        if target
+            .values
+            .get(&relation.target_key_field)
+            .and_then(key_text)
+            .as_deref()
+            == Some(wanted.as_str())
+        {
             if matched.is_some() {
                 return Err(ambiguous_reference());
             }
@@ -379,8 +462,15 @@ pub fn check_relation_write(
                 .and_then(key_text),
             record.values.get(&relation.source_field).and_then(key_text),
         ) {
-            edges.insert(record_key, next);
+            insert_edge(&mut edges, record_key, next)?;
         }
+    }
+    if let Some(own_key) = source_record
+        .values
+        .get(&relation.target_key_field)
+        .and_then(key_text)
+    {
+        edges.insert(own_key, rendered_key.clone());
     }
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut current = rendered_key;
@@ -448,7 +538,31 @@ pub fn check_relation_set(
                 .and_then(key_text),
             record.values.get(&relation.source_field).and_then(key_text),
         ) {
-            edges.insert(record_key, next);
+            insert_edge(&mut edges, record_key, next)?;
+        }
+    }
+    let mut seen_source_keys: BTreeSet<String> = BTreeSet::new();
+    for record in sources {
+        let Some(record_key) = record
+            .values
+            .get(&relation.target_key_field)
+            .and_then(key_text)
+        else {
+            continue;
+        };
+        if !seen_source_keys.insert(record_key.clone()) {
+            return Err(ambiguous_reference());
+        }
+        match record.values.get(&relation.source_field).and_then(key_text) {
+            Some(next) => {
+                edges.insert(record_key, next);
+            }
+            None => {
+                if record.values.contains_key(&relation.source_field) {
+                    return Err(type_mismatch());
+                }
+                edges.remove(&record_key);
+            }
         }
     }
     for start in edges.keys().cloned().collect::<Vec<_>>() {
@@ -481,17 +595,29 @@ pub fn plan_relation_delete(
     let Some(key) = target_record.values.get(&relation.target_key_field) else {
         return Err(target_key_missing());
     };
-    if key_text(key).is_none() {
+    let Some(target_key) = key_text(key) else {
         return Err(type_mismatch());
-    }
+    };
+    let mut seen_keys: BTreeSet<String> = BTreeSet::new();
+    let mut seen_records: Vec<CollectionRecord> = Vec::new();
     let mut referencing: Vec<CollectionRecord> = Vec::new();
     for record in sources {
-        if record == target_record {
+        if same_target(relation, target_record, &target_key, record) {
             continue;
         }
-        if record.values.get(&relation.source_field) == Some(key) {
-            referencing.push(record.clone());
+        if record
+            .values
+            .get(&relation.source_field)
+            .and_then(key_text)
+            .as_deref()
+            != Some(target_key.as_str())
+        {
+            continue;
         }
+        if !mark_seen(&mut seen_keys, &mut seen_records, record, relation) {
+            continue;
+        }
+        referencing.push(record.clone());
     }
     match relation.on_delete {
         RelationOnDelete::Restrict => {
@@ -517,10 +643,53 @@ pub fn plan_relation_delete(
                 cascade: Vec::new(),
             })
         }
-        RelationOnDelete::Cascade => Ok(RelationDeletionPlan {
-            cleared: Vec::new(),
-            cascade: referencing,
-        }),
+        RelationOnDelete::Cascade => {
+            let mut cascade = referencing;
+            if self_relation(relation) {
+                let mut frontier = cascade.clone();
+                while !frontier.is_empty() {
+                    let mut next = Vec::new();
+                    for parent in &frontier {
+                        let Some(parent_key) = parent
+                            .values
+                            .get(&relation.target_key_field)
+                            .and_then(key_text)
+                        else {
+                            continue;
+                        };
+                        for record in sources {
+                            if same_target(relation, target_record, &target_key, record) {
+                                continue;
+                            }
+                            if record
+                                .values
+                                .get(&relation.source_field)
+                                .and_then(key_text)
+                                .as_deref()
+                                != Some(parent_key.as_str())
+                            {
+                                continue;
+                            }
+                            if !mark_seen(
+                                &mut seen_keys,
+                                &mut seen_records,
+                                record,
+                                relation,
+                            ) {
+                                continue;
+                            }
+                            next.push(record.clone());
+                        }
+                    }
+                    cascade.extend(next.iter().cloned());
+                    frontier = next;
+                }
+            }
+            Ok(RelationDeletionPlan {
+                cleared: Vec::new(),
+                cascade,
+            })
+        }
     }
 }
 
@@ -1460,6 +1629,259 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.cascade, vec![category_record("child", Some("root"))]);
+        assert!(plan.cleared.is_empty());
+    }
+
+    #[test]
+    fn write_guard_rejects_cycle_closed_by_the_written_record() {
+        let proposed = category_record("alpha", Some("beta"));
+        let stored = vec![
+            category_record("alpha", None),
+            category_record("beta", Some("alpha")),
+        ];
+        assert_eq!(
+            check_relation_write(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                &proposed,
+                &stored,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CYCLE"
+        );
+        assert_eq!(
+            check_relation_write(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                &proposed,
+                &[category_record("beta", Some("alpha"))],
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CYCLE"
+        );
+    }
+
+    #[test]
+    fn set_check_rejects_cycle_introduced_by_proposed_sources() {
+        let targets = vec![
+            category_record("alpha", None),
+            category_record("beta", Some("alpha")),
+        ];
+        let sources = vec![
+            category_record("alpha", Some("beta")),
+            category_record("beta", Some("alpha")),
+        ];
+        assert_eq!(
+            check_relation_set(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &sources,
+                &targets,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_CYCLE"
+        );
+        check_relation_set(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &targets,
+            &targets,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn delete_cascade_self_relation_includes_transitive_descendants() {
+        let records = vec![
+            category_record("root", None),
+            category_record("child", Some("root")),
+            category_record("grandchild", Some("child")),
+            category_record("other", None),
+        ];
+        let plan = plan_relation_delete(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &records[0],
+            &records,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.cascade,
+            vec![
+                category_record("child", Some("root")),
+                category_record("grandchild", Some("child")),
+            ]
+        );
+        let cyclic = vec![
+            category_record("alpha", Some("beta")),
+            category_record("beta", Some("alpha")),
+        ];
+        let plan = plan_relation_delete(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &cyclic[0],
+            &cyclic,
+        )
+        .unwrap();
+        assert_eq!(plan.cascade, vec![category_record("beta", Some("alpha"))]);
+    }
+
+    #[test]
+    fn key_text_canonicalizes_numeric_keys() {
+        assert_eq!(key_text(&json!(2)), key_text(&json!(2.0)));
+        assert_eq!(key_text(&json!(2)), key_text(&json!(2u64)));
+        assert_eq!(key_text(&json!(-0.0)), key_text(&json!(0)));
+        assert_eq!(key_text(&json!(2.5)), key_text(&json!(2.50)));
+        assert_ne!(key_text(&json!("2")), key_text(&json!(2)));
+        assert_eq!(key_text(&json!(true)), None);
+        assert_eq!(key_text(&Value::Null), None);
+        assert_eq!(key_text(&json!([2])), None);
+    }
+
+    #[test]
+    fn set_check_applies_cleared_parent_and_rejects_duplicate_source_keys() {
+        let stored = vec![
+            category_record("alpha", Some("beta")),
+            category_record("beta", Some("alpha")),
+        ];
+        let proposed = vec![
+            category_record("alpha", None),
+            category_record("beta", Some("alpha")),
+        ];
+        check_relation_set(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &proposed,
+            &stored,
+        )
+        .unwrap();
+        let duplicate = vec![
+            category_record("alpha", Some("beta")),
+            category_record("alpha", Some("beta")),
+            category_record("beta", Some("alpha")),
+        ];
+        assert_eq!(
+            check_relation_set(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &duplicate,
+                &stored,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+        );
+        let conflicting = vec![
+            category_record("alpha", Some("beta")),
+            category_record("alpha", None),
+            category_record("beta", Some("alpha")),
+        ];
+        assert_eq!(
+            check_relation_set(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &conflicting,
+                &stored,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+        );
+    }
+
+    #[test]
+    fn write_guard_allows_clearing_and_rejects_duplicate_target_keys() {
+        let proposed = category_record("alpha", None);
+        let stored = vec![
+            category_record("alpha", Some("beta")),
+            category_record("beta", Some("alpha")),
+        ];
+        check_relation_write(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &roles(&["staff"]),
+            &authorized("parent"),
+            &proposed,
+            &stored,
+        )
+        .unwrap();
+        let proposed = category_record("alpha", Some("beta"));
+        let stored = vec![
+            category_record("alpha", None),
+            category_record("beta", Some("gamma")),
+            category_record("gamma", Some("alpha")),
+            category_record("gamma", Some("root")),
+            category_record("root", None),
+        ];
+        assert_eq!(
+            check_relation_write(
+                &category_relation(),
+                &category_menu(),
+                &category_menu(),
+                &approved(),
+                &roles(&["staff"]),
+                &authorized("parent"),
+                &proposed,
+                &stored,
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_RELATION_AMBIGUOUS_REFERENCE"
+        );
+    }
+
+    #[test]
+    fn delete_cascade_dedupes_duplicate_descendant_rows() {
+        let records = vec![
+            category_record("root", None),
+            category_record("child", Some("root")),
+            category_record("child", Some("root")),
+            category_record("grandchild", Some("child")),
+            category_record("other", None),
+        ];
+        let plan = plan_relation_delete(
+            &category_relation(),
+            &category_menu(),
+            &category_menu(),
+            &approved(),
+            &records[0],
+            &records,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.cascade,
+            vec![
+                category_record("child", Some("root")),
+                category_record("grandchild", Some("child")),
+            ]
+        );
         assert!(plan.cleared.is_empty());
     }
 }

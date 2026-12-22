@@ -262,7 +262,8 @@ pub fn check_relation_before_write(
     if !input.authorized_fields.contains(&relation.source_field)
         || !source_field.write_permitted(&input.actor_roles)
         || (source_record.values.contains_key(&relation.source_field)
-            && !target_field.read_permitted(&input.actor_roles))
+            && (!source_field.read_permitted(&input.actor_roles)
+                || !target_field.read_permitted(&input.actor_roles)))
     {
         return Err(field_not_permitted());
     }
@@ -329,7 +330,9 @@ pub fn check_relation_set_before_write(
         .any(|record| record.values.contains_key(&relation.source_field));
     if !input.authorized_fields.contains(&relation.source_field)
         || !source_field.write_permitted(&input.actor_roles)
-        || (linked && !target_field.read_permitted(&input.actor_roles))
+        || (linked
+            && (!source_field.read_permitted(&input.actor_roles)
+                || !target_field.read_permitted(&input.actor_roles)))
     {
         return Err(field_not_permitted());
     }
@@ -889,6 +892,76 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(denied_submission.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+    }
+
+    #[test]
+    fn write_guard_requires_source_read_at_both_ends_when_linked() {
+        let mut source = source_menu();
+        source.fields[2].audience = Vec::new();
+        source.fields[2].read_audience = vec!["supervisors".to_owned()];
+        let mut target = target_menu();
+        target.fields[0].read_audience = Vec::new();
+        let targets = vec![target_record("crew-1")];
+        let denied = check_relation_before_write(
+            &relation(),
+            &source,
+            &target,
+            &write_input(&["staff"]),
+            &source_record(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        let oracle = check_relation_before_write(
+            &relation(),
+            &source,
+            &target,
+            &write_input(&["staff"]),
+            &source_record(Some("missing")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(oracle.code, denied.code);
+        assert_eq!(oracle.kind, denied.kind);
+        let denied_submission = check_relation_submission(
+            &relation(),
+            &source,
+            &target,
+            &write_input(&["staff"]),
+            &validated(Some("crew-1")),
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(denied_submission.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        let denied_set = check_relation_set_before_write(
+            &relation(),
+            &source,
+            &target,
+            &write_input(&["staff"]),
+            &[source_record(Some("crew-1"))],
+            &targets,
+        )
+        .unwrap_err();
+        assert_eq!(denied_set.code, "WORKSPACE_RELATION_FIELD_NOT_PERMITTED");
+        check_relation_before_write(
+            &relation(),
+            &source,
+            &target,
+            &write_input(&["staff"]),
+            &source_record(None),
+            &targets,
+        )
+        .unwrap();
+        check_relation_set_before_write(
+            &relation(),
+            &source,
+            &target,
+            &write_input(&["supervisors"]),
+            &[source_record(Some("crew-1"))],
+            &targets,
+        )
+        .unwrap();
     }
 
     #[test]
