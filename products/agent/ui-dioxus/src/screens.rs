@@ -87,6 +87,10 @@ pub fn mutation_ready(uncertain: bool, pending: bool) -> bool {
     !uncertain && !pending
 }
 
+pub fn publish_verify_visible(uncertain: bool, _generated_present: bool) -> bool {
+    uncertain
+}
+
 const CORE_BINDING_TEXT: &str = "A supplementary menu may reference only approved extension fields and its own extension collection, never a Core screen, command, or table.";
 
 pub fn core_reference(value: &str) -> bool {
@@ -932,6 +936,16 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     }
                 }
             }
+            if publish_verify_visible(pub_blocked, generated_now.is_some()) {
+                div { class: "me-actions",
+                    p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
+                    button {
+                        class: "me-btn me-btn-ghost",
+                        onclick: move |_| pub_uncertain.set(false),
+                        "I verified it was not recorded"
+                    }
+                }
+            }
             div { class: "me-field",
                 label { class: "me-label", r#for: "me-source", "Source menu definition JSON" }
                 textarea {
@@ -1030,16 +1044,6 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     }
                     if pub_busy {
                         p { class: "me-muted", "Publishing…" }
-                    }
-                    if pub_blocked {
-                        div { class: "me-actions",
-                            p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
-                            button {
-                                class: "me-btn me-btn-ghost",
-                                onclick: move |_| pub_uncertain.set(false),
-                                "I verified it was not recorded"
-                            }
-                        }
                     }
                 }
             }
@@ -2392,6 +2396,14 @@ mod tests {
         assert!(!mutation_ready(false, true));
         assert!(!mutation_ready(true, true));
         assert!(UNKNOWN_TEXT.contains("Outcome unknown"));
+    }
+
+    #[test]
+    fn publish_verify_survives_generated_draft_clearing() {
+        assert!(publish_verify_visible(true, false));
+        assert!(publish_verify_visible(true, true));
+        assert!(!publish_verify_visible(false, false));
+        assert!(!publish_verify_visible(false, true));
     }
 
     #[test]

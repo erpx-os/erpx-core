@@ -26,7 +26,7 @@ pub const DECISIONS: [&str; 4] = [
 pub const REVIEW_DECISIONS: [&str; 2] = ["publish-approved", "publish-denied"];
 pub const FUNDINGS: [&str; 4] = ["erpx", "byok", "local", "simulation"];
 const OUTCOMES: [&str; 3] = ["allowed", "requires-review", "denied"];
-const GATE_REASONS: [&str; 9] = [
+const GATE_REASONS: [&str; 12] = [
     "identity-mismatch",
     "high-impact",
     "publish-denied",
@@ -36,6 +36,9 @@ const GATE_REASONS: [&str; 9] = [
     "missing-actor",
     "money-write-denied",
     "approved-to-publish",
+    "approval-route-not-satisfied",
+    "self-approval-denied",
+    "invalid-approval-routes",
 ];
 const IMPACT_LEVELS: [&str; 4] = ["low", "medium", "high", "unknown"];
 const IMPACT_REASONS: [&str; 23] = [
@@ -1212,6 +1215,17 @@ fn gate_of(
             return Err(malformed());
         }
         reasons.push(reason.to_owned());
+    }
+    if outcome == "allowed"
+        && (reason != "approved-to-publish"
+            || decision != "publish-approved"
+            || !has_publish_permission
+            || actor_id
+                .as_deref()
+                .is_none_or(|actor| actor.trim().is_empty())
+            || version_in_use != published_version)
+    {
+        return Err(malformed());
     }
     Ok(PublishGate {
         outcome,
@@ -2392,6 +2406,49 @@ mod tests {
         .expect("money denied gate");
         assert_eq!(gate.outcome, "denied");
         assert_eq!(gate.reason, "money-write-denied");
+    }
+
+    #[test]
+    fn publish_gate_rejects_allowed_without_approval_proof() {
+        let publish = |body: String| {
+            let stub = Stub::new(vec![reply(200, &body)]);
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+            run(port.publish(&PublishInput {
+                draft: source(),
+                decision: "publish-approved".to_owned(),
+                version_in_use: Some(2),
+            }))
+        };
+        for body in [
+            gate_reply().replace("\"approved-to-publish\"", "\"publish-denied\""),
+            gate_reply().replace("\"decision\":\"publish-approved\"", "\"decision\":\"pending\""),
+            gate_reply().replace(
+                "\"hasPublishPermission\":true",
+                "\"hasPublishPermission\":false",
+            ),
+            gate_reply().replace("\"actorId\":\"actor-1\"", "\"actorId\":null"),
+            gate_reply().replace("\"actorId\":\"actor-1\"", "\"actorId\":\"  \""),
+            gate_reply().replace("\"versionInUse\":2", "\"versionInUse\":9"),
+        ] {
+            let error = publish(body).expect_err("allowed without approval proof rejected");
+            assert!(
+                matches!(error, MenuEditorError::Unavailable(_)),
+                "{error:?}"
+            );
+        }
+        for reason in [
+            "approval-route-not-satisfied",
+            "self-approval-denied",
+            "invalid-approval-routes",
+        ] {
+            let denied_reason = format!("\"{reason}\"");
+            let body = gate_reply()
+                .replace("\"allowed\"", "\"denied\"")
+                .replace("\"approved-to-publish\"", denied_reason.as_str());
+            let gate = publish(body).expect("approval-route denial parsed");
+            assert_eq!(gate.outcome, "denied");
+            assert_eq!(gate.reason, reason);
+        }
     }
 
     #[test]
