@@ -2,7 +2,7 @@ use super::graph_revision_postgres::PgGraphRevisionStore;
 use crate::domain::default_workflow::MAX_VERSION;
 use crate::domain::graph_checkpoint::CheckpointState;
 use crate::domain::graph_document::{EdgeKind, GraphDocument, NodeKind};
-use crate::domain::graph_join::{JoinScope, JoinState, JoinStatus};
+use crate::domain::graph_join::{JoinScope, JoinState, JoinStatus, MAX_BRANCHES, SCHEMA_VERSION};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
@@ -20,16 +20,29 @@ const LOCK_RUN: &str = "SELECT status,version,lease_token,lease_fence,lease_unti
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
 const RUN_PIN: &str = "SELECT version,lease_fence,output FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
-const MIGRATIONS_BY_RUN: &str = "SELECT from_version,to_version,migrated_output \
+const MIGRATIONS_BY_RUN: &str = "SELECT from_version,to_version,migrated_output,created_at \
  FROM workflow_graph_migrations WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY from_version";
 const JOINS_BY_RUN: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
  FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY node_id,iteration";
+const LATEST_ITERATION: &str = "SELECT max(iteration) FROM workflow_graph_joins \
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5";
 const INSERT_JOIN: &str = "INSERT INTO workflow_graph_joins(company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,'pending',0,1,$8,$8,NULL) \
  ON CONFLICT(company_id,product,workflow,run_key,node_id,iteration) DO NOTHING";
 const UPDATE_JOIN: &str = "UPDATE workflow_graph_joins SET state=$7,status=$8,revision=$9,version=$10,joined_at=$11,updated_at=$12 \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6 \
- AND revision=$13 AND version=$14 AND updated_at<=$12";
+ AND revision=$13 AND version=$14 AND updated_at<=$12 \
+ AND $9=jsonb_array_length($7->'receipts') AND $8=($7->>'status') \
+ AND (SELECT count(DISTINCT entry->>'key') FROM jsonb_array_elements($7->'receipts') AS entry)=jsonb_array_length($7->'receipts') \
+ AND (SELECT count(DISTINCT entry->>'branch') FROM jsonb_array_elements($7->'receipts') AS entry)=jsonb_array_length($7->'receipts') \
+ AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($7->'receipts') AS entry WHERE NOT ($7->'expected' @> jsonb_build_array(entry->>'branch'))) \
+ AND ($7->'expected') @> (state->'expected') AND (state->'expected') @> ($7->'expected') AND jsonb_array_length($7->'expected')=jsonb_array_length(state->'expected') AND $7->'scope'=state->'scope' \
+ AND $7->'receipts' @> (state->'receipts') \
+ AND jsonb_array_length($7->'receipts')=jsonb_array_length(state->'receipts')+1 \
+ AND (SELECT count(DISTINCT entry->>'instance') FROM jsonb_array_elements($7->'receipts') AS entry)=1 \
+ AND ($8<>'joined' OR (jsonb_array_length($7->'receipts')=jsonb_array_length($7->'expected') \
+ AND jsonb_array_length(state->'receipts')+1=jsonb_array_length($7->'expected'))) \
+ AND ($8<>'pending' OR jsonb_array_length($7->'receipts')<jsonb_array_length($7->'expected'))";
 const STEPS_BY_BRANCH: &str = "SELECT company_id,product,workflow,run_key,join_id,iteration,branch_id,seq,step_key,node_id,next_node,output,lease_fence,created_at \
  FROM workflow_graph_branch_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND join_id=$5 AND iteration=$6 AND branch_id=$7 ORDER BY seq";
 const INSERT_BRANCH_STEP: &str = "INSERT INTO workflow_graph_branch_steps(company_id,product,workflow,run_key,join_id,iteration,branch_id,seq,step_key,node_id,next_node,output,lease_fence,created_at) \
@@ -87,6 +100,14 @@ fn revision_conflict() -> BusinessError {
         FailureKind::Conflict,
         "GRAPH_JOIN_REVISION_CONFLICT",
         "The graph join changed; reload it and retry the receipt.",
+    )
+}
+
+fn epoch_stale_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_JOIN_EPOCH_STALE",
+        "The graph join was forked under a superseded graph revision; fork a new iteration under the current revision.",
     )
 }
 
@@ -480,8 +501,8 @@ async fn fetch_join(
 
 struct LockedRun {
     status: String,
-    record_version: i64,
     graph_revision: i64,
+    latest_migration_at: Option<i64>,
     lease_token: Option<String>,
     lease_fence: i64,
     lease_until: Option<i64>,
@@ -492,6 +513,61 @@ struct SuccessorLink {
     from_version: i64,
     to_version: i64,
     migrated: CheckpointState,
+    created_at: i64,
+}
+
+fn epoch_stale(join_created_at: i64, latest_migration_at: Option<i64>) -> bool {
+    latest_migration_at.is_some_and(|at| join_created_at <= at)
+}
+
+fn require_current_epoch(
+    join: &GraphJoin,
+    latest_migration_at: Option<i64>,
+) -> Result<(), Error> {
+    if epoch_stale(join.created_at, latest_migration_at) {
+        Err(epoch_stale_conflict().into())
+    } else {
+        Ok(())
+    }
+}
+
+fn latest_migration_at(links: &[SuccessorLink]) -> Option<i64> {
+    links.iter().map(|link| link.created_at).max()
+}
+
+fn iteration_stale(iteration: u32, latest: Option<u32>) -> bool {
+    latest.is_some_and(|latest| iteration < latest)
+}
+
+fn require_latest_iteration(join: &GraphJoin, latest: Option<u32>) -> Result<(), Error> {
+    if iteration_stale(join.iteration, latest) {
+        Err(epoch_stale_conflict().into())
+    } else {
+        Ok(())
+    }
+}
+
+async fn latest_iteration(
+    connection: &mut PgConnection,
+    scope: &GraphJoinScope,
+) -> Result<Option<u32>, Error> {
+    let latest: Option<i64> = sqlx::query_scalar(LATEST_ITERATION)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .bind(&scope.node_id)
+        .fetch_one(&mut *connection)
+        .await?;
+    let Some(latest) = latest else {
+        return Ok(None);
+    };
+    if latest < 0 || !valid_revision(latest) {
+        return Err(source_invalid().into());
+    }
+    u32::try_from(latest)
+        .map(Some)
+        .map_err(|_| source_invalid().into())
 }
 
 fn checkpoint_of(output: &Value) -> Result<Option<CheckpointState>, Error> {
@@ -564,11 +640,16 @@ async fn fetch_successors(
     let mut links = Vec::with_capacity(rows.len());
     for row in &rows {
         let migrated_output: Value = row.try_get("migrated_output")?;
+        let created_at: i64 = row.try_get("created_at")?;
+        if created_at <= 0 {
+            return Err(source_invalid().into());
+        }
         links.push(SuccessorLink {
             from_version: row.try_get("from_version")?,
             to_version: row.try_get("to_version")?,
             migrated: CheckpointState::parse(&migrated_output.to_string())
                 .map_err(|_| source_invalid())?,
+            created_at,
         });
     }
     Ok(links)
@@ -579,9 +660,11 @@ async fn authoritative_revision(
     scope: &GraphJoinScope,
     record_version: i64,
     output: &Value,
-) -> Result<i64, Error> {
+) -> Result<(i64, Option<i64>), Error> {
     let successors = fetch_successors(connection, scope).await?;
-    effective_revision(scope, record_version, output, &successors)
+    let latest_migration_at = latest_migration_at(&successors);
+    let effective = effective_revision(scope, record_version, output, &successors)?;
+    Ok((effective, latest_migration_at))
 }
 
 fn deny_terminal(run: &LockedRun) -> Result<(), Error> {
@@ -643,11 +726,12 @@ async fn lock_run(
     if !is_terminal_run(&status) && !is_active_run(&status) {
         return Err(source_invalid().into());
     }
-    let graph_revision = authoritative_revision(connection, scope, record_version, &output).await?;
+    let (graph_revision, latest_migration_at) =
+        authoritative_revision(connection, scope, record_version, &output).await?;
     Ok(LockedRun {
         status,
-        record_version,
         graph_revision,
+        latest_migration_at,
         lease_token: row.try_get("lease_token")?,
         lease_fence: row.try_get("lease_fence")?,
         lease_until: row.try_get("lease_until")?,
@@ -681,7 +765,11 @@ async fn update_join(
         .bind(join.version)
         .execute(&mut *connection)
         .await?;
-    if result.rows_affected() == 1 {
+    join_updated(result.rows_affected())
+}
+
+fn join_updated(rows: u64) -> Result<(), Error> {
+    if rows == 1 {
         Ok(())
     } else {
         Err(revision_conflict().into())
@@ -757,7 +845,7 @@ pub enum GraphBranchStepAppend {
 #[derive(Clone, Debug, PartialEq)]
 enum StepDisposition {
     New,
-    Replay(GraphBranchStep),
+    Replay(Box<GraphBranchStep>),
     Conflict,
     CursorConflict,
     Discontinuous,
@@ -768,15 +856,13 @@ fn branch_region<'a>(
     join_id: &str,
     branch_id: &str,
 ) -> Option<HashSet<&'a str>> {
-    let split = document
-        .nodes
-        .iter()
-        .find(|node| node.kind == NodeKind::Split && document.join_target(&node.id) == Some(join_id))?;
+    let split = document.nodes.iter().find(|node| {
+        node.kind == NodeKind::Split && document.join_target(&node.id) == Some(join_id)
+    })?;
     if branch_id == join_id
-        || !document
-            .edges
-            .iter()
-            .any(|edge| edge.kind == EdgeKind::Next && edge.from == split.id && edge.to == branch_id)
+        || !document.edges.iter().any(|edge| {
+            edge.kind == EdgeKind::Next && edge.from == split.id && edge.to == branch_id
+        })
     {
         return None;
     }
@@ -845,7 +931,7 @@ fn step_disposition(
             && found.next_node.as_deref() == next_node
             && found.output == *output;
         return if same && found.seq == expected_seq + 1 {
-            StepDisposition::Replay(found.clone())
+            StepDisposition::Replay(Box::new(found.clone()))
         } else if same {
             StepDisposition::CursorConflict
         } else {
@@ -981,7 +1067,11 @@ fn step_from_stored(
     Ok(step)
 }
 
-fn step_from_row(scope: &GraphJoinScope, branch_id: &str, row: &PgRow) -> Result<GraphBranchStep, Error> {
+fn step_from_row(
+    scope: &GraphJoinScope,
+    branch_id: &str,
+    row: &PgRow,
+) -> Result<GraphBranchStep, Error> {
     let stored_company: String = row.try_get("company_id")?;
     let stored_product: String = row.try_get("product")?;
     let stored_workflow: String = row.try_get("workflow")?;
@@ -1048,7 +1138,13 @@ async fn fetch_pinned_document(
         return Err(source_invalid().into());
     }
     let Some(revision) = PgGraphRevisionStore::new()
-        .revision(connection, &scope.company, &scope.product, &scope.workflow, version)
+        .revision(
+            connection,
+            &scope.company,
+            &scope.product,
+            &scope.workflow,
+            version,
+        )
         .await?
     else {
         return Err(source_invalid().into());
@@ -1066,7 +1162,7 @@ async fn fetch_pinned_document(
 async fn fetch_run_pin(
     connection: &mut PgConnection,
     scope: &GraphJoinScope,
-) -> Result<(i64, i64), Error> {
+) -> Result<(i64, i64, Option<i64>), Error> {
     let row = sqlx::query(RUN_PIN)
         .bind(scope.company.as_str())
         .bind(&scope.product)
@@ -1080,11 +1176,12 @@ async fn fetch_run_pin(
     let record_version: i64 = row.try_get("version")?;
     let lease_fence: i64 = row.try_get("lease_fence")?;
     let output: Value = row.try_get("output")?;
-    if !valid_version(record_version) || lease_fence < 0 || lease_fence > MAX_VERSION {
+    if !valid_version(record_version) || !(0..=MAX_VERSION).contains(&lease_fence) {
         return Err(source_invalid().into());
     }
-    let graph_revision = authoritative_revision(connection, scope, record_version, &output).await?;
-    Ok((graph_revision, lease_fence))
+    let (graph_revision, latest_migration_at) =
+        authoritative_revision(connection, scope, record_version, &output).await?;
+    Ok((graph_revision, lease_fence, latest_migration_at))
 }
 
 async fn require_steps_complete(
@@ -1101,10 +1198,7 @@ async fn require_steps_complete(
 
 fn require_replayable(join: &GraphJoin) -> Result<(), Error> {
     let resumed = join.state.resume().map_err(|_| source_invalid())?;
-    if resumed != join.state
-        || join.status != status_of(&join.state)
-        || join.validate().is_err()
-    {
+    if resumed != join.state || join.status != status_of(&join.state) || join.validate().is_err() {
         return Err(source_invalid().into());
     }
     Ok(())
@@ -1120,6 +1214,216 @@ fn receipt_branches(state: &JoinState) -> Vec<&str> {
 
 fn legacy_receipt_blocked(join: &GraphJoin, branch: &str, steps: &[GraphBranchStep]) -> bool {
     steps.is_empty() && join.state.branch_received(branch)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn genuine_legacy_receipts(
+    company: &str,
+    product: &str,
+    workflow: &str,
+    run_key: &str,
+    node_id: &str,
+    iteration: i64,
+    state_json: &Value,
+    status: &str,
+    revision: i64,
+    version: i64,
+    created_at: i64,
+    updated_at: i64,
+    joined_at: Option<i64>,
+) -> bool {
+    if iteration < 0
+        || !valid_revision(iteration)
+        || !valid_status(status)
+        || !valid_revision(revision)
+        || version != revision + 1
+        || created_at <= 0
+        || updated_at < created_at
+    {
+        return false;
+    }
+    let Some(company_id) = CompanyId::new(company.to_owned()).ok() else {
+        return false;
+    };
+    let Ok(iteration_u32) = u32::try_from(iteration) else {
+        return false;
+    };
+    let row_scope = GraphJoinScope {
+        company: company_id,
+        product: product.to_owned(),
+        workflow: workflow.to_owned(),
+        run_key: run_key.to_owned(),
+        node_id: node_id.to_owned(),
+        iteration: iteration_u32,
+    };
+    if row_scope.validate().is_err() {
+        return false;
+    }
+    let Some(state) = state_json.as_object() else {
+        return false;
+    };
+    if state.len() != 6
+        || !["version", "scope", "expected", "receipts", "revision", "status"]
+            .iter()
+            .all(|field| state.contains_key(*field))
+        || state["version"].as_u64() != Some(u64::from(SCHEMA_VERSION))
+    {
+        return false;
+    }
+    let Some(scope) = state["scope"].as_object() else {
+        return false;
+    };
+    if scope.len() != 4
+        || !["tenantId", "runId", "nodeId", "iteration"]
+            .iter()
+            .all(|field| scope.contains_key(*field))
+        || scope["tenantId"].as_str() != Some(company)
+        || scope["runId"].as_str() != Some(run_key)
+        || scope["nodeId"].as_str() != Some(node_id)
+        || scope["iteration"].as_u64() != u64::try_from(iteration).ok()
+    {
+        return false;
+    }
+    let Some(expected_values) = state["expected"].as_array() else {
+        return false;
+    };
+    if expected_values.is_empty() || expected_values.len() > MAX_BRANCHES {
+        return false;
+    }
+    let mut expected: Vec<&str> = Vec::with_capacity(expected_values.len());
+    for value in expected_values {
+        let Some(branch) = value.as_str() else {
+            return false;
+        };
+        if !valid_node(branch) {
+            return false;
+        }
+        expected.push(branch);
+    }
+    expected.sort_unstable();
+    if expected.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return false;
+    }
+    let Some(receipt_values) = state["receipts"].as_array() else {
+        return false;
+    };
+    if receipt_values.is_empty() || receipt_values.len() > expected.len() {
+        return false;
+    }
+    let mut receipts: Vec<(&str, &str)> = Vec::with_capacity(receipt_values.len());
+    for value in receipt_values {
+        let Some(receipt) = value.as_object() else {
+            return false;
+        };
+        if receipt.len() != 2
+            || !receipt.contains_key("branch")
+            || !receipt.contains_key("key")
+        {
+            return false;
+        }
+        let (Some(branch), Some(key)) = (receipt["branch"].as_str(), receipt["key"].as_str())
+        else {
+            return false;
+        };
+        if !valid_node(branch) || !valid_node(key) {
+            return false;
+        }
+        receipts.push((branch, key));
+    }
+    receipts.sort_by(|left, right| left.0.cmp(right.0));
+    if receipts.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+        return false;
+    }
+    let mut keys: Vec<&str> = receipts.iter().map(|receipt| receipt.1).collect();
+    keys.sort_unstable();
+    if keys.windows(2).any(|pair| pair[0] == pair[1])
+        || receipts
+            .iter()
+            .any(|receipt| expected.binary_search(&receipt.0).is_err())
+    {
+        return false;
+    }
+    if state["revision"].as_u64() != Some(receipts.len() as u64)
+        || state["revision"].as_u64() != u64::try_from(revision).ok()
+    {
+        return false;
+    }
+    let joined = receipts.len() == expected.len();
+    let derived = if joined { "joined" } else { "pending" };
+    state["status"].as_str() == Some(derived)
+        && status == derived
+        && times_coherent(status, joined_at, created_at, joined)
+}
+
+async fn check_legacy_row(
+    connection: &mut PgConnection,
+    row: &PgRow,
+    document: &GraphDocument,
+    lease_fence: i64,
+) -> Result<(), Error> {
+    let company: String = row.try_get("company_id")?;
+    let product: String = row.try_get("product")?;
+    let workflow: String = row.try_get("workflow")?;
+    let run_key: String = row.try_get("run_key")?;
+    let node_id: String = row.try_get("node_id")?;
+    let iteration: i64 = row.try_get("iteration")?;
+    let state_json: Value = row.try_get("state")?;
+    let status: String = row.try_get("status")?;
+    let revision: i64 = row.try_get("revision")?;
+    let version: i64 = row.try_get("version")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
+    let joined_at: Option<i64> = row.try_get("joined_at")?;
+    if !genuine_legacy_receipts(
+        &company,
+        &product,
+        &workflow,
+        &run_key,
+        &node_id,
+        iteration,
+        &state_json,
+        &status,
+        revision,
+        version,
+        created_at,
+        updated_at,
+        joined_at,
+    ) {
+        return Ok(());
+    }
+    let blocked = || Error::from(legacy_receipts_blocked());
+    let scope = GraphJoinScope {
+        company: CompanyId::new(company).map_err(|_| source_invalid())?,
+        product,
+        workflow,
+        run_key,
+        node_id,
+        iteration: u32::try_from(iteration).map_err(|_| source_invalid())?,
+    };
+    if scope.validate().is_err() {
+        return Err(blocked());
+    }
+    let Some(receipts) = state_json["receipts"].as_array() else {
+        return Err(blocked());
+    };
+    let mut branches = Vec::with_capacity(receipts.len());
+    for receipt in receipts {
+        let Some(branch) = receipt["branch"].as_str() else {
+            return Err(blocked());
+        };
+        branches.push(branch.to_owned());
+    }
+    if branches.is_empty() {
+        return Err(blocked());
+    }
+    for branch in &branches {
+        let steps = fetch_branch_steps(connection, &scope, branch).await?;
+        if steps.is_empty() {
+            return Err(blocked());
+        }
+        steps_proven(document, &scope.node_id, branch, &steps, lease_fence)?;
+    }
+    Err(blocked())
 }
 
 async fn require_receipts_proven(
@@ -1161,9 +1465,11 @@ impl PgGraphJoinStore {
         let locked = lock_run(connection, scope).await?;
         deny_terminal(&locked)?;
         require_owner(&locked, owner_token, db_now(connection).await?)?;
-        if let Some(existing) = fetch_join(connection, scope, false).await? {
-            if existing.state.expected() == proposed.expected() {
-                require_replayable(&existing)?;
+        if let Some(existing) = fetch_join(connection, scope, false).await?
+            && existing.state.expected() == proposed.expected()
+        {
+            require_replayable(&existing)?;
+            if !epoch_stale(existing.created_at, locked.latest_migration_at) {
                 require_receipts_proven(
                     connection,
                     scope,
@@ -1172,8 +1478,14 @@ impl PgGraphJoinStore {
                     locked.lease_fence,
                 )
                 .await?;
-                return Ok((existing, GraphJoinFork::Replayed));
             }
+            return Ok((existing, GraphJoinFork::Replayed));
+        }
+        if epoch_stale(now, locked.latest_migration_at) {
+            return Err(epoch_stale_conflict().into());
+        }
+        if iteration_stale(scope.iteration, latest_iteration(connection, scope).await?) {
+            return Err(epoch_stale_conflict().into());
         }
         let result = sqlx::query(INSERT_JOIN)
             .bind(scope.company.as_str())
@@ -1212,14 +1524,16 @@ impl PgGraphJoinStore {
             return Err(conflict().into());
         }
         require_replayable(&existing)?;
-        require_receipts_proven(
-            connection,
-            scope,
-            &existing.state,
-            locked.graph_revision,
-            locked.lease_fence,
-        )
-        .await?;
+        if !epoch_stale(existing.created_at, locked.latest_migration_at) {
+            require_receipts_proven(
+                connection,
+                scope,
+                &existing.state,
+                locked.graph_revision,
+                locked.lease_fence,
+            )
+            .await?;
+        }
         Ok((existing, GraphJoinFork::Replayed))
     }
 
@@ -1269,8 +1583,18 @@ impl PgGraphJoinStore {
     ) -> Result<(), Error> {
         require_transaction(connection)?;
         scope.validate()?;
-        let (graph_revision, lease_fence) = fetch_run_pin(connection, scope).await?;
+        let (graph_revision, lease_fence, _) = fetch_run_pin(connection, scope).await?;
         let document = fetch_pinned_document(connection, scope, graph_revision).await?;
+        let rows = sqlx::query(JOINS_BY_RUN)
+            .bind(scope.company.as_str())
+            .bind(&scope.product)
+            .bind(&scope.workflow)
+            .bind(&scope.run_key)
+            .fetch_all(&mut *connection)
+            .await?;
+        for row in &rows {
+            check_legacy_row(connection, row, &document, lease_fence).await?;
+        }
         for join in self.list_for_run(connection, scope).await? {
             require_replayable(&join)?;
             for branch in receipt_branches(&join.state) {
@@ -1320,22 +1644,49 @@ impl PgGraphJoinStore {
         let Some(join) = fetch_join(connection, scope, true).await? else {
             return Err(not_found().into());
         };
-        if !join.state.expected().iter().any(|branch| branch == branch_id) {
+        if !join
+            .state
+            .expected()
+            .iter()
+            .any(|branch| branch == branch_id)
+        {
             return Err(step_invalid().into());
         }
+        let existing = fetch_branch_steps(connection, scope, branch_id).await?;
+        let disposition = step_disposition(
+            &existing,
+            branch_id,
+            expected_seq,
+            step_key,
+            node_id,
+            next_node,
+            output,
+        );
+        if let StepDisposition::Replay(step) = &disposition
+            && epoch_stale(join.created_at, locked.latest_migration_at)
+        {
+            require_unreceived(&join.state, branch_id)?;
+            return Ok((*step.clone(), GraphBranchStepAppend::Replayed));
+        }
+        require_current_epoch(&join, locked.latest_migration_at)?;
         let document = fetch_pinned_document(connection, scope, locked.graph_revision).await?;
         validate_step_edge(&document, &scope.node_id, branch_id, node_id, next_node)?;
-        let existing = fetch_branch_steps(connection, scope, branch_id).await?;
         for step in &existing {
             if step.lease_fence > locked.lease_fence {
                 return Err(source_invalid().into());
             }
-            validate_step_edge(&document, &scope.node_id, branch_id, &step.node_id, step.next_node.as_deref())?;
+            validate_step_edge(
+                &document,
+                &scope.node_id,
+                branch_id,
+                &step.node_id,
+                step.next_node.as_deref(),
+            )?;
         }
-        match step_disposition(&existing, branch_id, expected_seq, step_key, node_id, next_node, output) {
+        match disposition {
             StepDisposition::Replay(step) => {
                 require_unreceived(&join.state, branch_id)?;
-                Ok((step, GraphBranchStepAppend::Replayed))
+                Ok((*step, GraphBranchStepAppend::Replayed))
             }
             StepDisposition::Conflict => Err(step_conflict().into()),
             StepDisposition::CursorConflict => Err(cursor_conflict().into()),
@@ -1343,6 +1694,7 @@ impl PgGraphJoinStore {
             StepDisposition::New => {
                 require_running(&locked)?;
                 require_unreceived(&join.state, branch_id)?;
+                require_latest_iteration(&join, latest_iteration(connection, scope).await?)?;
                 let step = GraphBranchStep {
                     company: scope.company.clone(),
                     product: scope.product.clone(),
@@ -1400,14 +1752,25 @@ impl PgGraphJoinStore {
         let Some(join) = fetch_join(connection, scope, false).await? else {
             return Err(not_found().into());
         };
-        if !join.state.expected().iter().any(|branch| branch == branch_id) {
+        if !join
+            .state
+            .expected()
+            .iter()
+            .any(|branch| branch == branch_id)
+        {
             return Err(step_invalid().into());
         }
-        let (graph_revision, _) = fetch_run_pin(connection, scope).await?;
+        let (graph_revision, _, _) = fetch_run_pin(connection, scope).await?;
         let document = fetch_pinned_document(connection, scope, graph_revision).await?;
         let steps = fetch_branch_steps(connection, scope, branch_id).await?;
         for step in &steps {
-            validate_step_edge(&document, &scope.node_id, branch_id, &step.node_id, step.next_node.as_deref())?;
+            validate_step_edge(
+                &document,
+                &scope.node_id,
+                branch_id,
+                &step.node_id,
+                step.next_node.as_deref(),
+            )?;
         }
         Ok(steps)
     }
@@ -1438,13 +1801,31 @@ impl PgGraphJoinStore {
         };
         let resumed = join.state.resume().map_err(|_| source_invalid())?;
         let next = resumed.receive(expected_revision, &domain, branch, key)?;
-        require_steps_complete(connection, scope, branch, locked.graph_revision, locked.lease_fence)
-            .await?;
         if next.revision() == resumed.revision() {
+            if !epoch_stale(join.created_at, locked.latest_migration_at) {
+                require_receipts_proven(
+                    connection,
+                    scope,
+                    &next,
+                    locked.graph_revision,
+                    locked.lease_fence,
+                )
+                .await?;
+            }
             require_replayable(&join)?;
             join.state = resumed;
             return Ok((join, GraphJoinReceive::Replayed));
         }
+        require_current_epoch(&join, locked.latest_migration_at)?;
+        require_latest_iteration(&join, latest_iteration(connection, scope).await?)?;
+        require_receipts_proven(
+            connection,
+            scope,
+            &next,
+            locked.graph_revision,
+            locked.lease_fence,
+        )
+        .await?;
         let revision = revision_i64(next.revision())?;
         let status = status_of(&next);
         let joined_at = if next.is_joined() { Some(now) } else { None };
@@ -1518,13 +1899,13 @@ mod tests {
 
     fn joined() -> GraphJoin {
         let mut join = pending();
-        join.state = join
-            .state
-            .receive(0, &domain(), "a", "k1")
+        let start = join.state.clone();
+        join.state = start
+            .receive(0, &domain(), "a", &start.token("a"))
             .unwrap()
-            .receive(1, &domain(), "b", "k2")
+            .receive(1, &domain(), "b", &start.token("b"))
             .unwrap()
-            .receive(2, &domain(), "c", "k3")
+            .receive(2, &domain(), "c", &start.token("c"))
             .unwrap();
         join.status = "joined".to_owned();
         join.revision = 3;
@@ -1659,11 +2040,16 @@ mod tests {
             None,
         );
         assert_eq!(code(result), "GRAPH_JOIN_SOURCE_INVALID");
+        let probe = JoinState::fork(domain(), &["a", "b"]).unwrap();
+        let probe = probe
+            .receive(0, &domain(), "a", &probe.token("a"))
+            .unwrap();
+        let instance = probe.receipts()[0].instance().to_owned();
         let duplicate_branch = json!({
             "version": 1,
             "scope": {"tenantId": "company-1", "runId": "run-key-1", "nodeId": "join-1", "iteration": 0},
             "expected": ["a", "b"],
-            "receipts": [{"branch": "a", "key": "k1"}, {"branch": "a", "key": "k2"}],
+            "receipts": [{"branch": "a", "key": probe.token("a"), "instance": instance}, {"branch": "a", "key": probe.token("b"), "instance": instance}],
             "revision": 2,
             "status": "pending"
         });
@@ -1730,16 +2116,160 @@ mod tests {
     }
 
     #[test]
+    fn join_update_sql_atomically_guards_sibling_tokens_and_final_arrival() {
+        assert!(
+            UPDATE_JOIN.contains("$9=jsonb_array_length($7->'receipts')"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(UPDATE_JOIN.contains("$8=($7->>'status')"), "{UPDATE_JOIN}");
+        assert!(
+            UPDATE_JOIN.contains("count(DISTINCT entry->>'key')"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains("count(DISTINCT entry->>'branch')"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains("jsonb_array_length(state->'receipts')+1=jsonb_array_length($7->'expected')"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains("jsonb_array_length($7->'receipts')<jsonb_array_length($7->'expected')"),
+            "{UPDATE_JOIN}"
+        );
+        let start = pending().state;
+        let partial = start
+            .receive(0, &domain(), "a", &start.token("a"))
+            .unwrap()
+            .receive(1, &domain(), "b", &start.token("b"))
+            .unwrap();
+        let keys: Vec<String> = partial
+            .receipts()
+            .iter()
+            .map(|receipt| receipt.key().to_owned())
+            .collect();
+        assert_eq!(keys, [start.token("a"), start.token("b")]);
+        assert_eq!(
+            code(partial.receive(2, &domain(), "c", &start.token("a")).map_err(Error::from)),
+            "GRAPH_JOIN_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code(partial.receive(1, &domain(), "c", &start.token("c")).map_err(Error::from)),
+            "GRAPH_JOIN_REVISION_CONFLICT"
+        );
+        let joined = partial.receive(2, &domain(), "c", &start.token("c")).unwrap();
+        assert!(joined.is_joined());
+        assert_eq!(joined.receipts().len(), joined.expected().len());
+    }
+
+    #[test]
+    fn join_update_sql_binds_arrival_to_stored_instance_without_second_release() {
+        assert!(
+            UPDATE_JOIN.contains("($7->'expected') @> (state->'expected')")
+                && UPDATE_JOIN.contains("(state->'expected') @> ($7->'expected')")
+                && UPDATE_JOIN.contains(
+                    "jsonb_array_length($7->'expected')=jsonb_array_length(state->'expected')"
+                ),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains("$7->'scope'=state->'scope'"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains("$7->'receipts' @> (state->'receipts')"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains(
+                "jsonb_array_length($7->'receipts')=jsonb_array_length(state->'receipts')+1"
+            ),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains("count(DISTINCT entry->>'instance')"),
+            "{UPDATE_JOIN}"
+        );
+        let start = JoinState::fork(domain(), &["a", "b"]).unwrap();
+        let recorded = start
+            .receive(0, &domain(), "a", &start.token("a"))
+            .unwrap();
+        assert!(!recorded.is_joined());
+        assert_eq!(recorded.receipts().len(), 1);
+        let joined_state = recorded
+            .receive(1, &domain(), "b", &start.token("b"))
+            .unwrap();
+        assert!(joined_state.is_joined());
+        assert_eq!(joined_state.receipts().len(), 2);
+        let duplicate = joined_state
+            .receive(0, &domain(), "b", &start.token("b"))
+            .unwrap();
+        assert_eq!(duplicate, joined_state);
+        assert_eq!(duplicate.revision(), joined_state.revision());
+        assert_eq!(duplicate.receipts().len(), joined_state.receipts().len());
+    }
+
+    #[test]
+    fn repeated_or_ghost_branch_token_cannot_satisfy_join_twice() {
+        assert!(
+            UPDATE_JOIN.contains("NOT EXISTS (SELECT 1 FROM jsonb_array_elements($7->'receipts')"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            UPDATE_JOIN.contains("$7->'expected' @> jsonb_build_array(entry->>'branch')"),
+            "{UPDATE_JOIN}"
+        );
+        let start = pending().state;
+        assert_eq!(
+            code(start.receive(0, &domain(), "ghost", &start.token("ghost")).map_err(Error::from)),
+            "GRAPH_JOIN_BRANCH_UNKNOWN"
+        );
+        let partial = start.receive(0, &domain(), "a", &start.token("a")).unwrap();
+        assert_eq!(
+            code(partial.receive(1, &domain(), "b", &start.token("a")).map_err(Error::from)),
+            "GRAPH_JOIN_REVISION_CONFLICT"
+        );
+        let replayed = partial.receive(7, &domain(), "a", &start.token("a")).unwrap();
+        assert_eq!(replayed, partial);
+        assert_eq!(replayed.receipts().len(), 1);
+        assert!(!replayed.is_joined());
+    }
+
+    #[test]
+    fn join_update_sql_parenthesizes_containment_rhs_for_arrow_precedence() {
+        assert!(
+            UPDATE_JOIN.contains("$7->'receipts' @> (state->'receipts')"),
+            "{UPDATE_JOIN}"
+        );
+        assert!(
+            !UPDATE_JOIN.contains("$7->'receipts' @> state->'receipts'"),
+            "{UPDATE_JOIN}"
+        );
+    }
+
+    #[test]
+    fn terminal_join_update_requires_exactly_one_row() {
+        let terminal = joined();
+        assert!(terminal.state.is_joined());
+        assert!(terminal.validate().is_ok());
+        assert_eq!(stored(&terminal).unwrap(), terminal);
+        assert!(join_updated(1).is_ok());
+        assert_eq!(code(join_updated(0)), "GRAPH_JOIN_REVISION_CONFLICT");
+        assert_eq!(code(join_updated(2)), "GRAPH_JOIN_REVISION_CONFLICT");
+    }
+
+    #[test]
     fn store_constructs_as_default() {
-        assert_eq!(PgGraphJoinStore::new(), PgGraphJoinStore::default());
+        assert_eq!(PgGraphJoinStore::new(), PgGraphJoinStore);
         assert!(scope().validate().is_ok());
     }
 
     fn locked_run() -> LockedRun {
         LockedRun {
             status: "running".to_owned(),
-            record_version: 1,
             graph_revision: 1,
+            latest_migration_at: None,
             lease_token: Some(hash_token("owner-1-token-0001")),
             lease_fence: 1,
             lease_until: Some(200),
@@ -1851,7 +2381,12 @@ mod tests {
         .unwrap()
     }
 
-    fn branch_step(seq: i64, step_key: &str, node_id: &str, next_node: Option<&str>) -> GraphBranchStep {
+    fn branch_step(
+        seq: i64,
+        step_key: &str,
+        node_id: &str,
+        next_node: Option<&str>,
+    ) -> GraphBranchStep {
         GraphBranchStep {
             company: company(),
             product: "finance".into(),
@@ -1942,7 +2477,9 @@ mod tests {
             ("ghost", "a", Some("a2")),
         ] {
             assert_eq!(
-                code(validate_step_edge(&document, "join-1", branch_id, node_id, next)),
+                code(validate_step_edge(
+                    &document, "join-1", branch_id, node_id, next
+                )),
                 "GRAPH_JOIN_STEP_INVALID",
                 "{branch_id} {node_id} -> {next:?}"
             );
@@ -1969,11 +2506,14 @@ mod tests {
         assert!(chain_continues(&[], "a", "a"));
         assert!(!chain_continues(&[], "a", "a2"));
         assert!(!chain_continues(&[], "a", "b"));
-        assert!(chain_continues(&[first.clone()], "a", "a2"));
-        assert!(!chain_continues(&[first.clone()], "a", "b"));
+        assert!(chain_continues(std::slice::from_ref(&first), "a", "a2"));
+        assert!(!chain_continues(std::slice::from_ref(&first), "a", "b"));
         assert!(!chain_continues(&[first, second], "a", "a"));
         let wrong_root = branch_step(1, "k1", "a2", Some("join-1"));
-        assert_eq!(code(steps_coherent(&[wrong_root])), "GRAPH_JOIN_SOURCE_INVALID");
+        assert_eq!(
+            code(steps_coherent(&[wrong_root])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
     }
 
     #[test]
@@ -1987,7 +2527,7 @@ mod tests {
         );
         assert_eq!(
             step_disposition(&existing, "a", 0, "k1", "a", Some("a2"), &output),
-            StepDisposition::Replay(existing[0].clone())
+            StepDisposition::Replay(Box::new(existing[0].clone()))
         );
         assert_eq!(
             step_disposition(&existing, "a", 1, "k1", "a", Some("a2"), &output),
@@ -1998,7 +2538,15 @@ mod tests {
             StepDisposition::CursorConflict
         );
         assert_eq!(
-            step_disposition(&existing, "a", 0, "k1", "a", Some("a2"), &json!({ "ok": false })),
+            step_disposition(
+                &existing,
+                "a",
+                0,
+                "k1",
+                "a",
+                Some("a2"),
+                &json!({ "ok": false })
+            ),
             StepDisposition::Conflict
         );
         assert_eq!(
@@ -2048,7 +2596,9 @@ mod tests {
         }
         let pending_state = pending().state;
         assert!(require_unreceived(&pending_state, "a").is_ok());
-        let received = pending_state.receive(0, &domain(), "a", "k1").unwrap();
+        let received = pending_state
+            .receive(0, &domain(), "a", &pending_state.token("a"))
+            .unwrap();
         let received_before = received.clone();
         assert_eq!(
             code(require_unreceived(&received, "a")),
@@ -2064,7 +2614,7 @@ mod tests {
         let output = json!({ "ok": true });
         assert_eq!(
             step_disposition(&existing, "a", 0, "k1", "a", Some("a2"), &output),
-            StepDisposition::Replay(existing[0].clone())
+            StepDisposition::Replay(Box::new(existing[0].clone()))
         );
         assert_eq!(
             step_disposition(&existing, "a", 1, "k2", "a2", Some("join-1"), &output),
@@ -2079,16 +2629,28 @@ mod tests {
         assert!(steps_coherent(&[]).is_ok());
         assert!(steps_coherent(&[first.clone(), second.clone()]).is_ok());
         let gap = branch_step(3, "k2", "a2", Some("join-1"));
-        assert_eq!(code(steps_coherent(&[first.clone(), gap])), "GRAPH_JOIN_SOURCE_INVALID");
+        assert_eq!(
+            code(steps_coherent(&[first.clone(), gap])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
         let broken = branch_step(2, "k2", "b", Some("join-1"));
-        assert_eq!(code(steps_coherent(&[first.clone(), broken])), "GRAPH_JOIN_SOURCE_INVALID");
+        assert_eq!(
+            code(steps_coherent(&[first.clone(), broken])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
         let dup_key = branch_step(2, "k1", "a2", Some("join-1"));
-        assert_eq!(code(steps_coherent(&[first.clone(), dup_key])), "GRAPH_JOIN_SOURCE_INVALID");
+        assert_eq!(
+            code(steps_coherent(&[first.clone(), dup_key])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
         let regressed = GraphBranchStep {
             lease_fence: 0,
             ..branch_step(2, "k2", "a2", Some("join-1"))
         };
-        assert_eq!(code(steps_coherent(&[first, regressed])), "GRAPH_JOIN_SOURCE_INVALID");
+        assert_eq!(
+            code(steps_coherent(&[first, regressed])),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
         assert!(steps_coherent(&[second]).is_err());
     }
 
@@ -2158,19 +2720,43 @@ mod tests {
     #[test]
     fn branch_step_sql_is_scoped_ordered_and_pinned() {
         assert!(STEPS_BY_BRANCH.contains("join_id=$5"), "{STEPS_BY_BRANCH}");
-        assert!(STEPS_BY_BRANCH.contains("iteration=$6"), "{STEPS_BY_BRANCH}");
-        assert!(STEPS_BY_BRANCH.contains("branch_id=$7"), "{STEPS_BY_BRANCH}");
-        assert!(STEPS_BY_BRANCH.ends_with("ORDER BY seq"), "{STEPS_BY_BRANCH}");
+        assert!(
+            STEPS_BY_BRANCH.contains("iteration=$6"),
+            "{STEPS_BY_BRANCH}"
+        );
+        assert!(
+            STEPS_BY_BRANCH.contains("branch_id=$7"),
+            "{STEPS_BY_BRANCH}"
+        );
+        assert!(
+            STEPS_BY_BRANCH.ends_with("ORDER BY seq"),
+            "{STEPS_BY_BRANCH}"
+        );
         assert!(
             INSERT_BRANCH_STEP.contains("workflow_graph_branch_steps(company_id,product,workflow,run_key,join_id,iteration,branch_id,seq,step_key,node_id,next_node,output,lease_fence,created_at)"),
             "{INSERT_BRANCH_STEP}"
         );
-        assert!(INSERT_BRANCH_STEP.contains("VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)"), "{INSERT_BRANCH_STEP}");
+        assert!(
+            INSERT_BRANCH_STEP.contains("VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)"),
+            "{INSERT_BRANCH_STEP}"
+        );
         assert!(RUN_PIN.contains("version,lease_fence"), "{RUN_PIN}");
-        assert!(LOCK_RUN.contains("version,lease_token,lease_fence"), "{LOCK_RUN}");
-        assert_eq!(code(Err::<(), Error>(step_invalid().into())), "GRAPH_JOIN_STEP_INVALID");
-        assert_eq!(code(Err::<(), Error>(branch_received().into())), "GRAPH_JOIN_BRANCH_RECEIVED");
-        assert_eq!(code(Err::<(), Error>(run_not_running().into())), "GRAPH_JOIN_RUN_NOT_RUNNING");
+        assert!(
+            LOCK_RUN.contains("version,lease_token,lease_fence"),
+            "{LOCK_RUN}"
+        );
+        assert_eq!(
+            code(Err::<(), Error>(step_invalid().into())),
+            "GRAPH_JOIN_STEP_INVALID"
+        );
+        assert_eq!(
+            code(Err::<(), Error>(branch_received().into())),
+            "GRAPH_JOIN_BRANCH_RECEIVED"
+        );
+        assert_eq!(
+            code(Err::<(), Error>(run_not_running().into())),
+            "GRAPH_JOIN_RUN_NOT_RUNNING"
+        );
     }
 
     #[test]
@@ -2242,12 +2828,29 @@ mod tests {
     #[test]
     fn replay_proof_branches_follow_persisted_receipts() {
         assert!(receipt_branches(&pending().state).is_empty());
-        let received = pending()
-            .state
-            .receive(0, &domain(), "b", "k2")
-            .unwrap();
+        let start = pending().state;
+        let received = start.receive(0, &domain(), "b", &start.token("b")).unwrap();
         assert_eq!(receipt_branches(&received), ["b"]);
         assert_eq!(receipt_branches(&joined().state), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn receive_proof_covers_sibling_receipts_not_only_incoming_branch() {
+        let document = parallel_doc();
+        let start = pending().state;
+        let legacy = start.receive(0, &domain(), "a", &start.token("a")).unwrap();
+        let next = legacy.receive(1, &domain(), "b", &start.token("b")).unwrap();
+        assert_eq!(receipt_branches(&next), ["a", "b"]);
+        assert_eq!(
+            code(steps_proven(&document, "join-1", "a", &[], 1)),
+            "GRAPH_JOIN_STEP_INVALID"
+        );
+        let complete_b = [GraphBranchStep {
+            branch_id: "b".into(),
+            ..branch_step(1, "kb", "b", Some("join-1"))
+        }];
+        assert!(steps_proven(&document, "join-1", "b", &complete_b, 1).is_ok());
+        assert!(complete_b[0].validate().is_ok());
     }
 
     #[test]
@@ -2256,10 +2859,8 @@ mod tests {
         assert!(!legacy_receipt_blocked(&pending(), "a", &[]));
         assert!(!legacy_receipt_blocked(&pending(), "a", &steps));
         let mut legacy = pending();
-        legacy.state = pending()
-            .state
-            .receive(0, &domain(), "a", "k1")
-            .unwrap();
+        let start = pending().state;
+        legacy.state = start.receive(0, &domain(), "a", &start.token("a")).unwrap();
         legacy.revision = 1;
         legacy.version = 2;
         legacy.updated_at = 150;
@@ -2269,9 +2870,12 @@ mod tests {
         assert!(!legacy_receipt_blocked(&legacy, "b", &[]));
         for branch in ["a", "b", "c"] {
             assert!(legacy_receipt_blocked(&joined(), branch, &[]), "{branch}");
-            assert!(!legacy_receipt_blocked(&joined(), branch, &steps), "{branch}");
+            assert!(
+                !legacy_receipt_blocked(&joined(), branch, &steps),
+                "{branch}"
+            );
         }
-        let blocked = business(Err::<(), Error>(legacy_receipts_blocked().into()).unwrap_err());
+        let blocked = business(legacy_receipts_blocked().into());
         assert_eq!(blocked.kind, FailureKind::Conflict);
         assert_eq!(blocked.code, "GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED");
         assert_eq!(
@@ -2281,8 +2885,125 @@ mod tests {
     }
 
     #[test]
+    fn genuine_two_field_receipts_classify_legacy_only_when_fully_valid() {
+        fn legacy_json(join: &GraphJoin) -> Value {
+            let mut value = encode(&join.state).unwrap();
+            for receipt in value["receipts"].as_array_mut().unwrap() {
+                receipt.as_object_mut().unwrap().remove("instance");
+            }
+            value
+        }
+
+        fn classify(join: &GraphJoin, state: &Value) -> bool {
+            genuine_legacy_receipts(
+                join.company.as_str(),
+                &join.product,
+                &join.workflow,
+                &join.run_key,
+                &join.node_id,
+                i64::from(join.iteration),
+                state,
+                &join.status,
+                join.revision,
+                join.version,
+                join.created_at,
+                join.updated_at,
+                join.joined_at,
+            )
+        }
+
+        let mut one = pending();
+        let start = pending().state;
+        one.state = start.receive(0, &domain(), "a", &start.token("a")).unwrap();
+        one.revision = 1;
+        one.version = 2;
+        one.updated_at = 150;
+        assert!(classify(&one, &legacy_json(&one)));
+        assert!(classify(&joined(), &legacy_json(&joined())));
+        assert!(!classify(&pending(), &legacy_json(&pending())));
+        assert_eq!(
+            code(join_from_stored(
+                joined().company.as_str(),
+                &joined().product,
+                &joined().workflow,
+                &joined().run_key,
+                &joined().node_id,
+                i64::from(joined().iteration),
+                &legacy_json(&joined()),
+                &joined().status,
+                joined().revision,
+                joined().version,
+                joined().created_at,
+                joined().updated_at,
+                joined().joined_at,
+            )),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        let mut opaque = legacy_json(&one);
+        opaque["receipts"][0]["key"] = json!("k1");
+        assert!(classify(&one, &opaque));
+        assert_eq!(
+            code(join_from_stored(
+                one.company.as_str(),
+                &one.product,
+                &one.workflow,
+                &one.run_key,
+                &one.node_id,
+                i64::from(one.iteration),
+                &opaque,
+                &one.status,
+                one.revision,
+                one.version,
+                one.created_at,
+                one.updated_at,
+                one.joined_at,
+            )),
+            "GRAPH_JOIN_SOURCE_INVALID"
+        );
+        assert_eq!(
+            business(legacy_receipts_blocked().into()).code,
+            "GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED"
+        );
+        for key in ["", "has space"] {
+            let mut bad_key = legacy_json(&one);
+            bad_key["receipts"][0]["key"] = json!(key);
+            assert!(!classify(&one, &bad_key), "{key:?}");
+        }
+        let mut duplicate_key = legacy_json(&joined());
+        duplicate_key["receipts"][0]["key"] = json!("k1");
+        duplicate_key["receipts"][1]["key"] = json!("k1");
+        assert!(!classify(&joined(), &duplicate_key));
+        let mut unknown = legacy_json(&one);
+        unknown["receipts"][0]["branch"] = json!("z");
+        assert!(!classify(&one, &unknown));
+        let mut extra = legacy_json(&one);
+        extra["receipts"][0]["extra"] = json!(true);
+        assert!(!classify(&one, &extra));
+        let mut mixed = encode(&joined().state).unwrap();
+        mixed["receipts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("instance");
+        assert!(!classify(&joined(), &mixed));
+        let mut duplicate = legacy_json(&one);
+        let first = duplicate["receipts"][0].clone();
+        duplicate["receipts"].as_array_mut().unwrap().push(first);
+        assert!(!classify(&one, &duplicate));
+        let mut bad_revision = legacy_json(&one);
+        bad_revision["revision"] = json!(5);
+        assert!(!classify(&one, &bad_revision));
+        let mut bad_status = legacy_json(&joined());
+        bad_status["status"] = json!("pending");
+        assert!(!classify(&joined(), &bad_status));
+        let mut bad_scope = legacy_json(&one);
+        bad_scope["scope"]["nodeId"] = json!("join-2");
+        assert!(!classify(&one, &bad_scope));
+    }
+
+    #[test]
     fn replay_after_branch_received_by_join_winner_is_denied() {
-        let received = pending().state.receive(0, &domain(), "a", "k1").unwrap();
+        let start = pending().state;
+        let received = start.receive(0, &domain(), "a", &start.token("a")).unwrap();
         let existing = vec![
             branch_step(1, "k1", "a", Some("a2")),
             branch_step(2, "k2", "a2", Some("join-1")),
@@ -2290,7 +3011,7 @@ mod tests {
         let output = json!({ "ok": true });
         assert_eq!(
             step_disposition(&existing, "a", 1, "k2", "a2", Some("join-1"), &output),
-            StepDisposition::Replay(existing[1].clone())
+            StepDisposition::Replay(Box::new(existing[1].clone()))
         );
         assert_eq!(
             code(require_unreceived(&received, "a")),
@@ -2383,10 +3104,16 @@ mod tests {
             from_version: 1,
             to_version: 2,
             migrated: checkpoint(2),
+            created_at: 200,
         };
         assert_eq!(effective_revision(&scope(), 1, &json!({}), &[]).unwrap(), 1);
         assert_eq!(
-            code(effective_revision(&scope(), 1, &json!({}), std::slice::from_ref(&migrated))),
+            code(effective_revision(
+                &scope(),
+                1,
+                &json!({}),
+                std::slice::from_ref(&migrated)
+            )),
             "GRAPH_JOIN_SOURCE_INVALID"
         );
         assert_eq!(
@@ -2394,33 +3121,61 @@ mod tests {
             1
         );
         assert_eq!(
-            effective_revision(&scope(), 1, &checkpoint_output(2), std::slice::from_ref(&migrated)).unwrap(),
+            effective_revision(
+                &scope(),
+                1,
+                &checkpoint_output(2),
+                std::slice::from_ref(&migrated)
+            )
+            .unwrap(),
             2
         );
         assert_eq!(
-            code(effective_revision(&scope(), 1, &checkpoint_output(1), std::slice::from_ref(&migrated))),
+            code(effective_revision(
+                &scope(),
+                1,
+                &checkpoint_output(1),
+                std::slice::from_ref(&migrated)
+            )),
             "GRAPH_JOIN_SOURCE_INVALID"
         );
         assert_eq!(
-            code(effective_revision(&scope(), 1, &checkpoint_output(3), std::slice::from_ref(&migrated))),
+            code(effective_revision(
+                &scope(),
+                1,
+                &checkpoint_output(3),
+                std::slice::from_ref(&migrated)
+            )),
             "GRAPH_JOIN_SOURCE_INVALID"
         );
         let broken = SuccessorLink {
             from_version: 2,
             to_version: 3,
             migrated: checkpoint(3),
+            created_at: 300,
         };
         assert_eq!(
-            code(effective_revision(&scope(), 1, &checkpoint_output(2), &[broken])),
+            code(effective_revision(
+                &scope(),
+                1,
+                &checkpoint_output(2),
+                &[broken]
+            )),
             "GRAPH_JOIN_SOURCE_INVALID"
         );
         let forged = SuccessorLink {
             from_version: 1,
             to_version: 3,
             migrated: checkpoint(2),
+            created_at: 200,
         };
         assert_eq!(
-            code(effective_revision(&scope(), 1, &checkpoint_output(2), &[forged])),
+            code(effective_revision(
+                &scope(),
+                1,
+                &checkpoint_output(2),
+                &[forged]
+            )),
             "GRAPH_JOIN_SOURCE_INVALID"
         );
         assert_eq!(
@@ -2433,20 +3188,107 @@ mod tests {
         );
         assert!(LOCK_RUN.contains("output"), "{LOCK_RUN}");
         assert!(RUN_PIN.contains("output"), "{RUN_PIN}");
-        assert!(MIGRATIONS_BY_RUN.contains("workflow_graph_migrations"), "{MIGRATIONS_BY_RUN}");
-        assert!(MIGRATIONS_BY_RUN.contains("migrated_output"), "{MIGRATIONS_BY_RUN}");
+        assert!(
+            MIGRATIONS_BY_RUN.contains("workflow_graph_migrations"),
+            "{MIGRATIONS_BY_RUN}"
+        );
+        assert!(
+            MIGRATIONS_BY_RUN.contains("migrated_output"),
+            "{MIGRATIONS_BY_RUN}"
+        );
         let existing = vec![branch_step(1, "k1", "a", Some("join-1"))];
         let output = json!({ "ok": true });
         assert_eq!(
             step_disposition(&existing, "a", 0, "k1", "a", Some("join-1"), &output),
-            StepDisposition::Replay(existing[0].clone())
+            StepDisposition::Replay(Box::new(existing[0].clone()))
         );
         assert_eq!(
-            code(validate_step_edge(&parallel_doc(), "join-1", "a", "a", Some("join-1"))),
+            code(validate_step_edge(
+                &parallel_doc(),
+                "join-1",
+                "a",
+                "a",
+                Some("join-1")
+            )),
             "GRAPH_JOIN_STEP_INVALID"
         );
         assert!(validate_step_edge(&parallel_doc(), "join-1", "a", "a", Some("a2")).is_ok());
-        assert_eq!(locked_run().record_version, 1);
         assert_eq!(locked_run().graph_revision, 1);
+    }
+
+    #[test]
+    fn prior_split_epoch_join_cannot_attach_after_migration() {
+        let prior = pending();
+        assert_eq!(prior.created_at, 100);
+        assert!(!epoch_stale(prior.created_at, None));
+        assert!(require_current_epoch(&prior, None).is_ok());
+        assert!(epoch_stale(prior.created_at, Some(200)));
+        let stale = business(require_current_epoch(&prior, Some(200)).unwrap_err());
+        assert_eq!(stale.code, "GRAPH_JOIN_EPOCH_STALE");
+        assert_eq!(stale.kind, FailureKind::Conflict);
+        assert!(epoch_stale(prior.created_at, Some(100)));
+        let tie = business(require_current_epoch(&prior, Some(100)).unwrap_err());
+        assert_eq!(tie.code, "GRAPH_JOIN_EPOCH_STALE");
+        assert_eq!(tie.kind, FailureKind::Conflict);
+        assert!(!epoch_stale(prior.created_at, Some(50)));
+        assert!(require_current_epoch(&prior, Some(50)).is_ok());
+        let current = GraphJoin {
+            created_at: 300,
+            updated_at: 300,
+            ..pending()
+        };
+        assert!(require_current_epoch(&current, Some(200)).is_ok());
+        let links = [
+            SuccessorLink {
+                from_version: 1,
+                to_version: 2,
+                migrated: checkpoint(2),
+                created_at: 200,
+            },
+            SuccessorLink {
+                from_version: 2,
+                to_version: 3,
+                migrated: checkpoint(3),
+                created_at: 400,
+            },
+        ];
+        assert_eq!(latest_migration_at(&links), Some(400));
+        assert_eq!(latest_migration_at(&[]), None);
+        assert!(epoch_stale(current.created_at, latest_migration_at(&links)));
+        assert!(
+            MIGRATIONS_BY_RUN.contains("created_at"),
+            "{MIGRATIONS_BY_RUN}"
+        );
+        assert_eq!(locked_run().latest_migration_at, None);
+    }
+
+    #[test]
+    fn prior_iteration_join_cannot_receive_after_split_reentry() {
+        let prior = pending();
+        assert_eq!(prior.iteration, 0);
+        assert!(!iteration_stale(prior.iteration, None));
+        assert!(require_latest_iteration(&prior, None).is_ok());
+        assert!(require_latest_iteration(&prior, Some(0)).is_ok());
+        assert!(iteration_stale(prior.iteration, Some(1)));
+        let stale = business(require_latest_iteration(&prior, Some(1)).unwrap_err());
+        assert_eq!(stale.code, "GRAPH_JOIN_EPOCH_STALE");
+        assert_eq!(stale.kind, FailureKind::Conflict);
+        let current = GraphJoin {
+            iteration: 1,
+            state: JoinState::fork(
+                JoinScope::new("company-1", "run-key-1", "join-1", 1).unwrap(),
+                &["a", "b", "c"],
+            )
+            .unwrap(),
+            ..pending()
+        };
+        assert!(require_latest_iteration(&current, Some(1)).is_ok());
+        assert!(iteration_stale(current.iteration, Some(2)));
+        assert!(LATEST_ITERATION.contains("max(iteration)"), "{LATEST_ITERATION}");
+        assert!(
+            LATEST_ITERATION.contains("workflow_graph_joins"),
+            "{LATEST_ITERATION}"
+        );
+        assert!(LATEST_ITERATION.contains("node_id=$5"), "{LATEST_ITERATION}");
     }
 }
