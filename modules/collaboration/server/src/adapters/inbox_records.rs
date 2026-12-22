@@ -777,6 +777,7 @@ async fn request_target(
             || gate.department_id.as_deref() == row.department_id.as_deref());
     let member_of_service: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 \
+          AND ($6::text IS NULL OR a.id=$6) \
           AND a.revoked_at IS NULL AND a.valid_from<=$5 AND a.valid_until>$5 \
           AND iam_assignment_active(a.id,$5) AND iam_principal_active(a.user_id,a.company_id,$5) \
           AND (a.scope_kind='holding' \
@@ -788,6 +789,7 @@ async fn request_target(
     .bind(row.branch_id.as_deref())
     .bind(row.department_id.as_deref())
     .bind(gate.now)
+    .bind(gate.assignment_id.as_deref())
     .fetch_one(&mut *c)
     .await
     .map_err(|_| storage())?;
