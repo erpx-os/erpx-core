@@ -16,6 +16,14 @@ only to loopback PostgreSQL, and validates `private.json` with
   directory on `PATH`). The installer aborts when they are missing or are
   not version 18.
 - `openssl` on `PATH`.
+- `python3` on `PATH` — required for exact LAN verification (the parsed
+  `lanSharing`/`lanRevokedAt`/`lanExpiresAt` checks in `--verify`; see
+  Verification) and for `--revoke-lan` validation. If `python3` is
+  missing from `PATH`, exact LAN verification fails: treat the LAN
+  state as unverified. There is no grep fallback for that verdict; a
+  `grep`/`sed` match is not a pass. (The grep-based `lan_mismatch`
+  pre-check in dry-run/install paths is `WARN`-only and never decides
+  `--verify`.)
 - A built `erpx-server` binary (default `/usr/local/bin/erpx-server`, or
   pass `--binary PATH`). The installer aborts when it is missing or not
   executable.
@@ -36,6 +44,7 @@ ops/macos/install-local-api.sh --verify --lan-listen 192.168.1.50:3443   # also 
 ops/macos/install-local-api.sh --revoke-lan --dry-run   # preview a LAN revocation stamp; change nothing
 ops/macos/install-local-api.sh --revoke-lan             # stamp lanRevokedAt in the existing private.json
 ops/macos/install-local-api.sh --data-home "$HOME/Library/Application Support/ERPX Local" --listen 127.0.0.1:3320
+ops/macos/install-local-api.sh --dry-run --web-bundle-dir "$HOME/Library/Application Support/ERPX Local/web-bundle"  # explicit web bundle (see Supported clean install)
 ```
 
 `--dry-run` and `--verify` are read-only on any host OS (off macOS they
@@ -48,11 +57,82 @@ Options: `--data-home PATH` (default
 `$HOME/Library/Application Support/ERPX Local`), `--listen ADDR` (loopback
 only, default `127.0.0.1:3320`), `--lan-listen IP:PORT` (private IPv4
 only, opt-in LAN sharing), `--lan-days N` (sharing expiry; requires
-`--lan-listen`), `--binary PATH`, `--load`, `--dry-run`, `--verify`
+`--lan-listen`), `--database-port N` (owned cluster port: `5432` by
+default, or ephemeral `49152`–`65535`), `--read-databases` (separate
+control/holding read databases), `--jobs-roles` (jobs roles and
+`databases-jobs.json`; on by default), `--label LABEL` (default
+`com.erpx.local-api`), `--plist-dir DIR` (default
+`~/Library/LaunchAgents`), `--web-bundle-dir DIR` (absolute web bundle
+root written as `webBundleDir` in `private.json`; optional — a
+clean-install pre-placed `<data-home>/web-bundle` is adopted when it is
+omitted), `--scanner-env K=V` / `--preview-env K=V` (repeatable plist
+environment), `--binary PATH`, `--load`, `--dry-run`, `--verify`
 (read-only; cannot be combined with `--load` or `--dry-run`),
 `--revoke-lan` (stamp `lanRevokedAt` in an existing owned config;
 compatible only with `--data-home` and `--dry-run` — see Revoking LAN
 sharing), `--help`. Each option may be given at most once.
+
+## Supported clean install (pre-placed web bundle)
+
+The supported clean-install path places the built web bundle assets
+before the first install run. The installer never builds or fetches a
+web bundle; without one the install is API-only and `private.json`
+carries no `webBundleDir`.
+
+Place the data home and bundle with mode `0700` before installing (the
+installer re-enforces `0700` on the data home, `logs/`, and `pg-socket/`
+at install time, but it only validates — never chmods — the web bundle,
+so set its mode yourself):
+
+```sh
+DH="$HOME/Library/Application Support/ERPX Local"
+mkdir -m 700 "$DH" "$DH/web-bundle"
+# copy or build the web bundle assets into "$DH/web-bundle"
+chmod 700 "$DH" "$DH/web-bundle"
+ls -ld "$DH" "$DH/web-bundle"   # both drwx------, owned by you; web-bundle must be a real directory, not a symlink
+```
+
+Adoption rules for that pre-placed `<data-home>/web-bundle`
+(`wok` in `install-local-api.sh`): it must be an existing non-symlink
+directory, owned by the invoking user's uid, and not writable by
+group or others (mode `0700` is supported; `0770` is rejected because
+it is group-writable, and `0777` likewise fails). Adoption
+happens only on a clean install — no `--web-bundle-dir` given and no
+existing `private.json` — and is reported as `ADOPTED: pre-placed web
+bundle … as webBundleDir`. Passing `--web-bundle-dir PATH` instead
+requires an absolute, existing, non-symlink directory that is not
+writable by group or others (the uid-ownership requirement applies
+under the data home; an external bundle is trusted on the non-symlink
+and not-group-or-other-writable checks; `0700` is supported and
+`0770` is rejected here too). A bad pre-placed bundle refuses the run
+even when `--web-bundle-dir` is also given; fix or remove
+`<data-home>/web-bundle` first (see Troubleshooting).
+
+Preview, install, then verify — in that order:
+
+```sh
+ops/macos/install-local-api.sh --dry-run
+# expect: DRY-RUN: would adopt pre-placed web bundle … as webBundleDir
+#         DRY-RUN: config webBundleDir=<data-home>/web-bundle
+#         no DRY-RUN: WARN lines (any WARN is a failed verification)
+
+ops/macos/install-local-api.sh            # install only; add --load to bootstrap
+ops/macos/install-local-api.sh --verify   # read-only; exits 1 on any FAIL
+```
+
+No config rewriting: `private.json` is written once, only when absent,
+by no-overwrite publish, and is never rewritten on re-run — including
+its `webBundleDir`. `client.json`, `databases-jobs.json`, the LAN
+certificate pair, and existing `secrets.env` values are likewise
+preserved (`SKIPPED`); a later `--web-bundle-dir`, pre-placed bundle,
+listen, LAN, database-port, or read-database change only warns that the
+preserved value differs. Serving a different bundle therefore needs a
+new data home or a manual config edit with the server stopped (keep
+mode `0600`). Immediately before publishing a new `private.json`, the
+installer revalidates the bundle (symlink, ownership, mode, and
+device/inode identity captured before install); a bundle changed
+mid-install aborts the config write — fix ownership/mode or replace the
+directory, then re-run.
 
 ## What it creates
 
@@ -70,7 +150,15 @@ Under the data home (mode `0700`, enforced again by the server at startup):
   Values are never printed by the installer.
 - `private.json` (mode `0600`) — the Local document the server reads. It
   carries the same passwords in its database URLs; treat both files as
-  secrets and never commit them.
+  secrets and never commit them. Written once, only when absent. It
+  carries `webBundleDir` only when the bundle was resolved at first
+  install (explicit `--web-bundle-dir`, or an adopted clean-install
+  pre-placed `web-bundle/`); an API-only install omits the field.
+- `web-bundle/` — only when pre-placed by you before a clean install
+  (mode `0700`, owned by you, real directory; see Supported clean
+  install). The installer adopts it as `webBundleDir` and never creates,
+  copies, or chmods its contents; an explicit `--web-bundle-dir` may
+  instead point outside the data home.
 - `client.json` (mode `0600`) — the native client's configuration
   (`version` 1, `baseUrl` `http://<listen>`, `holdingSlug` `local`). It
   carries no secrets and is never overwritten on re-run.
@@ -183,6 +271,7 @@ without printing secret values (passwords are shape-checked only):
 ```sh
 ops/macos/install-local-api.sh --verify
 ops/macos/install-local-api.sh --verify --listen 127.0.0.1:3320 --lan-listen 192.168.1.50:3443
+ops/macos/install-local-api.sh --verify --web-bundle-dir "$HOME/Library/Application Support/ERPX Local/web-bundle"
 ```
 
 It prints one `OK:`/`FAIL:`/`WARN:` line per check and exits 1 if any
@@ -193,7 +282,13 @@ chars; `private.json` presence, mode `0600`, `listen` and `dataHome`
 matching the requested values, and both database URLs targeting the
 owned loopback databases; `client.json` presence, mode `0600`,
 version `1`, `baseUrl` matching the config listen, and `holdingSlug`
-`local`; LAN sharing consistency (config fields
+`local`; web bundle trust (`config webBundleDir` matching
+`--web-bundle-dir` when given and passing the same non-symlink,
+not-group-or-other-writable (`0700` supported, `0770` rejected),
+owned-under-the-data-home checks — `FAIL`
+otherwise; a pre-placed `web-bundle/` passing them is `OK`, failing
+them is `FAIL`, and one unreferenced by the config is a non-failing
+`WARN` because the config is preserved unchanged); LAN sharing consistency (config fields
 versus `--lan-listen`, cert/key paths, cert/key public-key match, and
 the recomputed SHA-256 fingerprint); the LaunchAgent plist existing,
 linting, containing no unsubstituted template placeholders, and
@@ -206,21 +301,60 @@ correctly installed home still passes.
 `WARN` lines never fail the run; `FAIL` lines do. `--verify` cannot be
 combined with `--load` or `--dry-run`. It also cannot be combined with
 `--revoke-lan`: pick `--verify` to inspect or `--revoke-lan` to stamp.
-A config carrying an unsigned-integer `lanRevokedAt` verifies with a
-non-failing `WARN` line naming the stamp (the server denies LAN startup
-and requests regardless of expiry); a malformed `lanRevokedAt` is
-normally a `FAIL`, because the server rejects that config outright (its
-field is `Option<u64>`). Known defect: `--verify` currently matches the
-stamp with the prefix pattern `"lanRevokedAt": *[0-9]+`, so a fractional
-or suffixed value such as `1.5` yields the non-failing `WARN` instead of
-`FAIL` even though the server rejects it. Treat any non-integer
-`lanRevokedAt` as failed verification until the installer anchors that
-match; this strict type probe is the regression check for that case
-(exit 0 only when the field is absent or a non-negative `int`):
+With LAN sharing enabled, a config carrying a valid unsigned-integer
+`lanRevokedAt` stamp verifies with a non-failing `WARN` line naming the
+stamp (`config LAN sharing is REVOKED (lanRevokedAt=<seconds>)`; the
+server denies LAN startup and requests regardless of expiry). A
+malformed stamp — fractional such as `1.5`/`1.0`, negative, above
+`18446744073709551615`, a string, or a boolean — is a `FAIL`
+(`config lanRevokedAt is malformed`), because the server rejects that
+config outright (its field is `Option<u64>`); `lanExpiresAt` is judged
+the same way (`config lanExpiresAt is malformed`). With LAN sharing
+off, any non-`null` `lanRevokedAt` (likewise `lanExpiresAt`) is an
+orphan and is a `FAIL` (`config ... is present while LAN sharing is
+off`), matching the server's rejection of LAN fields without sharing;
+an absent or `null` stamp is accepted in both modes.
 
-```sh
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get("lanRevokedAt"); sys.exit(0 if v is None or (type(v) is int and v>=0) else 1)' "$HOME/Library/Application Support/ERPX Local/private.json"
-```
+The exact LAN check is `--verify`'s built-in `python3` parse of
+`private.json` (UTF-8 `json.load` with a duplicate-key hook): a
+duplicate key at any level, invalid JSON, or a non-object top-level
+document yields no parse output. Sharing is on only when
+`lanSharing` parses as JSON `true`; each of `lanRevokedAt` and
+`lanExpiresAt` then classifies as absent, `null`, an `int` within
+`0`–`18446744073709551615` (booleans are not `int` here), or malformed.
+Values above `18446744073709551615` therefore fail `--verify` as
+malformed (or present-while-off) instead of passing. No separate
+external probe counts; this built-in parse is the exact verification,
+and there is no grep fallback for it.
+
+Diagnostics split three ways on the `python3` state — missing on
+`PATH`, present but failing a `python3 -c pass` probe (e.g. the macOS
+stub without Command Line Tools), or present and running:
+
+- Missing (`command -v python3` fails): one `FAIL` —
+  `exact LAN verification unavailable (python3 missing on PATH); LAN
+  state unverified` — and the LAN on/off branch is skipped. Treat the
+  LAN state as unverified, install `python3` or put it on `PATH`, and
+  re-run `--verify`.
+- Broken (found, but `python3 -c pass` fails): one `FAIL` —
+  `exact LAN verification unavailable (python3 interpreter failure);
+  LAN state unverified` — and the LAN on/off branch is skipped. The
+  config may be valid; fix the interpreter (install the Command Line
+  Tools or put a working `python3` on `PATH`) and re-run `--verify`
+  instead of treating the config as malformed.
+- Present and running, but the parse yields nothing: one `FAIL` —
+  `config is not valid JSON (exact parse failed)` — and the LAN
+  on/off branch is skipped. This message conflates invalid JSON,
+  duplicate keys, and a non-object document; it occurs only when
+  `python3` itself runs but the check fails. It still fails closed.
+
+The `client.json` and jobs-manifest version checks use the same
+three-way split: missing `python3` gives `FAIL: ... version
+unverified (python3 missing on PATH; exact JSON parsing
+unavailable)`, a broken interpreter gives `FAIL: ... version
+unverified (python3 interpreter failure; exact JSON parsing
+unavailable)`, and only a running `python3` whose parse/version
+check fails yields `FAIL: ... has no version 1`.
 
 The install run itself verifies as it goes: both roles must log in
 over TCP with the passwords from `secrets.env`, both databases must
@@ -280,10 +414,16 @@ with mode exactly `0600`, owned by the invoking user's uid, whose
 `dataHome` field matches the requested data home exactly; and the
 document must validate as this install's owned Local config with
 `lanSharing=true` and non-empty `lanListen`/`lanTlsCert`/`lanTlsKey`
-(`lanExpiresAt`, when present, an unsigned integer; duplicate keys are
-refused). Secret values are never printed while checking. A config
-without LAN sharing aborts with `LAN sharing is not enabled ... nothing
-to revoke`; a malformed config is refused untouched. A real revocation
+(`lanExpiresAt`, when present, an unsigned `u64` integer
+(`0`–`18446744073709551615`); duplicate keys or a non-object document
+are refused). Secret values are never printed while checking. A config
+with LAN sharing off and no LAN fields (`lanListen`/`lanTlsCert`/
+`lanTlsKey`/`lanExpiresAt`/`lanRevokedAt` all absent or `null`) aborts
+with `LAN sharing is not enabled ... nothing to revoke`; a
+sharing-off config carrying any non-`null` LAN field is not a valid
+owned Local document and is refused untouched with `... is not a
+valid owned Local document; refusing to stamp ...` instead. A
+malformed config is likewise refused untouched. A real revocation
 still requires macOS and aborts inside a dev workspace; the dry-run
 preview warns there and changes nothing.
 
@@ -361,8 +501,12 @@ Treat a joined device as unverified until that check passes.
   `3200`–`3299`, and `0`) are refused everywhere.
 - Idempotent and non-destructive: re-running skips existing passwords,
   cluster data, roles, databases, certificates, and `private.json`
-  (printed as `SKIPPED`), and never overwrites `secrets.env` or
-  `private.json`. `--revoke-lan` is the sole exception: it adds only
+  (printed as `SKIPPED`), and never overwrites `private.json`,
+  `client.json`, or `databases-jobs.json` (no-overwrite publish; a
+  value that differs from the preserved config only warns, including
+  `webBundleDir`). Existing `secrets.env` values are reused as-is and
+  the file is never replaced; only missing read/jobs passwords are
+  appended to it. `--revoke-lan` is the sole exception: it adds only
   `lanRevokedAt` to an existing `private.json` under the ownership and
   mode checks above, and a normal re-run still preserves that stamp. LAN/listen changes therefore need a new data home or a
   manual config edit; when they differ from the preserved config the
@@ -413,14 +557,51 @@ Treat a joined device as unverified until that check passes.
   Reset the role password from `secrets.env` (`ALTER ROLE`) or fix
   ownership (`ALTER DATABASE ... OWNER TO ...`), then re-run; run
   `--verify` to see which checks fail without changing anything.
+- Installer refuses the pre-placed web bundle (`not a non-symlink
+  directory owned by uid … and not writable by group or others`) —
+  replace a symlink with a real directory, `chown` it to the invoking
+  user, and remove group- and other-write access (`chmod 700
+  <data-home>/web-bundle` is the supported placement; `0770` is
+  rejected as group-writable), or remove `<data-home>/web-bundle` and
+  pass an explicit `--web-bundle-dir`. The same refusal applies to an
+  explicit `--web-bundle-dir`, and a bad pre-placed bundle refuses even
+  when an explicit directory is given. Preview the fix with `--dry-run`
+  before re-running. If the message says the bundle `changed during install`,
+  leave it untouched for the whole run and re-run so it is revalidated.
+- Pre-placed bundle is ignored (`not referenced by config
+  webBundleDir; preserved unchanged`) — the install already has a
+  `private.json` without that bundle, and the installer never rewrites
+  it. Serve the bundle from a new data home (clean install above) or by
+  editing `webBundleDir` in `private.json` manually with the server
+  stopped (keep mode `0600`), then re-check with `--verify`.
 - `--verify` prints `FAIL` lines — each names the exact file or value;
   fix that item (modes are `0700`/`0600`) and re-run `--verify` until
   it exits 0. `WARN` lines (stopped cluster, missing validator) are
   non-fatal by design.
+- Exact LAN verification unavailable (`python3` missing or broken) —
+  `--verify` prints `FAIL: exact LAN verification unavailable
+  (python3 missing on PATH); LAN state unverified` when no `python3`
+  is found, or `FAIL: exact LAN verification unavailable (python3
+  interpreter failure); LAN state unverified` when a found `python3`
+  fails to run (e.g. the macOS stub); both skip the LAN on/off branch
+  and exit nonzero, and there is no grep fallback. Put a working
+  `python3` on `PATH` and re-run `--verify` (its built-in parse is
+  the exact check); in the interpreter-failure case the config may be
+  valid — fix the interpreter, not the config. Only when `python3`
+  runs but the parse produces nothing does it print `FAIL: config is
+  not valid JSON (exact parse failed)` — invalid JSON, duplicate keys,
+  or a non-object document; fix the config in that case. The
+  `client.json`/jobs version checks distinguish the same three states
+  (`... version unverified (python3 missing on PATH ...)` /
+  `... version unverified (python3 interpreter failure ...)` /
+  `... has no version 1`).
 - `--revoke-lan` refuses to stamp — the message names the exact failed
   check (`python3` missing, symlinked or missing data home/config,
   config mode other than `0600`, config owned by another uid,
-  `dataHome` mismatch, LAN sharing not enabled, or malformed config).
+  `dataHome` mismatch, LAN sharing not enabled with no LAN fields, a
+  sharing-off config carrying LAN fields refused as `... is not a
+  valid owned Local document; refusing to stamp ...`, or malformed
+  config).
   Fix that item and preview with `--revoke-lan --dry-run` before
   re-running; a sharing-off config needs LAN enabled at install time
   (a new data home when the preserved `private.json` has no LAN

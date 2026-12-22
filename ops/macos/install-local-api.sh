@@ -92,6 +92,64 @@ ownp() {
   esac
   printf '%s' "$o"
 }
+physp() {
+  local pp="$1" pre="" suf="" phys="" cand=""
+  while [ "$pp" != "/" ] && [ "${pp%/}" != "$pp" ]; do pp="${pp%/}"; done
+  [ -n "$pp" ] || pp="/"
+  pre="$pp"
+  while [ ! -d "$pre" ]; do
+    case "$pre" in
+      */*) suf="/${pre##*/}$suf"; pre="${pre%/*}"; [ -n "$pre" ] || pre="/" ;;
+      *) suf="/$pre$suf"; pre="."; break ;;
+    esac
+  done
+  phys="$(CDPATH= cd -- "$pre" 2>/dev/null && pwd -P || true)"
+  [ -n "$phys" ] || return 1
+  if [ -z "$suf" ]; then
+    cand="$phys"
+  elif [ "$phys" = "/" ]; then
+    cand="$suf"
+  else
+    cand="$phys$suf"
+  fi
+  printf '%s' "$cand"
+}
+wok() {
+  local wp="$1" wm="" wn=0 cwp="" cdh="" ldh=""
+  while [ "$wp" != "/" ] && [ "${wp%/}" != "$wp" ]; do wp="${wp%/}"; done
+  [ -d "$wp" ] && [ ! -L "$wp" ] || return 1
+  wm="$(modep "$wp")"
+  case "$wm" in
+    ''|*[!0-7]*) return 1 ;;
+  esac
+  wn=$((8#$wm))
+  [ $((wn & 8#022)) -eq 0 ] || return 1
+  cwp="$(physp "$wp")" || return 1
+  cdh="$(physp "$DH")" || return 1
+  ldh="$DH"
+  while [ "$ldh" != "/" ] && [ "${ldh%/}" != "$ldh" ]; do ldh="${ldh%/}"; done
+  case "$cwp" in
+    "$cdh"|"$cdh"/*) ;;
+    *)
+      case "$wp" in
+        "$ldh"|"$ldh"/*) ;;
+        *) return 0 ;;
+      esac
+      ;;
+  esac
+  case "$(ownp "$wp")" in
+    "$U_ID":*) ;;
+    *) return 1 ;;
+  esac
+}
+wid() {
+  local wi=""
+  wi="$(stat -c '%d:%i' "$1" 2>/dev/null || true)"
+  case "$wi" in
+    ''|*[!0-9:]*) wi="$(stat -f '%d:%i' "$1" 2>/dev/null || true)" ;;
+  esac
+  printf '%s' "$wi"
+}
 lintp() {
   if command -v plutil >/dev/null 2>&1; then
     plutil -lint "$1" >/dev/null 2>&1
@@ -166,7 +224,7 @@ Usage: install-local-api.sh [options]
   --jobs-roles         Also create jobs roles and databases-jobs.json in the data home (on by default)
   --label LABEL        LaunchAgent label (default: com.erpx.local-api)
   --plist-dir DIR      LaunchAgent plist directory (default: ~/Library/LaunchAgents)
-  --web-bundle-dir DIR Web bundle root written as webBundleDir in private.json (optional)
+  --web-bundle-dir DIR Web bundle root written as webBundleDir in private.json (optional; a clean-install pre-placed DH/web-bundle owned by you is adopted when omitted)
   --scanner-env K=V    Extra plist environment variable (repeatable)
   --preview-env K=V    Extra plist environment variable (repeatable)
   --load               Bootstrap the LaunchAgent after installing
@@ -575,6 +633,327 @@ EOF
     *"OK: config enables LAN sharing"*) stf=$((stf + 1)) ;;
   esac
   cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"$rdh/lan.crt","lanTlsKey":"$rdh/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":1.5}
+EOF
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"FAIL: config lanRevokedAt is malformed"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"WARN: config LAN sharing is REVOKED"*) stf=$((stf + 1)) ;;
+  esac
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"$rdh/lan.crt","lanTlsKey":"$rdh/lan.key","lanExpiresAt":-1}
+EOF
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"FAIL: config lanExpiresAt is malformed"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanRevokedAt":1700000000}
+EOF
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"FAIL: config lanRevokedAt is present while LAN sharing is off"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  cat > "$rcfg" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$rdh","lanExpiresAt":"soon"}
+EOF
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"FAIL: config lanExpiresAt is present while LAN sharing is off"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  for bad in 'true' '1.5' '1.0' '1e3' '-1' '18446744073709551616' '"1700000000"' '[1]' '{"x":1}'; do
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":%s}\n' "$rdh" "$rdh" "$rdh" "$bad" > "$rcfg"
+    chmod 600 "$rcfg"
+    src=0
+    sout="$(st_run --verify --data-home "$rdh")" || src=$?
+    case "$sout" in
+      *"FAIL: config lanRevokedAt is malformed"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"WARN: config LAN sharing is REVOKED"*) stf=$((stf + 1)) ;;
+      *"OK: config enables LAN sharing"*) stf=$((stf + 1)) ;;
+    esac
+  done
+  for good in '0' '1700000000' '18446744073709551615'; do
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":%s}\n' "$rdh" "$rdh" "$rdh" "$good" > "$rcfg"
+    chmod 600 "$rcfg"
+    src=0
+    sout="$(st_run --verify --data-home "$rdh")" || src=$?
+    case "$sout" in
+      *"REVOKED (lanRevokedAt=$good)"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"FAIL: config lanRevokedAt is malformed"*) stf=$((stf + 1)) ;;
+    esac
+  done
+  for bad in 'true' '1.5' '1.0' '-1' '18446744073709551616' '"4102444800"'; do
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":%s}\n' "$rdh" "$rdh" "$rdh" "$bad" > "$rcfg"
+    chmod 600 "$rcfg"
+    src=0
+    sout="$(st_run --verify --data-home "$rdh")" || src=$?
+    case "$sout" in
+      *"FAIL: config lanExpiresAt is malformed"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+  done
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":18446744073709551615}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"OK: config enables LAN sharing"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"FAIL: config lanExpiresAt is malformed"*) stf=$((stf + 1)) ;;
+    *"FAIL: config lanRevokedAt is malformed"*) stf=$((stf + 1)) ;;
+  esac
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":null,"lanRevokedAt":null}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"OK: config enables LAN sharing"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"WARN: config LAN sharing is REVOKED"*) stf=$((stf + 1)) ;;
+    *"FAIL: config lanRevokedAt is malformed"*) stf=$((stf + 1)) ;;
+    *"FAIL: config lanExpiresAt is malformed"*) stf=$((stf + 1)) ;;
+  esac
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanExpiresAt":null,"lanRevokedAt":null}\n' "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"OK: config does not enable LAN sharing"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"FAIL: config lanRevokedAt is present while LAN sharing is off"*) stf=$((stf + 1)) ;;
+    *"FAIL: config lanExpiresAt is present while LAN sharing is off"*) stf=$((stf + 1)) ;;
+  esac
+  for bad in 'true' '1.5' '18446744073709551616'; do
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanRevokedAt":%s}\n' "$rdh" "$bad" > "$rcfg"
+    chmod 600 "$rcfg"
+    src=0
+    sout="$(st_run --verify --data-home "$rdh")" || src=$?
+    case "$sout" in
+      *"FAIL: config lanRevokedAt is present while LAN sharing is off"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanExpiresAt":%s}\n' "$rdh" "$bad" > "$rcfg"
+    chmod 600 "$rcfg"
+    src=0
+    sout="$(st_run --verify --data-home "$rdh")" || src=$?
+    case "$sout" in
+      *"FAIL: config lanExpiresAt is present while LAN sharing is off"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+  done
+  cat > "$rcfg" <<EOF
+{
+  "listen": "127.0.0.1:3320",
+  "dataHome": "$rdh",
+  "lanSharing":
+true,
+  "lanListen": "192.168.1.50:3443",
+  "lanTlsCert": "$rdh/lan.crt",
+  "lanTlsKey": "$rdh/lan.key",
+  "lanExpiresAt": 4102444800,
+  "lanRevokedAt":
+18446744073709551615
+}
+EOF
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --verify --data-home "$rdh")" || src=$?
+  case "$sout" in
+    *"REVOKED (lanRevokedAt=18446744073709551615)"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"FAIL: config lanRevokedAt is malformed"*) stf=$((stf + 1)) ;;
+  esac
+  st_nopy="$st_root/no-python-bin"
+  mkdir -m 700 "$st_nopy"
+  st_nopy_ok=1
+  for st_tool in bash cat chmod cmp cp date dirname grep head id ln ls mkdir mktemp mv rm sed sh sleep stat tail tr uname wc; do
+    st_tool_path="$(command -v "$st_tool" || true)"
+    if [ -z "$st_tool_path" ] || ! ln -s "$st_tool_path" "$st_nopy/$st_tool"; then
+      st_nopy_ok=0
+    fi
+  done
+  if [ "$st_nopy_ok" = 1 ] && [ ! -e "$st_nopy/python3" ] && [ ! -e "$st_nopy/plutil" ]; then
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":1700000000}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+    chmod 600 "$rcfg"
+    cp "$rcfg" "$rbak"
+    printf '{"version":1,"baseUrl":"http://127.0.0.1:3320","holdingSlug":"local"}\n' > "$rdh/client.json"
+    chmod 600 "$rdh/client.json"
+    printf '{"version":1}\n' > "$rdh/databases-jobs.json"
+    chmod 600 "$rdh/databases-jobs.json"
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub:$st_nopy" bash "$0" --verify --data-home "$rdh" 2>&1)" || src=$?
+    if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+    if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+    case "$sout" in
+      *"FAIL: exact LAN verification unavailable (python3 missing on PATH); LAN state unverified"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"FAIL: client config version unverified (python3 missing on PATH"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"FAIL: jobs manifest version unverified (python3 missing on PATH"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"REVOKED (lanRevokedAt="*) stf=$((stf + 1)) ;;
+      *"OK: config enables LAN sharing"*) stf=$((stf + 1)) ;;
+      *"OK: client config version 1"*) stf=$((stf + 1)) ;;
+      *"OK: jobs manifest version 1"*) stf=$((stf + 1)) ;;
+    esac
+    st_broken="$st_root/broken-python-bin"
+    mkdir -m 700 "$st_broken"
+    printf '#!/bin/sh\nexit 1\n' > "$st_broken/python3"
+    chmod 700 "$st_broken/python3"
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_broken:$st_stub:$st_nopy" bash "$0" --verify --data-home "$rdh" 2>&1)" || src=$?
+    if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+    if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+    case "$sout" in
+      *"FAIL: exact LAN verification unavailable (python3 interpreter failure); LAN state unverified"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"FAIL: client config version unverified (python3 interpreter failure"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"FAIL: jobs manifest version unverified (python3 interpreter failure"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"is not valid JSON"*) stf=$((stf + 1)) ;;
+      *"has no version 1"*) stf=$((stf + 1)) ;;
+    esac
+  else
+    stf=$((stf + 1))
+  fi
+  for bad in 'true' '1.5' '1.0' '-1' '18446744073709551616' '"1700000000"'; do
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":%s}\n' "$rdh" "$rdh" "$rdh" "$bad" > "$rcfg"
+    chmod 600 "$rcfg"
+    cp "$rcfg" "$rbak"
+    src=0
+    sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+    if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+    if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+    case "$sout" in
+      *"ALREADY REVOKED"*) stf=$((stf + 1)) ;;
+    esac
+  done
+  for bad in 'true' '1.5' '-1' '18446744073709551616'; do
+    printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":%s}\n' "$rdh" "$rdh" "$rdh" "$bad" > "$rcfg"
+    chmod 600 "$rcfg"
+    cp "$rcfg" "$rbak"
+    src=0
+    sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+    if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+    if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  done
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":18446744073709551615}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"REVOKED: stamped lanRevokedAt="*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":0}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"ALREADY REVOKED: lanRevokedAt=0 "*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":18446744073709551615}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"ALREADY REVOKED: lanRevokedAt=18446744073709551615 "*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":4102444800,"lanRevokedAt":null}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"REVOKED: stamped lanRevokedAt="*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  if [ "$(grep -o '"lanRevokedAt"' "$rcfg" | wc -l | tr -dc '0-9')" != "1" ]; then stf=$((stf + 1)); fi
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"ALREADY REVOKED:"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"%s/lan.crt","lanTlsKey":"%s/lan.key","lanExpiresAt":null}\n' "$rdh" "$rdh" "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"REVOKED: stamped lanRevokedAt="*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanListen":null,"lanTlsCert":null,"lanTlsKey":null,"lanExpiresAt":null,"lanRevokedAt":null}\n' "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"nothing to revoke"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  printf '{"listen":"127.0.0.1:3320","dataHome":"%s","lanRevokedAt":1700000000}\n' "$rdh" > "$rcfg"
+  chmod 600 "$rcfg"
+  cp "$rcfg" "$rbak"
+  src=0
+  sout="$(st_run --revoke-lan --data-home "$rdh")" || src=$?
+  if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+  if ! cmp -s "$rbak" "$rcfg"; then stf=$((stf + 1)); fi
+  cat > "$rcfg" <<EOF
 {"listen":"127.0.0.1:3320","dataHome":"$rdh","lanSharing":true,"lanListen":"192.168.1.50:3443","lanTlsCert":"lan.crt","lanTlsKey":"$rdh/lan.key","lanExpiresAt":4102444800}
 EOF
   chmod 600 "$rcfg"
@@ -596,12 +975,257 @@ EOF
   sout="$(st_run --revoke-lan --data-home "$st_root/link-home")" || src=$?
   if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
   if ! cmp -s "$rbak" "$scfg"; then stf=$((stf + 1)); fi
+  wdh="$st_root/web-home"
+  mkdir -m 700 "$wdh" "$wdh/web-bundle"
+  st_web_done=""
+  st_web_skip=""
+  printf 'x\n' > "$wdh/web-bundle/index.html"
+  src=0
+  sout="$(st_run --dry-run --data-home "$wdh")" || src=$?
+  if [ "$src" != 0 ]; then stf=$((stf + 1)); fi
+  case "$sout" in
+    *"would adopt pre-placed web bundle $wdh/web-bundle as webBundleDir"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"config webBundleDir=$wdh/web-bundle"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  if [ -e "$wdh/private.json" ]; then stf=$((stf + 1)); fi
+  rm -rf "$wdh/web-bundle"
+  mkdir -m 700 "$st_root/web-real"
+  ln -s "$st_root/web-real" "$wdh/web-bundle"
+  src=0
+  sout="$(st_run --dry-run --data-home "$wdh")" || src=$?
+  case "$sout" in
+    *"would fail, pre-placed web bundle is not a non-symlink directory owned by uid"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"would adopt pre-placed web bundle"*) stf=$((stf + 1)) ;;
+  esac
+  rm "$wdh/web-bundle"
+  mkdir -m 700 "$wdh/web-bundle"
+  st_realstat="$(command -v stat || true)"
+  st_web_done=" 11 12"
+  if [ "$U_ID" != 0 ] && [ -n "$st_realstat" ]; then
+    st_web_done="$st_web_done 13"
+    st_stub2="$st_root/stub2"
+    mkdir -m 700 "$st_stub2"
+    cat > "$st_stub2/stat" <<EOF
+#!/bin/sh
+for a in "\$@"; do case "\$a" in *web-bundle*) printf '0:0\n'; exit 0;; esac; done
+exec "$st_realstat" "\$@"
+EOF
+    chmod 700 "$st_stub2/stat"
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub2:$st_stub:$PATH" bash "$0" --dry-run --data-home "$wdh" 2>&1)" || src=$?
+    case "$sout" in
+      *"would fail, pre-placed web bundle is not a non-symlink directory owned by uid"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"would adopt pre-placed web bundle"*) stf=$((stf + 1)) ;;
+    esac
+  else
+    st_web_skip="$st_web_skip 13"
+  fi
+  chmod 777 "$wdh/web-bundle"
+  src=0
+  sout="$(st_run --dry-run --data-home "$wdh")" || src=$?
+  case "$sout" in
+    *"would fail, pre-placed web bundle is not a non-symlink directory owned by uid"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  case "$sout" in
+    *"would adopt pre-placed web bundle"*) stf=$((stf + 1)) ;;
+  esac
+  chmod 700 "$wdh/web-bundle"
+  st_web_done="$st_web_done 14"
+  if [ -d "$st_root/stub2" ]; then
+    st_web_done="$st_web_done 15 16"
+    vdh="$st_root/web-verify"
+    mkdir -m 700 "$vdh" "$vdh/web-bundle"
+    cat > "$vdh/private.json" <<EOF
+{"listen":"127.0.0.1:3320","dataHome":"$vdh","webBundleDir":"$vdh/web-bundle"}
+EOF
+    chmod 600 "$vdh/private.json"
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub2:$st_stub:$PATH" bash "$0" --verify --data-home "$vdh" 2>&1)" || src=$?
+    if [ "$src" = 0 ]; then stf=$((stf + 1)); fi
+    case "$sout" in
+      *"FAIL: pre-placed web bundle is not a non-symlink directory owned by uid"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"FAIL: config webBundleDir is not an existing non-symlink directory"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub2:$st_stub:$PATH" bash "$0" --dry-run --data-home "$wdh" --web-bundle-dir "$wdh/web-bundle" 2>&1)" || src=$?
+    case "$sout" in
+      *"would fail"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"planned web bundle check would fail"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+  else
+    st_web_skip="$st_web_skip 15 16"
+  fi
+  if [ "$U_ID" != 0 ] && [ -n "$st_realstat" ]; then
+    st_web_done="$st_web_done 17"
+    st_stub3="$st_root/stub3"
+    mkdir -m 700 "$st_stub3" "$st_root/exttrusted"
+    cat > "$st_stub3/stat" <<EOF
+#!/bin/sh
+for a in "\$@"; do case "\$a" in *exttrusted*) for b in "\$@"; do case "\$b" in *%u*) printf '0:0\n'; exit 0 ;; esac; done ;; esac; done
+exec "$st_realstat" "\$@"
+EOF
+    chmod 700 "$st_stub3/stat"
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub3:$st_stub:$PATH" bash "$0" --dry-run --data-home "$wdh" --web-bundle-dir "$st_root/exttrusted" 2>&1)" || src=$?
+    case "$sout" in
+      *"config webBundleDir=$st_root/exttrusted"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"planned web bundle check would fail"*) stf=$((stf + 1)) ;;
+    esac
+  else
+    st_web_skip="$st_web_skip 17"
+  fi
+  st_sdh="$DH"
+  DH="$wdh"
+  if ! wok "$wdh/web-bundle"; then stf=$((stf + 1)); fi
+  chmod 777 "$wdh/web-bundle"
+  if wok "$wdh/web-bundle"; then stf=$((stf + 1)); fi
+  chmod 700 "$wdh/web-bundle"
+  chmod 770 "$wdh/web-bundle"
+  if wok "$wdh/web-bundle"; then stf=$((stf + 1)); fi
+  chmod 750 "$wdh/web-bundle"
+  if ! wok "$wdh/web-bundle"; then stf=$((stf + 1)); fi
+  chmod 700 "$wdh/web-bundle"
+  st_web_done="$st_web_done 18 19 20 21"
+  chmod 770 "$wdh/web-bundle"
+  src=0
+  sout="$(st_run --dry-run --data-home "$wdh")" || src=$?
+  case "$sout" in
+    *"would fail, pre-placed web bundle is not a non-symlink directory owned by uid"*"not writable by group or others"*) ;;
+    *) stf=$((stf + 1)) ;;
+  esac
+  chmod 700 "$wdh/web-bundle"
+  st_web_done="$st_web_done 22"
+  case "$st_root" in
+    /private/tmp/*) st_alias_root="/tmp${st_root#/private/tmp}" ;;
+    /tmp/*) st_alias_root="$st_root" ;;
+    *) st_alias_root="" ;;
+  esac
+  if [ "$U_ID" != 0 ] && [ -n "$st_realstat" ]; then
+    st_web_done="$st_web_done 23 24 25 27 28"
+    mkdir -m 700 "$st_root/alias-home"
+    ln -s "$wdh" "$st_root/dhlink"
+    stat() {
+      local st_sa="$*"
+      case "$st_sa" in
+        *%u*web-bundle*|*web-bundle*%u*) printf '0:0\n'; return 0 ;;
+      esac
+      "$st_realstat" "$@"
+    }
+    if wok "$wdh/../web-home/web-bundle"; then stf=$((stf + 1)); fi
+    if wok "$st_root/alias-home/../web-home/web-bundle"; then stf=$((stf + 1)); fi
+    if wok "$st_root/dhlink/web-bundle"; then stf=$((stf + 1)); fi
+    if [ -n "$st_alias_root" ]; then st_web_done="$st_web_done 26"; else st_web_skip="$st_web_skip 26"; fi
+    if [ -n "$st_alias_root" ] && wok "$st_alias_root/web-home/web-bundle"; then stf=$((stf + 1)); fi
+    unset -f stat
+    if ! wok "$st_root/alias-home/../web-home/web-bundle"; then stf=$((stf + 1)); fi
+    if ! wok "$st_root/dhlink/web-bundle"; then stf=$((stf + 1)); fi
+    if [ -n "$st_alias_root" ]; then
+      st_web_done="$st_web_done 29 30"
+      if ! wok "$st_alias_root/web-home/web-bundle"; then stf=$((stf + 1)); fi
+      DH="$st_alias_root/web-home"
+      if ! wok "$wdh/web-bundle"; then stf=$((stf + 1)); fi
+      DH="$wdh"
+    else
+      st_web_skip="$st_web_skip 29 30"
+    fi
+  else
+    st_web_skip="$st_web_skip 23 24 25 26 27 28 29 30"
+  fi
+  if [ "$U_ID" != 0 ] && [ -n "$st_realstat" ]; then
+    st_web_done="$st_web_done 31 32"
+    mkdir -m 700 "$st_root/escape-outside" "$st_root/escape-outside/web-bundle"
+    ln -s "$st_root/escape-outside" "$wdh/escape"
+    if ! wok "$wdh/escape/web-bundle"; then stf=$((stf + 1)); fi
+    stat() {
+      local st_sa="$*"
+      case "$st_sa" in
+        *%u*escape*|*escape*%u*) printf '0:0\n'; return 0 ;;
+      esac
+      "$st_realstat" "$@"
+    }
+    if wok "$wdh/escape/web-bundle"; then stf=$((stf + 1)); fi
+    unset -f stat
+  else
+    st_web_skip="$st_web_skip 31 32"
+  fi
+  if [ -d "$st_root/stub2" ] && [ -L "$st_root/dhlink" ]; then
+    st_web_done="$st_web_done 33"
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub2:$st_stub:$PATH" bash "$0" --dry-run --data-home "$wdh" --web-bundle-dir "$st_root/dhlink/web-bundle" 2>&1)" || src=$?
+    case "$sout" in
+      *"planned web bundle check would fail"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+  else
+    st_web_skip="$st_web_skip 33"
+  fi
+  if [ "$U_ID" != 0 ] && [ -n "$st_realstat" ] && [ -L "$st_root/dhlink" ]; then
+    st_web_done="$st_web_done 34 35"
+    st_stub4="$st_root/stub4"
+    mkdir -m 700 "$st_stub4"
+    cat > "$st_stub4/stat" <<EOF
+#!/bin/sh
+for a in "\$@"; do case "\$a" in *%u*) for b in "\$@"; do case "\$b" in *dhlink*) printf '0:0\n'; exit 0 ;; esac; done ;; esac; done
+exec "$st_realstat" "\$@"
+EOF
+    chmod 700 "$st_stub4/stat"
+    src=0
+    sout="$(env ERPX_PBK_SELFTEST=0 ERPX_DEV_WORKSPACE_KEY= HOME="$st_home" TMPDIR="$st_root" PATH="$st_stub4:$st_stub:$PATH" bash "$0" --dry-run --data-home "$wdh" --web-bundle-dir "$st_root/dhlink/web-bundle" 2>&1)" || src=$?
+    case "$sout" in
+      *"planned web bundle check would fail"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    src=0
+    sout="$(st_run --dry-run --data-home "$wdh" --web-bundle-dir "$st_root/dhlink/web-bundle")" || src=$?
+    case "$sout" in
+      *"config webBundleDir=$st_root/dhlink/web-bundle"*) ;;
+      *) stf=$((stf + 1)) ;;
+    esac
+    case "$sout" in
+      *"planned web bundle check would fail"*) stf=$((stf + 1)) ;;
+    esac
+  else
+    st_web_skip="$st_web_skip 34 35"
+  fi
+  st_wid_a="$(wid "$wdh/web-bundle")"
+  rm -rf "$wdh/web-bundle"
+  mkdir -m 700 "$wdh/web-bundle"
+  st_wid_b="$(wid "$wdh/web-bundle")"
+  if [ -z "$st_wid_a" ] || [ "$st_wid_a" = "$st_wid_b" ]; then stf=$((stf + 1)); fi
+  mkdir -m 700 "$st_root/wtarget"
+  ln -s "$st_root/wtarget" "$st_root/linkbundle"
+  if wok "$st_root/linkbundle"; then stf=$((stf + 1)); fi
+  st_web_done="$st_web_done 36 37"
+  DH="$st_sdh"
   if [ "$stf" != 0 ]; then
     printf 'SELFTEST: install-local-api plist-rollback FAIL (%s checks)\n' "$stf" >&2
     exit 1
   fi
   printf 'SELFTEST: install-local-api plist-rollback PASS (cases 1-4)\n'
   printf 'SELFTEST: install-local-api lan-revoke PASS (cases 5-10)\n'
+  printf 'SELFTEST: install-local-api web-bundle PASS (cases executed:%s; skipped:%s)\n' "$st_web_done" "${st_web_skip:- none}"
   exit 0
 fi
 
@@ -920,8 +1544,9 @@ fi
 
 web_bad=0
 web_adopted=0
+WEB_ID=""
 if [ -e "$DH/web-bundle" ] || [ -L "$DH/web-bundle" ]; then
-  if [ -d "$DH/web-bundle" ] && [ ! -L "$DH/web-bundle" ]; then
+  if wok "$DH/web-bundle"; then
     if [ -z "$WEB" ] && [ "$have_cfg" = 0 ]; then
       WEB="$DH/web-bundle"
       web_adopted=1
@@ -1041,6 +1666,14 @@ if [ "$VER" = 1 ]; then
   vok() { printf 'OK: %s\n' "$1"; }
   vbad() { printf 'FAIL: %s\n' "$1"; vf=$((vf + 1)); }
   vwarn() { printf 'WARN: %s\n' "$1"; }
+  py_state="missing"
+  if command -v python3 >/dev/null 2>&1; then
+    if python3 -c pass >/dev/null 2>&1; then
+      py_state="ok"
+    else
+      py_state="broken"
+    fi
+  fi
   chkplist() {
     if [ ! -f "$2" ]; then
       vbad "$1 plist missing: $2"
@@ -1257,20 +1890,77 @@ if [ "$VER" = 1 ]; then
       vwarn "config sets webBundleDir but no --web-bundle-dir was given to compare"
     fi
     if [ -n "$cfg_web" ]; then
-      if [ -d "$cfg_web" ] && [ ! -L "$cfg_web" ]; then
-        vok "config webBundleDir is an existing non-symlink directory: $cfg_web"
+      if wok "$cfg_web"; then
+        vok "config webBundleDir is an existing non-symlink directory not writable by group or others: $cfg_web"
       else
-        vbad "config webBundleDir is not an existing non-symlink directory: $cfg_web"
+        vbad "config webBundleDir is not an existing non-symlink directory trusted by the installer checks (owned by uid $U_ID under the data home, not writable by group or others): $cfg_web"
       fi
     fi
-    if grep -q '"lanSharing": *true' "$CFG"; then
-      if grep -Eq '"lanRevokedAt": *[0-9]+' "$CFG"; then
-        cfg_revoked="$(sed -n 's/.*"lanRevokedAt": *\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
-        vwarn "config LAN sharing is REVOKED (lanRevokedAt=${cfg_revoked:-unknown}); server denies LAN startup and requests regardless of expiry"
-      elif grep -q '"lanRevokedAt":' "$CFG"; then
+    lan_py=""
+    lan_on=0
+    lan_parse=0
+    rev_st="absent"
+    rev_val=""
+    exp_st="absent"
+    if [ "$py_state" = "ok" ]; then
+      lan_py="$(python3 -c 'import json,sys
+def _hook(pairs):
+    d={}
+    for k,v in pairs:
+        if k in d: raise ValueError(k)
+        d[k]=v
+    return d
+def _st(k):
+    if k not in d: return "absent"
+    v=d[k]
+    if v is None: return "none"
+    if type(v) is int and 0<=v<=18446744073709551615: return "value:"+str(v)
+    return "bad"
+try:
+    d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook)
+except Exception:
+    sys.exit(1)
+if type(d) is not dict: sys.exit(1)
+print("on" if d.get("lanSharing") is True else "off",_st("lanRevokedAt"),_st("lanExpiresAt"))' "$CFG" 2>/dev/null || true)"
+      if [ -n "$lan_py" ]; then
+        lan_parse=1
+        case "$lan_py" in
+          'on '*) lan_on=1 ;;
+        esac
+        lan_rest="${lan_py#* }"
+        rev_tok="${lan_rest%% *}"
+        exp_tok="${lan_rest#* }"
+        case "$rev_tok" in
+          value:*) rev_st="value"; rev_val="${rev_tok#value:}" ;;
+          *) rev_st="$rev_tok" ;;
+        esac
+        case "$exp_tok" in
+          value:*) exp_st="value" ;;
+          *) exp_st="$exp_tok" ;;
+        esac
+      else
+        rev_st="bad"
+        exp_st="bad"
+      fi
+    fi
+    if [ "$lan_parse" = 0 ]; then
+      if [ "$py_state" = "ok" ]; then
+        vbad "config is not valid JSON (exact parse failed): $CFG"
+      elif [ "$py_state" = "broken" ]; then
+        vbad "exact LAN verification unavailable (python3 interpreter failure); LAN state unverified: $CFG"
+      else
+        vbad "exact LAN verification unavailable (python3 missing on PATH); LAN state unverified: $CFG"
+      fi
+    elif [ "$lan_on" = 1 ]; then
+      if [ "$rev_st" = "value" ]; then
+        vwarn "config LAN sharing is REVOKED (lanRevokedAt=${rev_val:-unknown}); server denies LAN startup and requests regardless of expiry"
+      elif [ "$rev_st" = "bad" ]; then
         vbad "config lanRevokedAt is malformed (expected unsigned Unix seconds); server rejects this config"
       else
         vok "config enables LAN sharing"
+      fi
+      if [ "$exp_st" = "bad" ]; then
+        vbad "config lanExpiresAt is malformed (expected unsigned Unix seconds); server rejects this config"
       fi
       if [ -n "$LAN" ]; then
         if [ "$cfg_lan" = "$LAN" ]; then
@@ -1308,6 +1998,12 @@ if [ "$VER" = 1 ]; then
       if [ -f "$CRT" ] || [ -f "$KEY" ]; then
         vwarn "leftover LAN cert/key files are not referenced by $CFG"
       fi
+      if [ "$rev_st" != "absent" ] && [ "$rev_st" != "none" ]; then
+        vbad "config lanRevokedAt is present while LAN sharing is off; server rejects this config"
+      fi
+      if [ "$exp_st" != "absent" ] && [ "$exp_st" != "none" ]; then
+        vbad "config lanExpiresAt is present while LAN sharing is off; server rejects this config"
+      fi
     fi
   else
     vbad "config missing: $CFG"
@@ -1321,7 +2017,7 @@ if [ "$VER" = 1 ]; then
       vbad "client config mode is ${cm:-unknown}, expected 0600"
     fi
     cli_ver=0
-    if command -v python3 >/dev/null 2>&1; then
+    if [ "$py_state" = "ok" ]; then
       if python3 -c 'import json,sys
 def _hook(pairs):
     d={}
@@ -1332,11 +2028,13 @@ def _hook(pairs):
 d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exit(0 if type(d.get("version")) is int and d.get("version") == 1 else 1)' "$CLI" 2>/dev/null; then
         cli_ver=1
       fi
-    elif grep -Eq '"version"[[:space:]]*:[[:space:]]*1([^0-9.]|$)' "$CLI"; then
-      cli_ver=1
     fi
     if [ "$cli_ver" = 1 ]; then
       vok "client config version 1"
+    elif [ "$py_state" = "broken" ]; then
+      vbad "client config version unverified (python3 interpreter failure; exact JSON parsing unavailable): $CLI"
+    elif [ "$py_state" = "missing" ]; then
+      vbad "client config version unverified (python3 missing on PATH; exact JSON parsing unavailable): $CLI"
     else
       vbad "client config has no version 1: $CLI"
     fi
@@ -1401,13 +2099,20 @@ d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exi
     vwarn "owned cluster is not running (no postmaster.pid); start it with pg_ctl -D \"$PGD\" -l \"$LOGD/postgres.log\" -w start before bootstrapping the api agent"
   fi
   if [ -e "$DH/web-bundle" ] || [ -L "$DH/web-bundle" ]; then
-    if [ -d "$DH/web-bundle" ] && [ ! -L "$DH/web-bundle" ]; then
-      vok "pre-placed web bundle is a non-symlink directory: $DH/web-bundle"
+    if wok "$DH/web-bundle"; then
+      vok "pre-placed web bundle is a non-symlink directory owned by uid $U_ID and not writable by group or others: $DH/web-bundle"
       if [ "$web_orphan" = 1 ]; then
         vwarn "pre-placed web bundle $DH/web-bundle is not referenced by config webBundleDir; the installer preserves config unchanged (serve it needs a new data home or a manual config edit)"
       fi
     else
-      vbad "pre-placed web bundle is not a non-symlink directory: $DH/web-bundle; the installer would refuse it"
+      vbad "pre-placed web bundle is not a non-symlink directory owned by uid $U_ID and not writable by group or others: $DH/web-bundle; the installer would refuse it"
+    fi
+  fi
+  if [ -n "$WEB" ] && [ "$have_cfg" = 0 ] && [ "$web_adopted" = 0 ]; then
+    if wok "$WEB"; then
+      vok "requested web bundle is an existing non-symlink directory not writable by group or others: $WEB"
+    else
+      vbad "requested web bundle is not an existing non-symlink directory trusted by the installer checks (owned by uid $U_ID under the data home, not writable by group or others): $WEB"
     fi
   fi
   if [ "$JOBS" = 1 ]; then
@@ -1420,7 +2125,7 @@ d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exi
         vbad "jobs manifest mode is ${jm:-unknown}, expected 0600"
       fi
       jm_ver=0
-      if command -v python3 >/dev/null 2>&1; then
+      if [ "$py_state" = "ok" ]; then
         if python3 -c 'import json,sys
 def _hook(pairs):
     d={}
@@ -1431,11 +2136,13 @@ def _hook(pairs):
 d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exit(0 if type(d.get("version")) is int and d.get("version") == 1 else 1)' "$JMAN" 2>/dev/null; then
           jm_ver=1
         fi
-      elif grep -Eq '"version"[[:space:]]*:[[:space:]]*1([^0-9.]|$)' "$JMAN"; then
-        jm_ver=1
       fi
       if [ "$jm_ver" = 1 ]; then
         vok "jobs manifest version 1"
+      elif [ "$py_state" = "broken" ]; then
+        vbad "jobs manifest version unverified (python3 interpreter failure; exact JSON parsing unavailable): $JMAN"
+      elif [ "$py_state" = "missing" ]; then
+        vbad "jobs manifest version unverified (python3 missing on PATH; exact JSON parsing unavailable): $JMAN"
       else
         vbad "jobs manifest has no version 1: $JMAN"
       fi
@@ -1531,6 +2238,8 @@ def load(p):
     raw=f.read()
     f.close()
     return raw,json.loads(raw,object_pairs_hook=hook)
+def u64(v):
+    return type(v) is int and 0<=v<=18446744073709551615
 def lan_ok(doc):
     for k in ["lanListen","lanTlsCert","lanTlsKey"]:
         v=doc.get(k)
@@ -1542,9 +2251,9 @@ def lan_ok(doc):
     if norm(cert)==norm(key): return False
     for v in [cert,key]:
         if any(ord(c)<32 or ord(c)==127 for c in v): return False
-    if "lanExpiresAt" in doc:
+    if "lanExpiresAt" in doc and doc["lanExpiresAt"] is not None:
         v=doc["lanExpiresAt"]
-        if type(v) is not int or v<0: return False
+        if not u64(v): return False
     return True
 mode=sys.argv[1]
 path=sys.argv[2]
@@ -1558,15 +2267,15 @@ if mode=="check":
     if doc.get("dataHome")!=exp_home: sys.exit(1)
     if doc.get("lanSharing") is not True:
         for k in ["lanListen","lanTlsCert","lanTlsKey","lanExpiresAt","lanRevokedAt"]:
-            if k in doc: sys.exit(1)
+            if doc.get(k) is not None: sys.exit(1)
         print("off")
         sys.exit(0)
     if not lan_ok(doc): sys.exit(1)
-    if "lanRevokedAt" not in doc:
+    v=doc.get("lanRevokedAt")
+    if v is None:
         print("absent")
         sys.exit(0)
-    v=doc["lanRevokedAt"]
-    if type(v) is int and v>=0:
+    if u64(v):
         print("revoked "+str(v))
         sys.exit(0)
     sys.exit(1)
@@ -1580,47 +2289,52 @@ except Exception:
 if type(doc) is not dict: sys.exit(1)
 if doc.get("dataHome")!=exp_home: sys.exit(1)
 if doc.get("lanSharing") is not True: sys.exit(1)
-if "lanRevokedAt" in doc: sys.exit(1)
+if doc.get("lanRevokedAt") is not None: sys.exit(1)
 if not lan_ok(doc): sys.exit(1)
-anchor=None
-for key in ["lanExpiresAt","lanTlsKey","lanListen","lanSharing"]:
-    m=re.search("\""+key+"\"[ \t]*:[ \t]*",raw)
-    if m is not None:
-        anchor=m
-        break
-if anchor is None: sys.exit(1)
-i=anchor.end()
-if i>=len(raw): sys.exit(1)
-c=raw[i]
-end=None
-if c=="\"":
-    j=i+1
-    while j<len(raw):
-        if raw[j]=="\\": j+=2
-        elif raw[j]=="\"": break
-        else: j+=1
-    if j>=len(raw): sys.exit(1)
-    end=j+1
-elif c.isdigit() or c=="-":
-    j=i
-    while j<len(raw) and (raw[j].isdigit() or raw[j] in ".-+eE"): j+=1
-    end=j
-elif c.isalpha():
-    j=i
-    while j<len(raw) and raw[j].isalpha(): j+=1
-    end=j
-if end is None: sys.exit(1)
-field="\"lanRevokedAt\": "+now
-rest=raw[end:]
 text=None
-lm=re.match("[ \t]*\r?\n",rest)
-if lm is not None:
-    ls=raw.rfind("\n",0,anchor.start())+1
-    indent=raw[ls:anchor.start()]
-    if indent.strip(" \t")=="":
-        text=raw[:end]+",\n"+indent+field+raw[end:]
-if text is None:
-    text=raw[:end]+", "+field+raw[end:]
+if "lanRevokedAt" in doc:
+    m=re.search("\"lanRevokedAt\"[ \t\r\n]*:[ \t\r\n]*null(?=[ \t\r\n]*[,}])",raw)
+    if m is None: sys.exit(1)
+    text=raw[:m.end()-4]+now+raw[m.end():]
+else:
+    anchor=None
+    for key in ["lanExpiresAt","lanTlsKey","lanListen","lanSharing"]:
+        m=re.search("\""+key+"\"[ \t\r\n]*:[ \t\r\n]*",raw)
+        if m is not None:
+            anchor=m
+            break
+    if anchor is None: sys.exit(1)
+    i=anchor.end()
+    if i>=len(raw): sys.exit(1)
+    c=raw[i]
+    end=None
+    if c=="\"":
+        j=i+1
+        while j<len(raw):
+            if raw[j]=="\\": j+=2
+            elif raw[j]=="\"": break
+            else: j+=1
+        if j>=len(raw): sys.exit(1)
+        end=j+1
+    elif c.isdigit() or c=="-":
+        j=i
+        while j<len(raw) and (raw[j].isdigit() or raw[j] in ".-+eE"): j+=1
+        end=j
+    elif c.isalpha():
+        j=i
+        while j<len(raw) and raw[j].isalpha(): j+=1
+        end=j
+    if end is None: sys.exit(1)
+    field="\"lanRevokedAt\": "+now
+    rest=raw[end:]
+    lm=re.match("[ \t]*\r?\n",rest)
+    if lm is not None:
+        ls=raw.rfind("\n",0,anchor.start())+1
+        indent=raw[ls:anchor.start()]
+        if indent.strip(" \t")=="":
+            text=raw[:end]+",\n"+indent+field+raw[end:]
+    if text is None:
+        text=raw[:end]+", "+field+raw[end:]
 try:
     doc2=json.loads(text,object_pairs_hook=hook)
 except Exception:
@@ -1720,12 +2434,15 @@ if [ ! -x "$BIN" ]; then
     die "server binary missing or not executable: $BIN (pass --binary PATH)"
   fi
 fi
-if [ -n "$WEB" ] && { [ ! -d "$WEB" ] || [ -L "$WEB" ]; }; then
+if [ -n "$WEB" ] && ! wok "$WEB"; then
   if [ "$DRY" = 1 ]; then
-    printf 'DRY-RUN: WARN planned web bundle check would fail, not an existing directory: %s\n' "$WEB"
+    printf 'DRY-RUN: WARN planned web bundle check would fail, not an existing non-symlink directory trusted by the installer checks: %s\n' "$WEB"
   else
-    die "web bundle dir is not an existing directory: $WEB (pass --web-bundle-dir PATH to an existing non-symlink directory)"
+    die "web bundle dir is not an existing non-symlink directory trusted by the installer checks (owned by uid $U_ID under the data home, not writable by group or others): $WEB (pass --web-bundle-dir PATH to an existing non-symlink directory)"
   fi
+fi
+if [ -n "$WEB" ]; then
+  WEB_ID="$(wid "$WEB")"
 fi
 if [ "$dbport_collision" = 1 ]; then
   if [ "$DRY" = 1 ]; then
@@ -1788,9 +2505,9 @@ if [ "$dh_busy" = 1 ] && [ "$have_mark" = 0 ] && [ "$have_cfg" = 0 ] && [ "$have
 fi
 if [ "$web_bad" = 1 ]; then
   if [ "$DRY" = 1 ]; then
-    printf 'DRY-RUN: WARN planned data home check would fail, pre-placed web bundle is not a non-symlink directory: %s\n' "$DH/web-bundle"
+    printf 'DRY-RUN: WARN planned data home check would fail, pre-placed web bundle is not a non-symlink directory owned by uid %s and not writable by group or others: %s\n' "$U_ID" "$DH/web-bundle"
   else
-    die "pre-placed web bundle $DH/web-bundle is not a non-symlink directory; refusing (remove it or replace it with a real directory, or pass --web-bundle-dir PATH)"
+    die "pre-placed web bundle $DH/web-bundle is not a non-symlink directory owned by uid $U_ID and not writable by group or others; refusing (remove it, replace it with a real directory owned by you and not writable by group or others, chown it to you and remove group/other write permission, or pass --web-bundle-dir PATH)"
   fi
 fi
 if { [ -e "$PST" ] || [ -L "$PST" ]; } && ! pown; then
@@ -2416,6 +3133,12 @@ else
     printf '}\n'
   } > "$ctmp"
   chmod 600 "$ctmp"
+  if [ -n "$WEB" ]; then
+    if ! wok "$WEB" || [ -z "$WEB_ID" ] || [ "$(wid "$WEB")" != "$WEB_ID" ]; then
+      rm -f "$ctmp"
+      die "web bundle $WEB changed during install (symlink, ownership, mode or identity); refusing to write $CFG (re-run to revalidate)"
+    fi
+  fi
   if ! ln "$ctmp" "$CFG"; then
     rm -f "$ctmp"
     die "config appeared during install; refusing to overwrite it: $CFG (re-run; existing config is always preserved)"
