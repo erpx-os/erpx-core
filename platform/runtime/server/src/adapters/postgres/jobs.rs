@@ -35,6 +35,32 @@ fn job(row: &sqlx::postgres::PgRow) -> Result<OutboxJob, sqlx::Error> {
     })
 }
 
+macro_rules! lease_live {
+    () => {
+        "claim_until IS NOT NULL AND claim_until>=$1"
+    };
+}
+const RENEW_SQL: &str = concat!(
+    "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
+     UPDATE outbox_events SET claim_until=$4 FROM runtime_owner \
+     WHERE id=$2 AND lease_token=$3 AND processed_at IS NULL AND dead_letter_at IS NULL AND ",
+    lease_live!()
+);
+const COMPLETE_SQL: &str = concat!(
+    "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
+     UPDATE outbox_events SET processed_at=$1,published_at=$1,claim_until=NULL,\
+     lease_token=NULL,last_error=NULL FROM runtime_owner \
+     WHERE id=$2 AND lease_token=$3 AND processed_at IS NULL AND dead_letter_at IS NULL AND ",
+    lease_live!()
+);
+const FAIL_SQL: &str = concat!(
+    "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
+     UPDATE outbox_events SET claim_until=NULL,lease_token=NULL,next_attempt_at=$2,\
+     last_error=$3,dead_letter_at=$4 FROM runtime_owner \
+     WHERE id=$5 AND lease_token=$6 AND processed_at IS NULL AND dead_letter_at IS NULL AND ",
+    lease_live!()
+);
+
 /// Claim one ready event owned by the supplied static predicate. An expired or
 /// absent lease is eligible; a live lease is never stolen or renewed.
 pub async fn claim(
@@ -75,14 +101,11 @@ pub async fn renew(
     if id.is_empty() || lease_token.is_empty() || now < 0 {
         return Err(invalid("INVALID_NATIVE_JOB_LEASE"));
     }
-    Ok(sqlx::query(
-        "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
-         UPDATE outbox_events SET claim_until=$1 FROM runtime_owner \
-         WHERE id=$2 AND lease_token=$3 AND processed_at IS NULL AND dead_letter_at IS NULL",
-    )
-    .bind(now.saturating_add(DEFAULT_LEASE_MILLIS))
+    Ok(sqlx::query(RENEW_SQL)
+    .bind(now)
     .bind(id)
     .bind(lease_token)
+    .bind(now.saturating_add(DEFAULT_LEASE_MILLIS))
     .execute(connection)
     .await?
     .rows_affected()
@@ -115,12 +138,7 @@ pub async fn complete_lease(
     if id.is_empty() || lease_token.is_empty() || now < 0 {
         return Err(invalid("INVALID_NATIVE_JOB_LEASE"));
     }
-    let applied = sqlx::query(
-        "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
-         UPDATE outbox_events SET processed_at=$1,published_at=$1,claim_until=NULL,\
-         lease_token=NULL,last_error=NULL FROM runtime_owner \
-         WHERE id=$2 AND lease_token=$3 AND processed_at IS NULL",
-    )
+    let applied = sqlx::query(COMPLETE_SQL)
     .bind(now)
     .bind(id)
     .bind(lease_token)
@@ -179,12 +197,8 @@ pub async fn fail(
         next_attempt_at,
         dead_letter_at,
     } = retry_schedule(attempts, now);
-    Ok(sqlx::query(
-        "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
-         UPDATE outbox_events SET claim_until=NULL,lease_token=NULL,next_attempt_at=$1,\
-         last_error=$2,dead_letter_at=$3 FROM runtime_owner \
-         WHERE id=$4 AND lease_token=$5 AND processed_at IS NULL",
-    )
+    Ok(sqlx::query(FAIL_SQL)
+    .bind(now)
     .bind(next_attempt_at)
     .bind(truncate_error_code(code))
     .bind(dead_letter_at)
@@ -325,4 +339,40 @@ pub async fn requeue_dead_letter_with_audit(
     .execute(&mut *connection)
     .await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEASE_LIVE: &str = lease_live!();
+
+    #[test]
+    fn stale_lease_acknowledgements_require_a_live_lease() {
+        assert_eq!(LEASE_LIVE, "claim_until IS NOT NULL AND claim_until>=$1");
+        for statement in [RENEW_SQL, COMPLETE_SQL, FAIL_SQL] {
+            assert!(statement.contains(LEASE_LIVE), "{statement}");
+            assert!(statement.contains("dead_letter_at IS NULL"), "{statement}");
+        }
+        assert!(COMPLETE_SQL.contains("processed_at IS NULL"));
+        for needle in ["claim_until=$4", "id=$2", "lease_token=$3"] {
+            assert!(RENEW_SQL.contains(needle), "{needle} in {RENEW_SQL}");
+        }
+        for needle in [
+            "processed_at=$1,published_at=$1",
+            "id=$2",
+            "lease_token=$3",
+        ] {
+            assert!(COMPLETE_SQL.contains(needle), "{needle} in {COMPLETE_SQL}");
+        }
+        for needle in [
+            "next_attempt_at=$2",
+            "last_error=$3",
+            "dead_letter_at=$4",
+            "id=$5",
+            "lease_token=$6",
+        ] {
+            assert!(FAIL_SQL.contains(needle), "{needle} in {FAIL_SQL}");
+        }
+    }
 }

@@ -82,6 +82,55 @@ async fn claims_renews_completes_exactly_one_owned_lease() {
 }
 
 #[tokio::test]
+async fn expired_lease_cannot_acknowledge_or_renew() {
+    fixture::with_database(1, |pool| async move {
+        setup(&pool).await;
+        let mut c = pool.raw().acquire().await.unwrap();
+        let only = "e.event_type LIKE 'field.order.%' AND e.aggregate_id='order-1'";
+        let claimed = claim(&mut c, only, "token-1", 1_000).await.unwrap().unwrap();
+        assert_eq!(claimed.id, "native-1");
+        assert_eq!(claimed.attempts, 1);
+        let deadline: i64 =
+            sqlx::query_scalar("SELECT claim_until FROM outbox_events WHERE id='native-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(deadline, 91_000);
+        assert!(renew(&mut c, &claimed.id, &claimed.lease_token, deadline).await.unwrap());
+        let renewed_deadline: i64 =
+            sqlx::query_scalar("SELECT claim_until FROM outbox_events WHERE id='native-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(renewed_deadline, 181_000);
+        assert!(claim(&mut c, only, "token-2", renewed_deadline).await.unwrap().is_none());
+        let before: (Option<String>, Option<i64>, i64, Option<i64>, Option<i64>, Option<i64>, Option<String>, i64) = sqlx::query_as(
+            "SELECT lease_token,claim_until,attempts,processed_at,published_at,dead_letter_at,last_error,next_attempt_at FROM outbox_events WHERE id='native-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(before, (Some("token-1".into()), Some(181_000), 1, None, None, None, None, 0));
+        let stale = renewed_deadline + 1;
+        assert!(!renew(&mut c, &claimed.id, &claimed.lease_token, stale).await.unwrap());
+        assert!(!complete(&mut c, &claimed.id, &claimed.lease_token, stale).await.unwrap());
+        assert!(!fail(&mut c, &claimed.id, &claimed.lease_token, claimed.attempts, stale, "STALE").await.unwrap());
+        let after: (Option<String>, Option<i64>, i64, Option<i64>, Option<i64>, Option<i64>, Option<String>, i64) = sqlx::query_as(
+            "SELECT lease_token,claim_until,attempts,processed_at,published_at,dead_letter_at,last_error,next_attempt_at FROM outbox_events WHERE id='native-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(after, before);
+        let reclaimed = claim(&mut c, only, "token-2", stale).await.unwrap().unwrap();
+        assert_eq!(reclaimed.id, "native-1");
+        assert_eq!(reclaimed.lease_token, "token-2");
+        assert_eq!(reclaimed.attempts, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn retries_with_bounded_backoff_and_dead_letters_the_sixth_attempt() {
     fixture::with_database(1, |pool| async move {
         setup(&pool).await;
