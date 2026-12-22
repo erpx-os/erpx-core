@@ -736,6 +736,7 @@ fn validate_inner_ids(
             }
         }
         if let ApprovedWidget::Table {
+            title,
             columns,
             rows,
             grant,
@@ -743,6 +744,9 @@ fn validate_inner_ids(
             ..
         } = widget
         {
+            if !title_ok(title) {
+                return Err(ApprovedHostError::BadTable("invalid table title".to_owned()));
+            }
             TableState::new(
                 columns.clone(),
                 rows.clone(),
@@ -3799,6 +3803,36 @@ mod tests {
             validate_widget(&duplicate_column),
             Err(ApprovedHostError::BadTable(_))
         ));
+    }
+
+    #[test]
+    fn host_validate_rejects_invalid_table_titles() {
+        assert_eq!(validate_widget(&table_widget("tbl")), Ok(()));
+        for title in [
+            String::new(),
+            " padded".to_owned(),
+            "padded ".to_owned(),
+            "bad\u{1}title".to_owned(),
+            "x".repeat(MAX_TITLE_CHARS + 1),
+        ] {
+            let mut forged = table_widget("tbl");
+            if let ApprovedWidget::Table { title: slot, .. } = &mut forged {
+                *slot = title;
+            }
+            assert!(matches!(
+                validate_widget(&forged),
+                Err(ApprovedHostError::BadTable(_))
+            ));
+            assert!(matches!(
+                host(vec![forged]).validate_standalone(),
+                Err(ApprovedHostError::BadTable(_))
+            ));
+        }
+        let mut boundary = table_widget("tbl");
+        if let ApprovedWidget::Table { title, .. } = &mut boundary {
+            *title = "x".repeat(MAX_TITLE_CHARS);
+        }
+        assert_eq!(validate_widget(&boundary), Ok(()));
     }
 
     #[test]

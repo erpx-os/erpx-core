@@ -186,6 +186,9 @@ fn check_series(series: &Series) -> Result<(), ChartError> {
     if series.points.is_empty() {
         return Err(ChartError::NoPoints(series.id.clone()));
     }
+    if series.points.len() > MAX_CHART_POINTS {
+        return Err(ChartError::TooManyPoints);
+    }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for point in &series.points {
         if !label_ok(&point.label) {
@@ -383,7 +386,11 @@ pub fn series_from_values(
                     value: *number,
                 });
             }
-            None => {}
+            None => {
+                if !label_ok(point_label) {
+                    return Err(ChartError::EmptyLabel(id.clone()));
+                }
+            }
             _ => return Err(ChartError::NotAggregate(point_label.clone())),
         }
     }
@@ -1793,5 +1800,24 @@ mod tests {
         let shown = visible_chart(&raw, Some(&grant), Some(0)).unwrap().unwrap();
         assert_eq!(bounds(&shown), Some((3, 5)));
         assert_eq!(axis(&shown), (0, 5));
+    }
+
+    #[test]
+    fn oversized_series_and_missing_bad_label_fail_closed() {
+        let many_points: Vec<Point> = (0..=MAX_CHART_POINTS)
+            .map(|index| pt(&format!("P{index}"), 1))
+            .collect();
+        assert_eq!(
+            Series::new("a", "Only", many_points),
+            Err(ChartError::TooManyPoints)
+        );
+        let values = vec![
+            ("Jan".to_owned(), Some(FieldValueView::Number(3))),
+            (" ".to_owned(), None),
+        ];
+        assert_eq!(
+            series_from_values("a", "Income", &values),
+            Err(ChartError::EmptyLabel("a".to_owned()))
+        );
     }
 }

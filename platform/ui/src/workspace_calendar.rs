@@ -440,7 +440,7 @@ pub fn day_hour_slots(zone: &Zone, date: Date) -> Vec<HourSlot> {
             0 => slots.push(HourSlot {
                 local_hour: hour,
                 utc_start: bounds[usize::from(hour)],
-                utc_end: bounds[usize::from(hour)],
+                utc_end: bounds[usize::from(hour) + 1],
                 kind: HourKind::Gap,
             }),
             1 => slots.push(HourSlot {
@@ -1541,6 +1541,35 @@ mod tests {
         let (start, end) = day_bounds(&zone, date(2026, 3, 8));
         assert_eq!(start, at(2026, 3, 8, 5));
         assert_eq!(end - start, 23 * 3_600);
+    }
+
+    #[test]
+    fn partial_spring_forward_slots_tile_day() {
+        let transition = at(2026, 10, 4, 2);
+        let zone = Zone::new(
+            "Test/Partial",
+            0,
+            vec![OffsetTransition {
+                utc_seconds: transition,
+                offset_after_seconds: 1_800,
+            }],
+        )
+        .unwrap();
+        let date = date(2026, 10, 4);
+        let (start, end) = day_bounds(&zone, date);
+        assert_eq!(end - start, DAY_SECONDS - 1_800);
+        assert_eq!(utc_to_local(&zone, transition).seconds_of_day, 9_000);
+        let slots = day_hour_slots(&zone, date);
+        assert_eq!(slots.len(), 24);
+        assert_eq!(slots[0].utc_start, start);
+        assert_eq!(slots[23].utc_end, end);
+        for pair in slots.windows(2) {
+            assert_eq!(pair[0].utc_end, pair[1].utc_start);
+        }
+        assert_eq!(slots[2].kind, HourKind::Gap);
+        assert_eq!(slots[2].utc_start, transition);
+        assert_eq!(slots[2].utc_end, transition + 1_800);
+        assert_eq!(slots[3].utc_start, transition + 1_800);
     }
 
     #[test]

@@ -753,18 +753,17 @@ impl NavState {
         let had_current = self.current.is_some();
         let scope_changed = scope != self.scope;
         self.scope = scope;
-        self.pinned = None;
         if scope_changed {
+            self.pinned = None;
             self.current = None;
         }
         if let Some(saved) = preference {
             if saved.applies_to(&self.scope) && !saved.is_stale(self.revision) {
                 self.revision = self.revision.max(saved.revision);
-                if let Some(id) = saved.item_id() {
-                    if self.is_visible(id, now_ms) {
-                        self.pinned = Some(id.to_owned());
-                    }
-                }
+                self.pinned = saved
+                    .item_id()
+                    .filter(|id| self.is_visible(id, now_ms))
+                    .map(str::to_owned);
             }
         }
         let mut report = self.finish_refresh(before, now_ms);
@@ -1413,6 +1412,27 @@ mod tests {
         nav.set_scope(nav.scope().clone(), Some(&fresh), NOW);
         assert_eq!(nav.pinned(), Some("home"));
         assert_eq!(nav.revision(), 5);
+    }
+
+    #[test]
+    fn set_scope_same_scope_keeps_pin_unless_fresh_preference_supersedes() {
+        let mut nav = state();
+        nav.pin("payroll", NOW).unwrap();
+        nav.select("finance", NOW).unwrap();
+        let stale = NavPreference::new(scope(), Some("home".to_owned()), 0);
+        let report = nav.set_scope(scope(), Some(&stale), NOW);
+        assert_eq!(nav.pinned(), Some("payroll"));
+        assert_eq!(nav.current(), Some("finance"));
+        assert!(!report.pinned_cleared && !report.current_cleared);
+        let report = nav.set_scope(scope(), None, NOW);
+        assert_eq!(nav.pinned(), Some("payroll"));
+        assert!(!report.pinned_cleared && !report.current_cleared);
+        let unpinned = NavPreference::new(scope(), None, 4);
+        let report = nav.set_scope(scope(), Some(&unpinned), NOW);
+        assert_eq!(nav.pinned(), None);
+        assert!(report.pinned_cleared);
+        assert!(!report.current_cleared);
+        assert_eq!(nav.revision(), 4);
     }
 
     #[test]

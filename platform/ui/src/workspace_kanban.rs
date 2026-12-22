@@ -766,8 +766,13 @@ impl KanbanState {
             .iter()
             .position(|entry| entry.id == card_id)
             .unwrap_or(0);
-        if from_column == to_column && to_index == current_index {
-            return Ok(None);
+        if from_column == to_column {
+            let excluded_len = ordered_cards(&self.cards, to_column)
+                .len()
+                .saturating_sub(1);
+            if to_index.min(excluded_len) == current_index {
+                return Ok(None);
+            }
         }
         let mut candidate = self.cards.clone();
         apply_move(&mut candidate, card_id, to_column, to_index);
@@ -1773,6 +1778,34 @@ mod tests {
         assert!(board_state.rollback());
         assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
         assert!(!board_state.has_pending());
+    }
+
+    #[test]
+    fn drag_to_clamped_same_spot_is_noop_with_sparse_positions() {
+        let mut view = board();
+        view.cards[0] = view.cards[0].clone().position(10);
+        view.cards[1] = view.cards[1].clone().position(20);
+        let mut board_state = KanbanState::new(
+            view,
+            true,
+            vec!["kanban.move".to_owned()],
+            Some("kanban.move".to_owned()),
+            1600,
+        );
+        assert_eq!(board_state.drag_to("b", "todo", 99), Ok(None));
+        assert_eq!(board_state.drag_to("b", "todo", 2), Ok(None));
+        assert!(!board_state.has_pending());
+        assert_eq!(board_state.error(), None);
+        let todo = board_state.column_cards("todo");
+        assert_eq!(todo[0].position, 10);
+        assert_eq!(todo[1].position, 20);
+        let transition = board_state.drag_to("a", "todo", 99).unwrap().unwrap();
+        assert_eq!(transition.to_index, 1);
+        assert_eq!(ids(&board_state, "todo"), vec!["b", "a"]);
+        assert!(board_state.rollback());
+        assert_eq!(ids(&board_state, "todo"), vec!["a", "b"]);
+        assert_eq!(board_state.column_cards("todo")[0].position, 10);
+        assert_eq!(board_state.column_cards("todo")[1].position, 20);
     }
 
     #[test]

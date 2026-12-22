@@ -2336,4 +2336,71 @@ mod tests {
             )]
         );
     }
+
+    #[test]
+    fn forbidden_field_removed_on_failed_and_uncertain_resubmit() {
+        let two_fields = || {
+            FormState::new(
+                vec![text_field("note"), number_field("qty")],
+                vec![
+                    (
+                        "note".to_owned(),
+                        Some(FieldValueView::Text("start".to_owned())),
+                    ),
+                    ("qty".to_owned(), Some(FieldValueView::Number(2))),
+                ],
+                "menu-1:record-9",
+            )
+        };
+        let note_only = || {
+            (
+                vec![text_field("note")],
+                vec![(
+                    "note".to_owned(),
+                    Some(FieldValueView::Text("start".to_owned())),
+                )],
+            )
+        };
+        let mut state = two_fields();
+        assert_eq!(state.set_text("qty", "99".to_owned()), Ok(true));
+        let first = state.submit().expect("first submit");
+        assert!(state.fail("Record was locked."));
+        assert_eq!(state.set_text("qty", "bad".to_owned()), Ok(true));
+        let (fields, values) = note_only();
+        assert!(state.sync(fields, values, "menu-1:record-9"));
+        assert_eq!(state.raw("qty"), None);
+        assert_eq!(state.field_error("qty"), None);
+        assert_eq!(
+            state.set_text("qty", "1".to_owned()),
+            Err(FormError::Unknown("qty".to_owned()))
+        );
+        assert!(state.validate());
+        assert_eq!(state.error_count(), 0);
+        let retry = state.submit().expect("resubmit without forbidden field");
+        assert_ne!(retry.key, first.key);
+        assert_eq!(
+            retry.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("start".to_owned())
+            )]
+        );
+        assert!(state.succeed());
+        let mut state = two_fields();
+        assert_eq!(state.set_text("qty", "99".to_owned()), Ok(true));
+        let first = state.submit().expect("uncertain submit");
+        assert!(state.fail_uncertain("timeout"));
+        let (fields, values) = note_only();
+        assert!(state.sync(fields, values, "menu-1:record-9"));
+        assert_eq!(state.retry_uncertain(), None);
+        let retry = state.submit().expect("resubmit after uncertain removal");
+        assert_ne!(retry.key, first.key);
+        assert_eq!(
+            retry.values,
+            vec![(
+                "note".to_owned(),
+                FieldValueView::Text("start".to_owned())
+            )]
+        );
+    }
 }

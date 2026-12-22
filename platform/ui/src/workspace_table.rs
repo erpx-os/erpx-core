@@ -1333,7 +1333,8 @@ impl TableState {
             grant: grant.clone(),
             page_size: self.page_size,
         };
-        let identity_changed = next_source != self.source;
+        let identity_changed =
+            next_source.columns != self.source.columns || next_source.rows != self.source.rows;
         let scope_changed = grant_scope(&self.grant) != grant_scope(&grant);
         self.source = next_source;
         self.columns = columns;
@@ -3069,6 +3070,20 @@ mod tests {
             resized.goto_cursor(&size_cursor, NOW),
             Err(TableError::StaleCursor)
         );
+    }
+
+    #[test]
+    fn grant_renewal_keeps_page_and_cursor() {
+        let timed = TableGrant::live_until(vec!["payroll.read".to_owned()], NOW + 60_000);
+        let mut table = TableState::new(columns(), rows(), timed, 2).unwrap();
+        assert_eq!(table.set_page(1, NOW), 1);
+        let cursor = table.cursor(NOW);
+        let renewed = TableGrant::live_until(vec!["payroll.read".to_owned()], NOW + 120_000);
+        let report = table.refresh(columns(), rows(), renewed, NOW).unwrap();
+        assert!(!report.page_clamped);
+        assert_eq!(table.page(), 1);
+        assert_eq!(table.goto_cursor(&cursor, NOW), Ok(1));
+        assert_eq!(ids(&table.page_rows(NOW)), vec!["r3"]);
     }
 
     #[test]
