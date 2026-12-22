@@ -124,6 +124,7 @@ pub trait LegalWriteOperationsPorts {
     ) -> OperationsFuture<'a, ()>;
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -318,7 +319,7 @@ pub async fn execute_revision_create_command<P: LegalWriteOperationsPorts>(
     let input = parse_revision_create(raw).map_err(OperationsError::from)?;
     let original = ports.access(actor, &input.id, EDIT_PERMISSION).await?;
     if let Some(prior) = ports
-        .replay(key, request_hash, REVISION_OPERATION, &original.id, raw)
+        .replay(actor, key, request_hash, REVISION_OPERATION, &original.id, raw)
         .await?
     {
         return Ok(prior);
@@ -429,6 +430,7 @@ mod tests {
         calls: Vec<String>,
         access: Vec<(String, String)>,
         replay_result: Option<Value>,
+        replay_actor: Option<String>,
         template: Option<LegalRecord>,
         target: Option<LegalRecord>,
     }
@@ -506,6 +508,7 @@ mod tests {
         }
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
             operation: &'a str,
@@ -513,6 +516,7 @@ mod tests {
             _: &'a Value,
         ) -> OperationsFuture<'a, Option<Value>> {
             self.calls.push(format!("replay:{operation}"));
+            self.replay_actor = Some(actor.user_id.as_str().to_owned());
             let result = self.replay_result.clone();
             Box::pin(async move { Ok(result) })
         }
@@ -761,6 +765,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out["id"], "prior");
+        assert_eq!(ports.replay_actor.as_deref(), Some("user-one"));
         assert_eq!(ports.calls, ["access", "replay:legal.revision"]);
     }
 
@@ -790,6 +795,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out["id"], "write-op-key-0001:create");
+        assert_eq!(ports.replay_actor.as_deref(), Some("user-one"));
         assert_eq!(
             ports.calls,
             [

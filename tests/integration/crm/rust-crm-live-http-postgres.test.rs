@@ -140,28 +140,7 @@ fn has_lead(value: &serde_json::Value, id: &str) -> bool {
 
 #[tokio::test]
 async fn crm_live_round_trip_over_private_api_http() {
-    review::account::with_system(|system| async move {
-        let p = review::setup_with_finance(system, false).await;
-        seed(&p).await;
-        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
-        document["crmCompanies"] =
-            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
-        document["financeJournalReads"] =
-            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
-        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
-        let runtime = assemble_development_api(
-            configuration,
-            p.system.scenario.clock.clone(),
-            Arc::new(SystemAuthenticationSecrets),
-        )
-        .await
-        .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let router = runtime.router();
-        let server = tokio::spawn(async move {
-            let _ = serve(listener, router).await;
-        });
+    async fn exercise(p: review::Prepared, addr: std::net::SocketAddr) {
         let maker = p.maker_token.expose().to_owned();
         let reviewer = p.reviewer_token.expose().to_owned();
         let db = p.system.holdings[0].raw();
@@ -178,6 +157,22 @@ async fn crm_live_round_trip_over_private_api_http() {
         assert_eq!(initial["context"]["role"], "custom_crm_journey");
         assert_eq!(initial["data"]["canCreate"], true);
         assert!(!has_lead(&initial, "lead-crm-live-create-1"));
+
+        for (key, expected, code) in [
+            ("crm-unstamped", 422, "CRM_CONTEXT_REQUIRED"),
+            ("crm-stale", 409, "WORK_CONTEXT_CHANGED"),
+        ] {
+            let raw = request("POST", "/api/v1/holdings/acme/crm/leads", &maker, "crm-fixture-a", Some(key), Some(LEAD));
+            let raw = if expected == 422 {
+                raw.split("\r\n").filter(|line| !line.starts_with("x-erpx-context-")).collect::<Vec<_>>().join("\r\n")
+            } else {
+                raw.replace("x-erpx-context-revision: 7", "x-erpx-context-revision: 6")
+            };
+            let (status, denied) = call(addr, raw).await;
+            assert_eq!(status, expected, "{denied}");
+            assert_eq!(denied["error"]["code"], code);
+            assert_eq!(counts(db, &format!("lead-{key}"), key).await, (0, 0, 0, 0));
+        }
 
         let (status, created) = call(
             addr,
@@ -196,6 +191,33 @@ async fn crm_live_round_trip_over_private_api_http() {
         assert_eq!(created["data"]["version"], 1);
         assert_eq!(created["context"]["userId"], "fixture-a");
         assert_eq!(created["context"]["companyId"], "company");
+
+        let read = |path: &str| request("GET", path, &maker, "crm-fixture-a", None, None);
+        let (status, detail) = call(addr, read("/api/v1/holdings/acme/crm/leads/lead-crm-live-create-1")).await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["row"]["id"], created["data"]["id"]);
+        let (status, absent) = call(addr, read("/api/v1/holdings/acme/crm/leads/lead-absent")).await;
+        assert_eq!(status, 404, "{absent}");
+        assert_eq!(absent["error"]["code"], "CRM_LEAD_NOT_FOUND");
+
+        sqlx::query("INSERT INTO crm_accounts(id,company_id,kind,name,created_by,version,created_at,updated_at) VALUES ('crm-live-account','company','business','Live account','fixture-a',1,1,1)")
+            .execute(db).await.unwrap();
+        let (status, identities) = call(addr, read("/api/v1/holdings/acme/crm/identities")).await;
+        assert_eq!(status, 200, "{identities}");
+        assert!(identities["data"]["accounts"].as_array().unwrap().iter().any(|row| row["id"] == "crm-live-account"));
+
+        let path = "/api/v1/holdings/acme/workspace-preference";
+        let (status, before) = call(addr, read(path)).await;
+        assert_eq!(status, 404, "{before}");
+        let revision = 0;
+        let change = serde_json::json!({"sectionId":"crm","expectedRevision":revision}).to_string();
+        let (status, saved) = call(addr, request("POST", path, &maker, "crm-fixture-a", None, Some(&change))).await;
+        assert_eq!(status, 200, "{saved}");
+        let (status, after) = call(addr, read(path)).await;
+        assert_eq!(status, 200, "{after}");
+        assert_eq!(after["data"]["sectionId"], "crm");
+        assert!(saved["data"]["revision"].as_u64().unwrap() > 0);
+        assert_eq!(after["data"]["revision"], saved["data"]["revision"]);
 
         let stored: (String, String, String) = sqlx::query_as(
             "SELECT title,branch_id,owner_id FROM crm_leads WHERE id='lead-crm-live-create-1' AND company_id='company'",
@@ -443,7 +465,7 @@ async fn crm_live_round_trip_over_private_api_http() {
         }
         assert_eq!(
             counts(db, "lead-crm-live-create-1", "crm-live-close-foreign-1").await,
-            (0, 0, 0, 0)
+            (1, 0, 0, 0)
         );
         assert_eq!(
             counts(other_db, "lead-crm-live-create-1", "crm-live-close-foreign-1").await,
@@ -456,6 +478,42 @@ async fn crm_live_round_trip_over_private_api_http() {
         .await
         .unwrap();
         assert_eq!(untouched, ("open".to_owned(), 1));
+
+        let (status, denied_close) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads/lead-crm-live-create-1/changes",
+                &reviewer,
+                "finance-fixture-b",
+                Some("crm-live-close-denied-1"),
+                Some(CLOSE_LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_close}");
+        assert_eq!(
+            counts(db, "lead-crm-live-create-1", "crm-live-close-denied-1").await,
+            (1, 0, 0, 0)
+        );
+        assert_eq!(
+            counts(other_db, "lead-crm-live-create-1", "crm-live-close-denied-1").await,
+            (0, 0, 0, 0)
+        );
+        let after_denied_close: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM crm_leads WHERE id='lead-crm-live-create-1' AND company_id='company'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(after_denied_close, ("open".to_owned(), 1));
+        let denied_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_case_events WHERE lead_id='lead-crm-live-create-1' AND action='disqualify'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(denied_events, 0);
 
         let (status, closed) = call(
             addr,
@@ -548,9 +606,34 @@ async fn crm_live_round_trip_over_private_api_http() {
         .await
         .unwrap();
         assert_eq!(events, 1);
-
-        server.abort();
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
+        document["crmCompanies"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        document["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        let runtime = assemble_development_api(
+            configuration,
+            p.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = runtime.router();
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let outcome = tokio::spawn(exercise(p, addr)).await;
+        server.shutdown().await;
         runtime.close().await;
+        outcome.unwrap();
     })
     .await;
 }

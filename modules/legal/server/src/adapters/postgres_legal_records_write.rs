@@ -126,6 +126,7 @@ impl LegalRecordsWritePorts for PgLegalRecordsWrite<'_> {
 
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -134,7 +135,7 @@ impl LegalRecordsWritePorts for PgLegalRecordsWrite<'_> {
     ) -> OperationsFuture<'a, Option<Value>> {
         Box::pin(async move {
             let mut ops = PgLegalOperations::new(&mut *self.connection);
-            ops.replay(key, request_hash, operation, aggregate, raw)
+            ops.replay(actor, key, request_hash, operation, aggregate, raw)
                 .await
         })
     }

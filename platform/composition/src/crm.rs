@@ -863,6 +863,22 @@ impl<C: Clock + Send + Sync + 'static> CrmPipelineHttpBackend for CrmBackend<C> 
     ) -> CrmPipelineHttpFuture<'a, CrmPipelineHttpResponse> {
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
+            if let Some(id) = request.lead_id {
+                let detail = self.service
+                    .workspace_detail(
+                        request.host,
+                        proof,
+                        selection,
+                        Some(id.to_owned()),
+                        request.include_support,
+                    )
+                    .await
+                    .map_err(business)?;
+                return Ok(CrmPipelineHttpResponse {
+                    data: detail.data,
+                    context: detail.context,
+                });
+            }
             let query = request.query.clone();
             self.service
                 .read(request.host, proof, move || Ok(selection), query)
