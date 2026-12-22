@@ -502,6 +502,20 @@ fn stamp(context: erpx_client::Context) -> erpx_client::Context {
     }
 }
 
+fn stamp_user(held_user: Option<&str>, fallback_user: Option<String>) -> Option<String> {
+    fn valid(value: &str) -> bool {
+        !value.is_empty()
+            && value.len() <= 256
+            && value.chars().all(|ch| (' '..='~').contains(&ch))
+    }
+    if let Some(user) = held_user {
+        if valid(user) {
+            return Some(user.to_owned());
+        }
+    }
+    fallback_user.filter(|value| valid(value))
+}
+
 fn synthesized_route(slug: &str) -> Option<String> {
     if slug.is_empty() {
         return None;
@@ -708,6 +722,10 @@ pub fn PosStandalone() -> Element {
     let held_context = crate::select::resolve_context(held_context, fallback, denied)
         .ok()
         .flatten();
+    let actor_user = stamp_user(
+        held_user.as_deref(),
+        crate::select::setting("ERPX_POS_USER"),
+    );
     let opened = gate(held_context);
     let scoped = match &opened {
         Gate::Open(context) => Some(port_scope(
@@ -715,7 +733,7 @@ pub fn PosStandalone() -> Element {
             &stand.slug,
             &stand.headers,
             &stamp(context.clone()),
-            held_user.as_deref(),
+            actor_user.as_deref(),
         )),
         Gate::SignInRequired => None,
     };
@@ -1051,7 +1069,7 @@ pub fn PosStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, clean_id, entry_for, follow, gate, id_ok, port_scope, stamp,
+        Entry, Gate, Link, Screen, clean_id, entry_for, follow, gate, id_ok, port_scope, stamp, stamp_user,
     };
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1099,6 +1117,26 @@ mod tests {
         let stamped = stamp(open);
         assert_eq!(stamped.module(), Some("pos"));
         assert_eq!(stamped.destination(), Some("pos"));
+    }
+
+    #[test]
+    fn stamp_user_prefers_live_user_and_falls_back_to_pos_user() {
+        assert_eq!(
+            stamp_user(Some("live-user"), Some("env-user".to_owned())),
+            Some("live-user".to_owned())
+        );
+        assert_eq!(
+            stamp_user(None, Some("env-user".to_owned())),
+            Some("env-user".to_owned())
+        );
+        assert_eq!(
+            stamp_user(Some(""), Some("env-user".to_owned())),
+            Some("env-user".to_owned())
+        );
+        assert_eq!(stamp_user(None, None), None);
+        assert_eq!(stamp_user(Some("bad\nuser"), Some("env-user".to_owned())), Some("env-user".to_owned()));
+        assert_eq!(stamp_user(None, Some("bad\nuser".to_owned())), None);
+        assert_eq!(stamp_user(None, Some("a".repeat(257))), None);
     }
 
     #[test]

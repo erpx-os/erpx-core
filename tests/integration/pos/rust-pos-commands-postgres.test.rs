@@ -2233,3 +2233,159 @@ fn split_finance_bootstrap_failure_never_falls_back_to_foreign_sql() {
         );
     }));
 }
+
+fn accounting_approve_actor(user: &str) -> PosActor {
+    let mut approver = split_bootstrap_actor();
+    approver.user_id = UserId::new(user).unwrap();
+    approver.permissions = vec!["pos.accounting.approve".into()];
+    approver
+}
+
+#[test]
+fn fresh_company_bootstrap_then_accounting_approve_then_shift_open() {
+    with_database(|pool| Box::pin(async move {
+        split_bootstrap_fixture(&pool, false).await;
+        let (before, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-before-1",
+                serde_json::json!({"registerId":"register","openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(business(before.unwrap_err()).code, "POS_SETUP_REQUIRED");
+        let (bootstrapped, writes) = run_split(
+            &pool,
+            split_bootstrap_actor(),
+            command(
+                PosOperation::SettingsBootstrap,
+                "fresh-bootstrap-1",
+                serde_json::json!({}),
+            ),
+            "THB",
+        )
+        .await;
+        let bootstrapped = bootstrapped.unwrap();
+        assert_eq!(bootstrapped.id, "company");
+        assert_eq!(writes.len(), 10);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pos_registers WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        let register_id: String =
+            sqlx::query_scalar("SELECT id FROM pos_registers WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        let prepared: (Option<String>, Option<String>, i64) = sqlx::query_as(
+            "SELECT accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(prepared.0.as_deref(), Some("manager"));
+        assert_eq!(prepared.1, None);
+        let (blocked, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-blocked-1",
+                serde_json::json!({"registerId":register_id.clone(),"openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(
+            business(blocked.unwrap_err()).code,
+            "POS_ACCOUNTING_REVIEW_REQUIRED"
+        );
+        let (self_approved, _) = run_split(
+            &pool,
+            accounting_approve_actor("manager"),
+            command(
+                PosOperation::AccountingApprove,
+                "fresh-approve-self-1",
+                serde_json::json!({"expectedVersion":prepared.2}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(
+            business(self_approved.unwrap_err()).code,
+            "POS_INDEPENDENT_REVIEW"
+        );
+        let (approved, _) = run_split(
+            &pool,
+            accounting_approve_actor("reviewer"),
+            command(
+                PosOperation::AccountingApprove,
+                "fresh-approve-1",
+                serde_json::json!({"expectedVersion":prepared.2}),
+            ),
+            "THB",
+        )
+        .await;
+        let approved = approved.unwrap();
+        assert_eq!(approved.version, Some(prepared.2 + 1));
+        assert_eq!(approved.to_wire()["state"], "approved");
+        let (opened, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-open-1",
+                serde_json::json!({"registerId":register_id.clone(),"openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        let opened = opened.unwrap();
+        let shift: (String, String, i64, i64, String) = sqlx::query_as(
+            "SELECT state,business_date,version,opening_minor,opened_by FROM pos_shifts WHERE id=$1",
+        )
+        .bind(&opened.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            shift,
+            (
+                "open".into(),
+                "2027-01-15".into(),
+                1,
+                100000,
+                "cashier".into()
+            )
+        );
+        let (repeat, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-repeat-1",
+                serde_json::json!({"registerId":register_id,"openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(business(repeat.unwrap_err()).code, "POS_REGISTER_OPEN");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pos_shifts WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+    }));
+}

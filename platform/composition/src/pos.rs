@@ -66,6 +66,7 @@ use erpx_pos_server::public::read_http::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -932,6 +933,32 @@ fn context(current: &AuthorizedWorkContext) -> Value {
     })
 }
 
+pub fn derive_pos_companies(
+    finance_reads: &BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+) -> BTreeMap<HoldingId, BTreeSet<CompanyId>> {
+    finance_reads.clone()
+}
+
+fn command_permission(operation: &str) -> &'static str {
+    match operation {
+        "settings.save" | "accounting.prepare" | "settings.service_policy" => {
+            "pos.accounting.prepare"
+        }
+        "catalog.save"
+        | "register.save"
+        | "settings.operations"
+        | "settings.schedules"
+        | "settings.bootstrap"
+        | "table.create" => "pos.configure",
+        "accounting.approve" => "pos.accounting.approve",
+        "sale.approve_discount" | "shift.review" | "cash.approve" | "refund.approve"
+        | "refund.reject" => "pos.approve",
+        "payment.verify_transfer" => "finance.approve",
+        "kitchen.start" | "kitchen.ready" | "kitchen.cancel" => "pos.kitchen",
+        _ => "pos.sell",
+    }
+}
+
 fn workspace_access(finance_mode: bool) -> WorkAuthorizationRequest {
     WorkAuthorizationRequest {
         permission: (if finance_mode {
@@ -1523,25 +1550,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
             command.operation(),
             "connection.create" | "connection.refresh"
         );
-        let permission = match command.operation() {
-            "settings.save" | "accounting.prepare" | "settings.service_policy" => {
-                "pos.accounting.prepare"
-            }
-            "catalog.save"
-            | "register.save"
-            | "settings.operations"
-            | "settings.schedules"
-            | "table.create" => "pos.configure",
-            "accounting.approve" => "pos.accounting.approve",
-            "sale.approve_discount"
-            | "shift.review"
-            | "cash.approve"
-            | "refund.approve"
-            | "refund.reject" => "pos.approve",
-            "payment.verify_transfer" => "finance.approve",
-            "kitchen.start" | "kitchen.ready" | "kitchen.cancel" => "pos.kitchen",
-            _ => "pos.sell",
-        };
+        let permission = command_permission(command.operation());
         self.authorizer
             .execute_with_sources(
                 host,
@@ -2332,8 +2341,8 @@ mod tests {
         PosCommand, PosCommandSources,
         PosConfiguration, PosFinanceQueue, PosHospitalitySnapshot, PosInventoryQueue,
         PosOrganizationSnapshot, PosScopedCommandSources, PosService, PosWorkspaceQuery,
-        PosWorkspaceTab, business, finance_facts_from, finance_writes_scoped, split_gate,
-        workspace_access,
+        PosWorkspaceTab, business, command_permission, derive_pos_companies, finance_facts_from,
+        finance_writes_scoped, split_gate, workspace_access,
     };
     use erpx_identity_access_server::public::account_holding_bindings::{
         ConfiguredAccountHolding, ConfiguredHoldingRegistry,
@@ -2410,6 +2419,32 @@ mod tests {
         assert_eq!(request.module.as_deref(), Some("pos"));
         assert_eq!(request.destination, "pos");
         assert!(request.api);
+    }
+
+    #[test]
+    fn settings_bootstrap_requires_configure_at_composition_gate() {
+        assert_eq!(command_permission("settings.bootstrap"), "pos.configure");
+        assert_eq!(command_permission("shift.open"), "pos.sell");
+        assert_eq!(command_permission("settings.save"), "pos.accounting.prepare");
+        assert_eq!(command_permission("register.save"), "pos.configure");
+    }
+
+    #[test]
+    fn derive_pos_companies_mounts_every_finance_read_company() {
+        let holding = HoldingId::new("h002").unwrap();
+        let reads = std::collections::BTreeMap::from([(
+            holding.clone(),
+            [
+                CompanyId::new("co-1").unwrap(),
+                CompanyId::new("co-2").unwrap(),
+            ]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        )]);
+        let derived = derive_pos_companies(&reads);
+        assert_eq!(derived, reads);
+        assert_eq!(derived[&holding].len(), 2);
+        assert!(derive_pos_companies(&std::collections::BTreeMap::new()).is_empty());
     }
 
     #[tokio::test]

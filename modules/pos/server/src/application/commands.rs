@@ -8438,6 +8438,10 @@ mod customer_bootstrap_tests {
         inserted_settings: Option<(String, String)>,
         inserted_register: Option<(String, String, String, String, String, String)>,
         prepared: Option<(String, String)>,
+        chain: bool,
+        business_date_value: Option<String>,
+        day_writable_value: Option<bool>,
+        inserted_shift: Option<(String, String, i64, String)>,
         receipts: Vec<(String, String, String)>,
         open_refunds: Vec<PosRefundDetail>,
     }
@@ -8597,6 +8601,18 @@ mod customer_bootstrap_tests {
         fn insert_bootstrap_settings<'a>(&'a mut self, company: &'a CompanyId, currency: &'a str, accounts_json: &'a str) -> PosFuture<'a, (), Self::Error> {
             Box::pin(async move {
                 self.inserted_settings = Some((currency.to_owned(), accounts_json.to_owned()));
+                if self.chain {
+                    self.settings_row = Some(PosSettings {
+                        enabled: true,
+                        currency: currency.to_owned(),
+                        cashier_discount_bps: 0,
+                        accounts_json: accounts_json.to_owned(),
+                        accounting_approved_by: None,
+                        accounting_prepared_by: None,
+                        catalogue_schedules_json: "{}".to_owned(),
+                        version: 1,
+                    });
+                }
                 Ok(())
             })
         }
@@ -8610,12 +8626,31 @@ mod customer_bootstrap_tests {
                     mode.to_owned(),
                     company.as_str().to_owned(),
                 ));
+                if self.chain {
+                    self.registers.push(PosRegister {
+                        id: register_id.to_owned(),
+                        company_id: company.as_str().to_owned(),
+                        branch_id: branch_id.to_owned(),
+                        warehouse_id: warehouse_id.to_owned(),
+                        name: name.to_owned(),
+                        mode: mode.to_owned(),
+                        active: true,
+                        property_id: None,
+                    });
+                }
                 Ok(())
             })
         }
         fn prepare_bootstrap_accounting<'a>(&'a mut self, company: &'a CompanyId, accounts_json: &'a str, prepared_by: &'a str) -> PosFuture<'a, (), Self::Error> {
             Box::pin(async move {
                 self.prepared = Some((accounts_json.to_owned(), prepared_by.to_owned()));
+                if self.chain {
+                    if let Some(row) = &mut self.settings_row {
+                        row.accounts_json = accounts_json.to_owned();
+                        row.accounting_prepared_by = Some(prepared_by.to_owned());
+                        row.accounting_approved_by = None;
+                    }
+                }
                 Ok(())
             })
         }
@@ -8624,7 +8659,13 @@ mod customer_bootstrap_tests {
         company: &'a CompanyId,
         now: TimestampMillis,
     ) -> PosFuture<'a, String, Self::Error> {
-        Box::pin(async { Err(source_invalid().into()) })
+        Box::pin(async move {
+            if self.chain {
+                Ok(self.business_date_value.clone().unwrap_or_else(|| "2026-01-15".to_owned()))
+            } else {
+                Err(source_invalid().into())
+            }
+        })
     }
     fn same_person<'a>(
         &'a mut self,
@@ -8632,7 +8673,9 @@ mod customer_bootstrap_tests {
         left: &'a str,
         right: &'a str,
     ) -> PosFuture<'a, bool, Self::Error> {
-        Box::pin(async { Err(source_invalid().into()) })
+        Box::pin(async move {
+            if self.chain { Ok(left == right) } else { Err(source_invalid().into()) }
+        })
     }
     fn save_operational_settings<'a>(
         &'a mut self,
@@ -8649,7 +8692,20 @@ mod customer_bootstrap_tests {
         approved_by: &'a str,
         expected_version: i64,
     ) -> PosFuture<'a, bool, Self::Error> {
-        Box::pin(async { Err(source_invalid().into()) })
+        Box::pin(async move {
+            if !self.chain {
+                Err(source_invalid().into())
+            } else {
+                match &mut self.settings_row {
+                    Some(row) if row.version == expected_version => {
+                        row.accounting_approved_by = Some(approved_by.to_owned());
+                        row.version += 1;
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+        })
     }
     fn table_name_exists<'a>(
         &'a mut self,
@@ -8681,7 +8737,13 @@ mod customer_bootstrap_tests {
         company: &'a CompanyId,
         register_id: &'a str,
     ) -> PosFuture<'a, Option<PosRegister>, Self::Error> {
-        Box::pin(async { Err(source_invalid().into()) })
+        Box::pin(async move {
+            if self.chain {
+                Ok(self.registers.iter().find(|row| row.id == register_id).cloned())
+            } else {
+                Err(source_invalid().into())
+            }
+        })
     }
     fn shift<'a>(
         &'a mut self,
@@ -8694,7 +8756,15 @@ mod customer_bootstrap_tests {
         &'a mut self,
         register_id: &'a str,
     ) -> PosFuture<'a, bool, Self::Error> {
-        Box::pin(async { Err(source_invalid().into()) })
+        Box::pin(async move {
+            if self.inserted_shift.is_some() {
+                Ok(true)
+            } else if self.chain {
+                Ok(false)
+            } else {
+                Err(source_invalid().into())
+            }
+        })
     }
     fn day_writable<'a>(
         &'a mut self,
@@ -8702,7 +8772,9 @@ mod customer_bootstrap_tests {
         branch_id: &'a str,
         business_date: &'a str,
     ) -> PosFuture<'a, bool, Self::Error> {
-        Box::pin(async { Err(source_invalid().into()) })
+        Box::pin(async move {
+            if self.chain { Ok(self.day_writable_value.unwrap_or(false)) } else { Err(source_invalid().into()) }
+        })
     }
     fn insert_shift<'a>(
         &'a mut self,
@@ -8713,7 +8785,14 @@ mod customer_bootstrap_tests {
         business_date: &'a str,
         now: TimestampMillis,
     ) -> PosFuture<'a, (), Self::Error> {
-        Box::pin(async { Err(source_invalid().into()) })
+        Box::pin(async move {
+            if self.chain {
+                self.inserted_shift = Some((id.to_owned(), register.id.clone(), opening_minor, business_date.to_owned()));
+                Ok(())
+            } else {
+                Err(source_invalid().into())
+            }
+        })
     }
     fn open_sales<'a>(&'a mut self, shift_id: &'a str) -> PosFuture<'a, bool, Self::Error> {
         Box::pin(async { Err(source_invalid().into()) })
@@ -9287,11 +9366,15 @@ mod customer_bootstrap_tests {
     }
     }
 
-    struct FakeFinance;
+    struct FakeFinance {
+        period_open: bool,
+    }
     #[allow(unused_variables)]
     impl PosFinancePort for FakeFinance {
         fn open_period<'a>(&'a mut self, company: &'a CompanyId, date: &'a str) -> PosFuture<'a, ()> {
-            Box::pin(async { Err(source_invalid()) })
+            Box::pin(async move {
+                if self.period_open { Ok(()) } else { Err(source_invalid()) }
+            })
         }
         fn post_journal<'a>(&'a mut self, request: &'a PosJournalRequest) -> PosFuture<'a, Option<String>> {
             Box::pin(async { Err(source_invalid()) })
@@ -9377,7 +9460,7 @@ mod customer_bootstrap_tests {
             repo,
             None,
             None,
-            &mut FakeFinance,
+            &mut FakeFinance { period_open: false },
             &mut FakeInventory,
             &mut FakeHospitality,
             &mut FakeOrganization,
@@ -9684,5 +9767,75 @@ mod customer_bootstrap_tests {
         repo.valid_accounts = false;
         let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
         assert_eq!(err.code, "POS_COMMERCE_ACCOUNT_INVALID");
+    }
+
+    async fn run_period_open(actor: &PosActor, repo: &mut FakeRepo, command: &PosCommand) -> Result<PosResult, BusinessError> {
+        execute_pos_command(
+            actor,
+            command,
+            repo,
+            None,
+            None,
+            &mut FakeFinance { period_open: true },
+            &mut FakeInventory,
+            &mut FakeHospitality,
+            &mut FakeOrganization,
+            NOW,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn bootstrap_then_accounting_approve_then_shift_open_on_fresh_company() {
+        let mut repo = bootstrap_repo();
+        repo.chain = true;
+        repo.business_date_value = Some("2026-01-15".to_owned());
+        repo.day_writable_value = Some(true);
+        repo.ids = id_queue(16);
+        let seller = actor(&["pos.sell"], None);
+        let pending = command(
+            PosOperation::ShiftOpen,
+            serde_json::json!({"registerId": "reg-pending", "openingMinor": 10000}),
+        );
+        let err = run_period_open(&seller, &mut repo, &pending).await.unwrap_err();
+        assert_eq!(err.code, "POS_SETUP_REQUIRED");
+        let boot = run_period_open(
+            &bootstrap_actor(),
+            &mut repo,
+            &command(PosOperation::SettingsBootstrap, serde_json::json!({})),
+        )
+        .await
+        .unwrap();
+        let register_id = boot.to_wire()["registerId"].as_str().unwrap().to_owned();
+        let open_cmd = command(
+            PosOperation::ShiftOpen,
+            serde_json::json!({"registerId": register_id.clone(), "openingMinor": 10000}),
+        );
+        let err = run_period_open(&seller, &mut repo, &open_cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_ACCOUNTING_REVIEW_REQUIRED");
+        let version = repo.settings_row.as_ref().unwrap().version;
+        let approve_cmd = command(
+            PosOperation::AccountingApprove,
+            serde_json::json!({"expectedVersion": version}),
+        );
+        let preparer = actor(&["pos.accounting.approve"], None);
+        let err = run_period_open(&preparer, &mut repo, &approve_cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_INDEPENDENT_REVIEW");
+        let mut approver = actor(&["pos.accounting.approve"], None);
+        approver.user_id = UserId::new("user-2").unwrap();
+        run_period_open(&approver, &mut repo, &approve_cmd).await.unwrap();
+        assert_eq!(
+            repo.settings_row.as_ref().unwrap().accounting_approved_by.as_deref(),
+            Some("user-2")
+        );
+        let opened = run_period_open(&seller, &mut repo, &open_cmd).await.unwrap();
+        assert_ne!(opened.id, "company-1");
+        let shift = repo.inserted_shift.clone().unwrap();
+        assert_eq!(shift.0, opened.id);
+        assert_eq!(shift.1, register_id);
+        assert_eq!(shift.2, 10000);
+        assert_eq!(shift.3, "2026-01-15");
+        let err = run_period_open(&seller, &mut repo, &open_cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_REGISTER_OPEN");
     }
 }
