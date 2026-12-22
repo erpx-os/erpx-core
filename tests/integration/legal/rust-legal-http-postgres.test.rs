@@ -1,27 +1,42 @@
 #[path = "../../support/finance/review-composition.rs"]
 mod review;
+use erpx_legal_server::public::auxiliary::{LegalAuxiliaryHttpTarget, legal_auxiliary_router};
 use erpx_legal_server::public::legal_records::{LegalHttpTarget, legal_router};
+use erpx_legal_server::public::legal_records_write_http::{
+    LegalRecordsWriteHttpTarget, legal_records_write_router,
+};
+use erpx_legal_server::public::operations::{LegalOperationsHttpTarget, legal_operations_router};
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
-use erpx_platform_composition::legal::{LegalBackend, LegalConfiguration, LegalService};
+use erpx_platform_composition::legal::{
+    LegalBackend, LegalConfiguration, LegalFamilyBackend, LegalService,
+};
 use erpx_platform_runtime_server::public::http_support::{Router, serve};
 use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn router(p: &review::Prepared) -> Router {
+    let configuration = LegalConfiguration::new(
+        HoldingId::new("h001").unwrap(),
+        "acme".into(),
+        CompanyId::new("company").unwrap(),
+    );
     let service = Arc::new(LegalService::new(
         p.authorizer.clone(),
-        LegalConfiguration::new(
-            HoldingId::new("h001").unwrap(),
-            "acme".into(),
-            CompanyId::new("company").unwrap(),
-        ),
+        configuration.clone(),
         p.system.scenario.clock.clone(),
     ));
     let backend = Arc::new(LegalBackend::new(
         Arc::new(review::account::fixture::account::policy()),
         Arc::new(FinanceJournalReadScopeHeaders),
         service,
+    ));
+    let family = Arc::new(LegalFamilyBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        p.authorizer.clone(),
+        configuration,
+        p.system.scenario.clock.clone(),
     ));
     legal_router(vec![LegalHttpTarget {
         host: "acme.example.test".into(),
@@ -30,6 +45,96 @@ fn router(p: &review::Prepared) -> Router {
         backend,
     }])
     .unwrap()
+    .merge(
+        legal_records_write_router(vec![LegalRecordsWriteHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            pool: p.pool.clone(),
+            clock: p.system.scenario.clock.clone(),
+            backend: family,
+        }])
+        .unwrap(),
+    )
+}
+
+fn lease_router(p: &review::Prepared) -> Router {
+    let configuration = LegalConfiguration::new(
+        HoldingId::new("h001").unwrap(),
+        "acme".into(),
+        CompanyId::new("company").unwrap(),
+    );
+    let service = Arc::new(LegalService::new(
+        p.authorizer.clone(),
+        configuration.clone(),
+        p.system.scenario.clock.clone(),
+    ));
+    let backend = Arc::new(LegalBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        service,
+    ));
+    let family = Arc::new(LegalFamilyBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        p.authorizer.clone(),
+        configuration,
+        p.system.scenario.clock.clone(),
+    ));
+    router(p)
+        .merge(
+            legal_auxiliary_router(vec![LegalAuxiliaryHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend,
+            }])
+            .unwrap(),
+        )
+        .merge(
+            legal_operations_router(vec![LegalOperationsHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                pool: p.pool.clone(),
+                clock: p.system.scenario.clock.clone(),
+                backend: family,
+            }])
+            .unwrap(),
+        )
+}
+
+async fn seed_lease_permissions(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::raw_sql(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',3,'[\"finance.read\",\"finance.write\",\"legal.read\",\"legal.edit\",\"legal.create\",\"legal.manage\",\"module.legal.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0) ON CONFLICT DO NOTHING; UPDATE iam_roles SET published_revision=3 WHERE company_id='*' AND id='custom_finance_review'; UPDATE assignments SET valid_from=0,valid_until=9007199254740991 WHERE id='finance-fixture-a';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seed_lease_release(pool: &sqlx::PgPool, software_version: &str) {
+    sqlx::raw_sql(
+        "INSERT INTO company_business_acceptance(company_id,status,version,requested_by,requested_at,reason,updated_at)VALUES('company','accepted',2,'fixture-b',0,'Seeded setup acceptance',0);\
+         INSERT INTO company_legal_release_revisions(company_id,revision)VALUES('company',3)ON CONFLICT(company_id)DO UPDATE SET revision=3;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_release_acceptances(id,company_id,scope_version,software_version,configuration_revision,setup_version,evidence_sha256,evidence_json,requested_by,reason,version,revoked_at,created_at,updated_at)VALUES('legal-lease-rel-1','company','legal-th-operations-v1',$1,3,2,repeat('d',64),'[{\"criterionId\":\"legal_workflows\",\"summary\":\"Seeded lease proof\"}]','fixture-b','Seeded lease acceptance',1,NULL,1700000000000,1700000000000)",
+    )
+    .bind(software_version)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO company_release_gate_reviews(company_id,release_id,criterion_id,state,reviewer_id,assignment_id,permission,reason,reviewed_at)VALUES('company','legal-lease-rel-1','legal_workflows','passed','fixture-a','matter-owner-fixture-a','legal.manage','Reviewed',1700000001000);",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn seed(p: &review::Prepared) {
@@ -37,7 +142,7 @@ async fn seed(p: &review::Prepared) {
     let now = p.system.scenario.clock.now().get();
     sqlx::raw_sql(
         "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
-         VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"legal.read\",\"legal.edit\",\"module.legal.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0) \
+         VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"legal.read\",\"legal.edit\",\"legal.create\",\"module.legal.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0) \
          ON CONFLICT DO NOTHING;\
          UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';\
          UPDATE assignments SET modules_json='[\"finance\",\"legal\"]' WHERE id='finance-fixture-a';\
@@ -51,7 +156,8 @@ async fn seed(p: &review::Prepared) {
          INSERT INTO legal_contracts(item_id,data)VALUES('contract-1','{\"contractType\":\"service\"}');\
          INSERT INTO legal_members(item_id,user_id,access)VALUES('contract-1','fixture-a','edit');\
          INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,locked,created_by,created_at)VALUES\
-           ('contract-1-v1','contract-1',1,'Agreement','text/plain',repeat('a',64),11,'First text',false,'fixture-a',0);",
+           ('contract-1-v1','contract-1',1,'Agreement','text/plain',repeat('a',64),11,'First text',false,'fixture-a',0);\
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES('matter-owner-fixture-a','fixture-a','custom_finance_review','[\"finance\",\"legal\"]','company',0,9007199254740991,3,'holding') ON CONFLICT DO NOTHING;",
     )
     .execute(pool)
     .await
@@ -212,6 +318,104 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
         .unwrap();
         assert_eq!(count, 2);
 
+        let matter = r#"{"action":"create","item":{"kind":"matter","title":"Labour dispute","description":"","classification":"confidential","country":"TH","jurisdiction":"Thailand","language":"th","currency":"THB","timezone":"Asia/Bangkok","priority":"high","dueDate":"2027-01-31","ownerId":"fixture-a","data":{"parties":"Acme v Supplier","exposure":125000}}}"#;
+        let (status, created) = call(
+            addr,
+            post(
+                "/api/v1/holdings/acme/legal/records-write/commands",
+                &maker,
+                MAKER_STAMPS,
+                "legal-http-matter-1",
+                matter,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        assert_eq!(created["data"]["id"], "legal-http-matter-1");
+        assert_eq!(created["data"]["version"], 1);
+
+        let (status, value) = call(
+            addr,
+            get(
+                "/api/v1/holdings/acme/legal/records/legal-http-matter-1",
+                &maker,
+                MAKER_STAMPS,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["item"]["id"], "legal-http-matter-1");
+        assert_eq!(value["data"]["item"]["kind"], "matter");
+        assert_eq!(value["data"]["item"]["title"], "Labour dispute");
+        assert_eq!(value["data"]["item"]["owner_id"], "fixture-a");
+        assert_eq!(value["data"]["item"]["state"], "draft");
+        assert_eq!(value["data"]["item"]["version"], 1);
+        assert_eq!(value["data"]["item"]["data"]["parties"], "Acme v Supplier");
+        assert_eq!(value["data"]["item"]["data"]["exposure"], 125000);
+        assert_eq!(value["data"]["documents"].as_array().unwrap().len(), 0);
+
+        let (status, value) = call(
+            addr,
+            get(
+                "/api/v1/holdings/acme/legal/records?kind=matter&page=1",
+                &maker,
+                MAKER_STAMPS,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["total"], 1);
+        assert_eq!(value["data"]["records"][0]["id"], "legal-http-matter-1");
+        assert_eq!(value["data"]["records"][0]["kind"], "matter");
+        assert_eq!(value["data"]["records"][0]["version"], 1);
+
+        let row: (String, String, String, String, i64) = sqlx::query_as(
+            "SELECT kind,title,owner_id,state,version::bigint FROM legal_items WHERE id='legal-http-matter-1'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "matter".to_owned(),
+                "Labour dispute".to_owned(),
+                "fixture-a".to_owned(),
+                "draft".to_owned(),
+                1,
+            )
+        );
+        let subtype: serde_json::Value = sqlx::query_scalar(
+            "SELECT data FROM legal_matters WHERE item_id='legal-http-matter-1'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(subtype["parties"], "Acme v Supplier");
+        assert_eq!(subtype["exposure"], 125000);
+
+        let (status, value) = call(
+            addr,
+            post(
+                "/api/v1/holdings/acme/legal/records-write/commands",
+                &reviewer,
+                REVIEWER_STAMPS,
+                "legal-http-matter-denied-1",
+                matter,
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        assert_eq!(value["error"]["code"], "MODULE_UNAVAILABLE");
+        let denied_row: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM legal_items WHERE id='legal-http-matter-denied-1'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='legal-http-matter-denied-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(denied_row, (0, 0));
+
         let (status, value) = call(
             addr,
             get("/api/v1/holdings/acme/legal/records", &reviewer, REVIEWER_STAMPS),
@@ -244,6 +448,212 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
         assert_eq!(after, (2, 0));
 
         server.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires ERPX_TEST_ADMIN_URL leased databases and ERPX_LEGAL_LEASE_FILE"]
+async fn legal_http_postgres_live_lease_serves_seeded_thailand_matter_and_releases() {
+    let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
+        .expect("ERPX_TEST_ADMIN_URL required for the Legal lease harness");
+    assert!(
+        !admin_url.trim().is_empty(),
+        "ERPX_TEST_ADMIN_URL required for the Legal lease harness"
+    );
+    let lease_file = std::env::var("ERPX_LEGAL_LEASE_FILE")
+        .expect("ERPX_LEGAL_LEASE_FILE required for the Legal lease harness");
+    assert!(
+        !lease_file.trim().is_empty(),
+        "ERPX_LEGAL_LEASE_FILE required for the Legal lease harness"
+    );
+    let lease_path = std::path::PathBuf::from(&lease_file);
+    let lease_dir = lease_path
+        .parent()
+        .expect("lease file parent directory required");
+    assert!(
+        lease_dir.is_dir(),
+        "lease file parent directory must already exist"
+    );
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        seed_lease_permissions(&p).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let port = addr.port();
+        let app = lease_router(&p);
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, app).await;
+        });
+        let maker = p.maker_token.expose().to_owned();
+        let pool = p.system.holdings[0].raw();
+
+        let preview = r#"{"action":"import.preview","rows":[{"kind":"rule","title":"Lease rule","ownerId":"fixture-a","description":"lease preview","data":{"source":"https://example.test/law","applicability":"Lease applicability","procedure":"Lease procedure","effectiveDate":"","reviewNote":""}},{"kind":"template","title":"Lease template","ownerId":"fixture-a","description":"lease preview","data":{"templateType":"template","variables":"buyer","body":"Lease body {{buyer}}"}}]}"#;
+        let (status, value) = call(
+            addr,
+            post(
+                "/api/v1/holdings/acme/legal",
+                &maker,
+                MAKER_STAMPS,
+                "legal-http-lease-thailand-preview-1",
+                preview,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["count"], 2, "{value}");
+        assert_eq!(value["data"]["errors"].as_array().unwrap().len(), 0, "{value}");
+        assert_eq!(value["data"]["rows"].as_array().unwrap().len(), 2, "{value}");
+        let digest = value["data"]["digest"].as_str().unwrap();
+        assert_eq!(digest.len(), 64, "{value}");
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()), "{value}");
+
+        let (status, value) = call(
+            addr,
+            get(
+                "/api/v1/holdings/acme/legal/release-acceptance",
+                &maker,
+                MAKER_STAMPS,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        let data = value.get("data").cloned().unwrap_or_else(|| value.clone());
+        assert_eq!(data["inputs"]["scopeVersion"], "legal-th-operations-v1", "{data}");
+        assert!(data["release"].is_null(), "{data}");
+        let software = data["inputs"]["softwareVersion"]
+            .as_str()
+            .expect("software version")
+            .to_owned();
+        seed_lease_release(pool, &software).await;
+
+        let (status, value) = call(
+            addr,
+            get(
+                "/api/v1/holdings/acme/legal/release-acceptance",
+                &maker,
+                MAKER_STAMPS,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        let data = value.get("data").cloned().unwrap_or_else(|| value.clone());
+        assert_eq!(data["release"]["id"], "legal-lease-rel-1", "{data}");
+        assert_eq!(data["inputs"]["setupAccepted"], true, "{data}");
+        assert_eq!(data["inputs"]["setupVersion"], 2, "{data}");
+        assert_eq!(data["inputs"]["configurationRevision"], 3, "{data}");
+        assert_eq!(data["gates"][0]["id"], "legal_workflows", "{data}");
+        assert_eq!(data["gates"][0]["state"], "passed", "{data}");
+        assert_eq!(data["gates"][0]["reviewerId"], "fixture-a", "{data}");
+
+        let matter = r#"{"action":"create","item":{"kind":"matter","title":"Lease matter","description":"","classification":"confidential","country":"TH","jurisdiction":"Thailand","language":"th","currency":"THB","timezone":"Asia/Bangkok","priority":"high","dueDate":"2027-01-31","ownerId":"fixture-a","data":{"parties":"Acme v Supplier","exposure":125000}}}"#;
+        let (status, created) = call(
+            addr,
+            post(
+                "/api/v1/holdings/acme/legal/records-write/commands",
+                &maker,
+                MAKER_STAMPS,
+                "legal-http-lease-matter-1",
+                matter,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        assert_eq!(created["data"]["id"], "legal-http-lease-matter-1");
+        assert_eq!(created["data"]["version"], 1);
+
+        let (status, value) = call(
+            addr,
+            get(
+                "/api/v1/holdings/acme/legal/records?kind=matter&page=1",
+                &maker,
+                MAKER_STAMPS,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        let ids: Vec<&str> = value["data"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|record| record["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"legal-http-lease-matter-1"), "{value}");
+
+        let release_path = format!("{lease_file}.release");
+        let _ = std::fs::remove_file(&release_path);
+        let base = format!("http://127.0.0.1:{port}");
+        let text = serde_json::json!({
+            "base_url": base.clone(),
+            "host": "acme.example.test",
+            "cookie": format!("__Host-erpx-product={maker}"),
+            "headers": {
+                "x-erpx-context-company": "company",
+                "x-erpx-context-assignment": "finance-fixture-a",
+                "x-erpx-context-revision": "7",
+                "x-erpx-context-assignment-version": "3",
+                "origin": "https://acme.example.test"
+            },
+            "slug": "acme"
+        })
+        .to_string();
+        let write_result = {
+            use std::io::Write as _;
+            use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+            match std::fs::symlink_metadata(&lease_path) {
+                Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "lease file path is a symlink",
+                )),
+                _ => {
+                    if lease_path.exists() {
+                        let _ = std::fs::set_permissions(
+                            &lease_path,
+                            std::fs::Permissions::from_mode(0o600),
+                        );
+                    }
+                    let mut opened = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&lease_path);
+                    match &mut opened {
+                        Ok(file) => file.write_all(text.as_bytes()),
+                        Err(error) => {
+                            Err(std::io::Error::new(error.kind(), "lease file open failed"))
+                        }
+                    }
+                }
+            }
+        };
+        if let Err(error) = write_result {
+            server.abort();
+            panic!("lease file write failed: {error}");
+        }
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&lease_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "lease file mode must be 0600");
+        }
+        eprintln!("legal http lease ready base={base} holding=acme lease_file={lease_file}");
+        let mut released = false;
+        for _ in 0..2400 {
+            if std::path::Path::new(&release_path).exists() {
+                released = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        server.abort();
+        let _ = std::fs::remove_file(&lease_path);
+        let _ = std::fs::remove_file(&release_path);
+        assert!(released, "lease release not signalled at {release_path}");
     })
     .await;
 }
