@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::select::{Gate, gate, record_section_query_ok};
 use dioxus::prelude::*;
 use erpx_assets_product_ui::{
-    AssetList, AssetRecord, AssetsHome, AssetsPort, FinancialList, FinancialRecord, HttpAssetsPort,
-    PlanList, PlanRecord, WorkList, WorkRecord, record_sections,
+    AssetListInitial, AssetRecord, AssetsHome, AssetsPort, FinancialList, FinancialRecord,
+    HttpAssetsPort, PlanList, PlanRecord, WorkList, WorkRecord, record_sections,
 };
 
 #[derive(Clone)]
@@ -291,6 +291,19 @@ fn entry_for_register(path: &str, slug: &str, raw: &str) -> Entry {
     Entry::Link(make(id.to_owned()))
 }
 
+fn register_query_for(entry: &Entry, raw: Option<&str>) -> String {
+    if !matches!(entry, Entry::Link(Link::Register(_))) {
+        return String::new();
+    }
+    raw.and_then(|raw| {
+        raw.split('#')
+            .next()
+            .and_then(|raw| raw.split_once('?'))
+            .map(|(_, query)| query.to_owned())
+    })
+    .unwrap_or_default()
+}
+
 fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
     if prev == next {
         return None;
@@ -485,8 +498,8 @@ fn HomeView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn AssetsView(port: Port, slug: String) -> Element {
-    AssetList(port.0, slug)
+fn AssetsView(port: Port, slug: String, query: String) -> Element {
+    AssetListInitial(port.0, slug, query)
 }
 
 #[component]
@@ -572,6 +585,7 @@ pub fn AssetsStandalone() -> Element {
         maintenance_product_route(&stand.slug, raw_route_value.as_deref()).or(raw_route_value),
     );
     let slug = stand.slug;
+    let register_query = register_query_for(&entry, raw_route(&slug).as_deref());
     let linked_screen = match &entry {
         Entry::Link(Link::Asset(_)) => Screen::Asset,
         Entry::Link(Link::Work(_)) => Screen::WorkItem,
@@ -704,7 +718,7 @@ pub fn AssetsStandalone() -> Element {
         },
         Screen::Assets => rsx! {
             div { key: "{scope}-{Screen::Assets.key()}",
-                AssetsView { port: view.clone(), slug: slug.clone() }
+                AssetsView { port: view.clone(), slug: slug.clone(), query: register_query.clone() }
             }
         },
         Screen::Asset => rsx! {
@@ -776,7 +790,7 @@ pub fn AssetsStandalone() -> Element {
 mod tests {
     use super::{
         Entry, Gate, Link, Screen, clean_id, entry_for, follow, gate, id_ok,
-        maintenance_product_route, port_key, scope_key,
+        maintenance_product_route, port_key, register_query_for, scope_key,
         section_query_ok, stamp,
     };
 
@@ -979,6 +993,24 @@ mod tests {
         assert_eq!(follow(&record, &record), None);
         let root = entry_for("acme", Some("/assets/acme".to_owned()));
         assert_eq!(follow(&record, &root), Some((Screen::Home, None)));
+    }
+
+    #[test]
+    fn register_query_for_carries_list_filters_and_ignores_other_entries() {
+        let list = Entry::Link(Link::Register(String::new()));
+        assert_eq!(
+            register_query_for(
+                &list,
+                Some("/holdings/acme/services/assets/register?q=pump&unit=dept-1#x")
+            ),
+            "q=pump&unit=dept-1"
+        );
+        assert_eq!(register_query_for(&Entry::Nav, Some("/x?q=pump")), "");
+        assert_eq!(register_query_for(&list, None), "");
+        assert_eq!(
+            register_query_for(&list, Some("/holdings/acme/services/assets/register")),
+            ""
+        );
     }
 
     #[test]

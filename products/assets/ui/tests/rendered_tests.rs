@@ -677,6 +677,10 @@ struct Fake {
     work: Vec<Work>,
     plans: Vec<Plan>,
     fail: Option<AssetsError>,
+    assets_fail: Option<AssetsError>,
+    work_fail: Option<AssetsError>,
+    workspace_fail: Option<AssetsError>,
+    home_pending: bool,
     asset_detail: Option<AssetDetailView>,
     work_detail: Option<WorkDetailView>,
     plan_detail: Option<PlanDetailView>,
@@ -686,11 +690,13 @@ struct Fake {
     financial_page: Option<FinancialPage>,
     place_calls: Arc<AtomicUsize>,
     place_pending: bool,
+    place_first_error: Option<AssetsError>,
     stamp: String,
     detail_gate: Option<Arc<DetailGate>>,
     detail_calls: Arc<AtomicUsize>,
     financial_denied: Option<String>,
     financial_calls: Arc<AtomicUsize>,
+    support_path: Option<String>,
 }
 
 impl Fake {
@@ -700,6 +706,10 @@ impl Fake {
             work: sample_work(),
             plans: vec![sample_plan()],
             fail: None,
+            assets_fail: None,
+            work_fail: None,
+            workspace_fail: None,
+            home_pending: false,
             asset_detail: Some(sample_asset_detail()),
             work_detail: Some(sample_work_detail()),
             plan_detail: Some(sample_plan_detail()),
@@ -709,11 +719,13 @@ impl Fake {
             financial_page: Some(sample_financial_page()),
             place_calls: Arc::new(AtomicUsize::new(0)),
             place_pending: false,
+            place_first_error: None,
             stamp: String::new(),
             detail_gate: None,
             detail_calls: Arc::new(AtomicUsize::new(0)),
             financial_denied: None,
             financial_calls: Arc::new(AtomicUsize::new(0)),
+            support_path: None,
         }
     }
 
@@ -744,10 +756,15 @@ impl AssetsPort for Fake {
     }
 
     fn list_assets<'a>(&'a self) -> Fut<'a, erpx_assets_product_ui::port::AssetPage> {
+        if self.home_pending {
+            return Box::pin(async move {
+                std::future::pending::<Result<erpx_assets_product_ui::port::AssetPage, AssetsError>>().await
+            });
+        }
         let page = erpx_assets_product_ui::port::AssetPage {
             items: self.assets.clone(),
         };
-        let fail = self.fail.clone();
+        let fail = self.assets_fail.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -787,8 +804,23 @@ impl AssetsPort for Fake {
         })
     }
 
+    fn support_issue_path<'a>(&'a self, id: &'a str, version: i64) -> Fut<'a, Option<String>> {
+        let found = self
+            .asset_detail
+            .as_ref()
+            .filter(|view| view.asset.id == id && view.version == version)
+            .and_then(|_| self.support_path.clone());
+        Box::pin(async move { Ok(found) })
+    }
+
     fn place_asset<'a>(&'a self, _id: &'a str, _request: &'a PlaceRequest) -> Fut<'a, PlaceOutcome> {
-        self.place_calls.fetch_add(1, Ordering::SeqCst);
+        let call = self.place_calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            if let Some(error) = &self.place_first_error {
+                let error = error.clone();
+                return Box::pin(async move { Err(error) });
+            }
+        }
         if self.place_pending {
             Box::pin(async move {
                 std::future::pending::<Result<PlaceOutcome, AssetsError>>().await
@@ -803,8 +835,13 @@ impl AssetsPort for Fake {
     }
 
     fn get_workspace<'a>(&'a self) -> Fut<'a, AssetWorkspaceView> {
+        if self.home_pending {
+            return Box::pin(async move {
+                std::future::pending::<Result<AssetWorkspaceView, AssetsError>>().await
+            });
+        }
         let found = self.workspace.clone();
-        let fail = self.fail.clone();
+        let fail = self.workspace_fail.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             if let Some(error) = fail {
                 return Err(error);
@@ -819,10 +856,15 @@ impl AssetsPort for Fake {
     }
 
     fn list_work<'a>(&'a self) -> Fut<'a, WorkPage> {
+        if self.home_pending {
+            return Box::pin(async move {
+                std::future::pending::<Result<WorkPage, AssetsError>>().await
+            });
+        }
         let page = WorkPage {
             items: self.work.clone(),
         };
-        let fail = self.fail.clone();
+        let fail = self.work_fail.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -998,6 +1040,71 @@ fn asset_record_renders_detail_and_custody() {
 }
 
 #[test]
+fn asset_record_opens_support_case_prefilled_and_shows_full_history() {
+    let mut fake = Fake::sample();
+    fake.support_path = Some(
+        "/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1".to_owned(),
+    );
+    if let Some(detail) = &mut fake.asset_detail {
+        detail.version = 5;
+        detail.history = vec![
+            AssetEvent {
+                id: "ev2".to_owned(),
+                asset_id: "ast1".to_owned(),
+                version: 2,
+                action: "place".to_owned(),
+                actor_id: "u9".to_owned(),
+                reason: "Placed in Bangkok bay 1".to_owned(),
+                condition: "good".to_owned(),
+                lifecycle_status: "in_service".to_owned(),
+                placement: Some("Bangkok bay 1".to_owned()),
+                custodian_id: Some("u1".to_owned()),
+                created_at: 1_735_683_600_000,
+            },
+            AssetEvent {
+                id: "ev3".to_owned(),
+                asset_id: "ast1".to_owned(),
+                version: 3,
+                action: "condition".to_owned(),
+                actor_id: "u1".to_owned(),
+                reason: "Seal worn".to_owned(),
+                condition: "degraded".to_owned(),
+                lifecycle_status: "in_service".to_owned(),
+                placement: Some("Bangkok bay 1".to_owned()),
+                custodian_id: Some("u1".to_owned()),
+                created_at: 1_735_687_200_000,
+            },
+            AssetEvent {
+                id: "ev4".to_owned(),
+                asset_id: "ast1".to_owned(),
+                version: 5,
+                action: "retire-request".to_owned(),
+                actor_id: "u9".to_owned(),
+                reason: "End of life".to_owned(),
+                condition: "degraded".to_owned(),
+                lifecycle_status: "retirement_pending".to_owned(),
+                placement: Some("Bangkok bay 1".to_owned()),
+                custodian_id: Some("u1".to_owned()),
+                created_at: 1_735_689_600_000,
+            },
+        ];
+    }
+    let rendered = render(asset_record_root, props(fake, "ast1"));
+    assert_has(&rendered, "Report an asset issue");
+    assert_has(
+        &rendered,
+        "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1",
+    );
+    assert_has(&rendered, "Version 2 · place");
+    assert_has(&rendered, "Placed in Bangkok bay 1");
+    assert_has(&rendered, "Version 3 · condition");
+    assert_has(&rendered, "Seal worn");
+    assert_has(&rendered, "Version 5 · retire-request");
+    let denied = render(asset_record_root, props(Fake::sample(), "ast1"));
+    assert_lacks(&denied, "Report an asset issue");
+}
+
+#[test]
 fn asset_record_missing_shows_not_found() {
     let rendered = render(asset_record_root, props(Fake::sample(), "gone"));
     assert_has(&rendered, "Asset not found in this workspace");
@@ -1038,6 +1145,99 @@ fn assets_home_unauthorized_shows_sign_in_message() {
     );
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "AST-1 · Pump");
+}
+
+#[test]
+fn assets_home_workspace_forbidden_blocks_home_even_when_lists_succeed() {
+    let mut fake = Fake::sample();
+    fake.workspace_fail = Some(AssetsError::Forbidden);
+    let live = Live::start_home(fake);
+    assert!(live.showing("Assets home"), "{}", live.tree.text_of(0));
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("permission to view assets"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Custody board"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("AST-1 · Pump"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Maintenance work"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[test]
+fn assets_home_assets_forbidden_blocks_home_even_when_workspace_succeeds() {
+    let mut fake = Fake::sample();
+    fake.assets_fail = Some(AssetsError::Forbidden);
+    let live = Live::start_home(fake);
+    assert!(live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("permission to view assets"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Custody board"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("AST-1 · Pump"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Maintenance work"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[test]
+fn assets_home_workspace_unavailable_blocks_home_even_when_lists_succeed() {
+    let mut fake = Fake::sample();
+    fake.workspace_fail = Some(AssetsError::Unavailable(
+        "Workspace read is down.".to_owned(),
+    ));
+    let live = Live::start_home(fake);
+    assert!(
+        live.showing("Workspace read is down."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Custody board"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("AST-1 · Pump"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Maintenance work"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[test]
+fn assets_home_work_unavailable_shows_tile_retry_without_blocking_home() {
+    let mut fake = Fake::sample();
+    fake.work_fail = Some(AssetsError::Unavailable(
+        "Maintenance read is down.".to_owned(),
+    ));
+    let rendered = render(home_root, props(fake, ""));
+    assert_has(&rendered, "Maintenance work");
+    assert_has(&rendered, "Maintenance read is down.");
+    assert_has(&rendered, "Try again");
+    assert_has(&rendered, "Custody board");
+    assert_has(&rendered, "AST-1 · Pump");
+    assert_lacks(&rendered, "No permission");
+    assert_lacks(&rendered, "Sign-in required");
+}
+
+#[test]
+fn assets_home_loading_shows_wait_tiles_without_retry_or_block() {
+    let mut fake = Fake::sample();
+    fake.home_pending = true;
+    let rendered = render(home_root, props(fake, ""));
+    assert_has(&rendered, "Register");
+    assert_has(&rendered, "Maintenance work");
+    assert_has(&rendered, "Loading");
+    assert_has(&rendered, "Loading…");
+    assert_lacks(&rendered, "Try again");
+    assert_lacks(&rendered, "No permission");
     assert_lacks(&rendered, "AST-1 · Pump");
 }
 
@@ -1135,6 +1335,28 @@ fn work_record_missing_shows_not_found() {
     );
     assert_lacks(&rendered, "Spare parts issued");
     assert_lacks(&rendered, "Fix pump");
+}
+
+#[test]
+fn work_record_forbidden_hides_detail_and_actions() {
+    let rendered = render(
+        work_record_root,
+        props(Fake::failing(AssetsError::Forbidden), "w1"),
+    );
+    assert_has(
+        &rendered,
+        "This record is unavailable in your current work scope.",
+    );
+    assert_has(&rendered, "It may belong to another workspace");
+    assert_lacks(&rendered, "Fix pump");
+    assert_lacks(&rendered, "AST-1 · Pump");
+    assert_lacks(&rendered, "Opened from register");
+    assert_lacks(&rendered, "Bearing");
+    assert_lacks(&rendered, "Spare parts issued");
+    assert_lacks(&rendered, "Work actions");
+    assert_lacks(&rendered, "Block work");
+    assert_lacks(&rendered, "Complete work");
+    assert_lacks(&rendered, "Issue spare parts");
 }
 
 #[test]
@@ -1442,6 +1664,92 @@ fn financial_record_forbidden_hides_linked_register_record() {
         "/holdings/acme/services/assets/register/lnk1",
     );
     assert_lacks(&rendered, "Pump financial");
+}
+
+#[test]
+fn financial_record_journal_evidence_shows_canonical_links_in_final_dom() {
+    let mut fake = Fake::sample();
+    if let Some(view) = &mut fake.financial_detail {
+        view.detail.activation_journal_id = Some("j-act".to_owned());
+        if let Some(disposal) = view.disposals.first_mut() {
+            disposal.journal_id = Some("j-disp".to_owned());
+        }
+        if let Some(depreciation) = view.depreciations.first_mut() {
+            depreciation.journal_id = "j-dep".to_owned();
+        }
+    }
+    let live = Live::start_financial_record(fake, "fa1");
+    assert!(live.showing("Journal evidence"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Acquisition journal evidence"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Disposal journal evidence"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Open journal"), "{}", live.tree.text_of(0));
+    let hrefs = live.hrefs();
+    let journals: Vec<String> = hrefs
+        .into_iter()
+        .filter(|href| href.contains("/finance/journals/"))
+        .collect();
+    assert_eq!(
+        journals,
+        vec![
+            "/holdings/acme/finance/journals/j-act".to_owned(),
+            "/holdings/acme/finance/journals/j-disp".to_owned(),
+            "/holdings/acme/finance/journals/j-dep".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn financial_record_journal_evidence_hidden_in_final_dom_on_forbidden() {
+    let live = Live::start_financial_record(Fake::failing(AssetsError::Forbidden), "fa1");
+    assert!(
+        live.showing("This record is unavailable in your current work scope."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Journal evidence"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Open journal"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Pump financial"), "{}", live.tree.text_of(0));
+    let hrefs = live.hrefs();
+    assert!(
+        hrefs.iter().all(|href| !href.contains("/finance/journals/")),
+        "{hrefs:?}"
+    );
+}
+
+#[test]
+fn financial_record_journal_evidence_hidden_in_final_dom_on_invalid_ids() {
+    let mut fake = Fake::sample();
+    if let Some(view) = &mut fake.financial_detail {
+        view.detail.activation_journal_id = Some("a/b".to_owned());
+        if let Some(disposal) = view.disposals.first_mut() {
+            disposal.journal_id = Some("  ".to_owned());
+        }
+        if let Some(depreciation) = view.depreciations.first_mut() {
+            depreciation.journal_id = "x?y".to_owned();
+        }
+    }
+    let live = Live::start_financial_record(fake, "fa1");
+    assert!(live.showing("Pump financial"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Journal evidence"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Open journal"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Acquisition journal evidence"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let hrefs = live.hrefs();
+    assert!(
+        hrefs.iter().all(|href| !href.contains("/finance/journals/")),
+        "{hrefs:?}"
+    );
 }
 
 #[test]
@@ -2022,6 +2330,40 @@ impl Live {
         live
     }
 
+    fn start_home(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(home_root, props(fake, "")),
+            tree: Tree::new(),
+            slot: None,
+            seen: Vec::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        let mut scratch = Rendered::default();
+        collect(&mut scratch, &mutations);
+        live.seen.extend(scratch.texts);
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_financial_record(fake: Fake, id: &str) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(financial_record_root, props(fake, id)),
+            tree: Tree::new(),
+            slot: None,
+            seen: Vec::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        let mut scratch = Rendered::default();
+        collect(&mut scratch, &mutations);
+        live.seen.extend(scratch.texts);
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
     fn switch_to(&mut self, fake: Fake) {
         let slot = self.slot.clone().expect("record switch slot");
         self.dom.in_runtime(move || {
@@ -2036,6 +2378,20 @@ impl Live {
 
     fn showing(&self, needle: &str) -> bool {
         self.tree.text_of(0).contains(needle)
+    }
+
+    fn hrefs(&self) -> Vec<String> {
+        self.tree
+            .live()
+            .into_iter()
+            .filter_map(|idx| {
+                self.tree.els[idx]
+                    .attrs
+                    .iter()
+                    .find(|(key, _)| key == "href")
+                    .map(|(_, value)| value.clone())
+            })
+            .collect()
     }
 
     fn seen_since(&self, from: usize, needle: &str) -> bool {
@@ -2202,6 +2558,94 @@ fn asset_record_assign_custody_unknown_outcome_disables_submit_without_retry() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+#[test]
+fn asset_record_assign_custody_denied_retry_resends_once_and_blocks_while_pending() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.place_calls = calls.clone();
+    fake.place_pending = true;
+    fake.place_first_error = Some(AssetsError::Conflict("version changed".to_owned()));
+    let mut live = Live::start(fake);
+    live.fill();
+    live.click_button("Record assignment");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live
+        .tree
+        .panel_text("Assign custody")
+        .contains("version changed"));
+    assert_eq!(
+        live.tree.panel_button_count("Assign custody", "Try again"),
+        1
+    );
+    assert!(!live
+        .tree
+        .panel_button_disabled("Assign custody", "Try again"));
+    live.click_button("Try again");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(live
+        .tree
+        .panel_button_disabled("Assign custody", "Recording…"));
+    let try_again = live.tree.panel_button_count("Assign custody", "Try again");
+    assert!(
+        try_again == 0 || live.tree.panel_button_disabled("Assign custody", "Try again"),
+        "enabled Try again while retry pending"
+    );
+    live.click_button("Recording…");
+    live.enter_on_button("Recording…");
+    live.enter_on_field("ast-placement");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn asset_record_assign_custody_refresh_preserves_input_without_resending() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.place_calls = calls.clone();
+    fake.place_first_error = Some(AssetsError::Conflict("version changed".to_owned()));
+    let mut live = Live::start(fake);
+    live.fill();
+    live.click_button("Record assignment");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        live.tree.panel_button_count("Assign custody", "Try again"),
+        1
+    );
+    live.click_button("Refresh record");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        live.tree.panel_button_count("Assign custody", "Try again"),
+        0
+    );
+    assert!(!live
+        .tree
+        .panel_button_disabled("Assign custody", "Record assignment"));
+    for (id, value) in [
+        ("ast-placement", "Bay 2"),
+        ("ast-custodian", "u1"),
+        ("ast-reason", "Receiving pump"),
+    ] {
+        let node = live
+            .tree
+            .live()
+            .into_iter()
+            .find(|idx| {
+                live.tree.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, found)| key == "id" && found == id)
+            })
+            .expect("field element");
+        let found = live.tree.els[node]
+            .attrs
+            .iter()
+            .find(|(key, _)| key == "value")
+            .map(|(_, found)| found.as_str());
+        assert_eq!(found, Some(value), "{id}");
+    }
+    live.click_button("Record assignment");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 struct StaleSwitch {
     live: Live,
     gate: Arc<DetailGate>,
@@ -2303,6 +2747,45 @@ fn asset_record_stale_session_error_after_actor_switch_never_presented() {
 }
 
 #[test]
+fn asset_record_anonymous_switch_shows_sign_in_action_without_stale_record() {
+    let mut signed_in = Fake::sample();
+    signed_in.stamp = "co1|u-1".to_owned();
+    signed_in.asset_detail = Some(marked_detail("AST-NEW", "NewScopePump"));
+    let mut live = Live::start_record_switch(signed_in);
+    assert!(live.showing("AST-NEW"), "{}", live.tree.text_of(0));
+    assert!(live.showing("NewScopePump"), "{}", live.tree.text_of(0));
+    let seen_at = live.seen.len();
+    let mut anonymous = Fake::failing(AssetsError::Unauthorized);
+    anonymous.stamp = "co1|anon".to_owned();
+    live.switch_to(anonymous);
+    assert!(live.showing("Sign-in required"), "{}", live.tree.text_of(0));
+    assert!(live.showing("session has expired"), "{}", live.tree.text_of(0));
+    let links: Vec<usize> = live
+        .tree
+        .live()
+        .into_iter()
+        .filter(|idx| {
+            live.tree.els[*idx].tag == "a" && live.tree.text_of(*idx).trim() == "Sign in"
+        })
+        .collect();
+    assert_eq!(links.len(), 1, "{}", live.tree.text_of(0));
+    assert!(
+        live.tree.els[links[0]]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "href" && value == "/login"),
+        "{:?}",
+        live.tree.els[links[0]].attrs
+    );
+    assert!(!live.showing("AST-NEW"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("NewScopePump"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Custody and assignment"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Record assignment"), "{}", live.tree.text_of(0));
+    assert!(!live.seen_since(seen_at, "AST-NEW"));
+    assert!(!live.seen_since(seen_at, "NewScopePump"));
+}
+
+#[test]
 fn financial_list_rejection_after_previous_selection_clears_stale_detail() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut fake = Fake::sample();
@@ -2348,6 +2831,68 @@ fn financial_list_rejection_after_previous_selection_clears_stale_detail() {
     assert!(!live.showing("Linked physical records"));
     assert!(!live.seen_since(seen_at, "60 months"));
     assert!(!live.seen_since(seen_at, "1,864.00 THB"));
+}
+
+#[test]
+fn asset_record_forbidden_switch_after_success_clears_detail_and_recovers_without_wrong_record_action(
+) {
+    let initial_place = Arc::new(AtomicUsize::new(0));
+    let mut signed_in = Fake::sample();
+    signed_in.stamp = "co1|u-1".to_owned();
+    signed_in.asset_detail = Some(marked_detail("AST-NEW", "NewScopePump"));
+    signed_in.place_calls = initial_place.clone();
+    let mut live = Live::start_record_switch(signed_in);
+    assert!(live.showing("AST-NEW"), "{}", live.tree.text_of(0));
+    assert!(live.showing("NewScopePump"), "{}", live.tree.text_of(0));
+    assert_eq!(live.tree.buttons("Record assignment").len(), 1);
+    let seen_at = live.seen.len();
+    let denied_detail = Arc::new(AtomicUsize::new(0));
+    let denied_place = Arc::new(AtomicUsize::new(0));
+    let mut denied = Fake::failing(AssetsError::Forbidden);
+    denied.stamp = "co1|u-denied".to_owned();
+    denied.asset_detail = Some(marked_detail("AST-DENIED", "DeniedPump"));
+    denied.detail_calls = denied_detail.clone();
+    denied.place_calls = denied_place.clone();
+    live.switch_to(denied);
+    assert!(
+        live.showing("This record is unavailable in your current work scope."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(denied_detail.load(Ordering::SeqCst) >= 1);
+    for needle in [
+        "AST-NEW",
+        "NewScopePump",
+        "AST-DENIED",
+        "DeniedPump",
+        "Bangkok bay 1",
+        "End of life",
+        "FA-1",
+        "Custody and assignment",
+    ] {
+        assert!(!live.showing(needle), "{needle}: {}", live.tree.text_of(0));
+        assert!(!live.seen_since(seen_at, needle), "{needle}");
+    }
+    assert!(live.tree.buttons("Record assignment").is_empty());
+    assert!(live.tree.buttons("Send retirement request").is_empty());
+    assert_eq!(initial_place.load(Ordering::SeqCst), 0);
+    assert_eq!(denied_place.load(Ordering::SeqCst), 0);
+    let recovered_place = Arc::new(AtomicUsize::new(0));
+    let mut recovered = Fake::sample();
+    recovered.stamp = "co1|u-1".to_owned();
+    recovered.asset_detail = Some(marked_detail("AST-RECOVERED", "RecoveredPump"));
+    recovered.place_calls = recovered_place.clone();
+    live.switch_to(recovered);
+    assert!(live.showing("AST-RECOVERED"), "{}", live.tree.text_of(0));
+    assert!(live.showing("RecoveredPump"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("AST-NEW"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("AST-DENIED"), "{}", live.tree.text_of(0));
+    assert_eq!(live.tree.buttons("Record assignment").len(), 1);
+    live.fill();
+    live.click_button("Record assignment");
+    assert_eq!(recovered_place.load(Ordering::SeqCst), 1);
+    assert_eq!(initial_place.load(Ordering::SeqCst), 0);
+    assert_eq!(denied_place.load(Ordering::SeqCst), 0);
 }
 
 #[test]

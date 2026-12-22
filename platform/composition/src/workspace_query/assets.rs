@@ -1,6 +1,6 @@
 use super::*;
 use crate::workspace_query_http::WorkspaceQuerySources;
-use erpx_assets_server::public::asset_register::{Asset, AssetActor};
+use erpx_assets_server::public::asset_register::{Asset, AssetActor, AssetRegisterFilter};
 use erpx_assets_server::public::native_asset_read::{asset_read_for_pool, AssetRead};
 use erpx_identity_access_server::public::{
     DeviceProof,
@@ -433,7 +433,7 @@ impl OwnerQuery for AssetsOwnerQuery {
             }
             actor.require(READ)?;
             actor.require_module()?;
-            let workspace = self.read.workspace(actor).await?;
+            let workspace = self.read.workspace(actor, AssetRegisterFilter::default()).await?;
             if workspace.actor_id != admitted.user_id
                 || workspace
                     .items
@@ -564,7 +564,11 @@ mod tests {
     }
 
     impl AssetRead for FakeRead {
-        fn workspace<'a>(&'a self, _actor: AssetActor) -> AssetReadFuture<'a, AssetWorkspace> {
+        fn workspace<'a>(
+            &'a self,
+            _actor: AssetActor,
+            _filter: AssetRegisterFilter,
+        ) -> AssetReadFuture<'a, AssetWorkspace> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let items = self.items.clone();
             let actor_id = self.actor_id.clone();
@@ -697,6 +701,40 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["id"], Val::Text("a1".to_owned()));
         assert_eq!(rows[0]["department_id"], Val::Text("d1".to_owned()));
+    }
+
+    #[test]
+    fn default_filter_preserves_authorization_before_paging() {
+        let (owner, calls) = owner(
+            vec![
+                asset("a1", "c1", "A-1"),
+                asset("a2", "c1", "A-2"),
+                asset("a3", "c1", "A-3"),
+            ],
+            actor(),
+        );
+        let mut page = admitted(vec![("id", false)]);
+        page.limit = 1;
+        page.offset = 1;
+        let reply = block_on(owner.query(&page)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("a2".to_owned()));
+        let mut limited = actor();
+        limited.permissions.clear();
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], limited);
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "ASSETS_ACCESS_CHANGED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut limited = actor();
+        limited.modules.clear();
+        let (owner, calls) = owner(vec![asset("a1", "c1", "A-1")], limited);
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "MODULE_FORBIDDEN");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

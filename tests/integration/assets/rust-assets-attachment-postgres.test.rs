@@ -216,7 +216,9 @@ impl GenericBindAuthorizePort for OwnerAuthorize {
         Box::pin(async move {
             if !matches!(
                 (target_type, purpose_key),
-                ("asset", "manual") | ("maintenance_work", "service_report")
+                ("asset", "manual")
+                    | ("asset", "nameplate_photo")
+                    | ("maintenance_work", "service_report")
             ) {
                 return Err(BusinessError::new(
                     FailureKind::InvalidInput,
@@ -407,6 +409,8 @@ async fn seed_target(
     target_type: &str,
     target_id: &str,
     purpose: &str,
+    filename: &str,
+    media_type: &str,
     body: &[u8],
 ) {
     let raw = pool.raw();
@@ -425,7 +429,7 @@ async fn seed_target(
             .unwrap();
     }
     let object_key = format!("origin/{prefix}");
-    sqlx::query("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,actual_bytes,checksum_sha256,staging_key,final_key,revision,status,created_by,expires_at,created_at,updated_at,owner_version,company_id,detected_media_type) VALUES($1,$2,$3,$4,'evidence.pdf','application/pdf',$5,$5,$6,$7,$8,1,'ready','actor',20000,1000,1000,1,'company','application/pdf')")
+    sqlx::query("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,actual_bytes,checksum_sha256,staging_key,final_key,revision,status,created_by,expires_at,created_at,updated_at,owner_version,company_id,detected_media_type) VALUES($1,$2,$3,$4,$9,$10,$5,$5,$6,$7,$8,1,'ready','actor',20000,1000,1000,1,'company',$10)")
         .bind(format!("upload-{prefix}"))
         .bind(target_type)
         .bind(target_id)
@@ -434,10 +438,12 @@ async fn seed_target(
         .bind(digest(body))
         .bind(format!("staging/{prefix}"))
         .bind(&object_key)
+        .bind(filename)
+        .bind(media_type)
         .execute(raw)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES($1,$2,$3,$4,$5,$6,1,'evidence.pdf','application/pdf',$7,$8,'actor',1000,'company','application/pdf','available',1100,1100)")
+    sqlx::query("INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES($1,$2,$3,$4,$5,$6,1,$9,$10,$7,$8,'actor',1000,'company',$10,'available',1100,1100)")
         .bind(format!("source-{prefix}"))
         .bind(format!("upload-{prefix}"))
         .bind(target_type)
@@ -446,6 +452,8 @@ async fn seed_target(
         .bind(&object_key)
         .bind(body.len() as i64)
         .bind(digest(body))
+        .bind(filename)
+        .bind(media_type)
         .execute(raw)
         .await
         .unwrap();
@@ -547,13 +555,25 @@ async fn assets_attachment_bind_read_and_revoked_actor_postgres() {
         seed_actor(&pool).await;
         let body_a: &[u8] = b"Original retired equipment evidence under Legal hold";
         let body_w: &[u8] = b"Retained legal-held maintenance_work evidence";
-        seed_target(&pool, "asset", "asset", "asset-1", "manual", body_a).await;
+        seed_target(
+            &pool,
+            "asset",
+            "asset",
+            "asset-1",
+            "manual",
+            "evidence.pdf",
+            "application/pdf",
+            body_a,
+        )
+        .await;
         seed_target(
             &pool,
             "work",
             "maintenance_work",
             "work-1",
             "service_report",
+            "evidence.pdf",
+            "application/pdf",
             body_w,
         )
         .await;
@@ -614,6 +634,106 @@ async fn assets_attachment_bind_read_and_revoked_actor_postgres() {
             assert_eq!(audits(&pool, link, "denied").await, 1, "{link}");
             assert_eq!(audits(&pool, link, "allowed").await, 1, "{link}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn assets_nameplate_photo_bind_reread_and_outsider_bind_denied_postgres() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        seed_actor(&pool).await;
+        let body_np: &[u8] = b"\xff\xd8\xff\xe0nameplate-photo-bytes";
+        let body_np2: &[u8] = b"\xff\xd8\xff\xe0second-nameplate-bytes";
+        seed_target(
+            &pool,
+            "np",
+            "asset",
+            "asset-np-1",
+            "nameplate_photo",
+            "nameplate.jpg",
+            "image/jpeg",
+            body_np,
+        )
+        .await;
+        seed_target(
+            &pool,
+            "np2",
+            "asset",
+            "asset-np-2",
+            "nameplate_photo",
+            "nameplate-2.jpg",
+            "image/jpeg",
+            body_np2,
+        )
+        .await;
+        let store = Store(vec![
+            ("origin/np".into(), body_np.to_vec()),
+            ("origin/np2".into(), body_np2.to_vec()),
+        ]);
+        assert_eq!(
+            bind(&pool, "set-np", "asset-nameplate-bind-0001")
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            bind(&pool, "set-np", "asset-nameplate-bind-0001")
+                .await
+                .unwrap(),
+            2,
+            "replay"
+        );
+        let state: (String, Option<String>, String) = sqlx::query_as(
+            "SELECT s.state,s.bound_command_id,l.state FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id WHERE s.id='set-np'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            state,
+            ("bound".into(), Some("asset-nameplate-bind-0001".into()), "bound".into())
+        );
+        let version: i64 =
+            sqlx::query_scalar("SELECT version FROM operational_assets WHERE id='asset-np-1'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(version, 2);
+        let reread = read(&pool, &store, "link-np").await.unwrap();
+        assert_eq!(reread, body_np);
+        assert_eq!(audits(&pool, "link-np", "allowed").await, 1);
+        assert_eq!(audits(&pool, "link-np", "denied").await, 0);
+        sqlx::query("UPDATE assignments SET revoked_at=$1,version=version+1 WHERE id='assignment-1'")
+            .bind(NOW)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let denied_bind = bind(&pool, "set-np2", "asset-nameplate-bind-denied-0002").await;
+        assert!(
+            matches!(denied_bind, Err(PgTransactionError::Business(ref e)) if e.code == "ATTACHMENT_TARGET_NOT_FOUND"),
+            "{denied_bind:?}"
+        );
+        let denied_state: (String, Option<String>, String) = sqlx::query_as(
+            "SELECT s.state,s.bound_command_id,l.state FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id WHERE s.id='set-np2'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_state, ("draft".into(), None, "draft".into()));
+        let denied_version: i64 =
+            sqlx::query_scalar("SELECT version FROM operational_assets WHERE id='asset-np-2'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(denied_version, 1);
+        let denied_read = read(&pool, &store, "link-np").await;
+        assert!(
+            matches!(denied_read, Err(PgTransactionError::Business(ref e)) if e.code == "ATTACHMENT_TARGET_NOT_FOUND"),
+            "{denied_read:?}"
+        );
+        assert_eq!(audits(&pool, "link-np", "denied").await, 1);
+        assert_eq!(audits(&pool, "link-np", "allowed").await, 1);
     })
     .await;
 }

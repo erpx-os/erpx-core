@@ -683,6 +683,109 @@ async fn support_ticket_create_triage_start_resolve_confirm_and_replay() {
         assert_eq!(source["kind"], "asset");
         assert_eq!(source["id"], "support-asset");
         assert_eq!(source["version"], 1);
+        assert_eq!(source["companyId"], "company");
+        assert_eq!(source["branchId"], "branch");
+        assert!(source["departmentId"].is_null());
+        assert_eq!(source["title"], "Support asset");
+        assert_eq!(source["status"], "registered");
+        let handoff = "/holdings/acme/support?sourceKind=asset&sourceId=support-asset&sourceVersion=1&new=1";
+        let mut handoff_kind = "";
+        let mut handoff_id = "";
+        let mut handoff_version = 0_i64;
+        for pair in handoff.split('?').nth(1).unwrap().split('&') {
+            match pair.split_once('=') {
+                Some(("sourceKind", value)) => handoff_kind = value,
+                Some(("sourceId", value)) => handoff_id = value,
+                Some(("sourceVersion", value)) => handoff_version = value.parse().unwrap(),
+                Some(("new", "1")) => {}
+                _ => panic!("unexpected handoff parameter"),
+            }
+        }
+        assert_eq!(handoff_kind, source["kind"].as_str().unwrap());
+        assert_eq!(handoff_id, source["id"].as_str().unwrap());
+        assert_eq!(handoff_version, source["version"].as_i64().unwrap());
+        let asset_ticket_company: String = sqlx::query_scalar(
+            "SELECT company_id FROM support_tickets WHERE id='ticket-support-asset-create'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(asset_ticket_company, "company");
+        sqlx::query("INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,warranty_end,created_by,created_at,updated_at)VALUES('support-asset-foreign','foreign-company','branch','SUPPORT-ASSET-FOREIGN','Foreign support asset','synthetic','THB','2099-12-31','fixture-a',0,0) ON CONFLICT DO NOTHING")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let foreign = command
+            .create(
+                "acme.example.test",
+                p.maker.clone(),
+                || Ok(selection("support-fixture-a")),
+                SupportTicketCreate::Source {
+                    kind: "asset".into(),
+                    id: "support-asset-foreign".into(),
+                    version: 1,
+                    title: "Foreign asset report".into(),
+                    issue: "A foreign asset must stay out of this company.".into(),
+                },
+                CommandJson::parse(
+                    r#"{"kind":"source","source":{"kind":"asset","id":"support-asset-foreign","version":1},"title":"Foreign asset report","issue":"A foreign asset must stay out of this company."}"#,
+                )
+                .unwrap(),
+                CommandKey::new("support-asset-foreign-create").unwrap(),
+            )
+            .await;
+        match foreign {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "SOURCE_RECORD_NOT_FOUND")
+            }
+            _ => panic!("the foreign asset source must be a business denial"),
+        }
+        let foreign_counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM support_tickets WHERE id='ticket-support-asset-foreign-create'),(SELECT count(*)::bigint FROM command_receipts WHERE command_id='support-asset-foreign-create'),(SELECT count(*)::bigint FROM audit_events WHERE command_id='support-asset-foreign-create'),(SELECT count(*)::bigint FROM outbox_events WHERE command_id='support-asset-foreign-create')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_counts, (0, 0, 0, 0));
+        let stale = command
+            .create(
+                "acme.example.test",
+                p.maker.clone(),
+                || Ok(selection("support-fixture-a")),
+                SupportTicketCreate::Source {
+                    kind: "asset".into(),
+                    id: "support-asset".into(),
+                    version: 2,
+                    title: "Stale asset report".into(),
+                    issue: "A stale asset version must be reloaded.".into(),
+                },
+                CommandJson::parse(
+                    r#"{"kind":"source","source":{"kind":"asset","id":"support-asset","version":2},"title":"Stale asset report","issue":"A stale asset version must be reloaded."}"#,
+                )
+                .unwrap(),
+                CommandKey::new("support-asset-stale-create").unwrap(),
+            )
+            .await;
+        match stale {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "SOURCE_RECORD_CHANGED")
+            }
+            _ => panic!("the stale asset source must be a business denial"),
+        }
+        let stale_counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM support_tickets WHERE id='ticket-support-asset-stale-create'),(SELECT count(*)::bigint FROM command_receipts WHERE command_id='support-asset-stale-create'),(SELECT count(*)::bigint FROM audit_events WHERE command_id='support-asset-stale-create'),(SELECT count(*)::bigint FROM outbox_events WHERE command_id='support-asset-stale-create')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(stale_counts, (0, 0, 0, 0));
+        let asset_versions: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT version::bigint FROM operational_assets WHERE id='support-asset'),(SELECT version::bigint FROM operational_assets WHERE id='support-asset-foreign')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(asset_versions, (1, 1));
 
         // Two managers race the same triage; exactly one commits and the other
         // observes the changed version before any write.

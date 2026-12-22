@@ -5503,6 +5503,22 @@ fn assets_entry(slug: &str, raw: Option<String>) -> AssetsEntry {
     entry
 }
 
+fn assets_register_query(entry: &AssetsEntry, raw: Option<&str>) -> String {
+    if !matches!(
+        entry,
+        AssetsEntry::Tab(AssetsScreen::Assets) | AssetsEntry::Link(AssetsLink::Asset(_))
+    ) {
+        return String::new();
+    }
+    raw.and_then(|raw| {
+        raw.split('#')
+            .next()
+            .and_then(|raw| raw.split_once('?'))
+            .map(|(_, query)| query.to_owned())
+    })
+    .unwrap_or_default()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn assets_synthesized_route(slug: &str) -> Option<String> {
     if !assets_slug_ok(slug) {
@@ -5628,6 +5644,36 @@ fn assets_entry_opens_typed_records_and_tabs_in_the_matching_holding() {
 
 #[cfg(test)]
 #[test]
+fn assets_register_query_carries_filters_only_for_register_selection() {
+    let raw = "/holdings/acme/services/assets/register?q=pump&unit=dept-1#frag";
+    assert_eq!(
+        assets_register_query(&AssetsEntry::Tab(AssetsScreen::Assets), Some(raw)),
+        "q=pump&unit=dept-1"
+    );
+    assert_eq!(
+        assets_register_query(
+            &AssetsEntry::Link(AssetsLink::Asset("a1".to_owned())),
+            Some("/holdings/acme/services/assets/register/a1?unit=dept-1")
+        ),
+        "unit=dept-1"
+    );
+    assert_eq!(
+        assets_register_query(&AssetsEntry::Tab(AssetsScreen::WorkOrders), Some(raw)),
+        ""
+    );
+    assert_eq!(
+        assets_register_query(&AssetsEntry::Link(AssetsLink::WorkOrder("w1".to_owned())), Some(raw)),
+        ""
+    );
+    assert_eq!(assets_register_query(&AssetsEntry::Nav, Some(raw)), "");
+    assert_eq!(
+        assets_register_query(&AssetsEntry::Tab(AssetsScreen::Assets), None),
+        ""
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn assets_entry_fails_closed_on_unscoped_or_malformed_record_links() {
     assert_eq!(
         assets_entry("acme", Some("/holdings/other/services/assets/register/a1".to_owned())),
@@ -5692,8 +5738,8 @@ fn AssetsHomeView(port: AssetPort, slug: String) -> Element {
 }
 
 #[component]
-fn AssetListView(port: AssetPort, slug: String) -> Element {
-    erpx_assets_product_ui::AssetList(port.0, slug)
+fn AssetListView(port: AssetPort, slug: String, query: String) -> Element {
+    erpx_assets_product_ui::AssetListInitial(port.0, slug, query)
 }
 
 #[component]
@@ -5738,14 +5784,16 @@ fn AssetPlanDrawer(port: AssetPort, slug: String, id: String) -> Element {
 
 #[component]
 fn AssetsPanel(port: AssetPort, slug: String) -> Element {
-    let entry = assets_entry(&slug, assets_raw_route(&slug));
+    let raw = assets_raw_route(&slug);
+    let entry = assets_entry(&slug, raw.clone());
+    let query = assets_register_query(&entry, raw.as_deref());
     rsx! {
-        AssetsView { port, slug, entry }
+        AssetsView { port, slug, entry, query }
     }
 }
 
 #[component]
-fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
+fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry, query: String) -> Element {
     let linked_screen = match &entry {
         AssetsEntry::Link(AssetsLink::Asset(_)) => AssetsScreen::Assets,
         AssetsEntry::Link(AssetsLink::WorkOrder(_)) => AssetsScreen::WorkOrders,
@@ -5896,7 +5944,7 @@ fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
                     AssetsHomeView { port: port.clone(), slug: slug.clone() }
                 },
                 AssetsScreen::Assets => rsx! {
-                    AssetListView { port: port.clone(), slug: slug.clone() }
+                    AssetListView { port: port.clone(), slug: slug.clone(), query: query.clone() }
                 },
                 AssetsScreen::Asset => rsx! {
                     div {
@@ -36068,7 +36116,7 @@ mod tests {
 
     fn assets_seeded_root(props: AssetsSeededRootProps) -> Element {
         rsx! {
-            AssetsView { port: props.port, slug: props.slug, entry: props.entry }
+            AssetsView { port: props.port, slug: props.slug, entry: props.entry, query: String::new() }
         }
     }
 
@@ -36089,7 +36137,7 @@ mod tests {
             button { aria_label: "Switch assets work link", onclick: move |_| entry.set(AssetsEntry::Link(AssetsLink::WorkOrder("w1".to_owned()))), "Work link" }
             button { aria_label: "Switch assets home", onclick: move |_| entry.set(AssetsEntry::Nav), "Home entry" }
             button { aria_label: "Switch assets holding", onclick: move |_| { slug.set("northstar".to_owned()); entry.set(AssetsEntry::Nav); }, "Other holding" }
-            AssetsView { port: props.port.clone(), slug: current_slug, entry: current_entry }
+            AssetsView { port: props.port.clone(), slug: current_slug, entry: current_entry, query: String::new() }
         }
     }
 

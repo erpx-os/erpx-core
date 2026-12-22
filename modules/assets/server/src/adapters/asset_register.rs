@@ -6,9 +6,9 @@
 //! that same unit. It never opens a transaction or mints a Workflow receipt.
 use crate::{
     application::asset::{
-        AcquisitionCostPort, Asset, AssetChangeResult, AssetEvent, AssetFuture, AssetRepository,
-        AssetWorkspaceData, FinanceAsset, FinanceCandidate, MaintenanceReference, NodeOption,
-        PersonOption,
+        AcquisitionCostPort, Asset, AssetChangeResult, AssetEvent, AssetFuture, AssetRegisterFilter,
+        AssetRepository, AssetWorkspaceData, FinanceAsset, FinanceCandidate, MaintenanceReference,
+        NodeOption, PersonOption,
     },
     adapters::retirement_work::{AssetRetirementWorkEffect, AssetRetirementWorkSource, prepare_asset_retirement_work},
     domain::asset::{
@@ -157,6 +157,7 @@ impl AssetChangeReceipt {
 pub struct PgAssetRegister<'c, 's> {
     connection: &'c mut PgConnection,
     actor: crate::application::asset::AssetActor,
+    filter: AssetRegisterFilter,
     cost: Option<Arc<dyn AcquisitionCostProvider>>,
     retained_cost_provider: Option<Arc<dyn RetainedAcquisitionCostProvider>>,
     retained_cost_effect: Option<Box<dyn AcquisitionCostEffect>>,
@@ -171,12 +172,18 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
         Self {
             connection,
             actor,
+            filter: AssetRegisterFilter::default(),
             cost: None,
             retained_cost_provider: None,
             retained_cost_effect: None,
             retirement_source: None,
             retirement_effect: None,
         }
+    }
+
+    pub fn with_filter(mut self, filter: AssetRegisterFilter) -> Self {
+        self.filter = filter;
+        self
     }
 
     /// Bind the Finance acquisition-cost handoff written on this same
@@ -229,16 +236,27 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
 
     async fn rows(&mut self) -> Result<Vec<Asset>, Error> {
         let (company, branch, department) = self.scope_args();
+        let (category, status, unit, search) = self.filter.sql_bindings();
         let rows = sqlx::query(
-            "SELECT a.*,(SELECT legal_name FROM hr_people WHERE company_id=a.company_id AND user_id=a.custodian_id AND merged_into_id IS NULL LIMIT 1) custodian_name \
+            "WITH RECURSIVE unit_tree(id) AS (SELECT trim($7::text) UNION SELECT n.id FROM organization_nodes n JOIN unit_tree t ON trim(n.branch_id)=t.id WHERE n.company_id=$1 AND n.status='active' AND n.kind IN ('branch','headquarters','department') AND ($2::text IS NULL OR n.id=$2 OR trim(n.branch_id)=$2) AND ($3::text IS NULL OR n.id=$3)) \
+             SELECT a.*,(SELECT legal_name FROM hr_people WHERE company_id=a.company_id AND user_id=a.custodian_id AND merged_into_id IS NULL LIMIT 1) custodian_name \
              FROM operational_assets a \
              WHERE a.company_id=$1 AND ($2::text IS NULL OR a.branch_id=$2) AND ($3::text IS NULL OR a.department_id=$3) \
+             AND ($5::text IS NULL OR trim(a.category)=$5) \
+             AND ($6::text IS NULL OR trim(a.lifecycle_status)=$6) \
+             AND ($7::text IS NULL OR trim(a.branch_id) IN (SELECT id FROM unit_tree) OR trim(a.department_id) IN (SELECT id FROM unit_tree)) \
+             AND ($8::text IS NULL OR strpos(lower(a.code),$8)>0 OR strpos(lower(a.name),$8)>0 \
+             OR strpos(lower(a.lifecycle_status),$8)>0) \
              ORDER BY a.updated_at DESC,a.id LIMIT $4",
         )
         .bind(&company)
         .bind(&branch)
         .bind(&department)
         .bind(WORKSPACE_LIMIT + 1)
+        .bind(&category)
+        .bind(&status)
+        .bind(&unit)
+        .bind(&search)
         .fetch_all(&mut *self.connection)
         .await?;
         if i64::try_from(rows.len()).unwrap_or(i64::MAX) > WORKSPACE_LIMIT {

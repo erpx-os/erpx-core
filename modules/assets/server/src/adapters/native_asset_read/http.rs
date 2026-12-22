@@ -14,6 +14,7 @@ use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Query, Response, Router, State,
     StatusCode, header, json, routing::get, serde_json,
 };
+use crate::public::asset_register::AssetRegisterFilter;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -35,6 +36,11 @@ struct LaneState {
 #[serde(deny_unknown_fields)]
 pub struct AssetReadQuery {
     id: Option<String>,
+    search: Option<String>,
+    category: Option<String>,
+    status: Option<String>,
+    unit: Option<String>,
+    cursor: Option<String>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -132,6 +138,16 @@ async fn read(
             }
             None => None,
         };
+        let filter = AssetRegisterFilter::new(
+            query.search.as_deref().unwrap_or(""),
+            query.category.as_deref().unwrap_or(""),
+            query.status.as_deref().unwrap_or(""),
+            query.unit.as_deref().unwrap_or(""),
+        )
+        .map_err(|_| domain::invalid_request())?;
+        if let Some(cursor) = query.cursor.as_deref() {
+            domain::validate_id(cursor)?;
+        }
         let actor = target
             .actor
             .actor(AssetReadActorRequest {
@@ -142,7 +158,7 @@ async fn read(
             .await?;
         let body = match id {
             Some(id) => json!({"data": load_detail(target.reader.as_ref(), actor, id).await?}),
-            None => json!({"data": load_workspace(target.reader.as_ref(), actor).await?}),
+            None => json!({"data": load_workspace(target.reader.as_ref(), actor, filter).await?}),
         };
         Ok::<_, BusinessError>(body)
     }
@@ -181,7 +197,11 @@ mod tests {
 
     struct FixedReader;
     impl AssetRead for FixedReader {
-        fn workspace<'a>(&'a self, actor: AssetActor) -> AssetReadFuture<'a, AssetWorkspace> {
+        fn workspace<'a>(
+            &'a self,
+            actor: AssetActor,
+            _filter: AssetRegisterFilter,
+        ) -> AssetReadFuture<'a, AssetWorkspace> {
             Box::pin(async move {
                 Ok(AssetWorkspace {
                     items: Vec::new(),
@@ -214,6 +234,17 @@ mod tests {
         }
     }
 
+    fn read_query(id: Option<String>) -> AssetReadQuery {
+        AssetReadQuery {
+            id,
+            search: None,
+            category: None,
+            status: None,
+            unit: None,
+            cursor: None,
+        }
+    }
+
     async fn body_json(response: Response) -> serde_json::Value {
         let bytes = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -233,7 +264,7 @@ mod tests {
                 )]),
             })),
             Path("acme".to_owned()),
-            Query(AssetReadQuery { id: None }),
+            Query(read_query(None)),
             headers,
         )
         .await;
@@ -269,7 +300,7 @@ mod tests {
         let response = read(
             State(state.clone()),
             Path("acme".to_owned()),
-            Query(AssetReadQuery { id: None }),
+            Query(read_query(None)),
             headers,
         )
         .await;
@@ -284,9 +315,49 @@ mod tests {
         let response = read(
             State(state),
             Path("acme".to_owned()),
-            Query(AssetReadQuery {
-                id: Some("a".repeat(201)),
-            }),
+            Query(read_query(Some("a".repeat(201)))),
+            headers,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_json(response).await["error"]["code"],
+            json!("ASSETS_NATIVE_READ_INVALID")
+        );
+    }
+
+    #[tokio::test]
+    async fn register_filter_params_are_accepted_and_overlong_search_fails_closed() {
+        let state = Arc::new(LaneState {
+            targets: BTreeMap::from([(
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                target("acme.example.test", "acme"),
+            )]),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        let mut query = read_query(None);
+        query.search = Some("pump".to_owned());
+        query.category = Some("motor".to_owned());
+        query.status = Some("in_service".to_owned());
+        query.unit = Some("branch-1".to_owned());
+        query.cursor = Some("cur-1".to_owned());
+        let response = read(
+            State(state.clone()),
+            Path("acme".to_owned()),
+            Query(query),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["data"]["items"], json!([]));
+
+        let mut query = read_query(None);
+        query.search = Some("a".repeat(201));
+        let response = read(
+            State(state),
+            Path("acme".to_owned()),
+            Query(query),
             headers,
         )
         .await;

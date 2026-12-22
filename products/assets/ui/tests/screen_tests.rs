@@ -6,7 +6,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_assets_product_ui::port::{
     AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetWorkspaceView, AssetsError,
     AssetsPort, ChartOption, CompleteRequest, ConditionRequest, Consumption, CreatePlanRequest,
-    CreateRequest, CreateWorkRequest, DimensionOption, DimensionValueOption, FinanceOption,
+    CreateRequest, CreateWorkRequest, DimensionOption, DimensionValueOption, DocWithdraw,
+    FinanceOption,
     FinancialAccountRequest, FinancialAsset, FinancialChartRequest, FinancialCreateRequest,
     FinancialDecideRequest, FinancialDecisionRequest, FinancialDepreciation, FinancialDetail,
     FinancialDetailView, FinancialDisposal, FinancialDisposalRequest, FinancialEditRequest,
@@ -32,28 +33,33 @@ use erpx_assets_product_ui::screens::{
     financial_chart_input_error, financial_create_blocker, financial_decision_label,
     financial_disposal_input_error, financial_error_line, financial_event_row, financial_key,
     financial_link_row,
-    financial_open_periods, financial_period_input_error, financial_rate_input_error,
+    financial_open_periods, financial_period_input_error, financial_pick_after_detail,
+    financial_rate_input_error,
     financial_recognize_input_error, financial_row, financial_rows, financial_setup_blocker,
     financial_setup_label, has_next_page, issue_blocker, issue_input_error, link_blocker,
     link_candidates, link_input_error, link_key, linked_register_rows, lot_label,
     maintenance_reference_row, milli_text,
     minor_decimal, money, named_detail, next_shown, period_row, place_blocker, place_input_error,
-    place_intent_error, place_key, place_stale_blocker, plan_action_blocker, plan_action_label,
+    place_intent_error, place_key, place_retry_blocked, place_stale_blocker, plan_action_blocker,
+    plan_action_label,
     plan_after_status,
-    plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_page_rows, plan_row,
-    plan_rows, plan_save_input_error, prerequisites_blocker, quantity_milli_of, rate_row,
-    record_unavailable, register_href, register_prompt_detail, register_prompt_trusted,
+    plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_page_rows,
+    plan_pick_after_detail, plan_row, plan_rows, plan_save_input_error, port_scope,
+    prerequisites_blocker, quantity_milli_of, rate_row, record_id_ok, record_section,
+    record_sections, record_unavailable, register_href, register_prompt_detail,
+    register_prompt_trusted,
     register_prompt_visible,
     retire_blocker,
-    retire_input_error, retire_key, retire_renewable, retryable, revise_blocker,
+    retire_input_error, retire_key, retire_renewable, retry_after_reject, retryable, revise_blocker,
     same_create_financial, same_create_plan, same_create_work, same_financial_intent,
     same_financial_setup_intent, same_plan_intent, same_revise_plan, same_work_intent,
     schedule_input_error, scheduled_label, scheduled_text, selected_asset_detail,
-    selected_financial_detail,
+    selected_financial_detail, selected_plan_detail, selected_work_detail,
     shown_count, spare_choice_label,
     spare_choices, spare_lots_for, work_action_blocker, work_action_label, work_after_status,
     work_allowed_actions, work_asset_label, work_blocker, work_can_act, work_datetime_ms,
-    work_is_owner, work_key, work_page_rows, work_reason_error, work_rows,
+    work_is_owner, work_key, work_page_rows, work_pick_after_detail, work_reason_error,
+    work_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 
@@ -950,7 +956,7 @@ fn sections_body(history: &str, maintenance: &str, finance: &str) -> String {
 }
 
 fn populated_history() -> &'static str {
-    r#"[{"id":"ev1","asset_id":"ast1","version":1,"action":"create","actor_id":"u9","reason":"Registered purchase","condition":"good","lifecycle_status":"registered","placement":null,"custodian_id":null,"created_at":1735680000000},{"id":"ev3","asset_id":"ast1","version":3,"action":"retire-request","actor_id":"u9","reason":"End of life","condition":"degraded","lifecycle_status":"retirement_pending","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735689600000}]"#
+    r#"[{"id":"ev1","asset_id":"ast1","version":1,"action":"create","actor_id":"u9","reason":"Registered purchase","condition":"good","lifecycle_status":"registered","placement":null,"custodian_id":null,"created_at":1735680000000},{"id":"ev2","asset_id":"ast1","version":2,"action":"place","actor_id":"u9","reason":"Placed in Bangkok bay 1","condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735683600000},{"id":"ev3","asset_id":"ast1","version":3,"action":"condition","actor_id":"u1","reason":"Seal worn","condition":"degraded","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735687200000},{"id":"ev4","asset_id":"ast1","version":4,"action":"retire-request","actor_id":"u9","reason":"End of life","condition":"degraded","lifecycle_status":"retirement_pending","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735689600000}]"#
 }
 
 fn populated_maintenance() -> &'static str {
@@ -973,14 +979,24 @@ fn http_get_asset_detail_sections_parse_populated() {
     let view = run(port.get_asset_detail("ast1"))
         .expect("populated detail")
         .expect("some detail");
-    assert_eq!(view.history.len(), 2);
+    assert_eq!(view.history.len(), 4);
     assert_eq!(view.history[0].id, "ev1");
     assert_eq!(view.history[0].action, "create");
     assert_eq!(view.history[0].placement, None);
-    assert_eq!(view.history[1].version, 3);
-    assert_eq!(view.history[1].action, "retire-request");
-    assert_eq!(view.history[1].reason, "End of life");
-    assert_eq!(view.history[1].lifecycle_status, "retirement_pending");
+    assert_eq!(view.history[1].id, "ev2");
+    assert_eq!(view.history[1].action, "place");
+    assert_eq!(view.history[1].placement.as_deref(), Some("Bangkok bay 1"));
+    assert_eq!(view.history[1].custodian_id.as_deref(), Some("u1"));
+    assert_eq!(view.history[1].lifecycle_status, "in_service");
+    assert_eq!(view.history[2].id, "ev3");
+    assert_eq!(view.history[2].action, "condition");
+    assert_eq!(view.history[2].condition, "degraded");
+    assert_eq!(view.history[2].reason, "Seal worn");
+    assert_eq!(view.history[2].lifecycle_status, "in_service");
+    assert_eq!(view.history[3].version, 4);
+    assert_eq!(view.history[3].action, "retire-request");
+    assert_eq!(view.history[3].reason, "End of life");
+    assert_eq!(view.history[3].lifecycle_status, "retirement_pending");
     assert_eq!(view.retire_requester, "u9");
     assert_eq!(view.maintenance.len(), 1);
     assert_eq!(view.maintenance[0].id, "w1");
@@ -997,9 +1013,9 @@ fn http_get_asset_detail_sections_parse_populated() {
     assert_eq!(finance.accumulated_depreciation_minor, Some(93_100));
     assert_eq!(finance.version, 2);
     assert!(finance_card_visible(&view));
-    let history_row = asset_event_row(&view.history[1]);
-    assert_eq!(history_row.id, "ev3");
-    assert_eq!(history_row.title, "Version 3 · retire-request");
+    let history_row = asset_event_row(&view.history[3]);
+    assert_eq!(history_row.id, "ev4");
+    assert_eq!(history_row.title, "Version 4 · retire-request");
     assert!(history_row.sub.contains("End of life"));
     assert!(history_row.sub.contains("degraded"));
     let maintenance_row = maintenance_reference_row(&view.maintenance[0]);
@@ -1385,6 +1401,207 @@ fn cmd_http(transport: CmdRec) -> HttpAssetsPort<CmdRec> {
 
 fn ok_key() -> String {
     "assets-test-key-0001".to_owned()
+}
+
+#[derive(Clone)]
+struct HistoryRec {
+    stage: Arc<Mutex<usize>>,
+    log: Arc<Mutex<Vec<(String, String, String)>>>,
+    bodies: Vec<String>,
+}
+
+impl HistoryRec {
+    fn new(bodies: Vec<String>) -> Self {
+        Self {
+            stage: Arc::new(Mutex::new(0)),
+            log: Arc::new(Mutex::new(Vec::new())),
+            bodies,
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for HistoryRec {
+    fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log
+            .lock()
+            .expect("log lock")
+            .push(("GET".to_owned(), url.to_owned(), String::new()));
+        let stage = *self.stage.lock().expect("stage lock");
+        Ok(TransportResponse {
+            status: 200,
+            body: self.bodies[stage].clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        _headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log
+            .lock()
+            .expect("log lock")
+            .push(("POST".to_owned(), url.to_owned(), body.to_owned()));
+        let mut stage = self.stage.lock().expect("stage lock");
+        let receipt = if body.contains("\"action\":\"place\"") && *stage == 0 {
+            *stage = 1;
+            r#"{"data":{"id":"ast1","version":2,"status":"in_service"},"context":{}}"#
+        } else if body.contains("\"action\":\"condition\"") && *stage == 1 {
+            *stage = 2;
+            r#"{"data":{"id":"ast1","version":3,"status":"in_service"},"context":{}}"#
+        } else {
+            return Err("unexpected asset command".to_owned());
+        };
+        Ok(TransportResponse {
+            status: 200,
+            body: receipt.to_owned(),
+        })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by history commands".to_owned())
+    }
+}
+
+fn chained_detail_body(
+    version: i64,
+    condition: &str,
+    lifecycle: &str,
+    placement: Option<&str>,
+    custodian: Option<&str>,
+    history: &str,
+) -> String {
+    let placement_json = placement
+        .map(|value| format!("\"{value}\""))
+        .unwrap_or_else(|| "null".to_owned());
+    let custodian_json = custodian
+        .map(|value| format!("\"{value}\""))
+        .unwrap_or_else(|| "null".to_owned());
+    let custodian_name = custodian.map(|_| "\"Nok\"").unwrap_or("null");
+    r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"__CONDITION__","lifecycle_status":"__LIFECYCLE__","placement":__PLACEMENT__,"custodian_id":__CUSTODIAN__,"custodian_name":__CUSTODIAN_NAME__,"version":__VERSION__,"can_review":true,"finance_asset_id":null,"finance_asset_version":null},"canCreate":true,"canLinkFinance":false,"people":[{"id":"u1","name":"Nok"}],"financeAssets":[],"actorId":"u9","history":__HISTORY__,"maintenance":[],"finance":null},"context":{}}"#
+        .replace("__CONDITION__", condition)
+        .replace("__LIFECYCLE__", lifecycle)
+        .replace("__PLACEMENT__", &placement_json)
+        .replace("__CUSTODIAN_NAME__", custodian_name)
+        .replace("__CUSTODIAN__", &custodian_json)
+        .replace("__VERSION__", &version.to_string())
+        .replace("__HISTORY__", history)
+}
+
+#[test]
+fn http_place_condition_then_reread_shows_full_history() {
+    let create = r#"{"id":"ev1","asset_id":"ast1","version":1,"action":"create","actor_id":"u9","reason":"Registered purchase","condition":"good","lifecycle_status":"registered","placement":null,"custodian_id":null,"created_at":1735680000000}"#;
+    let place = r#"{"id":"ev2","asset_id":"ast1","version":2,"action":"place","actor_id":"u9","reason":"Placed in Bangkok bay 1","condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735683600000}"#;
+    let condition = r#"{"id":"ev3","asset_id":"ast1","version":3,"action":"condition","actor_id":"u1","reason":"Seal worn","condition":"degraded","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","created_at":1735687200000}"#;
+    let rec = HistoryRec::new(vec![
+        chained_detail_body(1, "good", "registered", None, None, &format!("[{create}]")),
+        chained_detail_body(
+            2,
+            "good",
+            "in_service",
+            Some("Bangkok bay 1"),
+            Some("u1"),
+            &format!("[{create},{place}]"),
+        ),
+        chained_detail_body(
+            3,
+            "degraded",
+            "in_service",
+            Some("Bangkok bay 1"),
+            Some("u1"),
+            &format!("[{create},{place},{condition}]"),
+        ),
+    ]);
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let initial = run(port.get_asset_detail("ast1"))
+        .expect("initial detail")
+        .expect("some detail");
+    assert_eq!(initial.version, 1);
+    assert_eq!(initial.history.len(), 1);
+    assert_eq!(initial.history[0].id, "ev1");
+    assert_eq!(initial.history[0].action, "create");
+    let place_request = PlaceRequest {
+        expected_version: initial.version,
+        placement: "Bangkok bay 1".to_owned(),
+        custodian_id: "u1".to_owned(),
+        reason: "Line needs the pump".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let placed_outcome = run(port.place_asset("ast1", &place_request)).expect("place outcome");
+    assert_eq!(placed_outcome.version, 2);
+    assert_eq!(placed_outcome.status, "in_service");
+    let placed = run(port.get_asset_detail("ast1"))
+        .expect("placed detail")
+        .expect("some detail");
+    assert_eq!(placed.version, 2);
+    assert_eq!(placed.asset.placement, "Bangkok bay 1");
+    assert_eq!(
+        placed.history.iter().map(|event| event.version).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(placed.history[1].action, "place");
+    assert_eq!(placed.history[1].placement.as_deref(), Some("Bangkok bay 1"));
+    assert_eq!(placed.history[1].custodian_id.as_deref(), Some("u1"));
+    assert_eq!(asset_event_row(&placed.history[1]).title, "Version 2 · place");
+    let condition_request = ConditionRequest {
+        expected_version: placed.version,
+        condition: "degraded".to_owned(),
+        reason: "Bearing noise noted".to_owned(),
+        idempotency_key: "assets-test-key-0002".to_owned(),
+    };
+    let conditioned_outcome =
+        run(port.record_condition("ast1", &condition_request)).expect("condition outcome");
+    assert_eq!(conditioned_outcome.version, 3);
+    assert_eq!(conditioned_outcome.status, "in_service");
+    let reread = run(port.get_asset_detail("ast1"))
+        .expect("reread detail")
+        .expect("some detail");
+    assert_eq!(reread.version, 3);
+    assert_eq!(reread.asset.condition, "degraded");
+    assert_eq!(reread.asset.placement, "Bangkok bay 1");
+    assert_eq!(
+        reread.history.iter().map(|event| event.version).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        reread.history.iter().map(|event| event.action.as_str()).collect::<Vec<_>>(),
+        vec!["create", "place", "condition"]
+    );
+    assert_eq!(reread.history[0].id, "ev1");
+    assert_eq!(reread.history[0].reason, "Registered purchase");
+    assert_eq!(reread.history[2].condition, "degraded");
+    assert_eq!(reread.history[2].reason, "Seal worn");
+    assert_eq!(asset_event_row(&reread.history[2]).title, "Version 3 · condition");
+    assert!(asset_event_row(&reread.history[2]).sub.contains("Seal worn"));
+    let calls = rec.calls();
+    assert_eq!(
+        calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+        vec!["GET", "POST", "GET", "POST", "GET"]
+    );
+    assert!(calls[1].2.contains("\"action\":\"place\""));
+    assert!(calls[1].2.contains("\"expectedVersion\":1"));
+    assert!(calls[3].2.contains("\"action\":\"condition\""));
+    assert!(calls[3].2.contains("\"expectedVersion\":2"));
+    assert!(calls
+        .iter()
+        .filter(|call| call.0 == "GET")
+        .all(|call| call.1.ends_with("/assets?id=ast1")));
 }
 
 #[test]
@@ -1915,6 +2132,48 @@ fn place_stale_blocker_flags_detail_refreshed_after_assignment_prepared() {
         stale_receipt.contains("Reload the record"),
         "stale receipt copy must direct a reload: {stale_receipt}"
     );
+}
+
+#[test]
+fn place_retry_after_unknown_outcome_blocks_resubmit_and_keeps_pick_until_denied() {
+    let held = place_req();
+    let picked = Some("ast1".to_owned());
+    let rec = CmdRec::down("connection refused");
+    let port = cmd_http(rec.clone());
+    let err = run(port.place_asset("ast1", &held)).expect_err("place down");
+    assert_eq!(
+        err,
+        AssetsError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert!(!retry_after_reject(&err));
+    assert!(place_retry_blocked(false, Some(&err)));
+    assert!(place_retry_blocked(true, Some(&err)));
+    let failed: Result<Option<AssetDetailView>, AssetsError> = Err(err);
+    assert_eq!(asset_pick_after_detail(&picked, Some(&failed)), picked);
+    assert!(selected_asset_detail(&picked, Some(&failed)).is_none());
+    let conflict = AssetsError::Conflict("Stale version.".to_owned());
+    assert!(retry_after_reject(&conflict));
+    assert!(place_retry_blocked(true, Some(&conflict)));
+    assert!(!place_retry_blocked(false, Some(&conflict)));
+    assert_eq!(
+        place_intent_error(
+            &held,
+            &held.placement,
+            &held.custodian_id,
+            &held.reason,
+            held.expected_version
+        ),
+        None
+    );
+    assert!(!place_retry_blocked(false, None));
+    let denied = Err(AssetsError::Forbidden);
+    assert!(retry_after_reject(&AssetsError::Forbidden));
+    assert!(!place_retry_blocked(false, Some(&AssetsError::Forbidden)));
+    assert_eq!(asset_pick_after_detail(&picked, Some(&denied)), None);
+    let signed_out = Err(AssetsError::Unauthorized);
+    assert!(retry_after_reject(&AssetsError::Unauthorized));
+    assert_eq!(asset_pick_after_detail(&picked, Some(&signed_out)), picked);
 }
 
 #[test]
@@ -3587,7 +3846,7 @@ fn http_plan_actions_post_each_action() {
         (
             "generate",
             "active",
-            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
         ),
         (
             "pause",
@@ -3628,11 +3887,98 @@ fn http_plan_actions_post_each_action() {
         if action == "generate" {
             assert_eq!(
                 outcome.work_order_id.as_deref(),
-                Some("maintenance-assets-test-key-0001")
+                Some("maintenance-assets-test-key-0001:work")
             );
             assert_eq!(outcome.next_due_at, Some(1_767_836_400_000));
             assert_eq!(outcome.next_due_local.as_deref(), Some("2026-01-12T09:00"));
         }
+    }
+}
+
+#[test]
+fn http_generate_plan_exact_request_and_receipt_denials() {
+    let request = PlanChangeRequest {
+        expected_version: 2,
+        reason: "Reviewed plan".to_owned(),
+        idempotency_key: ok_key(),
+    };
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome = run(port.generate_plan("plan1", &request)).expect("generate outcome");
+    assert_eq!(
+        outcome.work_order_id.as_deref(),
+        Some("maintenance-assets-test-key-0001:work")
+    );
+    assert_eq!(outcome.next_due_at, Some(1_767_836_400_000));
+    assert_eq!(outcome.next_due_local.as_deref(), Some("2026-01-12T09:00"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance/plans"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("assets-test-key-0001")
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("command body must be json");
+    assert_eq!(body["id"], "plan1");
+    assert_eq!(body["action"], "generate");
+    assert_eq!(body["expectedVersion"], 2);
+    assert_eq!(body["reason"], "Reviewed plan");
+    assert!(body.get("companyId").is_none());
+    let denied: [(&str, &str); 8] = [
+        (
+            "bare generate receipt",
+            r#"{"data":{"id":"plan1","version":3,"status":"active"},"context":{}}"#,
+        ),
+        (
+            "missing work order receipt",
+            r#"{"data":{"id":"plan1","version":3,"status":"active","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+        ),
+        (
+            "missing next due receipt",
+            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+        ),
+        (
+            "missing next due local receipt",
+            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueAt":1767836400000},"context":{}}"#,
+        ),
+        (
+            "empty next due local receipt",
+            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueAt":1767836400000,"nextDueLocal":""},"context":{}}"#,
+        ),
+        (
+            "generate id mismatch",
+            r#"{"data":{"id":"other","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+        ),
+        (
+            "generate stale version receipt",
+            r#"{"data":{"id":"plan1","version":9,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+        ),
+        (
+            "generate wrong work identity receipt",
+            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+        ),
+    ];
+    for (label, reply) in denied {
+        let rec = CmdRec::new(200, reply);
+        let port = cmd_http(rec.clone());
+        assert_eq!(
+            run(port.generate_plan("plan1", &request)).expect_err(label),
+            AssetsError::Unavailable("plan command receipt mismatch".to_owned())
+        );
+        assert_eq!(rec.calls().len(), 1);
     }
 }
 
@@ -7004,6 +7350,14 @@ fn http_place_asset_residual_validation_and_receipts() {
         run(port.place_asset("ast1", &place_req())).expect_err("missing version"),
         AssetsError::Unavailable("malformed asset command row".to_owned())
     );
+    let port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"ast1","version":9,"status":"in_service"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.place_asset("ast1", &place_req())).expect_err("version mismatch"),
+        AssetsError::Unavailable("asset command receipt mismatch".to_owned())
+    );
 }
 
 #[test]
@@ -8710,4 +9064,576 @@ fn parsed_financial_page_and_detail_trust_register_prompt_only_on_matching_conte
     let port = http(Rec::new(200, &foreign_body));
     let foreign_page = run(port.list_financial()).expect("foreign financial page");
     assert!(!register_prompt_trusted(Some(&foreign_page), &view));
+}
+
+#[test]
+fn work_record_pick_identity_navigation_and_forbidden_clear_stale() {
+    let port = http(Rec::new(200, &work_detail_body(1)));
+    let view = run(port.get_work_detail("w1"))
+        .expect("work detail")
+        .expect("some work detail");
+    let picked = Some("w1".to_owned());
+    let current = Ok(Some(view));
+    assert_eq!(
+        selected_work_detail(&picked, Some(&current)).map(|view| view.work.id.as_str()),
+        Some("w1")
+    );
+    assert_eq!(work_pick_after_detail(&picked, Some(&current)), picked);
+    let navigated = Some("w2".to_owned());
+    assert!(selected_work_detail(&navigated, Some(&current)).is_none());
+    let denied = Err(AssetsError::Forbidden);
+    assert!(record_unavailable(&AssetsError::Forbidden));
+    assert!(selected_work_detail(&picked, Some(&denied)).is_none());
+    assert_eq!(work_pick_after_detail(&picked, Some(&denied)), None);
+    let missing = Err(AssetsError::NotFound);
+    assert_eq!(work_pick_after_detail(&picked, Some(&missing)), None);
+    let gone = Ok(None);
+    assert!(selected_work_detail(&picked, Some(&gone)).is_none());
+    assert_eq!(work_pick_after_detail(&picked, Some(&gone)), None);
+    let signed_out = Err(AssetsError::Unauthorized);
+    assert!(selected_work_detail(&picked, Some(&signed_out)).is_none());
+    assert_eq!(work_pick_after_detail(&picked, Some(&signed_out)), picked);
+}
+
+#[test]
+fn plan_record_pick_identity_navigation_and_forbidden_clear_stale() {
+    let port = http(Rec::new(200, &plan_detail_body()));
+    let view = run(port.get_plan_detail("plan1"))
+        .expect("plan detail")
+        .expect("some plan detail");
+    let picked = Some("plan1".to_owned());
+    let current = Ok(Some(view));
+    assert_eq!(
+        selected_plan_detail(&picked, Some(&current)).map(|view| view.plan.id.as_str()),
+        Some("plan1")
+    );
+    assert_eq!(plan_pick_after_detail(&picked, Some(&current)), picked);
+    let navigated = Some("plan2".to_owned());
+    assert!(selected_plan_detail(&navigated, Some(&current)).is_none());
+    let denied = Err(AssetsError::Forbidden);
+    assert!(selected_plan_detail(&picked, Some(&denied)).is_none());
+    assert_eq!(plan_pick_after_detail(&picked, Some(&denied)), None);
+    let missing = Err(AssetsError::NotFound);
+    assert_eq!(plan_pick_after_detail(&picked, Some(&missing)), None);
+    let gone = Ok(None);
+    assert!(selected_plan_detail(&picked, Some(&gone)).is_none());
+    assert_eq!(plan_pick_after_detail(&picked, Some(&gone)), None);
+    let signed_out = Err(AssetsError::Unauthorized);
+    assert!(selected_plan_detail(&picked, Some(&signed_out)).is_none());
+    assert_eq!(plan_pick_after_detail(&picked, Some(&signed_out)), picked);
+}
+
+#[test]
+fn financial_record_pick_clears_on_forbidden_missing_and_keeps_on_sign_out() {
+    let picked = Some("fa1".to_owned());
+    let denied = Err(AssetsError::Forbidden);
+    assert_eq!(financial_pick_after_detail(&picked, Some(&denied)), None);
+    let missing = Err(AssetsError::NotFound);
+    assert_eq!(financial_pick_after_detail(&picked, Some(&missing)), None);
+    let gone: Result<Option<FinancialDetailView>, AssetsError> = Ok(None);
+    assert_eq!(financial_pick_after_detail(&picked, Some(&gone)), None);
+    let signed_out = Err(AssetsError::Unauthorized);
+    assert_eq!(financial_pick_after_detail(&picked, Some(&signed_out)), picked);
+    let port = http(Rec::new(200, FIN_DETAIL));
+    let current = Ok(run(port.get_financial_detail("fa1")).expect("financial detail"));
+    assert_eq!(financial_pick_after_detail(&picked, Some(&current)), picked);
+}
+
+#[test]
+fn record_sections_visible_overview_and_blank_id_rejected() {
+    for kind in ["asset", "maintenance", "maintenance_plan"] {
+        assert_eq!(record_sections(kind), vec!["overview"]);
+        assert_eq!(record_section(kind, None), Some("overview"));
+        assert_eq!(record_section(kind, Some("overview")), Some("overview"));
+        assert_eq!(record_section(kind, Some("unknown")), None);
+    }
+    assert!(record_sections("financial").is_empty());
+    assert_eq!(record_section("financial", Some("overview")), None);
+    assert!(record_id_ok("w1"));
+    assert!(!record_id_ok(""));
+    assert!(!record_id_ok("   "));
+}
+
+#[test]
+fn record_port_scope_changes_with_record_and_holding_navigation() {
+    let port: Arc<dyn AssetsPort> = Arc::new(Mock::sample());
+    let first = port_scope("acme", &port, "w1");
+    assert_eq!(first, port_scope("acme", &port, "w1"));
+    assert_ne!(first, port_scope("acme", &port, "w2"));
+    assert_ne!(first, port_scope("northstar", &port, "w1"));
+    let http_port: Arc<dyn AssetsPort> = Arc::new(http(Rec::new(200, "{}")));
+    let scoped = port_scope("acme", &http_port, "plan1");
+    assert_eq!(scoped, port_scope("acme", &http_port, "plan1"));
+    assert_ne!(scoped, port_scope("acme", &http_port, "plan2"));
+    assert_ne!(scoped, port_scope("northstar", &http_port, "plan1"));
+}
+
+mod record_rendered {
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+    use dioxus::prelude::*;
+    use erpx_assets_product_ui::port::AssetsPort;
+    use erpx_assets_product_ui::screens::{AssetRecord, FinancialList, PlanRecord, WorkRecord};
+
+    use super::{FIN_PAGE, Rec, detail_body, http, plan_detail_body, work_detail_body};
+
+    #[derive(Clone)]
+    struct RPort(Arc<dyn AssetsPort>);
+
+    impl PartialEq for RPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RootProps {
+        port: RPort,
+        holding_slug: String,
+        id: String,
+    }
+
+    fn work_record_root(props: RootProps) -> Element {
+        WorkRecord(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn plan_record_root(props: RootProps) -> Element {
+        PlanRecord(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn asset_record_root(props: RootProps) -> Element {
+        AssetRecord(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn financial_list_root(props: RootProps) -> Element {
+        FinancialList(props.port.0, props.holding_slug)
+    }
+
+    #[derive(Clone)]
+    struct NavProps {
+        port: RPort,
+        holding_slug: String,
+        first: String,
+        slot: Arc<Mutex<Option<Signal<String>>>>,
+    }
+
+    impl PartialEq for NavProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.port == other.port
+        }
+    }
+
+    fn work_nav_root(props: NavProps) -> Element {
+        let first = props.first.clone();
+        let live = use_signal(move || first.clone());
+        *props.slot.lock().expect("nav slot") = Some(live);
+        let current = live.read().clone();
+        let key = format!("work-nav-{current}");
+        rsx! {
+            div { key: "{key}",
+                { WorkRecord(props.port.0, props.holding_slug, current) }
+            }
+        }
+    }
+
+    fn plan_nav_root(props: NavProps) -> Element {
+        let first = props.first.clone();
+        let live = use_signal(move || first.clone());
+        *props.slot.lock().expect("nav slot") = Some(live);
+        let current = live.read().clone();
+        let key = format!("plan-nav-{current}");
+        rsx! {
+            div { key: "{key}",
+                { PlanRecord(props.port.0, props.holding_slug, current) }
+            }
+        }
+    }
+
+    fn asset_nav_root(props: NavProps) -> Element {
+        let first = props.first.clone();
+        let live = use_signal(move || first.clone());
+        *props.slot.lock().expect("nav slot") = Some(live);
+        let current = live.read().clone();
+        let key = format!("asset-nav-{current}");
+        rsx! {
+            div { key: "{key}",
+                { AssetRecord(props.port.0, props.holding_slug, current) }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Rendered {
+        texts: Vec<String>,
+    }
+
+    impl Rendered {
+        fn has(&self, needle: &str) -> bool {
+            self.texts.iter().any(|text| text.contains(needle))
+        }
+    }
+
+    fn collect(out: &mut Rendered, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    out.texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => out.texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn drain(dom: &mut VirtualDom, out: &mut Rendered) {
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(out, &mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn render<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> Rendered {
+        let mut dom = VirtualDom::new_with_props(root, props);
+        let mut out = Rendered::default();
+        collect(&mut out, &dom.rebuild_to_vec());
+        drain(&mut dom, &mut out);
+        out
+    }
+
+    fn navigate(
+        root: fn(NavProps) -> Element,
+        port: Arc<dyn AssetsPort>,
+        first: &str,
+        next: &str,
+    ) -> (Rendered, Rendered) {
+        let slot: Arc<Mutex<Option<Signal<String>>>> = Arc::new(Mutex::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            NavProps {
+                port: RPort(port),
+                holding_slug: "acme".to_owned(),
+                first: first.to_owned(),
+                slot: slot.clone(),
+            },
+        );
+        let mut before = Rendered::default();
+        collect(&mut before, &dom.rebuild_to_vec());
+        drain(&mut dom, &mut before);
+        let mut live = slot
+            .lock()
+            .expect("nav slot")
+            .expect("nav signal present");
+        live.set(next.to_owned());
+        drop(live);
+        let mut after = Rendered::default();
+        drain(&mut dom, &mut after);
+        (before, after)
+    }
+
+    fn props(port: Arc<dyn AssetsPort>, id: &str) -> RootProps {
+        RootProps {
+            port: RPort(port),
+            holding_slug: "acme".to_owned(),
+            id: id.to_owned(),
+        }
+    }
+
+    fn http_port(status: u16, body: &str) -> Arc<dyn AssetsPort> {
+        Arc::new(http(Rec::new(status, body)))
+    }
+
+    #[test]
+    fn work_record_forbidden_renders_unavailable_without_detail() {
+        let rendered = render(
+            work_record_root,
+            props(
+                http_port(403, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#),
+                "w1",
+            ),
+        );
+        assert!(
+            rendered.has("This record is unavailable in your current work scope."),
+            "{:?}",
+            rendered.texts
+        );
+        assert!(!rendered.has("Fix pump"), "{:?}", rendered.texts);
+        assert!(!rendered.has("Spare parts issued"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn plan_record_forbidden_renders_unavailable_without_detail() {
+        let rendered = render(
+            plan_record_root,
+            props(
+                http_port(403, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#),
+                "plan1",
+            ),
+        );
+        assert!(
+            rendered.has("This record is unavailable in your current work scope."),
+            "{:?}",
+            rendered.texts
+        );
+        assert!(!rendered.has("Weekly inspection"), "{:?}", rendered.texts);
+        assert!(!rendered.has("Generated work"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn work_record_substituted_id_renders_mismatch_without_detail() {
+        let rendered = render(
+            work_record_root,
+            props(http_port(200, &work_detail_body(1)), "w-other"),
+        );
+        assert!(rendered.has("work id mismatch"), "{:?}", rendered.texts);
+        assert!(!rendered.has("Fix pump"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn plan_record_substituted_id_renders_mismatch_without_detail() {
+        let rendered = render(
+            plan_record_root,
+            props(http_port(200, &plan_detail_body()), "plan-other"),
+        );
+        assert!(rendered.has("plan id mismatch"), "{:?}", rendered.texts);
+        assert!(!rendered.has("Weekly inspection"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn asset_record_happy_shows_identity_and_visible_section() {
+        let rendered = render(
+            asset_record_root,
+            props(http_port(200, detail_body()), "ast1"),
+        );
+        assert!(rendered.has("AST-1"), "{:?}", rendered.texts);
+        assert!(rendered.has("Pump"), "{:?}", rendered.texts);
+        assert!(rendered.has("Maintenance history"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn asset_record_forbidden_renders_unavailable_without_detail() {
+        let rendered = render(
+            asset_record_root,
+            props(
+                http_port(403, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#),
+                "ast1",
+            ),
+        );
+        assert!(
+            rendered.has("This record is unavailable in your current work scope."),
+            "{:?}",
+            rendered.texts
+        );
+        assert!(!rendered.has("AST-1"), "{:?}", rendered.texts);
+        assert!(!rendered.has("Maintenance history"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn asset_record_substituted_id_renders_mismatch_without_detail() {
+        let rendered = render(
+            asset_record_root,
+            props(http_port(200, detail_body()), "ast-other"),
+        );
+        assert!(rendered.has("asset id mismatch"), "{:?}", rendered.texts);
+        assert!(!rendered.has("AST-1"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn work_record_happy_shows_identity_and_visible_section() {
+        let rendered = render(
+            work_record_root,
+            props(http_port(200, &work_detail_body(1)), "w1"),
+        );
+        assert!(rendered.has("Fix pump"), "{:?}", rendered.texts);
+        assert!(rendered.has("Spare parts issued"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn plan_record_happy_shows_identity_and_visible_section() {
+        let rendered = render(
+            plan_record_root,
+            props(http_port(200, &plan_detail_body()), "plan1"),
+        );
+        assert!(rendered.has("Weekly inspection"), "{:?}", rendered.texts);
+        assert!(rendered.has("Generated work"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn financial_list_happy_shows_accounting_rows() {
+        let rendered = render(financial_list_root, props(http_port(200, FIN_PAGE), ""));
+        assert!(rendered.has("Financial assets"), "{:?}", rendered.texts);
+        assert!(rendered.has("FA-1"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn financial_list_forbidden_renders_permission_error_without_rows() {
+        let rendered = render(
+            financial_list_root,
+            props(
+                http_port(403, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#),
+                "",
+            ),
+        );
+        assert!(
+            rendered.has("permission to view assets"),
+            "{:?}",
+            rendered.texts
+        );
+        assert!(!rendered.has("FA-1"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn record_navigation_drops_stale_detail_after_id_change() {
+        let (before, after) = navigate(
+            work_nav_root,
+            http_port(200, &work_detail_body(1)),
+            "w1",
+            "w-other",
+        );
+        assert!(before.has("Fix pump"), "{:?}", before.texts);
+        assert!(after.has("work id mismatch"), "{:?}", after.texts);
+        assert!(!after.has("Fix pump"), "{:?}", after.texts);
+        let (before, after) = navigate(
+            plan_nav_root,
+            http_port(200, &plan_detail_body()),
+            "plan1",
+            "plan-other",
+        );
+        assert!(before.has("Weekly inspection"), "{:?}", before.texts);
+        assert!(after.has("plan id mismatch"), "{:?}", after.texts);
+        assert!(!after.has("Weekly inspection"), "{:?}", after.texts);
+        let (before, after) = navigate(
+            asset_nav_root,
+            http_port(200, detail_body()),
+            "ast1",
+            "ast-other",
+        );
+        assert!(before.has("AST-1"), "{:?}", before.texts);
+        assert!(after.has("asset id mismatch"), "{:?}", after.texts);
+        assert!(!after.has("AST-1"), "{:?}", after.texts);
+    }
+}
+
+#[test]
+fn http_financial_reads_reject_mismatched_company_scope() {
+    let mismatch = AssetsError::Unavailable("financial workspace company mismatch".to_owned());
+    for (page, detail) in [
+        (
+            FIN_PAGE.replace(
+                "\"workspace\":{\"companyId\":\"co1\"",
+                "\"workspace\":{\"companyId\":\"co2\"",
+            ),
+            FIN_DETAIL.replace(
+                "\"workspace\":{\"companyId\":\"co1\"",
+                "\"workspace\":{\"companyId\":\"co2\"",
+            ),
+        ),
+        (
+            FIN_PAGE.replace(
+                "\"prerequisites\":{\"companyId\":\"co1\"",
+                "\"prerequisites\":{\"companyId\":\"co2\"",
+            ),
+            FIN_DETAIL.replace(
+                "\"prerequisites\":{\"companyId\":\"co1\"",
+                "\"prerequisites\":{\"companyId\":\"co2\"",
+            ),
+        ),
+        (
+            FIN_PAGE.replace("\"workspace\":{\"companyId\":\"co1\",", "\"workspace\":{"),
+            FIN_DETAIL.replace("\"workspace\":{\"companyId\":\"co1\",", "\"workspace\":{"),
+        ),
+    ] {
+        assert_ne!(page, FIN_PAGE);
+        assert_ne!(detail, FIN_DETAIL);
+        assert_eq!(
+            run(http(Rec::new(200, &page)).list_financial()).expect_err("foreign financial list"),
+            mismatch
+        );
+        assert_eq!(
+            run(http(Rec::new(200, &detail)).get_financial_detail("fa1"))
+                .expect_err("foreign financial detail"),
+            mismatch
+        );
+    }
+    let page = run(http(Rec::new(200, FIN_PAGE)).list_financial()).expect("matching company list");
+    assert!(page.available);
+    let view = run(http(Rec::new(200, FIN_DETAIL)).get_financial_detail("fa1"))
+        .expect("matching company detail")
+        .expect("financial detail present");
+    assert_eq!(view.detail.id, "fa1");
+}
+
+#[test]
+fn http_withdraw_doc_rejects_unwithdrawn_receipts() {
+    let request = DocWithdraw {
+        link_id: "link1".to_owned(),
+        reason: "Wrong manual version".to_owned(),
+        key: "assets-doc-test-0005".to_owned(),
+    };
+    let mismatch = AssetsError::Unavailable("document withdrawal receipt mismatch".to_owned());
+    for body in [
+        r#"{"data":{"linkId":"link1","setId":"set1","sourceId":"src1","sourceState":"available","linkState":"bound","previewAvailable":false,"boundAt":25,"withdrawnAt":null},"context":{}}"#,
+        r#"{"data":{"linkId":"link1","setId":"set1","sourceId":"src1","sourceState":"available","linkState":"withdrawn","previewAvailable":false,"boundAt":null,"withdrawnAt":null},"context":{}}"#,
+    ] {
+        let rec = CmdRec::new(200, body);
+        let port = cmd_http(rec.clone());
+        assert_eq!(
+            run(port.withdraw_doc(&request)).expect_err("unwithdrawn acknowledgement"),
+            mismatch
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"linkId":"link1","setId":"set1","sourceId":"src1","sourceState":"available","linkState":"withdrawn","previewAvailable":false,"boundAt":null,"withdrawnAt":30},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let status = run(port.withdraw_doc(&request)).expect("withdrawn acknowledgement");
+    assert_eq!(status.link_state, "withdrawn");
+    assert_eq!(status.withdrawn_at, Some(30));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.ends_with("/attachment-links/link1/withdraw"));
+    let foreign = CmdRec::new(
+        200,
+        r#"{"data":{"linkId":"link2","setId":"set1","sourceId":"src1","sourceState":"available","linkState":"withdrawn","previewAvailable":false,"boundAt":null,"withdrawnAt":30},"context":{}}"#,
+    );
+    assert_eq!(
+        run(cmd_http(foreign).withdraw_doc(&request)).expect_err("foreign link acknowledgement"),
+        AssetsError::Unavailable("malformed document status row".to_owned())
+    );
+}
+
+#[test]
+fn http_list_plans_rejects_rows_outside_owner_contract() {
+    let malformed = AssetsError::Unavailable("malformed plan row".to_owned());
+    let valid = plan_row_json();
+    for body in [
+        valid.replace("\"priority\":\"high\"", "\"priority\":\"urgent\""),
+        valid.replace("\"status\":\"draft\"", "\"status\":\"archived\""),
+        valid.replace("\"interval_days\":7", "\"interval_days\":0"),
+        valid.replace("\"lead_days\":7", "\"lead_days\":-1"),
+        valid.replace("\"asset_id\":\"ast1\"", "\"asset_id\":\"\""),
+    ] {
+        assert_ne!(body, valid);
+        let reply = format!("{{\"data\":[{body}],\"context\":{{}}}}");
+        assert_eq!(
+            run(http(Rec::new(200, &reply)).list_plans()).expect_err("contract violation"),
+            malformed
+        );
+    }
+    let rows = vec![valid; 301].join(",");
+    let reply = format!("{{\"data\":[{rows}],\"context\":{{}}}}");
+    assert_eq!(
+        run(http(Rec::new(200, &reply)).list_plans()).expect_err("over-bound plan list"),
+        malformed
+    );
 }

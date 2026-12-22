@@ -5,7 +5,8 @@ use erpx_support_product_ui::{
     CaseList, CaseRecord, CustomerPortalList, CustomerPortalRecord, DeskList, DeskNew,
     DeskNewGuard, DeskRecord, HttpSupportPort, IncidentList, IncidentRecord, PortalList,
     PortalRecord, ServiceTeamList, ServiceTeamRecord, SessionList, SessionRecord, SlaList,
-    SlaRecord, SupportHome, SupportPort, TicketList, TicketRecord, desk_request_kind,
+    SlaRecord, SupportHome, SupportPort, TicketList, TicketNewFromSource, TicketRecord,
+    desk_request_kind,
 };
 
 use crate::select::{Gate, gate, record_section_query_ok};
@@ -27,6 +28,7 @@ enum Screen {
     Desk,
     DeskRecord,
     DeskNew,
+    SourceNew,
     Case,
     CaseRecord,
     Incidents,
@@ -74,6 +76,7 @@ impl Screen {
             Screen::Desk => "sup-desk",
             Screen::DeskRecord => "sup-desk-record",
             Screen::DeskNew => "sup-desk-new",
+            Screen::SourceNew => "sup-source-new",
             Screen::Case => "sup-case",
             Screen::CaseRecord => "sup-case-record",
             Screen::Incidents => "sup-incidents",
@@ -99,6 +102,7 @@ impl Screen {
             Screen::Desk => "Desk",
             Screen::DeskRecord => "Desk record",
             Screen::DeskNew => "New desk request",
+            Screen::SourceNew => "New linked report",
             Screen::Case => "Cases",
             Screen::CaseRecord => "Case record",
             Screen::Incidents => "Incidents",
@@ -233,6 +237,11 @@ enum Link {
     PortalList,
     Desk(String),
     DeskNew { kind: String, from: String },
+    SourceNew {
+        kind: String,
+        id: String,
+        version: String,
+    },
     Case(String),
     Incident(String),
     Session(String),
@@ -304,6 +313,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Nav;
     };
     if let Some(entry) = customer_portal_entry(slug, strip_launcher_base(&raw)) {
+        return entry;
+    }
+    if let Some(entry) = source_new_entry(slug, strip_launcher_base(&raw)) {
         return entry;
     }
     let path = raw.split(['?', '#']).next().unwrap_or_default();
@@ -440,6 +452,7 @@ pub(crate) fn entry_path(path: &str) -> bool {
     match parts.as_slice() {
         ["", "support", slug] => valid_slug(slug),
         ["", "support", slug, "desk-new"] => valid_slug(slug),
+        ["", "holdings", slug, "support"] => valid_slug(slug),
         ["", "support", slug, "case", id, section] => {
             valid_slug(slug)
                 && case_section_ok(section)
@@ -564,6 +577,86 @@ fn desk_new_entry(raw: &str) -> Entry {
     })
 }
 
+fn source_new_entry(slug: &str, raw: &str) -> Option<Entry> {
+    let (path, query) = raw.split_once('?')?;
+    let query = query.split('#').next().unwrap_or_default();
+    let expected = format!("/holdings/{slug}/support");
+    if path != expected.as_str() {
+        return None;
+    }
+    let mut kind: Option<&str> = None;
+    let mut id: Option<&str> = None;
+    let mut version: Option<&str> = None;
+    let mut fresh: Option<&str> = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let decoded_name = source_query_id(name);
+        match decoded_name.as_deref() {
+            Some("sourceKind") if kind.is_none() => kind = Some(value),
+            Some("sourceId") if id.is_none() => id = Some(value),
+            Some("sourceVersion") if version.is_none() => version = Some(value),
+            Some("new") if fresh.is_none() => fresh = Some(value),
+            Some("sourceKind" | "sourceId" | "sourceVersion" | "new") => {
+                return Some(Entry::Unavailable);
+            }
+            _ => {}
+        }
+    }
+    if kind.is_none() && id.is_none() && version.is_none() && fresh.is_none() {
+        return None;
+    }
+    let decoded_id = id.and_then(source_query_id);
+    let parsed_version = version.and_then(|value| value.trim().parse::<i64>().ok());
+    let valid_kind = matches!(kind, Some("pos_sale" | "pms_record" | "asset"));
+    let valid_id = decoded_id.as_deref().is_some_and(|value| {
+        let trimmed = value.trim();
+        (1..=200).contains(&trimmed.chars().count())
+            && !trimmed.chars().any(|ch| ch.is_control())
+    });
+    let valid_version =
+        parsed_version.is_some_and(|value| (1..=9_007_199_254_740_991).contains(&value));
+    if fresh != Some("1") || !valid_kind || !valid_id || !valid_version {
+        return Some(Entry::Unavailable);
+    }
+    Some(Entry::Link(Link::SourceNew {
+        kind: kind.expect("validated source kind").to_owned(),
+        id: decoded_id
+            .expect("validated source id")
+            .trim()
+            .to_owned(),
+        version: parsed_version
+            .expect("validated source version")
+            .to_string(),
+    }))
+}
+
+fn source_query_id(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = bytes.get(index + 1).copied().and_then(source_hex)?;
+            let low = bytes.get(index + 2).copied().and_then(source_hex)?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn source_hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
     if prev == next {
         return None;
@@ -582,6 +675,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::PortalList => Screen::Portal,
                 Link::Desk(_) => Screen::DeskRecord,
                 Link::DeskNew { .. } => Screen::DeskNew,
+                Link::SourceNew { .. } => Screen::SourceNew,
                 Link::Case(_) => Screen::CaseRecord,
                 Link::Incident(_) => Screen::Incident,
                 Link::Session(_) => Screen::Session,
@@ -639,6 +733,7 @@ fn apply_link(
     mut portal_id: Signal<Option<String>>,
     mut desk_new: Signal<Option<(String, String)>>,
     mut customer_id: Signal<Option<String>>,
+    mut source_new: Signal<Option<(String, String, String)>>,
 ) {
     match link {
         Some(Link::Ticket(id)) => {
@@ -659,6 +754,9 @@ fn apply_link(
         }
         Some(Link::DeskNew { kind, from }) => {
             desk_new.set(Some((kind, from)));
+        }
+        Some(Link::SourceNew { kind, id, version }) => {
+            source_new.set(Some((kind, id, version)));
         }
         Some(Link::Case(id)) => {
             case_text.set(id.clone());
@@ -791,6 +889,17 @@ fn DeskRecordView(port: Port, slug: String, id: String) -> Element {
 #[component]
 fn DeskNewView(port: Port, slug: String, kind: String, from: String) -> Element {
     DeskNew(port.0, slug, kind, from)
+}
+
+#[component]
+fn SourceNewView(
+    port: Port,
+    slug: String,
+    kind: String,
+    id: String,
+    version: String,
+) -> Element {
+    TicketNewFromSource(port.0, slug, kind, id, version)
 }
 
 #[component]
@@ -936,6 +1045,7 @@ pub fn SupportStandalone() -> Element {
         Entry::Link(Link::PortalList) => Screen::Portal,
         Entry::Link(Link::Desk(_)) => Screen::DeskRecord,
         Entry::Link(Link::DeskNew { .. }) => Screen::DeskNew,
+        Entry::Link(Link::SourceNew { .. }) => Screen::SourceNew,
         Entry::Link(Link::Case(_)) => Screen::CaseRecord,
         Entry::Link(Link::Incident(_)) => Screen::Incident,
         Entry::Link(Link::Session(_)) => Screen::Session,
@@ -986,6 +1096,12 @@ pub fn SupportStandalone() -> Element {
         Entry::Link(Link::CustomerPortal(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_source_new = match &entry {
+        Entry::Link(Link::SourceNew { kind, id, version }) => {
+            Some((kind.clone(), id.clone(), version.clone()))
+        }
+        _ => None,
+    };
     let mut screen = use_signal(|| linked_screen);
     let mut ticket_text = use_signal(|| linked_ticket.clone().unwrap_or_default());
     let mut ticket_id = use_signal(|| linked_ticket.clone());
@@ -1005,6 +1121,7 @@ pub fn SupportStandalone() -> Element {
     let mut portal_id = use_signal(|| linked_portal.clone());
     let desk_new = use_signal(|| linked_desk_new.clone());
     let customer_id = use_signal(|| linked_customer_portal.clone());
+    let source_new = use_signal(|| linked_source_new.clone());
     let mut seen_entry = use_signal(|| entry.clone());
     let mut pending_route = use_signal(|| None::<(Screen, Option<Link>)>);
     let effect_entry = entry.clone();
@@ -1026,6 +1143,10 @@ pub fn SupportStandalone() -> Element {
                     .peek()
                     .clone()
                     .map(|(kind, from)| Link::DeskNew { kind, from }),
+                Screen::SourceNew => source_new
+                    .peek()
+                    .clone()
+                    .map(|(kind, id, version)| Link::SourceNew { kind, id, version }),
                 Screen::CaseRecord => case_id.peek().clone().map(Link::Case),
                 Screen::Incident => incident_id.peek().clone().map(Link::Incident),
                 Screen::Session => session_id.peek().clone().map(Link::Session),
@@ -1069,6 +1190,7 @@ pub fn SupportStandalone() -> Element {
                         portal_id,
                         desk_new,
                         customer_id,
+                        source_new,
                     );
                 }
                 RouteAction::Defer(target, link) => {
@@ -1110,6 +1232,7 @@ pub fn SupportStandalone() -> Element {
                     portal_id,
                     desk_new,
                     customer_id,
+                    source_new,
                 );
             }
         }
@@ -1133,6 +1256,7 @@ pub fn SupportStandalone() -> Element {
     let open_portal = portal_id.read().clone();
     let open_desk_new = desk_new.read().clone();
     let open_customer_portal = customer_id.read().clone();
+    let open_source_new = source_new.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -1187,6 +1311,17 @@ pub fn SupportStandalone() -> Element {
                 rsx! {
                     div { key: "sup-desk-new-{tenant}-{kind}-{from}",
                         DeskNewView { port: view.clone(), slug: slug.clone(), kind: kind.clone(), from: from.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        }
+        Screen::SourceNew => {
+            if let Some((kind, id, version)) = &open_source_new {
+                rsx! {
+                    div { key: "sup-source-new-{tenant}-{kind}-{id}-{version}",
+                        SourceNewView { port: view.clone(), slug: slug.clone(), kind: kind.clone(), id: id.clone(), version: version.clone() }
                     }
                 }
             } else {
@@ -2050,6 +2185,96 @@ mod tests {
             ),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn source_new_entry_parses_asset_handoff_and_fails_closed() {
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::SourceNew {
+                kind: "asset".to_owned(),
+                id: "ast1".to_owned(),
+                version: "5".to_owned(),
+            })
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/support?sourceKind=asset&sourceId=ast%201%26x&sourceVersion=3&new=1"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::SourceNew {
+                kind: "asset".to_owned(),
+                id: "ast 1&x".to_owned(),
+                version: "3".to_owned(),
+            })
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/support".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/other/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1"
+                        .to_owned()
+                )
+            ),
+            Entry::Nav
+        );
+        for raw in [
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=5",
+            "/holdings/acme/support?sourceKind=bogus&sourceId=ast1&sourceVersion=5&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=&sourceVersion=5&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=0&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=three&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=9007199254740992&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast%zz&sourceVersion=5&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceId=ast2&sourceVersion=5&new=1",
+            "/holdings/acme/support?sourceKind=asset&%73ourceId=ast1&sourceId=ast2&sourceVersion=5&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&sourceVersion=6&new=1",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1&new=0",
+            "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1&new=1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert!(entry_path("/holdings/acme/support"));
+        assert!(!entry_path("/holdings/ACME/support"));
+        let linked = entry_for(
+            "acme",
+            Some(
+                "/holdings/acme/support?sourceKind=asset&sourceId=ast1&sourceVersion=5&new=1"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &linked),
+            Some((
+                Screen::SourceNew,
+                Some(Link::SourceNew {
+                    kind: "asset".to_owned(),
+                    id: "ast1".to_owned(),
+                    version: "5".to_owned(),
+                })
+            ))
+        );
+        assert_eq!(Screen::SourceNew.key(), "sup-source-new");
+        assert_eq!(Screen::SourceNew.label(), "New linked report");
+        assert!(!Screen::all().contains(&Screen::SourceNew));
     }
 
     #[test]

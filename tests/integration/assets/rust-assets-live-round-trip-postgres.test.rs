@@ -323,6 +323,101 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
             2,
             "{detail}"
         );
+        let placed_history = detail["data"]["history"].as_array().unwrap();
+        let placed_versions: Vec<i64> = placed_history
+            .iter()
+            .map(|row| row["version"].as_i64().expect("history version"))
+            .collect();
+        let placed_actions: Vec<&str> = placed_history
+            .iter()
+            .map(|row| row["action"].as_str().expect("history action"))
+            .collect();
+        assert_eq!(placed_versions, vec![1, 2], "{detail}");
+        assert_eq!(placed_actions, vec!["register", "place"], "{detail}");
+        assert_eq!(placed_history[1]["placement"], "Live desk", "{detail}");
+        assert_eq!(
+            placed_history[1]["custodian_id"], "fixture-a",
+            "{detail}"
+        );
+        assert_eq!(
+            placed_history[1]["lifecycle_status"], "in_service",
+            "{detail}"
+        );
+
+        let condition_key = format!("assets-live-condition-{run}");
+        let mut coh = hdrs(&p, "4", Some(&condition_key));
+        coh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, conditioned) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            coh,
+            Some(
+                serde_json::json!({
+                    "id": id,
+                    "action": "condition",
+                    "expectedVersion": placed_version,
+                    "condition": "degraded",
+                    "reason": "Inspection found wear"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{conditioned}");
+        assert_eq!(conditioned["data"]["id"], id, "{conditioned}");
+        assert_eq!(conditioned["data"]["version"], 3, "{conditioned}");
+        let conditioned_version = conditioned["data"]["version"]
+            .as_i64()
+            .expect("conditioned asset version");
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["asset"]["version"], 3, "{detail}");
+        assert_eq!(
+            detail["data"]["asset"]["condition"], "degraded",
+            "{detail}"
+        );
+        assert_eq!(
+            detail["data"]["asset"]["lifecycle_status"], "in_service",
+            "{detail}"
+        );
+        assert_eq!(
+            detail["data"]["asset"]["placement"], "Live desk",
+            "{detail}"
+        );
+        let history = detail["data"]["history"].as_array().unwrap();
+        assert_eq!(history.len(), 3, "{detail}");
+        let versions: Vec<i64> = history
+            .iter()
+            .map(|row| row["version"].as_i64().expect("history version"))
+            .collect();
+        let actions: Vec<&str> = history
+            .iter()
+            .map(|row| row["action"].as_str().expect("history action"))
+            .collect();
+        assert_eq!(versions, vec![1, 2, 3], "{detail}");
+        assert_eq!(actions, vec!["register", "place", "condition"], "{detail}");
+        assert_eq!(history[0]["action"], "register", "{detail}");
+        assert_eq!(history[1]["placement"], "Live desk", "{detail}");
+        assert_eq!(history[2]["condition"], "degraded", "{detail}");
+        assert_eq!(history[2]["reason"], "Inspection found wear", "{detail}");
+        assert_eq!(history[2]["placement"], "Live desk", "{detail}");
+        assert_eq!(history[2]["custodian_id"], "fixture-a", "{detail}");
+        assert_eq!(
+            history[2]["lifecycle_status"], "in_service",
+            "{detail}"
+        );
 
         let (status, list) = call(
             addr,
@@ -364,7 +459,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
                 code.clone(),
                 "Live Asset".into(),
                 1000,
-                2,
+                3,
                 "in_service".into(),
                 Some("Live desk".into()),
                 Some("fixture-a".into()),
@@ -378,7 +473,14 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .fetch_all(pool)
         .await
         .unwrap();
-        assert_eq!(events, vec![("register".into(), 1), ("place".into(), 2)]);
+        assert_eq!(
+            events,
+            vec![
+                ("register".into(), 1),
+                ("place".into(), 2),
+                ("condition".into(), 3)
+            ]
+        );
         let snapshots: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM money_transaction_snapshots \
              WHERE source_type='operational_asset' AND source_id=$1 \
@@ -391,16 +493,17 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         assert_eq!(snapshots, 1);
         let retained: (i64, i64, i64) = sqlx::query_as(
             "SELECT \
-             (SELECT count(*) FROM command_receipts WHERE command_id IN ($1,$2)),\
-             (SELECT count(*) FROM audit_events WHERE command_id IN ($1,$2)),\
-             (SELECT count(*) FROM outbox_events WHERE command_id IN ($1,$2))",
+             (SELECT count(*) FROM command_receipts WHERE command_id IN ($1,$2,$3)),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN ($1,$2,$3)),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN ($1,$2,$3))",
         )
         .bind(&create_key)
         .bind(&place_key)
+        .bind(&condition_key)
         .fetch_one(pool)
         .await
         .unwrap();
-        assert_eq!(retained, (2, 2, 2));
+        assert_eq!(retained, (3, 3, 3));
 
         grant(
             &p,
@@ -458,7 +561,7 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
                 serde_json::json!({
                     "id": id,
                     "action": "place",
-                    "expectedVersion": placed_version,
+                    "expectedVersion": conditioned_version,
                     "placement": "Denied desk",
                     "custodianId": "fixture-a",
                     "reason": "Denied placement"
@@ -469,21 +572,47 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied_place}");
 
+        let denied_condition_key = format!("assets-live-denied-condition-{run}");
+        let mut dch = hdrs(&p, "5", Some(&denied_condition_key));
+        dch.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, denied_condition) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            dch,
+            Some(
+                serde_json::json!({
+                    "id": id,
+                    "action": "condition",
+                    "expectedVersion": conditioned_version,
+                    "condition": "good",
+                    "reason": "Denied condition"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_condition}");
+
         let after: (i64, i64, i64, i64, i64) = sqlx::query_as(
             "SELECT \
              (SELECT count(*)::bigint FROM operational_assets WHERE company_id='company'),\
              (SELECT version::bigint FROM operational_assets WHERE id=$1),\
              (SELECT count(*)::bigint FROM operational_asset_events WHERE asset_id=$1),\
-             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ($2,$3)),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ($2,$3,$4)),\
              (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE source_type='operational_asset' AND source_id=$1)",
         )
         .bind(&id)
         .bind(&denied_create_key)
         .bind(&denied_place_key)
+        .bind(&denied_condition_key)
         .fetch_one(pool)
         .await
         .unwrap();
-        assert_eq!(after, (1, 2, 2, 0, 1));
+        assert_eq!(after, (1, 3, 3, 0, 1));
 
         let (status, detail) = call(
             addr,
@@ -495,7 +624,15 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 200, "{detail}");
         assert_eq!(detail["data"]["asset"]["id"], id, "{detail}");
-        assert_eq!(detail["data"]["asset"]["version"], 2, "{detail}");
+        assert_eq!(detail["data"]["asset"]["version"], 3, "{detail}");
+        assert_eq!(
+            detail["data"]["asset"]["condition"], "degraded",
+            "{detail}"
+        );
+        let denied_history = detail["data"]["history"].as_array().unwrap();
+        assert_eq!(denied_history.len(), 3, "{detail}");
+        assert_eq!(denied_history[2]["action"], "condition", "{detail}");
+        assert_eq!(denied_history[2]["version"], 3, "{detail}");
 
         grant(
             &p,
@@ -625,6 +762,731 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 200, "{eur_detail}");
         assert_eq!(eur_detail["data"]["asset"]["code"], eur_code.as_str(), "{eur_detail}");
+    })
+    .await;
+}
+
+
+fn item_ids(value: &serde_json::Value) -> Vec<String> {
+    let mut ids: Vec<String> = value["data"]["items"]
+        .as_array()
+        .expect("asset items")
+        .iter()
+        .map(|row| row["id"].as_str().expect("asset id").to_owned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn all_filter_ids() -> Vec<String> {
+    vec![
+        "flt-codekey".to_owned(),
+        "flt-fill-1".to_owned(),
+        "flt-fill-2".to_owned(),
+        "flt-fill-3".to_owned(),
+        "flt-fill-4".to_owned(),
+        "flt-fill-5".to_owned(),
+        "flt-maint".to_owned(),
+        "flt-needle".to_owned(),
+        "flt-retired".to_owned(),
+    ]
+}
+
+#[tokio::test]
+async fn assets_live_register_server_filters_scope_and_fail_closed() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let addr = serve(router(&p)).await;
+        sqlx::raw_sql(
+            "INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,condition,lifecycle_status,placement,custodian_id,retirement_reason,created_by,created_at,updated_at) VALUES\
+             ('flt-needle','company','branch','department','FLT-NEEDLE','Needle Pump','needlecat','THB',0,'2026-01-01','good','in_service','Needle shelf','fixture-a',NULL,'fixture-a',1,10),\
+             ('flt-retired','company','branch','department','FLT-OLD','Old Valve','needlecat','THB',0,'2026-01-01','degraded','retired','Store room',NULL,'End of life','fixture-a',1,800),\
+             ('flt-maint','company','branch',NULL,'FLT-MAINT','Motor Lift','machinery','THB',0,'2026-01-01','unsafe','maintenance','Bay 2','fixture-a',NULL,'fixture-a',1,700),\
+             ('flt-codekey','company','branch',NULL,'FLT-CODEKEY','Plain Stool','furniture','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',1,900),\
+             ('flt-fill-1','company','branch',NULL,'FLT-FILL-1','Filler One','filler','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',1,1010),\
+             ('flt-fill-2','company','branch',NULL,'FLT-FILL-2','Filler Two','filler','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',1,1020),\
+             ('flt-fill-3','company','branch',NULL,'FLT-FILL-3','Filler Three','filler','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',1,1030),\
+             ('flt-fill-4','company','branch',NULL,'FLT-FILL-4','Filler Four','filler','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',1,1040),\
+             ('flt-fill-5','company','branch',NULL,'FLT-FILL-5','Filler Five','filler','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',1,1050),\
+             ('flt-foreign-needle','company-b','branch','department','FLT-FOREIGN','Needle Pump Foreign','needlecat','THB',0,'2026-01-01','good','in_service','Foreign shelf',NULL,NULL,'fixture-a',1,5000),\
+             ('flt-foreign','company-b','branch',NULL,'FLT-FOREIGN2','Foreign Only','foreigncat','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',1,4000)",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+
+        let (status, list) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{list}");
+        assert_eq!(item_ids(&list), all_filter_ids(), "{list}");
+        let ordered: Vec<String> = list["data"]["items"]
+            .as_array()
+            .expect("asset items")
+            .iter()
+            .map(|row| row["id"].as_str().expect("asset id").to_owned())
+            .collect();
+        assert_eq!(
+            ordered.first().map(String::as_str),
+            Some("flt-fill-5"),
+            "{list}"
+        );
+        assert_eq!(
+            ordered.last().map(String::as_str),
+            Some("flt-needle"),
+            "{list}"
+        );
+        assert!(list["data"].get("nextCursor").is_none(), "{list}");
+        assert!(list["data"].get("hasMore").is_none(), "{list}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=needle",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-needle".to_owned()], "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=NEEDLE%20SHELF",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), Vec::<String>::new(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=live%20maker",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), Vec::<String>::new(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=NEEDLE%20PUMP",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-needle".to_owned()], "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=codekey",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-codekey".to_owned()], "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=retired",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-retired".to_owned()], "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=needlecat",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), Vec::<String>::new(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=degraded",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), Vec::<String>::new(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?category=needlecat",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            item_ids(&value),
+            vec!["flt-needle".to_owned(), "flt-retired".to_owned()],
+            "{value}"
+        );
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?status=in_service",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-needle".to_owned()], "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?status=retired",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-retired".to_owned()], "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?unit=department",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            item_ids(&value),
+            vec!["flt-needle".to_owned(), "flt-retired".to_owned()],
+            "{value}"
+        );
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?unit=branch",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), all_filter_ids(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=pump&category=needlecat&status=in_service&unit=department",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-needle".to_owned()], "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?category=foreigncat",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), Vec::<String>::new(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?category=needlecat&cursor=cur-1",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            item_ids(&value),
+            vec!["flt-needle".to_owned(), "flt-retired".to_owned()],
+            "{value}"
+        );
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?id=flt-foreign-needle",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{value}");
+        assert_eq!(value["error"]["code"], "ASSET_NOT_FOUND", "{value}");
+        assert!(value.get("data").is_none(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?id=flt-foreign-needle&category=needlecat",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{value}");
+        assert_eq!(value["error"]["code"], "ASSET_NOT_FOUND", "{value}");
+        assert!(value.get("data").is_none(), "{value}");
+
+        for param in ["search", "category", "status", "unit"] {
+            let long = "a".repeat(201);
+            let (status, value) = call(
+                addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/assets?{param}={long}"),
+                hdrs(&p, "4", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 422, "{value}");
+            assert_eq!(
+                value["error"]["code"], "ASSET_REGISTER_FILTER_INVALID",
+                "{value}"
+            );
+            assert!(value.get("data").is_none(), "{value}");
+        }
+
+        let long = "a".repeat(201);
+        let (status, value) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?category=needlecat&search={long}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 422, "{value}");
+        assert_eq!(
+            value["error"]["code"], "ASSET_REGISTER_FILTER_INVALID",
+            "{value}"
+        );
+        assert!(value.get("data").is_none(), "{value}");
+
+        let exact = "x".repeat(200);
+        let (status, value) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?search={exact}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), Vec::<String>::new(), "{value}");
+
+        grant(
+            &p,
+            3,
+            &["finance.read", "module.assets.read", "module.finance.read"],
+            5,
+        )
+        .await;
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?category=needlecat",
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        assert!(value.get("data").is_none(), "{value}");
+
+        grant(
+            &p,
+            4,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            6,
+        )
+        .await;
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=needle",
+            hdrs(&p, "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(item_ids(&value), vec!["flt-needle".to_owned()], "{value}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn assets_live_register_filtered_match_beyond_workspace_bound() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let addr = serve(router(&p)).await;
+        sqlx::raw_sql(
+            "INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,condition,lifecycle_status,placement,custodian_id,retirement_reason,created_by,created_at,updated_at) \
+             SELECT 'flt-bulk-'||g,'company','branch',NULL,'BULK-'||g,'Bulk Filler '||g,'bulkfiller','THB',0,'2026-01-01','good','registered',NULL,NULL,NULL,'fixture-a',10000+g,10000+g FROM generate_series(1,2005) g;\
+             INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,condition,lifecycle_status,placement,custodian_id,retirement_reason,created_by,created_at,updated_at) VALUES\
+             ('flt-beyond-bound','company','branch','department','FLT-BEYOND','Beyond Bound Needle','needlebound','THB',0,'2026-01-01','good','in_service','Deep shelf','fixture-a',NULL,'fixture-a',1,1)",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 503, "{value}");
+        assert_eq!(value["error"]["code"], "ASSET_READ_LIMIT", "{value}");
+        assert!(value.get("data").is_none(), "{value}");
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?category=needlebound",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            item_ids(&value),
+            vec!["flt-beyond-bound".to_owned()],
+            "{value}"
+        );
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?search=beyond%20bound",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            item_ids(&value),
+            vec!["flt-beyond-bound".to_owned()],
+            "{value}"
+        );
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?category=bulkfiller",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 503, "{value}");
+        assert_eq!(value["error"]["code"], "ASSET_READ_LIMIT", "{value}");
+        assert!(value.get("data").is_none(), "{value}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn assets_live_register_legacy_descendant_narrowing() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let addr = serve(router(&p)).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES\
+             ('branch-b','branch','branch-b','Branch B','company','company','branch-b','active'),\
+             ('department-b','department','department-b','Department B','branch-b','company','branch-b','active'),\
+             ('department-b-sub','department','department-b-sub','Department B Sub','department-b','company','department-b','active');\
+             INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,condition,lifecycle_status,placement,custodian_id,retirement_reason,created_by,created_at,updated_at) VALUES\
+             ('par-dept','company','branch','department','PAR-DEPT','Descendant Pump','parcat','THB',0,'2026-01-01','good','in_service','Descendant shelf','fixture-a',NULL,'fixture-a',1,10),\
+             ('par-branch','company','branch',NULL,'PAR-BRANCH','Branch Pump','parcat','THB',0,'2026-01-01','good','in_service','Branch shelf','fixture-a',NULL,'fixture-a',1,20),\
+             ('par-b-dept','company','branch-b','department-b','PAR-B-DEPT','Other Branch Pump','parcat','THB',0,'2026-01-01','good','in_service','Other branch shelf','fixture-a',NULL,'fixture-a',1,30),\
+             ('par-b-sub','company','branch-b','department-b-sub','PAR-B-SUB','Sub Pump','parcat','THB',0,'2026-01-01','good','in_service','Sub shelf','fixture-a',NULL,'fixture-a',1,40),\
+             ('par-corner','company','branch','department-b','PAR-CORNER','Corner Pump','parcat','THB',0,'2026-01-01','good','in_service','Corner shelf','fixture-a',NULL,'fixture-a',1,50)",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+
+        for (query, expected) in [
+            (
+                "unit=branch",
+                vec![
+                    "par-branch".to_owned(),
+                    "par-corner".to_owned(),
+                    "par-dept".to_owned(),
+                ],
+            ),
+            ("unit=department", vec!["par-dept".to_owned()]),
+            (
+                "unit=branch-b",
+                vec![
+                    "par-b-dept".to_owned(),
+                    "par-b-sub".to_owned(),
+                    "par-corner".to_owned(),
+                ],
+            ),
+            (
+                "unit=department-b",
+                vec![
+                    "par-b-dept".to_owned(),
+                    "par-b-sub".to_owned(),
+                    "par-corner".to_owned(),
+                ],
+            ),
+            (
+                "unit=department-b-sub",
+                vec!["par-b-sub".to_owned()],
+            ),
+        ] {
+            let (status, value) = call(
+                addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/assets?{query}"),
+                hdrs(&p, "4", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "{value}");
+            assert_eq!(item_ids(&value), expected, "{value}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn assets_live_register_excludes_outside_selected_scope() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let addr = serve(router(&p)).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES\
+             ('branch-b','branch','branch-b','Branch B','company','company','branch-b','active'),\
+             ('department-b','department','department-b','Department B','branch-b','company','branch-b','active');\
+             INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,condition,lifecycle_status,placement,custodian_id,retirement_reason,created_by,created_at,updated_at) VALUES\
+             ('par-in','company','branch','department','PAR-IN','Inside Pump','parcat','THB',0,'2026-01-01','good','in_service','Inside shelf','fixture-a',NULL,'fixture-a',1,10),\
+             ('par-other-branch','company','branch-b','department-b','PAR-OTHER','Outside Pump','parcat','THB',0,'2026-01-01','good','in_service','Outside shelf','fixture-a',NULL,'fixture-a',1,20),\
+             ('par-foreign','company-b','branch-b','department-b','PAR-FOREIGN','Foreign Pump','parcat','THB',0,'2026-01-01','good','in_service','Foreign par shelf','fixture-a',NULL,'fixture-a',1,30)",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            item_ids(&value),
+            vec!["par-in".to_owned(), "par-other-branch".to_owned()],
+            "{value}"
+        );
+
+        for (query, expected) in [
+            ("unit=branch", vec!["par-in".to_owned()]),
+            ("unit=department", vec!["par-in".to_owned()]),
+            ("unit=branch-b", vec!["par-other-branch".to_owned()]),
+            (
+                "unit=branch&category=parcat",
+                vec!["par-in".to_owned()],
+            ),
+            ("search=pump&unit=branch", vec!["par-in".to_owned()]),
+            ("unit=par-missing", vec![]),
+        ] {
+            let (status, value) = call(
+                addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/assets?{query}"),
+                hdrs(&p, "4", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "{value}");
+            assert_eq!(item_ids(&value), expected, "{value}");
+        }
+
+        let (status, value) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/assets?id=par-foreign&unit=branch",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{value}");
+        assert_eq!(value["error"]["code"], "ASSET_NOT_FOUND", "{value}");
+        assert!(value.get("data").is_none(), "{value}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn assets_live_register_search_uses_legacy_fields_only() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let addr = serve(router(&p)).await;
+        sqlx::raw_sql(
+            "INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,condition,lifecycle_status,placement,custodian_id,retirement_reason,created_by,created_at,updated_at) VALUES\
+             ('par-one','company','branch','department','PAR-CODETOK','Plain Pump','cattokcat','THB',0,'2026-01-01','unsafe','maintenance','placetok-corner','fixture-a',NULL,'fixture-a',1,10)",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+
+        for (query, expected) in [
+            ("search=codetok", vec!["par-one".to_owned()]),
+            ("search=plain%20pump", vec!["par-one".to_owned()]),
+            ("search=maintenance", vec!["par-one".to_owned()]),
+            ("search=cattokcat", vec![]),
+            ("search=unsafe", vec![]),
+            ("search=placetok", vec![]),
+            ("search=live%20maker", vec![]),
+        ] {
+            let (status, value) = call(
+                addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/assets?{query}"),
+                hdrs(&p, "4", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "{value}");
+            assert_eq!(item_ids(&value), expected, "{value}");
+        }
     })
     .await;
 }

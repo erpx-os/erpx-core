@@ -10,9 +10,10 @@ use erpx_assets_server::public::asset_http::{
 };
 use erpx_assets_server::public::asset_http::{AssetHttpCommand, decode_asset_command};
 use erpx_assets_server::public::asset_register::{
-    AcquisitionCostProvider, AssetActor, AssetChangeResult, AssetCurrencyCatalogue, AssetRepository,
-    NoCommandLedger, PgAssetRegister, asset_detail, asset_workspace, change_asset,
-    create_asset_in_unit, validate_registration_currency,
+    AcquisitionCostProvider, AssetActor, AssetChangeResult, AssetCurrencyCatalogue,
+    AssetRegisterFilter, AssetRepository, NoCommandLedger, PgAssetRegister, asset_detail,
+    asset_workspace_filtered, change_asset, create_asset_in_unit,
+    validate_registration_currency,
 };
 use erpx_assets_server::public::asset_register::{AssetFuture, NewAsset};
 use erpx_assets_server::public::native_asset_read::{
@@ -594,6 +595,7 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
         host: &str,
         proof: erpx_identity_access_server::public::DeviceProof,
         input: impl FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+        filter: AssetRegisterFilter,
     ) -> Result<AssetWorkspaceResponse, AssetError> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company_id().clone();
@@ -607,6 +609,7 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let filter = filter.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -614,11 +617,10 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                             return Err(scope_required().into());
                         }
                         let actor = asset_actor(current)?;
-                        let data = asset_workspace(
-                            &actor,
-                            &mut PgAssetRegister::new(connection, actor.clone()),
-                        )
-                        .await?;
+                        let mut repository = PgAssetRegister::new(connection, actor.clone())
+                            .with_filter(filter.clone());
+                        let data =
+                            asset_workspace_filtered(&actor, &mut repository, &filter).await?;
                         Ok(AssetWorkspaceResponse {
                             data,
                             context: rendered(current)?,
@@ -981,7 +983,12 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpBackend for AssetHttpService<C> 
                     .map(|reply| AssetHttpReadReply::Detail(Box::new(reply)))
                     .map_err(unit_error),
                 None => self
-                    .workspace(request.host, proof, move || captured.resolve_read(company))
+                    .workspace(
+                        request.host,
+                        proof,
+                        move || captured.resolve_read(company),
+                        request.filter,
+                    )
                     .await
                     .map(|reply| AssetHttpReadReply::Workspace(Box::new(reply)))
                     .map_err(unit_error),

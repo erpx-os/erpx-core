@@ -4,7 +4,7 @@
 //! bounded JSON and error mapping. Normal Account session resolution, current
 //! Company/branch/department scope and the serializable owner unit are supplied
 //! by the composition backend, which must implement `AssetHttpBackend`.
-use crate::application::asset::{AssetDetail, AssetWorkspace};
+use crate::application::asset::{AssetDetail, AssetRegisterFilter, AssetWorkspace};
 use axum::{
     Json, Router,
     body::to_bytes,
@@ -71,6 +71,7 @@ pub struct AssetHttpReadRequest<'a> {
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
     pub id: Option<&'a str>,
+    pub filter: AssetRegisterFilter,
 }
 
 pub struct AssetHttpCommandRequest<'a> {
@@ -112,6 +113,19 @@ struct AssetHttpState {
 #[derive(Deserialize)]
 struct AssetReadQuery {
     id: Option<String>,
+    search: Option<String>,
+    category: Option<String>,
+    status: Option<String>,
+    unit: Option<String>,
+}
+
+fn read_filter(query: &AssetReadQuery) -> Result<AssetRegisterFilter, BusinessError> {
+    AssetRegisterFilter::new(
+        query.search.as_deref().unwrap_or(""),
+        query.category.as_deref().unwrap_or(""),
+        query.status.as_deref().unwrap_or(""),
+        query.unit.as_deref().unwrap_or(""),
+    )
 }
 
 fn missing() -> BusinessError {
@@ -250,7 +264,8 @@ async fn read(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let id = query.id.map(RecordId::new).transpose()?;
+        let id = query.id.as_deref().map(RecordId::new).transpose()?;
+        let filter = read_filter(&query)?;
         target
             .backend
             .read(AssetHttpReadRequest {
@@ -258,6 +273,7 @@ async fn read(
                 holding_slug: &target.holding_slug,
                 headers: request.headers(),
                 id: id.as_ref().map(RecordId::as_str),
+                filter,
             })
             .await
     }
@@ -349,5 +365,60 @@ fn public_command_error(error: BusinessError) -> BusinessError {
             )
         }
         _ => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(
+        search: Option<&str>,
+        category: Option<&str>,
+        status: Option<&str>,
+        unit: Option<&str>,
+    ) -> AssetReadQuery {
+        AssetReadQuery {
+            id: None,
+            search: search.map(str::to_owned),
+            category: category.map(str::to_owned),
+            status: status.map(str::to_owned),
+            unit: unit.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn read_filter_builds_packaged_params_and_defaults_empty() {
+        let filter = read_filter(&query(
+            Some(" pump "),
+            Some("motor"),
+            Some("in_service"),
+            Some("branch-1"),
+        ))
+        .unwrap();
+        assert_eq!(filter.search, "pump");
+        assert_eq!(filter.category, "motor");
+        assert_eq!(filter.status, "in_service");
+        assert_eq!(filter.unit, "branch-1");
+        assert_eq!(
+            read_filter(&query(None, None, None, None)).unwrap(),
+            AssetRegisterFilter::default()
+        );
+    }
+
+    #[test]
+    fn read_filter_rejects_overlong_parts() {
+        let long = "a".repeat(201);
+        for query in [
+            query(Some(&long), None, None, None),
+            query(None, Some(&long), None, None),
+            query(None, None, Some(&long), None),
+            query(None, None, None, Some(&long)),
+        ] {
+            assert_eq!(
+                read_filter(&query).unwrap_err().code,
+                "ASSET_REGISTER_FILTER_INVALID"
+            );
+        }
     }
 }

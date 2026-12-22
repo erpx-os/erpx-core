@@ -9,7 +9,8 @@ use super::{
     domain,
 };
 use crate::public::asset_register::{
-    AssetActor, AssetDetail, AssetWorkspace, PgAssetRegister, asset_detail, asset_workspace,
+    AssetActor, AssetDetail, AssetRegisterFilter, AssetWorkspace, PgAssetRegister, asset_detail,
+    asset_workspace_filtered,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -36,16 +37,22 @@ impl PgAssetRead {
 }
 
 impl AssetRead for PgAssetRead {
-    fn workspace<'a>(&'a self, actor: AssetActor) -> AssetReadFuture<'a, AssetWorkspace> {
+    fn workspace<'a>(
+        &'a self,
+        actor: AssetActor,
+        filter: AssetRegisterFilter,
+    ) -> AssetReadFuture<'a, AssetWorkspace> {
         Box::pin(async move {
             let unit = PgUnitOfWork::new(self.pool.clone());
             unit.run::<AssetWorkspace, BusinessError, _>(
                 TransactionOptions::default(),
                 move |connection| {
                     let actor = actor.clone();
+                    let filter = filter.clone();
                     Box::pin(async move {
-                        let mut repository = PgAssetRegister::new(connection, actor.clone());
-                        asset_workspace(&actor, &mut repository).await
+                        let mut repository =
+                            PgAssetRegister::new(connection, actor.clone()).with_filter(filter.clone());
+                        asset_workspace_filtered(&actor, &mut repository, &filter).await
                     })
                 },
             )

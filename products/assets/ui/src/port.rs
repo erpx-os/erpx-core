@@ -43,6 +43,7 @@ pub struct AssetQuery {
     pub term: String,
     pub category: String,
     pub status: String,
+    pub unit: String,
 }
 
 fn asset_query_part(value: &str) -> Result<Option<String>, AssetsError> {
@@ -61,10 +62,24 @@ fn asset_query_part(value: &str) -> Result<Option<String>, AssetsError> {
 
 impl AssetQuery {
     pub fn suffix(&self) -> Result<String, AssetsError> {
-        asset_query_part(&self.term)?;
-        asset_query_part(&self.category)?;
-        asset_query_part(&self.status)?;
-        Ok("/assets".to_owned())
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(term) = asset_query_part(&self.term)? {
+            parts.push(format!("search={}", escape(&term)));
+        }
+        if let Some(category) = asset_query_part(&self.category)? {
+            parts.push(format!("category={}", escape(&category)));
+        }
+        if let Some(status) = asset_query_part(&self.status)? {
+            parts.push(format!("status={}", escape(&status)));
+        }
+        if let Some(unit) = asset_query_part(&self.unit)? {
+            parts.push(format!("unit={}", escape(&unit)));
+        }
+        if parts.is_empty() {
+            Ok("/assets".to_owned())
+        } else {
+            Ok(format!("/assets?{}", parts.join("&")))
+        }
     }
 }
 
@@ -74,11 +89,7 @@ pub fn asset_matches_query(asset: &Asset, query: &AssetQuery) -> bool {
         || [
             asset.code.as_str(),
             asset.name.as_str(),
-            asset.category.as_str(),
             asset.state.as_str(),
-            asset.condition.as_str(),
-            asset.placement.as_str(),
-            asset.custodian.as_str(),
         ]
         .iter()
         .any(|text| text.to_lowercase().contains(&want));
@@ -1940,6 +1951,13 @@ impl<T: Transport> HttpAssetsPort<T> {
         }
     }
 
+    fn fin_read_company_ok(&self, workspace: &Value, prerequisites: &Value) -> bool {
+        self.fin_company_ok(workspace)
+            && self.fin_company_ok(prerequisites)
+            && req_text(workspace, "companyId", "financial workspace").ok()
+                == req_text(prerequisites, "companyId", "financial workspace").ok()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn fin_asset_fields(
         asset_number: &str,
@@ -3137,15 +3155,78 @@ impl<T: Transport> HttpAssetsPort<T> {
         let reply = self.post("/maintenance/plans", &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
         let outcome = Self::plan_outcome_of(&data)?;
+        let expected_work_id = format!("maintenance-{}:work", request.idempotency_key);
         if outcome.id != id
             || request.expected_version.checked_add(1) != Some(outcome.version)
             || outcome.status != expected_status
+            || (action == "generate"
+                && (outcome.work_order_id.as_deref() != Some(expected_work_id.as_str())
+                    || outcome.next_due_at.is_none()
+                    || !outcome
+                        .next_due_local
+                        .as_deref()
+                        .is_some_and(|value| !value.is_empty())))
         {
             return Err(AssetsError::Unavailable(
                 "plan command receipt mismatch".into(),
             ));
         }
         Ok(outcome)
+    }
+
+    async fn asset_items(&self, base: &str) -> Result<Vec<Asset>, AssetsError> {
+        let mut items: Vec<Asset> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..ASSET_PAGE_LIMIT {
+            let suffix = match &cursor {
+                Some(value) => format!(
+                    "{}{}cursor={}",
+                    base,
+                    if base.contains('?') { "&" } else { "?" },
+                    escape(value)
+                ),
+                None => base.to_owned(),
+            };
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let page = rows_of(&data, "asset")?
+                .iter()
+                .map(asset_of)
+                .collect::<Result<Vec<Asset>, AssetsError>>()?;
+            for asset in page {
+                if !items.iter().any(|existing| existing.id == asset.id) {
+                    items.push(asset);
+                }
+            }
+            let next = match data.get("nextCursor") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+                _ => return Err(malformed("asset page")),
+            };
+            let has_more = match data.get("hasMore") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(value)) => Some(*value),
+                _ => return Err(malformed("asset page")),
+            };
+            if has_more == Some(true) && next.is_none() {
+                return Err(malformed("asset page"));
+            }
+            match next {
+                None => return Ok(items),
+                Some(value) => {
+                    if !seen.insert(value.clone()) {
+                        return Err(AssetsError::Unavailable(
+                            "asset list pagination cycle".into(),
+                        ));
+                    }
+                    cursor = Some(value);
+                }
+            }
+        }
+        Err(AssetsError::Unavailable(
+            "asset list pagination limit".into(),
+        ))
     }
 
     fn get_opt(
@@ -4002,28 +4083,46 @@ fn work_event_of(row: &Value) -> Result<WorkEvent, AssetsError> {
 fn plan_of(row: &Value) -> Result<Plan, AssetsError> {
     let id = req_text(row, "id", "plan")?;
     let version = req_minor(row, "version", "plan")?;
-    if id.is_empty() || version < 1 {
+    let asset_id = req_text(row, "asset_id", "plan")?;
+    let priority = req_text(row, "priority", "plan")?;
+    let owner_id = req_text(row, "owner_id", "plan")?;
+    let interval_days = req_minor(row, "interval_days", "plan")?;
+    let lead_days = req_minor(row, "lead_days", "plan")?;
+    let state = req_text(row, "status", "plan")?;
+    let created_by = req_text(row, "created_by", "plan")?;
+    let edited_by = req_text(row, "edited_by", "plan")?;
+    if id.is_empty()
+        || version < 1
+        || asset_id.is_empty()
+        || !matches!(priority.as_str(), "normal" | "high" | "critical")
+        || owner_id.is_empty()
+        || interval_days < 1
+        || lead_days < 0
+        || !matches!(state.as_str(), "draft" | "active" | "paused" | "cancelled")
+        || created_by.is_empty()
+        || edited_by.is_empty()
+    {
         return Err(malformed("plan"));
     }
     Ok(Plan {
         id,
         title: req_text(row, "title", "plan")?,
-        asset_id: req_text(row, "asset_id", "plan")?,
+        asset_id,
         asset_code: req_text(row, "asset_code", "plan")?,
         asset_name: req_text(row, "asset_name", "plan")?,
-        priority: req_text(row, "priority", "plan")?,
+        priority,
         owner: opt_text(row, "owner_name", "plan")?,
-        owner_id: req_text(row, "owner_id", "plan")?,
-        interval_days: req_minor(row, "interval_days", "plan")?,
+        owner_id,
+        interval_days,
         time_zone: req_text(row, "time_zone", "plan")?,
         first_due_local: req_text(row, "first_due_local", "plan")?,
         next_due_local: req_text(row, "next_due_local", "plan")?,
         next_due_at: req_minor(row, "next_due_at", "plan")?,
-        lead_days: req_minor(row, "lead_days", "plan")?,
-        state: req_text(row, "status", "plan")?,
+        lead_days,
+        state,
         version,
-        created_by: req_text(row, "created_by", "plan")?,
-        edited_by: req_text(row, "edited_by", "plan")?,
+        created_by,
+        edited_by,
         owner_eligible: flag_of(row, "owner_eligible", "plan")?,
     })
 }
@@ -4567,70 +4666,24 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
 
     fn list_assets<'a>(&'a self) -> Fut<'a, AssetPage> {
         Box::pin(async move {
-            let mut items: Vec<Asset> = Vec::new();
-            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut cursor: Option<String> = None;
-            for _ in 0..ASSET_PAGE_LIMIT {
-                let suffix = match &cursor {
-                    Some(value) => format!("/assets?cursor={}", escape(value)),
-                    None => "/assets".to_owned(),
-                };
-                let reply = self.get(&suffix)?;
-                let data = data_of(&reply.body)?;
-                let page = rows_of(&data, "asset")?
-                    .iter()
-                    .map(asset_of)
-                    .collect::<Result<Vec<Asset>, AssetsError>>()?;
-                for asset in page {
-                    if !items.iter().any(|existing| existing.id == asset.id) {
-                        items.push(asset);
-                    }
-                }
-                let next = match data.get("nextCursor") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
-                    _ => return Err(malformed("asset page")),
-                };
-                let has_more = match data.get("hasMore") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::Bool(value)) => Some(*value),
-                    _ => return Err(malformed("asset page")),
-                };
-                if has_more == Some(true) && next.is_none() {
-                    return Err(malformed("asset page"));
-                }
-                match next {
-                    None => return Ok(AssetPage { items }),
-                    Some(value) => {
-                        if !seen.insert(value.clone()) {
-                            return Err(AssetsError::Unavailable(
-                                "asset list pagination cycle".into(),
-                            ));
-                        }
-                        cursor = Some(value);
-                    }
-                }
-            }
-            Err(AssetsError::Unavailable(
-                "asset list pagination limit".into(),
-            ))
+            Ok(AssetPage {
+                items: self.asset_items("/assets").await?,
+            })
         })
     }
 
     fn list_assets_filtered<'a>(&'a self, query: &'a AssetQuery) -> Fut<'a, AssetPage> {
         Box::pin(async move {
-            query.suffix()?;
-            let page = self.list_assets().await?;
+            let base = query.suffix()?;
+            let items = self.asset_items(&base).await?;
             Ok(AssetPage {
-                items: page
-                    .items
+                items: items
                     .into_iter()
                     .filter(|asset| asset_matches_query(asset, query))
                     .collect(),
             })
         })
     }
-
     fn get_asset<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Asset>> {
         Box::pin(async move {
             if id.is_empty() {
@@ -4792,7 +4845,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 return Ok(None);
             }
             Ok(Some(format!(
-                "/support?sourceKind=asset&sourceId={}&sourceVersion={}",
+                "/support?sourceKind=asset&sourceId={}&sourceVersion={}&new=1",
                 escape(id),
                 version
             )))
@@ -5593,6 +5646,9 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             let rows = data
                 .as_array()
                 .ok_or_else(|| AssetsError::Unavailable("missing plan list".into()))?;
+            if rows.len() > 300 {
+                return Err(malformed("plan"));
+            }
             let items = rows
                 .iter()
                 .map(plan_of)
@@ -5648,6 +5704,9 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .iter()
                 .map(occurrence_of)
                 .collect::<Result<Vec<Occurrence>, AssetsError>>()?;
+            if history.len() > 500 || occurrences.len() > 500 {
+                return Err(malformed("plan"));
+            }
             let actor_id = match data.get("actorId") {
                 Some(Value::String(value)) => value.clone(),
                 Some(Value::Null) | None => String::new(),
@@ -5781,6 +5840,11 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             let data = data_of(&reply.body)?;
             let workspace = row_of(&data, "workspace", "financial workspace")?;
             let prerequisites = row_of(&data, "prerequisites", "prerequisites")?;
+            if !self.fin_read_company_ok(workspace, prerequisites) {
+                return Err(AssetsError::Unavailable(
+                    "financial workspace company mismatch".into(),
+                ));
+            }
             financial_page_of(workspace, prerequisites)
         })
     }
@@ -5799,6 +5863,11 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             let data = data_of(&reply.body)?;
             let workspace = row_of(&data, "workspace", "financial workspace")?;
             let prerequisites = row_of(&data, "prerequisites", "prerequisites")?;
+            if !self.fin_read_company_ok(workspace, prerequisites) {
+                return Err(AssetsError::Unavailable(
+                    "financial workspace company mismatch".into(),
+                ));
+            }
             let view = financial_detail_view_of(workspace, prerequisites)?;
             if view.detail.id != id {
                 return Err(AssetsError::Unavailable(
@@ -6140,7 +6209,13 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
             );
             let reply = self.doc_post(&suffix, &request.key, &body)?;
             let data = data_of(&reply.body)?;
-            doc_status_of(&data, &request.link_id)
+            let status = doc_status_of(&data, &request.link_id)?;
+            if status.link_state != "withdrawn" || status.withdrawn_at.is_none() {
+                return Err(AssetsError::Unavailable(
+                    "document withdrawal receipt mismatch".into(),
+                ));
+            }
+            Ok(status)
         })
     }
 }
@@ -6948,6 +7023,36 @@ mod downtime_tests {
         .expect_err("denied financial detail");
         assert_eq!(denied, AssetsError::Forbidden);
     }
+
+    #[test]
+    fn financial_reads_reject_foreign_or_missing_company() {
+        let body = r#"{"data":{"workspace":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"canReadPhysicalRegister":true,"canRegisterPhysical":false,"assets":[],"detail":{"asset":{"id":"fa1","assetNumber":"FA-1","name":"Pump","status":"draft","version":2,"currency":"THB","costMinor":186400,"bookValueMinor":186400,"chartId":"ch1","accountId":"acc1","depreciationAccountId":null,"depreciationExpenseAccountId":null,"residualMinor":0,"usefulLifeMonths":60,"inServiceDate":"2026-01-15","accumulatedDepreciationMinor":0,"activationJournalId":null,"canEdit":false,"canCancel":true,"canRecognize":true,"canPrepareDisposal":false},"disposals":[],"events":[],"depreciations":[],"physicalLinks":[]},"accounts":[],"periods":[],"dimensions":[],"dimensionValues":[],"unavailableReason":null},"prerequisites":{"companyId":"co1","available":true,"contextKey":null,"canCreateChart":false,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}},"context":{}}"#;
+        let mismatch =
+            AssetsError::Unavailable("financial workspace company mismatch".to_owned());
+        let foreign_workspace =
+            body.replace(r#""workspace":{"companyId":"co1""#, r#""workspace":{"companyId":"co2""#);
+        let foreign_prerequisites = body.replace(
+            r#""prerequisites":{"companyId":"co1""#,
+            r#""prerequisites":{"companyId":"co2""#,
+        );
+        let missing_workspace =
+            body.replace(r#""workspace":{"companyId":"co1","#, r#""workspace":{"#);
+        for variant in [&foreign_workspace, &foreign_prerequisites, &missing_workspace] {
+            assert_ne!(variant.as_str(), body);
+            let list_err = run(port(Fake::new(200, variant)).list_financial())
+                .expect_err("foreign company financial list");
+            assert_eq!(list_err, mismatch);
+            let detail_err = run(port(Fake::new(200, variant)).get_financial_detail("fa1"))
+                .expect_err("foreign company financial detail");
+            assert_eq!(detail_err, mismatch);
+        }
+        let page = run(port(Fake::new(200, body)).list_financial()).expect("matching company list");
+        assert!(page.available);
+        let view = run(port(Fake::new(200, body)).get_financial_detail("fa1"))
+            .expect("matching company detail")
+            .expect("financial detail present");
+        assert_eq!(view.detail.id, "fa1");
+    }
 }
 
 #[cfg(test)]
@@ -7241,6 +7346,117 @@ mod doc_tests {
         assert_eq!(status.withdrawn_at, Some(30));
         assert!(rec.calls().len() == 1);
     }
+
+    #[test]
+    fn nameplate_bind_settle_existing_actor_re_reads_and_outsider_denied() {
+        fn detail_body(settle: bool) -> String {
+            format!(
+                "{{\"data\":{{\"asset\":{{\"id\":\"ast1\",\"code\":\"AST-1\",\"name\":\"Pump\",\"category\":\"machinery\",\"currency\":\"THB\",\"cost_minor\":186400,\"condition\":\"good\",\"lifecycle_status\":\"in_service\",\"placement\":\"Bangkok bay 1\",\"custodian_id\":\"u1\",\"custodian_name\":\"Nok\",\"version\":3,\"can_review\":true,\"finance_asset_id\":null,\"finance_asset_version\":null}},\"canCreate\":true,\"canLinkFinance\":false,\"people\":[],\"financeAssets\":[],\"actorId\":\"u9\",\"history\":[],\"maintenance\":[],\"finance\":null,\"purchases\":{{\"assets.register\":{{\"newWork\":false,\"settleExisting\":{settle},\"history\":false,\"revision\":\"r1\"}}}}}},\"context\":{{}}}}"
+            )
+        }
+        fn np_link(link_state: &str, bound_at: &str) -> String {
+            format!(
+                "{{\"id\":\"link-photo\",\"sourceId\":\"src-photo\",\"filename\":\"nameplate.jpg\",\"mediaType\":\"image/jpeg\",\"bytes\":2400,\"sourceState\":\"available\",\"linkState\":\"{link_state}\",\"caption\":null,\"previewAvailable\":true,\"createdAt\":10,\"expiresAt\":20,\"boundAt\":{bound_at}}}"
+            )
+        }
+        fn np_set(state: &str, link_state: &str, bound_at: &str) -> String {
+            format!(
+                "{{\"data\":[{{\"companyId\":\"co1\",\"id\":\"set-np\",\"targetType\":\"asset\",\"targetId\":\"ast1\",\"componentKind\":\"record\",\"componentRef\":null,\"purposeKey\":\"nameplate_photo\",\"expectedTargetVersion\":3,\"policyVersion\":1,\"classification\":\"internal\",\"requiredCount\":1,\"maxFiles\":10,\"state\":\"{state}\",\"createdAt\":1,\"updatedAt\":2,\"sanitizationAttested\":null,\"links\":[{}]}}],\"context\":{{}}}}",
+                np_link(link_state, bound_at)
+            )
+        }
+        let np_query = DocQuery {
+            target_type: "asset".to_owned(),
+            target_id: "ast1".to_owned(),
+            purpose: "nameplate_photo".to_owned(),
+        };
+        let authorized = run(
+            port(Rec::new(200, &detail_body(true))).get_asset_detail("ast1"),
+        )
+        .expect("authorized detail")
+        .expect("detail present");
+        assert_eq!(authorized.register_settle_existing, Some(true));
+        assert_eq!(authorized.version, 3);
+        let draft_rec = Rec::new(200, &np_set("draft", "draft", "null"));
+        let draft_calls = draft_rec.clone();
+        let draft = run(port(draft_rec).list_docs(&np_query))
+            .expect("draft docs")
+            .expect("docs enabled");
+        assert_eq!(draft.len(), 1);
+        assert_eq!(draft[0].purpose, "nameplate_photo");
+        assert_eq!(draft[0].state, "draft");
+        assert_eq!(draft[0].links[0].filename, "nameplate.jpg");
+        assert_eq!(draft[0].links[0].media, "image/jpeg");
+        assert_eq!(draft[0].links[0].link_state, "draft");
+        assert!(draft_calls.calls()[0]
+            .1
+            .contains("purposeKey=nameplate_photo"));
+        let bind_body = r#"{"data":{"setId":"set-np","version":4,"manifest":[{"linkId":"link-photo","sourceId":"src-photo","purposeKey":"nameplate_photo","checksumSha256":"x","mediaType":"image/jpeg","bytes":2400}]},"context":{}}"#;
+        let bind_rec = Rec::new(201, bind_body);
+        let bind_calls = bind_rec.clone();
+        let bound = run(port(bind_rec).bind_docs(&DocBind {
+            set_id: "set-np".to_owned(),
+            version: authorized.version,
+            key: "assets-doc-test-0011".to_owned(),
+        }))
+        .expect("bind nameplate");
+        assert_eq!(bound.set_id, "set-np");
+        assert_eq!(bound.version, 4);
+        assert_eq!(bound.links, vec!["link-photo".to_owned()]);
+        let bind_call = &bind_calls.calls()[0];
+        assert_eq!(bind_call.0, "POST");
+        assert!(bind_call
+            .1
+            .ends_with("/attachment-sets/set-np/bind"));
+        assert_eq!(bind_call.2, "{\"expectedTargetVersion\":3}");
+        let reread = run(port(Rec::new(200, &np_set("bound", "bound", "30"))).list_docs(&np_query))
+            .expect("bound docs")
+            .expect("docs enabled");
+        assert_eq!(reread[0].state, "bound");
+        assert_eq!(reread[0].links[0].id, "link-photo");
+        assert_eq!(reread[0].links[0].link_state, "bound");
+        assert_eq!(reread[0].links[0].bound_at, Some(30));
+        let outsider = run(
+            port(Rec::new(200, &detail_body(false))).get_asset_detail("ast1"),
+        )
+        .expect("outsider detail")
+        .expect("detail present");
+        assert_eq!(outsider.register_settle_existing, Some(false));
+        let denied = run(port(Rec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .bind_docs(&DocBind {
+            set_id: "set-np".to_owned(),
+            version: outsider.version,
+            key: "assets-doc-test-0012".to_owned(),
+        }))
+        .expect_err("outsider bind must fail");
+        assert_eq!(denied, AssetsError::Forbidden);
+    }
+
+    #[test]
+    fn case_p05_exit_next_map_assets_withdraw_unwithdrawn_ack_is_unknown() {
+        let request = DocWithdraw {
+            link_id: "link1".to_owned(),
+            reason: "Wrong manual version".to_owned(),
+            key: "assets-doc-test-0005".to_owned(),
+        };
+        let mismatch =
+            AssetsError::Unavailable("document withdrawal receipt mismatch".into());
+        for body in [
+            r#"{"data":{"linkId":"link1","setId":"set1","sourceId":"src1","sourceState":"available","linkState":"bound","previewAvailable":false,"boundAt":25,"withdrawnAt":null},"context":{}}"#,
+            r#"{"data":{"linkId":"link1","setId":"set1","sourceId":"src1","sourceState":"available","linkState":"withdrawn","previewAvailable":false,"boundAt":null,"withdrawnAt":null},"context":{}}"#,
+        ] {
+            let err = run(port(Rec::new(200, body)).withdraw_doc(&request))
+                .expect_err("unwithdrawn acknowledgement");
+            assert_eq!(err, mismatch);
+        }
+        let foreign = r#"{"data":{"linkId":"link2","setId":"set1","sourceId":"src1","sourceState":"available","linkState":"withdrawn","previewAvailable":false,"boundAt":null,"withdrawnAt":30},"context":{}}"#;
+        let err = run(port(Rec::new(200, foreign)).withdraw_doc(&request))
+            .expect_err("foreign link acknowledgement");
+        assert_eq!(err, malformed("document status"));
+    }
 }
 
 #[cfg(test)]
@@ -7522,7 +7738,7 @@ mod support_issue_tests {
             .expect("support module allows");
         assert_eq!(
             path,
-            "/support?sourceKind=asset&sourceId=ast%201%26x&sourceVersion=3"
+            "/support?sourceKind=asset&sourceId=ast%201%26x&sourceVersion=3&new=1"
         );
         assert_eq!(
             rec.calls(),
@@ -7708,13 +7924,17 @@ mod asset_filter_tests {
     }
 
     #[test]
-    fn asset_query_suffix_validates_and_stays_bare() {
+    fn asset_query_suffix_validates_and_builds_server_filters() {
         let query = AssetQuery {
             term: "  pump & valve=1  ".to_owned(),
             category: "machinery".to_owned(),
             status: "in_service".to_owned(),
+            unit: "bay 1".to_owned(),
         };
-        assert_eq!(query.suffix().expect("suffix"), "/assets");
+        assert_eq!(
+            query.suffix().expect("suffix"),
+            "/assets?search=pump%20%26%20valve%3D1&category=machinery&status=in_service&unit=bay%201"
+        );
         assert_eq!(
             AssetQuery::default().suffix().expect("bare suffix"),
             "/assets"
@@ -7723,6 +7943,7 @@ mod asset_filter_tests {
             term: "   ".to_owned(),
             category: String::new(),
             status: String::new(),
+            unit: "  ".to_owned(),
         };
         assert_eq!(blanks.suffix().expect("blank suffix"), "/assets");
     }
@@ -7747,15 +7968,24 @@ mod asset_filter_tests {
         };
         let err = query.suffix().expect_err("overlong status must fail");
         assert!(matches!(err, AssetsError::Invalid(_)));
+        let query = AssetQuery {
+            unit: "x".repeat(201),
+            ..AssetQuery::default()
+        };
+        let err = query.suffix().expect_err("overlong unit must fail");
+        assert!(matches!(err, AssetsError::Invalid(_)));
         let exact = AssetQuery {
             term: "x".repeat(200),
             ..AssetQuery::default()
         };
-        assert_eq!(exact.suffix().expect("exact suffix"), "/assets");
+        assert_eq!(
+            exact.suffix().expect("exact suffix"),
+            format!("/assets?search={}", "x".repeat(200))
+        );
     }
 
     #[test]
-    fn http_list_assets_filtered_requests_bare_and_filters_rows() {
+    fn http_list_assets_filtered_sends_server_filters_and_filters_rows() {
         let body = page_body(&[
             row("ast1", "Pump", "machinery", "in_service"),
             row("ast2", "Chair", "office", "in_service"),
@@ -7766,11 +7996,12 @@ mod asset_filter_tests {
             term: "pump".to_owned(),
             category: "machinery".to_owned(),
             status: "in_service".to_owned(),
+            unit: "bay-1".to_owned(),
         };
         let page = run(port(fake.clone()).list_assets_filtered(&query)).expect("filtered page");
         assert_eq!(
             fake.urls(),
-            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets".to_owned()]
+            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets?search=pump&category=machinery&status=in_service&unit=bay-1".to_owned()]
         );
         assert_eq!(
             page.items
@@ -7793,7 +8024,7 @@ mod asset_filter_tests {
         assert!(page.items.is_empty());
         assert_eq!(
             fake.urls(),
-            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets".to_owned()]
+            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets?search=zzz".to_owned()]
         );
     }
 
@@ -7808,6 +8039,66 @@ mod asset_filter_tests {
             .expect_err("overlong term must fail");
         assert!(matches!(err, AssetsError::Invalid(_)));
         assert!(fake.urls().is_empty());
+    }
+
+    #[test]
+    fn http_list_assets_filtered_keeps_server_descendant_match() {
+        let body = page_body(&[row("ast1", "Pump", "machinery", "in_service")]);
+        let fake = Fake::new(&body);
+        let query = AssetQuery {
+            term: "pump".to_owned(),
+            category: "machinery".to_owned(),
+            status: "in_service".to_owned(),
+            unit: "branch-9".to_owned(),
+        };
+        let page = run(port(fake.clone()).list_assets_filtered(&query)).expect("filtered page");
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["ast1"]
+        );
+        assert_eq!(
+            fake.urls(),
+            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets?search=pump&category=machinery&status=in_service&unit=branch-9".to_owned()]
+        );
+    }
+
+    #[test]
+    fn http_list_assets_filtered_drops_custodian_only_term_match() {
+        let body = page_body(&[row("ast1", "Pump", "machinery", "in_service")]);
+        let fake = Fake::new(&body);
+        let query = AssetQuery {
+            term: "nok".to_owned(),
+            category: String::new(),
+            status: String::new(),
+            unit: "branch-9".to_owned(),
+        };
+        let page = run(port(fake.clone()).list_assets_filtered(&query)).expect("filtered page");
+        assert!(page.items.is_empty());
+        assert_eq!(
+            fake.urls(),
+            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets?search=nok&unit=branch-9".to_owned()]
+        );
+    }
+
+    #[test]
+    fn http_list_assets_filtered_drops_placement_only_term_match() {
+        let body = page_body(&[row("ast1", "Pump", "machinery", "in_service")]);
+        let fake = Fake::new(&body);
+        let query = AssetQuery {
+            term: "bay".to_owned(),
+            category: String::new(),
+            status: String::new(),
+            unit: "branch-9".to_owned(),
+        };
+        let page = run(port(fake.clone()).list_assets_filtered(&query)).expect("filtered page");
+        assert!(page.items.is_empty());
+        assert_eq!(
+            fake.urls(),
+            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets?search=bay&unit=branch-9".to_owned()]
+        );
     }
 
     #[derive(Clone)]
@@ -7908,6 +8199,7 @@ mod asset_filter_tests {
             term: "pump".to_owned(),
             category: "machinery".to_owned(),
             status: "in_service".to_owned(),
+            unit: String::new(),
         };
         let page = run(paged_port(fake.clone()).list_assets_filtered(&query))
             .expect("filtered page");
@@ -7921,8 +8213,8 @@ mod asset_filter_tests {
         assert_eq!(
             fake.urls(),
             vec![
-                "http://127.0.0.1:4100/api/v1/holdings/acme/assets".to_owned(),
-                "http://127.0.0.1:4100/api/v1/holdings/acme/assets?cursor=c2".to_owned(),
+                "http://127.0.0.1:4100/api/v1/holdings/acme/assets?search=pump&category=machinery&status=in_service".to_owned(),
+                "http://127.0.0.1:4100/api/v1/holdings/acme/assets?search=pump&category=machinery&status=in_service&cursor=c2".to_owned(),
             ]
         );
         let all = run(paged_port(PagedFake::new(&first, &rest)).list_assets())
@@ -7990,6 +8282,11 @@ mod asset_filter_tests {
         };
         assert!(!asset_matches_query(&item, &wrong_status));
         assert!(asset_matches_query(&item, &AssetQuery::default()));
+        let by_unit = AssetQuery {
+            unit: "bay-1".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(asset_matches_query(&item, &by_unit));
         let long = AssetQuery {
             term: "x".repeat(201),
             ..AssetQuery::default()
@@ -8001,6 +8298,42 @@ mod asset_filter_tests {
             ..AssetQuery::default()
         };
         assert!(asset_matches_query(&item, &padded));
+        let by_code = AssetQuery {
+            term: "AST1".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(asset_matches_query(&item, &by_code));
+        let by_state = AssetQuery {
+            term: "service".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(asset_matches_query(&item, &by_state));
+        let by_category_text = AssetQuery {
+            term: "machinery".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(!asset_matches_query(&item, &by_category_text));
+        let by_condition = AssetQuery {
+            term: "good".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(!asset_matches_query(&item, &by_condition));
+        let by_placement = AssetQuery {
+            term: "bay".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(!asset_matches_query(&item, &by_placement));
+        let by_custodian = AssetQuery {
+            term: "nok".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(!asset_matches_query(&item, &by_custodian));
+        let descendant_unit = AssetQuery {
+            term: "pump".to_owned(),
+            unit: "branch-9".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(asset_matches_query(&item, &descendant_unit));
     }
 
     struct Stub {
@@ -8163,5 +8496,163 @@ mod financial_detail_view_tests {
                 .physical_links
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod plan_contract_tests {
+    use super::*;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    struct Rec {
+        body: String,
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by plan commands".to_owned())
+        }
+    }
+
+    fn port(body: &str) -> HttpAssetsPort<Rec> {
+        let context =
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            Rec {
+                body: body.to_owned(),
+            },
+        )
+        .with_context(context)
+    }
+
+    fn plan_row() -> Value {
+        serde_json::from_str(
+            r#"{"id":"plan1","company_id":"co1","branch_id":"b1","department_id":null,"asset_id":"ast1","title":"Weekly inspection","priority":"high","owner_id":"u2","interval_days":7,"time_zone":"Asia/Bangkok","first_due_local":"2026-01-05T09:00","next_due_local":"2026-01-05T09:00","next_due_at":1767229200000,"lead_days":7,"status":"draft","version":2,"created_by":"u9","edited_by":"u9","approved_by":null,"approved_at":null,"created_at":1767229200000,"updated_at":1767229200000,"asset_code":"AST-1","asset_name":"Pump","owner_name":"Sam","owner_eligible":1}"#,
+        )
+        .expect("plan row")
+    }
+
+    fn variant(row: &Value, key: &str, value: Value) -> Value {
+        let mut row = row.clone();
+        row.as_object_mut()
+            .expect("plan object")
+            .insert(key.to_owned(), value);
+        row
+    }
+
+    #[test]
+    fn plan_row_accepts_valid_contract_row() {
+        let plan = plan_of(&plan_row()).expect("valid plan row");
+        assert_eq!(plan.id, "plan1");
+        assert_eq!(plan.priority, "high");
+        assert_eq!(plan.state, "draft");
+        assert_eq!(plan.interval_days, 7);
+        assert_eq!(plan.lead_days, 7);
+    }
+
+    #[test]
+    fn plan_row_rejects_values_outside_owner_contract() {
+        let valid = plan_row();
+        let malformed = AssetsError::Unavailable("malformed plan row".to_owned());
+        for row in [
+            variant(&valid, "priority", Value::String("urgent".to_owned())),
+            variant(&valid, "status", Value::String("archived".to_owned())),
+            variant(&valid, "interval_days", serde_json::json!(0)),
+            variant(&valid, "lead_days", serde_json::json!(-1)),
+            variant(&valid, "asset_id", Value::String(String::new())),
+            variant(&valid, "owner_id", Value::String(String::new())),
+            variant(&valid, "created_by", Value::String(String::new())),
+            variant(&valid, "edited_by", Value::String(String::new())),
+        ] {
+            assert_eq!(plan_of(&row).expect_err("contract violation"), malformed);
+        }
+    }
+
+    #[test]
+    fn list_plans_parses_array_and_rejects_over_contract_bound() {
+        let valid = port(&format!(
+            r#"{{"data":[{}],"context":{{}}}}"#,
+            serde_json::to_string(&plan_row()).expect("plan row json")
+        ));
+        let page = run(valid.list_plans()).expect("plan list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "plan1");
+        let rows: Vec<Value> = (0..301).map(|_| plan_row()).collect();
+        let over = port(&format!(
+            r#"{{"data":{},"context":{{}}}}"#,
+            serde_json::to_string(&Value::Array(rows)).expect("plan list json")
+        ));
+        assert_eq!(
+            run(over.list_plans()).expect_err("over-bound plan list"),
+            malformed("plan")
+        );
+    }
+
+    #[test]
+    fn generate_receipt_requires_generated_work_fields() {
+        let request = PlanChangeRequest {
+            expected_version: 2,
+            reason: "Reviewed plan".to_owned(),
+            idempotency_key: "assets-test-key-0001".to_owned(),
+        };
+        let bare = port(
+            r#"{"data":{"id":"plan1","version":3,"status":"active"},"context":{}}"#,
+        );
+        assert_eq!(
+            run(bare.generate_plan("plan1", &request)).expect_err("bare generate receipt"),
+            AssetsError::Unavailable("plan command receipt mismatch".to_owned())
+        );
+        let full = port(
+            r#"{"data":{"id":"plan1","version":3,"status":"active","workOrderId":"maintenance-assets-test-key-0001:work","nextDueAt":1767836400000,"nextDueLocal":"2026-01-12T09:00"},"context":{}}"#,
+        );
+        let outcome = run(full.generate_plan("plan1", &request)).expect("full generate receipt");
+        assert_eq!(
+            outcome.work_order_id.as_deref(),
+            Some("maintenance-assets-test-key-0001:work")
+        );
+        assert_eq!(outcome.next_due_at, Some(1_767_836_400_000));
     }
 }
