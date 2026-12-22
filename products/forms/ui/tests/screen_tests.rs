@@ -7,7 +7,8 @@ use erpx_forms_product_ui::port::{
 };
 use erpx_forms_product_ui::screens::{
     Attempt, AttemptPlan, Draft, EntryView, Invalid, View, attempt_plan, can_send_another,
-    effective_view, entry_text, entry_view, error_focus, held_attempt, held_draft, intro_text,
+    effective_view, entry_text, entry_view, error_focus, fail_reload, held_attempt, held_draft,
+    intro_text,
     invalid_fields, leave_guard, media_url, route_config, route_config_from_query, route_live,
     same_form, show_approved, stash_held, submit_for, unstash_held, view_for,
 };
@@ -1179,6 +1180,102 @@ fn exit_next_transport_failed_submit_replays_exact_under_new_actor() {
     };
     assert_eq!(users(&calls[0]), vec!["user-a".to_owned()]);
     assert_eq!(users(&calls[1]), vec!["user-b".to_owned()]);
+}
+
+#[test]
+fn exit_next_fresh_typed_failure_reloads_but_post_ambiguous_replay_stays_uncertain() {
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    for (status, body, kind, message) in [
+        (
+            404,
+            r#"{"error":{"code":"FORM_NOT_FOUND","message":"Form not found."}}"#,
+            "gone",
+            "Form not found.",
+        ),
+        (
+            404,
+            r#"{"error":{"code":"FORM_NOT_READY","message":"The approved form presentation is currently unavailable."}}"#,
+            "not_ready",
+            "The approved form presentation is currently unavailable.",
+        ),
+        (
+            422,
+            r#"{"error":{"code":"MARKETING_PRESENTATION_INVALID","message":"Review the saved form presentation."}}"#,
+            "presentation_invalid",
+            "Review the saved form presentation.",
+        ),
+    ] {
+        let typed = |error: &FormError| match kind {
+            "gone" => matches!(error, FormError::Gone(_)),
+            "not_ready" => matches!(error, FormError::NotReady(_)),
+            _ => matches!(error, FormError::PresentationInvalid(_)),
+        };
+        let attempt = Attempt {
+            config: config(),
+            form_version: 2,
+            submission: submission(),
+            key: key.into(),
+            edits: 1,
+        };
+        let fresh_rec = Rec::new(vec![Ok((status, body.to_owned()))]);
+        let fresh = HttpFormPort::new(fresh_rec.clone())
+            .submit(&config(), 2, &submission(), key)
+            .unwrap_err();
+        assert!(typed(&fresh), "{body}: {fresh:?}");
+        assert!(!fresh.retryable(), "{body}");
+        assert_eq!(fresh.message(), message, "{body}");
+        assert!(fail_reload(&fresh), "{body}");
+        let fresh_view = effective_view(Some(&attempt), Some(&Err(fresh.clone())), 1, None);
+        assert_eq!(fresh_view, View::Failed(fresh), "{body}");
+        assert_eq!(attempt_plan(&fresh_view, true), AttemptPlan::Mint, "{body}");
+        assert_eq!(attempt_plan(&fresh_view, false), AttemptPlan::Mint, "{body}");
+        assert_eq!(held_attempt(&fresh_view, Some(&attempt)), None, "{body}");
+        let fresh_calls = fresh_rec.calls();
+        assert_eq!(fresh_calls.len(), 1, "{body}");
+        assert_eq!(key_of(&fresh_calls[0]), Some(key.to_owned()), "{body}");
+        let rec = Rec::new(vec![
+            Err("lost response".to_owned()),
+            Ok((status, body.to_owned())),
+        ]);
+        let port = HttpFormPort::new(rec.clone());
+        let first = port.submit(&config(), 2, &submission(), key).unwrap_err();
+        assert!(matches!(first, FormError::Unavailable(_)), "{body}: {first:?}");
+        assert!(first.retryable(), "{body}");
+        let first_view = effective_view(Some(&attempt), Some(&Err(first.clone())), 1, None);
+        assert_eq!(first_view, View::Uncertain(first.clone()), "{body}");
+        assert_eq!(attempt_plan(&first_view, true), AttemptPlan::Replay, "{body}");
+        assert_eq!(attempt_plan(&first_view, false), AttemptPlan::Blocked, "{body}");
+        assert_eq!(
+            held_attempt(&first_view, Some(&attempt)),
+            Some(attempt.clone()),
+            "{body}"
+        );
+        let replay = port.submit(&config(), 2, &submission(), key).unwrap_err();
+        assert!(typed(&replay), "{body}: {replay:?}");
+        assert_eq!(replay.message(), message, "{body}");
+        let replay_view = effective_view(
+            Some(&attempt),
+            Some(&Err(replay.clone())),
+            1,
+            Some(&first),
+        );
+        assert!(
+            matches!(&replay_view, View::Uncertain(error) if error.message() == message),
+            "{body}: {replay_view:?}"
+        );
+        assert_eq!(attempt_plan(&replay_view, true), AttemptPlan::Replay, "{body}");
+        assert_eq!(attempt_plan(&replay_view, false), AttemptPlan::Blocked, "{body}");
+        assert_eq!(
+            held_attempt(&replay_view, Some(&attempt)),
+            Some(attempt.clone()),
+            "{body}"
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2, "{body}");
+        assert_eq!(calls[0].body, calls[1].body, "{body}");
+        assert_eq!(key_of(&calls[0]), Some(key.to_owned()), "{body}");
+        assert_eq!(key_of(&calls[0]), key_of(&calls[1]), "{body}");
+    }
 }
 
 #[test]

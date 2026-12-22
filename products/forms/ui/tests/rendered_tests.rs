@@ -2068,3 +2068,166 @@ fn exit_next_forbidden_deep_link_stays_on_requested_form_without_actions() {
     assert_eq!(calls[0].method, "GET");
     assert_eq!(calls[0].url, FORM_URL);
 }
+
+#[test]
+fn exit_next_fresh_gone_load_shows_terminal_without_reload_action() {
+    let rec = Rec::new(vec![Ok((
+        404,
+        err_body("FORM_NOT_FOUND", "Form not found."),
+    ))]);
+    let rendered = render(form_root, form_props(rec.clone()));
+    assert_has(&rendered, "Form not found.");
+    assert_lacks(&rendered, "Try again");
+    assert_lacks(&rendered, "Reload form");
+    assert_lacks(&rendered, "Send request");
+    assert_lacks(&rendered, "Contact");
+    assert_no_tag(&rendered, "form");
+    assert_no_tag(&rendered, "button");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
+}
+
+#[test]
+fn exit_next_reload_to_withdrawn_form_is_terminal_without_retry() {
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Ok((
+            409,
+            err_body(
+                "FORM_CHANGED",
+                "The approved form changed. Reload before submitting.",
+            ),
+        )),
+        Ok((404, err_body("FORM_NOT_FOUND", "Form not found."))),
+    ]);
+    let mut live = Live::start(rec.clone());
+    fill(&mut live);
+    live.click_field("frm-consent");
+    live.submit();
+    assert!(
+        live.showing("The approved form changed. Reload before submitting."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Reload form"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("Retry submitted request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert_eq!(
+        live.attr("frm-brief", "value").as_deref(),
+        Some("Please help with delivery")
+    );
+    assert_eq!(rec.calls().len(), 2);
+    live.click_button("Reload form");
+    assert!(live.showing("Form not found."), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Reload form"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Send request"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Contact"), "{}", live.tree.text_of(0));
+    for tag in ["form", "input", "textarea", "button", "img"] {
+        assert!(
+            live.tree
+                .live()
+                .iter()
+                .all(|idx| live.tree.els[*idx].tag != tag),
+            "{tag}"
+        );
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
+    assert_eq!(calls[1].method, "POST");
+    assert_eq!(calls[1].url, FORM_URL);
+    assert_eq!(calls[2].method, "GET");
+    assert_eq!(calls[2].url, FORM_URL);
+}
+
+#[test]
+fn exit_next_lost_response_then_gone_replay_keeps_same_key() {
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Err("lost response".to_owned()),
+        Ok((404, err_body("FORM_NOT_FOUND", "Form not found."))),
+        Ok((201, receipt_body("lead-1"))),
+    ]);
+    let mut live = Live::start(rec.clone());
+    fill(&mut live);
+    live.click_field("frm-consent");
+    live.submit();
+    assert!(
+        live.showing("Form service is unavailable."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("The result is uncertain. Retry sends the exact submitted request."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Retry submitted request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Reload form"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert_eq!(rec.calls().len(), 2);
+    live.type_in("frm-brief", "A different brief");
+    live.click_button("Retry submitted request");
+    assert!(live.showing("Form not found."), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("The result is uncertain. Retry sends the exact submitted request."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Retry submitted request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Reload form"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("This form is no longer available. Your details are still here."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert_eq!(
+        live.attr("frm-brief", "value").as_deref(),
+        Some("A different brief")
+    );
+    assert_eq!(rec.calls().len(), 3);
+    live.click_button("Retry submitted request");
+    assert!(
+        live.showing("Your submitted request is awaiting review. Your newer details are still here."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert_eq!(
+        live.attr("frm-brief", "value").as_deref(),
+        Some("A different brief")
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    for call in &calls[1..] {
+        assert_eq!(call.method, "POST");
+        assert_eq!(call.url, FORM_URL);
+        assert_eq!(call.body, calls[1].body);
+        assert_eq!(
+            header_of(call, "idempotency-key"),
+            header_of(&calls[1], "idempotency-key")
+        );
+    }
+    assert!(
+        calls[1].body.contains("\"brief\":\"Please help with delivery\""),
+        "{}",
+        calls[1].body
+    );
+}

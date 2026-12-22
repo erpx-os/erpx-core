@@ -170,16 +170,34 @@ pub fn effective_view(
     edits: u64,
     held: Option<&FormError>,
 ) -> View {
-    match held {
-        Some(error) if attempt.is_some() => View::Uncertain(error.clone()),
-        _ => view_for(attempt, result, edits),
+    let view = view_for(attempt, result, edits);
+    let Some(error) = held else {
+        return view;
+    };
+    if attempt.is_none() {
+        return view;
+    }
+    match view {
+        View::Sending => View::Uncertain(error.clone()),
+        View::Failed(latest)
+            if matches!(
+                latest,
+                FormError::Gone(_) | FormError::NotReady(_) | FormError::PresentationInvalid(_)
+            ) =>
+        {
+            View::Uncertain(latest)
+        }
+        other => other,
     }
 }
 
 pub fn fail_reload(error: &FormError) -> bool {
     matches!(
         error,
-        FormError::Conflict(_) | FormError::NotReady(_) | FormError::PresentationInvalid(_)
+        FormError::Conflict(_)
+            | FormError::Gone(_)
+            | FormError::NotReady(_)
+            | FormError::PresentationInvalid(_)
     )
 }
 
@@ -767,7 +785,8 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         async move {
             let generation = *submit_gen.read();
             let want = attempt.read().clone();
-            if held_error.read().is_some() {
+            let hold = held_error.read().is_some() && !*pending.peek();
+            if hold {
                 return (generation, p, want, Ok(None));
             }
             match want {
@@ -1012,28 +1031,13 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             *edits.read(),
             held_error.read().as_ref(),
         );
-        if let Some(hold) = held_attempt(&now_view, attempt.read().as_ref()) {
-            let mut list = held.read().clone();
-            stash_held(&mut list, hold);
-            held.set(list);
-        }
+        let hold = held_attempt(&now_view, attempt.read().as_ref());
         attempt.set(None);
         held_error.set(None);
         local_error.set(None);
         pending.set(false);
         leave_dest.set(None);
-        let back = {
-            let mut list = held.read().clone();
-            let found = unstash_held(&mut list, &live_config.read());
-            held.set(list);
-            found
-        };
-        if let Some(back) = back {
-            contact_name.set(back.submission.contact_name.clone());
-            contact_detail.set(back.submission.contact_detail.clone());
-            brief.set(back.submission.brief.clone());
-            consent.set(back.submission.consent);
-            edits.set(back.edits);
+        if let Some(back) = hold {
             attempt.set(Some(back));
             held_error.set(Some(FormError::Unavailable(
                 "You returned to this form before its result was confirmed.".into(),
@@ -1107,8 +1111,24 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                     return;
                 }
                 if attempt.read().is_some() {
+                    let current = {
+                        let got = submit.read();
+                        effective_view(
+                            attempt.read().as_ref(),
+                            submit_for(
+                                *submit_gen.read(),
+                                &live_port.read(),
+                                attempt.read().as_ref(),
+                                (*got).as_ref(),
+                            ),
+                            *edits.read(),
+                            held_error.read().as_ref(),
+                        )
+                    };
+                    if let View::Uncertain(error) = current {
+                        held_error.set(Some(error));
+                    }
                     pending.set(true);
-                    held_error.set(None);
                     let n = *submit_gen.read() + 1;
                     submit_gen.set(n);
                     let mut s = submit;
@@ -1184,7 +1204,10 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 match attempt_plan(&live_view, same) {
                     AttemptPlan::Replay => {
                         local_error.set(None);
-                        held_error.set(None);
+                        match &live_view {
+                            View::Uncertain(error) => held_error.set(Some(error.clone())),
+                            _ => held_error.set(None),
+                        }
                         let n = *submit_gen.read() + 1;
                         submit_gen.set(n);
                         let mut s = submit;
@@ -2281,6 +2304,61 @@ mod tests {
             view_for(Some(&held), Some(&Ok(Some(receipt()))), held.edits + 1),
             View::Recorded(receipt(), false)
         );
+        let gone = FormError::Gone("Form not found.".into());
+        assert_eq!(
+            effective_view(
+                Some(&held),
+                Some(&Err(gone.clone())),
+                held.edits,
+                Some(&held_error)
+            ),
+            View::Uncertain(gone.clone())
+        );
+        assert_eq!(
+            effective_view(Some(&held), Some(&Err(gone.clone())), held.edits, None),
+            View::Failed(gone)
+        );
+        for latest in [
+            FormError::NotReady("Not ready.".into()),
+            FormError::PresentationInvalid("Invalid presentation.".into()),
+        ] {
+            assert_eq!(
+                effective_view(
+                    Some(&held),
+                    Some(&Err(latest.clone())),
+                    held.edits,
+                    Some(&held_error)
+                ),
+                View::Uncertain(latest.clone())
+            );
+            assert_eq!(
+                effective_view(Some(&held), Some(&Err(latest.clone())), held.edits, None),
+                View::Failed(latest)
+            );
+        }
+        assert_eq!(
+            effective_view(
+                Some(&held),
+                Some(&Ok(Some(receipt()))),
+                held.edits,
+                Some(&held_error)
+            ),
+            View::Recorded(receipt(), true)
+        );
+        let ambiguous = FormError::Unavailable("Form service is unavailable.".into());
+        assert_eq!(
+            effective_view(
+                Some(&held),
+                Some(&Err(ambiguous.clone())),
+                held.edits,
+                Some(&held_error)
+            ),
+            View::Uncertain(ambiguous)
+        );
+        assert_eq!(
+            effective_view(Some(&held), Some(&Ok(None)), held.edits, Some(&held_error)),
+            View::Uncertain(held_error)
+        );
     }
 
     #[test]
@@ -2368,7 +2446,7 @@ mod tests {
     }
 
     #[test]
-    fn fail_guidance_only_reloads_on_conflict_and_hints_on_rate_limit() {
+    fn fail_guidance_reload_matrix() {
         assert!(fail_reload(&FormError::Conflict(
             "The approved form changed. Reload before submitting.".into()
         )));
@@ -2408,7 +2486,7 @@ mod tests {
             Some("This form is not accepting requests right now. Your details are still here.")
         );
         let gone = FormError::Gone("Form not found.".into());
-        assert!(!fail_reload(&gone));
+        assert!(fail_reload(&gone));
         assert!(!fail_campaign(&gone));
         assert_eq!(
             fail_hint(&gone),
@@ -4629,9 +4707,11 @@ mod tests {
     }
 
     #[test]
-    fn live_gone_submit_keeps_details_without_reload_loop() {
+    fn live_gone_submit_reload_recovers_with_new_version() {
+        let mut next = ready();
+        next.version = 3;
         let fake = Fake::new(
-            vec![Ok(ready())],
+            vec![Ok(ready()), Ok(next)],
             vec![
                 Err(FormError::Gone("Form not found.".into())),
                 Ok(receipt()),
@@ -4649,7 +4729,7 @@ mod tests {
             "{:?}",
             live.texts
         );
-        assert!(!live.has("Reload form"), "{:?}", live.texts);
+        assert!(live.has("Reload form"), "{:?}", live.texts);
         assert!(!live.has("Retry submitted request"), "{:?}", live.texts);
         assert!(!live.has("Send without campaign"), "{:?}", live.texts);
         assert_eq!(
@@ -4660,9 +4740,17 @@ mod tests {
             live.attr("frm-brief", "value").as_deref(),
             Some("Please help with delivery")
         );
+        live.click_button("Reload form");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
         live.submit();
         let sent = fake.sent();
         assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].version, 2);
+        assert_eq!(sent[1].version, 3);
         assert_ne!(sent[1].key, sent[0].key);
         assert_eq!(sent[1].body, sent[0].body);
         assert!(live.has("Thank you"), "{:?}", live.texts);

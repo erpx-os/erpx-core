@@ -756,7 +756,10 @@ impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
             .post(&self.url(config), &headers, &body.to_string())
             .map_err(|_| unavailable("Form service is unavailable."))?;
         if !(200..300).contains(&reply.status) {
-            return Err(map_status(reply.status, &reply.body));
+            return Err(match map_status(reply.status, &reply.body) {
+                FormError::NotFound(message) => unavailable(&message),
+                error => error,
+            });
         }
         if reply.status != 201 {
             return Err(unavailable("invalid form acknowledgement"));
@@ -1090,37 +1093,60 @@ mod tests {
     }
 
     #[test]
-    fn submit_form_not_found_maps_to_gone_without_retry() {
-        let calls = Arc::new(Mutex::new(0usize));
-        let stub = Stub {
-            reply: (
+    fn submit_definitive_form_errors_stay_typed_for_fresh_submit() {
+        for (status, body, kind, message) in [
+            (
                 404,
-                r#"{"error":{"code":"FORM_NOT_FOUND","message":"Form not found."}}"#.to_owned(),
+                r#"{"error":{"code":"FORM_NOT_FOUND","message":"Form not found."}}"#,
+                "gone",
+                "Form not found.",
             ),
-            calls: calls.clone(),
-        };
-        let port = HttpFormPort::new(stub);
-        let config = Config::new("https://acme.example.test", "acme", "form-1")
-            .with_origin("https://acme.example.test");
-        let error = port
-            .submit(
-                &config,
-                2,
-                &Submission {
-                    contact_name: "Ada Lovelace".into(),
-                    contact_detail: "ada@example.invalid".into(),
-                    brief: "Please help with delivery".into(),
-                    consent: true,
-                    source: "Direct web form".into(),
-                    campaign_id: None,
-                },
-                "pubform-0123456789abcdef0123456789abcdef",
-            )
-            .unwrap_err();
-        assert!(matches!(error, FormError::Gone(_)), "{error:?}");
-        assert!(!error.retryable());
-        assert_eq!(error.message(), "Form not found.");
-        assert_eq!(*calls.lock().unwrap(), 1);
+            (
+                404,
+                r#"{"error":{"code":"FORM_NOT_READY","message":"The approved form presentation is currently unavailable."}}"#,
+                "not_ready",
+                "The approved form presentation is currently unavailable.",
+            ),
+            (
+                422,
+                r#"{"error":{"code":"MARKETING_PRESENTATION_INVALID","message":"Review the saved form presentation."}}"#,
+                "presentation_invalid",
+                "Review the saved form presentation.",
+            ),
+        ] {
+            let calls = Arc::new(Mutex::new(0usize));
+            let stub = Stub {
+                reply: (status, body.to_owned()),
+                calls: calls.clone(),
+            };
+            let port = HttpFormPort::new(stub);
+            let config = Config::new("https://acme.example.test", "acme", "form-1")
+                .with_origin("https://acme.example.test");
+            let error = port
+                .submit(
+                    &config,
+                    2,
+                    &Submission {
+                        contact_name: "Ada Lovelace".into(),
+                        contact_detail: "ada@example.invalid".into(),
+                        brief: "Please help with delivery".into(),
+                        consent: true,
+                        source: "Direct web form".into(),
+                        campaign_id: None,
+                    },
+                    "pubform-0123456789abcdef0123456789abcdef",
+                )
+                .unwrap_err();
+            let typed = match kind {
+                "gone" => matches!(error, FormError::Gone(_)),
+                "not_ready" => matches!(error, FormError::NotReady(_)),
+                _ => matches!(error, FormError::PresentationInvalid(_)),
+            };
+            assert!(typed, "{body}: {error:?}");
+            assert!(!error.retryable(), "{body}");
+            assert_eq!(error.message(), message, "{body}");
+            assert_eq!(*calls.lock().unwrap(), 1, "{body}");
+        }
     }
 
     #[test]
@@ -1327,6 +1353,68 @@ mod tests {
         let bodies = bodies.lock().unwrap();
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0], bodies[1]);
+    }
+
+    #[test]
+    fn pre_receipt_submit_errors_return_typed_after_lost_acknowledgement() {
+        for (status, body, kind, message) in [
+            (
+                404,
+                r#"{"error":{"code":"FORM_NOT_FOUND","message":"Form not found."}}"#,
+                "gone",
+                "Form not found.",
+            ),
+            (
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+                "unavailable",
+                "Not found.",
+            ),
+            (
+                404,
+                r#"{"error":{"code":"FORM_NOT_READY","message":"The approved form presentation is currently unavailable."}}"#,
+                "not_ready",
+                "The approved form presentation is currently unavailable.",
+            ),
+            (
+                422,
+                r#"{"error":{"code":"MARKETING_PRESENTATION_INVALID","message":"Review the saved form presentation."}}"#,
+                "presentation_invalid",
+                "Review the saved form presentation.",
+            ),
+        ] {
+            let (port, bodies, keys) = plan_port(vec![
+                Err("lost response".to_owned()),
+                Ok(TransportResponse {
+                    status,
+                    body: body.to_owned(),
+                }),
+            ]);
+            let config = Config::new("https://acme.example.test", "acme", "form-1")
+                .with_origin("https://acme.example.test");
+            let submission = recovery_submission();
+            let key = "pubform-0123456789abcdef0123456789abcdef";
+            let first = port.submit(&config, 2, &submission, key).unwrap_err();
+            assert!(matches!(first, FormError::Unavailable(_)), "{first:?}");
+            assert!(first.retryable(), "{body}");
+            let replay = port.submit(&config, 2, &submission, key).unwrap_err();
+            let typed = match kind {
+                "gone" => matches!(replay, FormError::Gone(_)),
+                "not_ready" => matches!(replay, FormError::NotReady(_)),
+                "presentation_invalid" => matches!(replay, FormError::PresentationInvalid(_)),
+                _ => matches!(replay, FormError::Unavailable(_)),
+            };
+            assert!(typed, "{body}: {replay:?}");
+            assert_eq!(replay.retryable(), kind == "unavailable", "{body}");
+            assert_eq!(replay.message(), message, "{body}");
+            let bodies = bodies.lock().unwrap();
+            assert_eq!(bodies.len(), 2, "{body}");
+            assert_eq!(bodies[0], bodies[1], "{body}");
+            let keys = keys.lock().unwrap();
+            assert_eq!(keys.len(), 2, "{body}");
+            assert_eq!(keys[0], key, "{body}");
+            assert_eq!(keys[1], key, "{body}");
+        }
     }
 
     #[test]
