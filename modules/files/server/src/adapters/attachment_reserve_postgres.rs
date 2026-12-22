@@ -88,7 +88,10 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
         reader: &'a AttachmentReader,
         target: &'a AttachmentTarget<'a>,
     ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
-        self.authority.authorize_read(c, reader, target)
+        Box::pin(async move {
+            serializable_unit(c).await?;
+            self.authority.authorize_read(c, reader, target).await
+        })
     }
 
     fn authorize_write<'a>(
@@ -97,7 +100,10 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
         reader: &'a AttachmentReader,
         target: &'a AttachmentTarget<'a>,
     ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
-        self.authority.authorize_write(c, reader, target)
+        Box::pin(async move {
+            serializable_unit(c).await?;
+            self.authority.authorize_write(c, reader, target).await
+        })
     }
 
     fn lock_leave_mutation<'a>(
@@ -107,8 +113,12 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
         target: &'a AttachmentTarget<'a>,
         expected_target_version: i64,
     ) -> PgWorkFuture<'a, Option<AttachmentTargetScope>, BusinessError> {
-        self.authority
-            .lock_leave_mutation(c, reader, target, expected_target_version)
+        Box::pin(async move {
+            serializable_unit(c).await?;
+            self.authority
+                .lock_leave_mutation(c, reader, target, expected_target_version)
+                .await
+        })
     }
 
     fn intake_readiness<'a>(
@@ -278,7 +288,7 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
             serializable_unit(c).await?;
             // RD_FILES_USED_STORAGE
             let used: i64 = sqlx::query_scalar(
-                "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger \
+                "SELECT COALESCE(sum(bytes),0)::bigint FROM attachment_storage_ledger \
                  WHERE company_id=$1 AND state IN ('reserved','stored')",
             )
             .bind(company_id)
@@ -298,7 +308,7 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
             serializable_unit(c).await?;
             // RD_FILES_PENDING_STORAGE
             let pending: i64 = sqlx::query_scalar(
-                "SELECT COALESCE(sum(declared_bytes),0) FROM upload_intents \
+                "SELECT COALESCE(sum(declared_bytes),0)::bigint FROM upload_intents \
                  WHERE company_id=$1 AND status='pending' AND expires_at>$2",
             )
             .bind(company_id)
@@ -439,5 +449,187 @@ impl<A: AttachmentCreateSetAuthority> AttachmentReservePorts<PgConnection>
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::CompanyId;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct StubAuthority {
+        calls: Arc<Mutex<usize>>,
+    }
+
+    fn scope() -> AttachmentTargetScope {
+        AttachmentTargetScope {
+            company_id: CompanyId::new("co-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            version: 3,
+        }
+    }
+
+    impl AttachmentCreateSetAuthority for StubAuthority {
+        fn authorize_read<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a AttachmentReader,
+            _: &'a AttachmentTarget<'a>,
+        ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+            *self.calls.lock().unwrap() += 1;
+            Box::pin(async move { Ok(scope()) })
+        }
+
+        fn authorize_write<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a AttachmentReader,
+            _: &'a AttachmentTarget<'a>,
+        ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+            *self.calls.lock().unwrap() += 1;
+            Box::pin(async move { Ok(scope()) })
+        }
+
+        fn lock_leave_mutation<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a AttachmentReader,
+            _: &'a AttachmentTarget<'a>,
+            _: i64,
+        ) -> PgWorkFuture<'a, Option<AttachmentTargetScope>, BusinessError> {
+            *self.calls.lock().unwrap() += 1;
+            Box::pin(async move { Ok(Some(scope())) })
+        }
+
+        fn intake_readiness<'a>(
+            &'a self,
+            v2_enabled_effective: bool,
+        ) -> PgWorkFuture<'a, AttachmentIntakeReadiness, BusinessError> {
+            Box::pin(async move {
+                Ok(AttachmentIntakeReadiness {
+                    enabled: v2_enabled_effective,
+                    ready: true,
+                    preview_ready: true,
+                })
+            })
+        }
+    }
+
+    fn code(error: &Error) -> &str {
+        match error {
+            Error::Persistence(error) => error.code,
+            Error::Business(_) => "BUSINESS",
+        }
+    }
+
+    #[tokio::test]
+    async fn delegated_authority_requires_the_serializable_unit() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let stub = StubAuthority::default();
+            let calls = stub.calls.clone();
+            let ports = PostgresAttachmentReserve::new(stub);
+            let reader = AttachmentReader::new(
+                "user-1",
+                CompanyId::new("co-1").unwrap(),
+                None,
+                None,
+                9_999_999_999_999,
+            )
+            .unwrap();
+            let target = AttachmentTarget {
+                target_type: "employee_request",
+                target_id: "req-1",
+                purpose_key: "request_evidence",
+                component_kind: "record",
+            };
+            let txless = ports
+                .authorize_read(&mut connection, &reader, &target)
+                .await
+                .unwrap_err();
+            assert_eq!(code(&txless), "FILES_TRANSACTION_REQUIRED");
+            let mut tx = (&mut *connection).begin().await.unwrap();
+            let read_committed = ports
+                .authorize_write(&mut tx, &reader, &target)
+                .await
+                .unwrap_err();
+            assert_eq!(code(&read_committed), "FILES_SERIALIZABLE_REQUIRED");
+            tx.rollback().await.unwrap();
+            let mut tx = (&mut *connection)
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            ports
+                .authorize_read(&mut tx, &reader, &target)
+                .await
+                .unwrap();
+            ports
+                .lock_leave_mutation(&mut tx, &reader, &target, 3)
+                .await
+                .unwrap();
+            assert_eq!(*calls.lock().unwrap(), 2);
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn storage_sums_decode_as_bigint() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            sqlx::query(
+                "CREATE TABLE attachment_storage_ledger(company_id TEXT,bytes BIGINT,state TEXT)",
+            )
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            sqlx::query(
+                "CREATE TABLE upload_intents(company_id TEXT,declared_bytes BIGINT,status TEXT,expires_at BIGINT)",
+            )
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO attachment_storage_ledger \
+                 VALUES('co-1',100,'reserved'),('co-1',50,'stored'),\
+                 ('co-1',999,'released'),('co-2',777,'reserved')",
+            )
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO upload_intents \
+                 VALUES('co-1',30,'pending',2000),('co-1',999,'pending',5),\
+                 ('co-1',888,'done',2000),('co-2',666,'pending',2000)",
+            )
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            let ports = PostgresAttachmentReserve::new(StubAuthority::default());
+            let mut tx = (&mut *connection)
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            assert_eq!(ports.used_storage(&mut tx, "co-1").await.unwrap(), 150);
+            assert_eq!(
+                ports.pending_storage(&mut tx, "co-1", 1000).await.unwrap(),
+                30
+            );
+            tx.rollback().await.unwrap();
+        })
+        .await;
     }
 }
