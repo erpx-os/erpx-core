@@ -804,7 +804,7 @@ impl BytesTransport for erpx_client::Browser {
                 xhr.set_request_header(name, value).map_err(xhr_text)?;
             }
         }
-        let array = js_sys::Uint8Array::new_with_length(body.len() as u32);
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
         array.copy_from(body);
         xhr.send_with_opt_js_u8_array(Some(&array))
             .map_err(xhr_text)?;

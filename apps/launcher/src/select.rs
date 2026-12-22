@@ -1324,7 +1324,7 @@ struct RouteGuard {
 
 #[cfg(target_arch = "wasm32")]
 impl RouteGuard {
-    fn listen(tick: dioxus::prelude::Signal<u64>) -> Self {
+    fn listen(mut tick: dioxus::prelude::Signal<u64>) -> Self {
         use dioxus::prelude::{ReadableExt, WritableExt};
         use web_sys::wasm_bindgen::JsCast;
         let Some(window) = web_sys::window() else {

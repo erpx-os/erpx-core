@@ -303,6 +303,14 @@ fn DeniedRoot() -> Element {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn document_cookies(document: &web_sys::Document) -> String {
+    web_sys::js_sys::Reflect::get(document.as_ref(), &"cookie".into())
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default()
+}
+
 #[component]
 fn ShellRoot() -> Element {
     let _selector = erpx_ui::provide_company_selector();

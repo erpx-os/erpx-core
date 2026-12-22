@@ -210,7 +210,7 @@ fn apply_lang_theme() {
     let Some(document) = window.document() else {
         return;
     };
-    let raw = document.cookie().unwrap_or_default();
+    let raw = crate::document_cookies(&document);
     if let Some(element) = document.document_element() {
         let _ = element.set_attribute("lang", lang_of(&raw));
         let _ = element.set_attribute("data-theme", theme_of(&raw));

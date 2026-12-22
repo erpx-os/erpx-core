@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 use erpx_forms_product_ui::{
-    FormsEntry, PublicFormRoute, route_config, usable_campaign, usable_source, valid_id, valid_slug,
+    FormsEntry, PublicFormRoute, PublicFormRouteProps, route_config, usable_campaign, usable_source, valid_id, valid_slug,
 };
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -132,7 +132,7 @@ fn apply_lang_theme() {
     let Some(document) = window.document() else {
         return;
     };
-    let raw = document.cookie().unwrap_or_default();
+    let raw = crate::document_cookies(&document);
     if let Some(element) = document.document_element() {
         let _ = element.set_attribute("lang", lang_of(&raw));
         let _ = element.set_attribute("data-theme", theme_of(&raw));
@@ -361,13 +361,15 @@ pub fn FormsStandalone() -> Element {
                     Kind::Entry => FormsEntry(Some("forms".to_owned())),
                     Kind::Form => PublicFormRoute(
                         erpx_ui::live_transport(),
-                        Some("forms".to_owned()),
-                        stand.base,
-                        holding_slug,
-                        form_id,
-                        origin,
-                        utm_source,
-                        campaign_id,
+                        PublicFormRouteProps {
+                            host_key: Some("forms".to_owned()),
+                            base_url: stand.base,
+                            holding_slug,
+                            form_id,
+                            origin,
+                            utm_source,
+                            campaign_id,
+                        },
                     ),
                     Kind::Missing => FormsEntry(None),
                 }
@@ -981,7 +983,7 @@ mod tests {
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
     use dioxus::prelude::*;
 
-    use super::PublicFormRoute;
+    use super::{PublicFormRoute, PublicFormRouteProps};
 
     #[derive(Clone)]
     struct Stub(Arc<Mutex<Vec<(String, String)>>>);
@@ -1020,13 +1022,15 @@ mod tests {
     fn second_window_root(props: SecondWindowProps) -> Element {
         PublicFormRoute(
             props.stub,
-            Some("forms".to_owned()),
-            "https://northstar.example.test".to_owned(),
-            props.holding,
-            props.form,
-            Some("https://northstar.example.test".to_owned()),
-            None,
-            None,
+            PublicFormRouteProps {
+                host_key: Some("forms".to_owned()),
+                base_url: "https://northstar.example.test".to_owned(),
+                holding_slug: props.holding,
+                form_id: props.form,
+                origin: Some("https://northstar.example.test".to_owned()),
+                utm_source: None,
+                campaign_id: None,
+            },
         )
     }
 

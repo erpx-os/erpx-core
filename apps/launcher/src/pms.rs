@@ -541,10 +541,7 @@ fn front_remembered(raw: &str) -> Option<String> {
 fn remembered_front() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
-        let raw = web_sys::window()?
-            .document()?
-            .cookie()
-            .unwrap_or_default();
+        let raw = crate::document_cookies(&web_sys::window()?.document()?);
         let value = raw
             .split(';')
             .filter_map(|part| part.trim().strip_prefix("erpx_front_device_target="))

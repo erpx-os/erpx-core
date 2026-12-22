@@ -249,6 +249,9 @@ fn path_slug(raw: &str) -> Option<String> {
     }
     if parts.len() >= 5 && parts[0].is_empty() && parts[1] == "holdings" {
         if let Some(root) = customers_sales_at(&parts) {
+            if parts[root..] == ["customers-sales", "sales", "pipeline"] {
+                return slug_ok(parts[2]).then(|| parts[2].to_owned());
+            }
             if parts.get(root + 1) == Some(&"ecommerce")
                 && (parts.len() <= root + 2 || parts[root + 2] == "records")
             {
@@ -345,6 +348,18 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let path = raw.split(['?', '#']).next().unwrap_or_default();
     if path.starts_with("/holdings/") {
         let parts: Vec<&str> = path.split('/').collect();
+        if let Some(root) = customers_sales_at(&parts) {
+            if parts[root..] == ["customers-sales", "sales", "pipeline"] {
+                if !slug_ok(slug) || parts[2] != slug || section_key_ambiguous(&raw[path.len()..]) {
+                    return Entry::Unavailable;
+                }
+                return if parts[root - 1] == "@record" {
+                    Entry::Nav
+                } else {
+                    Entry::List(Screen::SalesPipeline)
+                };
+            }
+        }
         if parts
             .iter()
             .position(|segment| *segment == "customers-sales")
@@ -1491,6 +1506,19 @@ mod tests {
             ),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn sales_pipeline_launcher_resolves_scoped_crm_list() {
+        for href in [
+            "/holdings/acme/customers-sales/sales/pipeline",
+            "/holdings/acme/branches/main/customers-sales/sales/pipeline?view=pipeline",
+        ] {
+            assert_eq!(holding_slug("", Some(href)).as_deref(), Some("acme"));
+            assert_eq!(entry_for("acme", Some(href.into())), Entry::List(Screen::SalesPipeline));
+            assert_eq!(entry_for("other", Some(href.into())), Entry::Unavailable);
+            assert_eq!(entry_for("acme", Some(format!("{href}?recordSection=history"))), Entry::Unavailable);
+        }
     }
 
     #[test]
