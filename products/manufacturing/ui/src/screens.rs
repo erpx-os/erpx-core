@@ -6,7 +6,8 @@ use dioxus::prelude::*;
 use crate::port::{
     Access, CalculateScenario, CalendarCommand, CalendarDay, CompleteOperation, CreateSpec,
     ExistingConfirmInput, ExistingView, FlowAssign, InitialAllocation, InitialFlow, InitialLine,
-    InitialProduct, InitialReceipt, InitialRecord, InitialSelection, InitialView, ManufacturingError,
+    InitialProduct, InitialReadiness, InitialReceipt, InitialRecord, InitialSelection,
+    InitialView, ManufacturingError,
     ManufacturingPort, MasterProduct, MasterWarehouse, MaterialAllocation, Order, OrderEvent,
     OrderEventPage, OrderPage, OutputAllocation, PostingAccount, PostingChart, PostingCommand,
     PostingConfig, PostingDefaults, PostingInput, PostingView, PrepAccountInput,
@@ -605,6 +606,14 @@ pub fn order_record_denied(error: &ManufacturingError) -> bool {
     *error == ManufacturingError::Forbidden
 }
 
+pub fn order_record_data_visible(
+    matched: bool,
+    access: Option<&Result<Access, ManufacturingError>>,
+    access_pending: bool,
+) -> bool {
+    matched && !access_pending && matches!(access, Some(Ok(found)) if found.read)
+}
+
 pub fn order_record_section(section: Option<&str>) -> Option<&'static str> {
     match section {
         None | Some("") | Some("overview") => Some("overview"),
@@ -620,7 +629,49 @@ pub fn scenario_record_denied(error: &ManufacturingError) -> bool {
     *error == ManufacturingError::Forbidden
 }
 
+pub fn scenario_detail_denied(error: &ManufacturingError) -> bool {
+    matches!(
+        error,
+        ManufacturingError::Forbidden | ManufacturingError::Unauthorized
+    )
+}
+
+pub fn scenario_list_ready(error: Option<&ManufacturingError>, waiting: bool) -> bool {
+    !waiting && error.is_none()
+}
+
+pub fn spec_detail_denied(error: &ManufacturingError) -> bool {
+    matches!(
+        error,
+        ManufacturingError::Forbidden | ManufacturingError::Unauthorized
+    )
+}
+
+pub fn record_data_visible(
+    matched: bool,
+    access: Option<&Result<Access, ManufacturingError>>,
+    access_pending: bool,
+) -> bool {
+    matched && !access_pending && matches!(access, Some(Ok(_)))
+}
+
+pub fn access_failure(
+    got: Option<&Result<Access, ManufacturingError>>,
+) -> Option<ManufacturingError> {
+    match got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    }
+}
+
 pub fn scenario_record_section(section: Option<&str>) -> Option<&'static str> {
+    match section {
+        None | Some("") | Some("overview") => Some("overview"),
+        Some(_) => None,
+    }
+}
+
+pub fn spec_record_section(section: Option<&str>) -> Option<&'static str> {
     match section {
         None | Some("") | Some("overview") => Some("overview"),
         Some(_) => None,
@@ -814,6 +865,10 @@ pub fn posting_note(view: &PostingView) -> Option<String> {
         ),
         _ => None,
     }
+}
+
+pub fn posting_values_visible(view: &PostingView) -> bool {
+    view.available && view.configured == Some(true)
 }
 
 pub fn posting_mapped_inventory(view: &PostingView) -> Option<String> {
@@ -1599,6 +1654,13 @@ pub fn initial_note(view: &InitialView) -> Option<String> {
         });
     }
     match view.unavailable_reason.as_deref() {
+        Some("schema-required") => Some(
+            "Initial physical-count preparation is not ready. An authorized administrator must finish the reviewed setup first. Existing records are retained."
+                .to_owned(),
+        ),
+        Some("manufacturing-posting-required") => {
+            Some("Configure the real Manufacturing posting mapping first.".to_owned())
+        }
         Some("selection-unavailable") => Some(
             "Choose an active stock item and warehouse in the selected Stock scope.".to_owned(),
         ),
@@ -1625,6 +1687,32 @@ pub fn initial_prepare_note(view: &InitialView) -> Option<String> {
         )
     } else {
         None
+    }
+}
+
+pub fn initial_can_prepare_section(view: &InitialView) -> bool {
+    view.available && view.record.is_none()
+}
+
+pub fn initial_selection_reviewed(
+    view: &InitialView,
+    warehouse: &str,
+    product: &str,
+    count_date: &str,
+) -> bool {
+    view.selection.count_date.is_some()
+        && view.selection.warehouse_id.as_deref() == Some(warehouse)
+        && view.selection.product_id.as_deref() == Some(product)
+        && view.selection.count_date.as_deref() == Some(count_date)
+}
+
+pub fn initial_readiness_word(ready: bool, reviewed: bool) -> &'static str {
+    if !reviewed {
+        "Review selected sources first"
+    } else if ready {
+        "Ready"
+    } else {
+        "Not ready"
     }
 }
 
@@ -2013,7 +2101,15 @@ pub fn initial_master_receipt_ok(kind: &str, key: &str, done: &InitialReceipt) -
 }
 
 pub fn initial_flow_receipt_ok(expected_version: i64, id: &str, done: &InitialReceipt) -> bool {
-    done.id == id && expected_version.checked_add(1) == Some(done.version)
+    if expected_version < 0 {
+        return false;
+    }
+    let base = if expected_version == 0 {
+        1
+    } else {
+        expected_version
+    };
+    done.id == id && base.checked_add(1) == Some(done.version)
 }
 
 pub use erpx_client::now_ms;
@@ -2392,6 +2488,21 @@ pub fn hold_decision<T: PartialEq>(
         return HoldDecision::Blocked;
     }
     HoldDecision::Fresh
+}
+
+pub fn held_scope_uncertain(held: bool, key_held: bool, pending: bool, settled: bool) -> bool {
+    held && key_held && (pending || !settled)
+}
+
+pub fn held_settled<D>(
+    got: &Option<Option<Result<D, ManufacturingError>>>,
+    receipt_ok: impl FnOnce(&D) -> bool,
+) -> bool {
+    match got.as_ref() {
+        Some(Some(Ok(done))) => receipt_ok(done),
+        Some(Some(Err(error))) => !ambiguous(error),
+        _ => false,
+    }
 }
 
 pub fn spec_row(spec: &Spec) -> Row {
@@ -3610,7 +3721,47 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
             }
         }
     });
-    let scope_changed = port_stale(&live_port, &port);
+    let scope_pending = port_stale(&live_port, &port);
+    let held_uncertain = scope_pending && {
+        let review_now = review_intent.read().clone();
+        let review_got = review_done.read();
+        let review_settled = match ((*review_got).as_ref(), &review_now) {
+            (Some(Some(Ok(done))), Some(intent))
+                if done.id == intent.id
+                    && intent.version.checked_add(1) == Some(done.version)
+                    && done.status
+                        == match intent.action.as_str() {
+                            "approve" => "approved",
+                            "reject" => "rejected",
+                            "retire" => "retired",
+                            _ => "",
+                        } =>
+            {
+                true
+            }
+            (Some(Some(Err(error))), _) => !ambiguous(error),
+            _ => false,
+        };
+        let create_held = create_intent.read().is_some();
+        let create_got = create_done.read();
+        let create_settled = match (*create_got).as_ref() {
+            Some(Some(Ok(done))) => done.status == "draft" && done.version == 1,
+            Some(Some(Err(error))) => !ambiguous(error),
+            _ => false,
+        };
+        held_scope_uncertain(
+            review_now.is_some(),
+            !review_key.read().is_empty(),
+            review_done.pending(),
+            review_settled,
+        ) || held_scope_uncertain(
+            create_held,
+            !create_key.read().is_empty(),
+            create_done.pending(),
+            create_settled,
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(list);
@@ -4294,14 +4445,32 @@ pub fn SpecRecord(
     id: String,
 ) -> Element {
     let mut live = use_signal(|| (port.clone(), id.clone()));
+    let access = use_resource(move || {
+        async move {
+            loop {
+                let (p, want) = live.read().clone();
+                let out = p.access().await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
+        }
+    });
+    let access_gate = access;
     let record = use_resource(move || {
         async move {
             loop {
                 let (p, want) = live.read().clone();
+                let got_access = (*access_gate.read()).clone();
                 let out = if want.is_empty() {
                     Ok(None)
-                } else {
+                } else if matches!(got_access.as_ref(), Some(Ok(found)) if found.read) {
+                    if pair_stale(&live, &p, &want) {
+                        continue;
+                    }
                     p.get_spec(&want).await
+                } else {
+                    Ok(None)
                 };
                 if !pair_stale(&live, &p, &want) {
                     break out;
@@ -4313,26 +4482,21 @@ pub fn SpecRecord(
         async move {
             loop {
                 let (p, want) = live.read().clone();
+                let got_access = (*access_gate.read()).clone();
                 let out = if want.is_empty() {
                     Err(ManufacturingError::Invalid(
                         "specification id is required".to_owned(),
                     ))
-                } else {
+                } else if matches!(got_access.as_ref(), Some(Ok(found)) if found.read) {
+                    if pair_stale(&live, &p, &want) {
+                        continue;
+                    }
                     p.spec_detail(&want).await
+                } else {
+                    Err(ManufacturingError::Invalid(
+                        "specification detail is unavailable here".to_owned(),
+                    ))
                 };
-                if !pair_stale(&live, &p, &want) {
-                    break out;
-                }
-            }
-        }
-    });
-    let access_record = record;
-    let access = use_resource(move || {
-        async move {
-            loop {
-                let _seen = (*access_record.read()).clone();
-                let (p, want) = live.read().clone();
-                let out = p.access().await;
                 if !pair_stale(&live, &p, &want) {
                     break out;
                 }
@@ -4365,7 +4529,29 @@ pub fn SpecRecord(
             }
         }
     });
-    let scope_changed = pair_stale(&live, &port, &id);
+    let scope_pending = pair_stale(&live, &port, &id);
+    let held_uncertain = scope_pending && {
+        let now = review_intent.read().clone();
+        held_scope_uncertain(
+            now.is_some(),
+            !review_key.read().is_empty(),
+            review_done.pending(),
+            held_settled(&*review_done.read(), |done| {
+                now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                "retire" => "retired",
+                                _ => "",
+                            }
+                })
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live.set((port.clone(), id.clone()));
         clear(record);
@@ -4382,6 +4568,10 @@ pub fn SpecRecord(
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut d = detail;
+        d.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
         let mut d = detail;
         d.restart();
     });
@@ -4438,6 +4628,27 @@ pub fn SpecRecord(
         Some(Ok(access)) => access.clone(),
         _ => Access::none(),
     };
+    let access_pending = access.pending();
+    let access_error = if access_pending {
+        None
+    } else {
+        access_failure((*got_access).as_ref())
+    };
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut d = detail;
+        d.restart();
+        let mut a = access;
+        a.restart();
+    });
+    let spec_matched = !scope_changed
+        && matches!((*got).as_ref(), Some(Ok(Some(spec))) if spec.id == id);
+    let data_visible = spec_matched
+        && !access_pending
+        && matches!((*got_access).as_ref(), Some(Ok(found)) if found.read);
+    let access_read = matches!((*got_access).as_ref(), Some(Ok(found)) if found.read);
+    let access_denied = matches!((*got_access).as_ref(), Some(Ok(found)) if !found.read);
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -4446,10 +4657,11 @@ pub fn SpecRecord(
                 match view(if scope_changed { None } else { (*got).as_ref() }) {
                     View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(spec)) if spec.id == id => rsx! {
+                    View::Ready(Some(spec)) if data_visible => rsx! {
                         {spec_detail(spec)}
                         match view((*got_detail).as_ref()) {
                             View::Ready(detail) if detail.specification_id == spec.id => spec_composition(detail),
+                            View::Fail(error) if spec_detail_denied(error) && !detail.pending() => fail_block(error, retry_detail),
                             View::Ready(_) | View::Fail(_) => spec_composition_note(),
                             View::Wait => rsx! { p { class: "mfg-muted", "Loading composition…" } },
                         }
@@ -4569,11 +4781,43 @@ pub fn SpecRecord(
                             }
                         }
                     },
+                    View::Ready(Some(_)) if spec_matched && !access_pending => rsx! {},
                     View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
-                    View::Ready(None) => not_found("Specification not found"),
+                    View::Ready(None) if access_pending => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Ready(None) if access_error.is_some() => rsx! {},
+                    View::Ready(None) if access_denied => rsx! {
+                        p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
+                    },
+                    View::Ready(None) if access_read => not_found("Specification not found"),
+                    View::Ready(None) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                }
+            }
+            if let Some(error) = &access_error {
+                { fail_block(error, retry_access) }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SpecRecordSection(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if spec_record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "mfg-root",
+                style { "{CSS}" }
+                {head("Specification", &holding_slug)}
+                section { class: "mfg-card", aria_label: "Specification record",
+                    {not_found("Specification not found")}
                 }
             }
         }
+    } else {
+        SpecRecord(port, holding_slug, id)
     }
 }
 
@@ -4818,10 +5062,53 @@ pub fn OrderPanel(
             }
         }
     });
-    let scope_changed = {
+    let scope_pending = {
         let cur_initial = nav_initial.peek();
         port_stale(&live_port, &port) || &*cur_initial != &initial
     };
+    let held_uncertain = scope_pending && {
+        let o_now = o_intent.read().clone();
+        let o_s_now = o_s_intent.read().clone();
+        let x_now = x_intent.read().clone();
+        held_scope_uncertain(
+            o_now.is_some(),
+            !o_key.read().is_empty(),
+            o_cancel_done.pending(),
+            held_settled(&*o_cancel_done.read(), |done| {
+                o_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                        && done.journal_id.is_none()
+                })
+            }),
+        ) || held_scope_uncertain(
+            o_s_now.is_some(),
+            !o_s_key.read().is_empty(),
+            o_scrap_done.pending(),
+            held_settled(&*o_scrap_done.read(), |done| {
+                o_s_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                        && done.journal_id.is_some()
+                })
+            }),
+        ) || held_scope_uncertain(
+            x_now.is_some(),
+            !x_key.read().is_empty(),
+            x_done.pending(),
+            held_settled(&*x_done.read(), |done| {
+                x_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && order_expected_status(exec_action(&intent.kind))
+                            == Some(done.status.as_str())
+                })
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(o_events);
@@ -6476,7 +6763,47 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             }
         }
     });
-    let scope_changed = port_stale(&live_port, &port);
+    let scope_pending = port_stale(&live_port, &port);
+    let held_uncertain = scope_pending && {
+        let rec_now = rec_intent.read().clone();
+        let cancel_now = cancel_intent.read().clone();
+        held_scope_uncertain(
+            rec_now.is_some(),
+            !rec_key.read().is_empty(),
+            rec_done.pending(),
+            held_settled(&*rec_done.read(), |done| {
+                rec_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                _ => "",
+                            }
+                })
+            }),
+        ) || held_scope_uncertain(
+            cancel_now.is_some(),
+            !cancel_key.read().is_empty(),
+            cancel_done.pending(),
+            held_settled(&*cancel_done.read(), |done| {
+                cancel_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                })
+            }),
+        ) || held_scope_uncertain(
+            calc_intent.read().is_some(),
+            !calc_key.read().is_empty(),
+            calc_done.pending(),
+            held_settled(&*calc_done.read(), |done| {
+                done.status == "calculated" && done.version == 1
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(list);
@@ -6523,6 +6850,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut d = detail;
+        d.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
         let mut d = detail;
         d.restart();
     });
@@ -6704,8 +7035,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             { resource_panel(port.clone()) }
             section { class: "mfg-card", aria_label: "Planning scenarios",
                 h2 { class: "mfg-h2", "Planning scenarios" }
-                if let Some(note) = create_note(&list_access, "planning scenarios") {
-                    p { class: "mfg-muted", "{note}" }
+                if scenario_list_ready(list_error.as_ref(), waiting) {
+                    if let Some(note) = create_note(&list_access, "planning scenarios") {
+                        p { class: "mfg-muted", "{note}" }
+                    }
                 }
                 if list_access.can_write() {
                 div { class: "mfg-actions",
@@ -6771,6 +7104,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             {scenario_detail(scenario)}
                             match (*got_detail).as_ref() {
                                 Some(Some(Ok(detail))) if detail.scenario_id == scenario.id => scenario_shortages(detail),
+                                Some(Some(Err(error))) if scenario_detail_denied(error) && !detail.pending() => fail_block(error, retry_detail),
                                 Some(Some(Err(_))) | Some(Some(Ok(_))) => scenario_shortages_note(),
                                 _ => rsx! { p { class: "mfg-muted", "Loading shortages…" } },
                             }
@@ -7165,14 +7499,32 @@ pub fn ScenarioRecord(
     id: String,
 ) -> Element {
     let mut live = use_signal(|| (port.clone(), id.clone()));
+    let access = use_resource(move || {
+        async move {
+            loop {
+                let (p, want) = live.read().clone();
+                let out = p.access().await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
+        }
+    });
+    let access_gate = access;
     let record = use_resource(move || {
         async move {
             loop {
                 let (p, want) = live.read().clone();
+                let got_access = (*access_gate.read()).clone();
                 let out = if want.is_empty() {
                     Ok(None)
-                } else {
+                } else if matches!(got_access.as_ref(), Some(Ok(found)) if found.read) {
+                    if pair_stale(&live, &p, &want) {
+                        continue;
+                    }
                     p.get_scenario(&want).await
+                } else {
+                    Ok(None)
                 };
                 if !pair_stale(&live, &p, &want) {
                     break out;
@@ -7184,26 +7536,21 @@ pub fn ScenarioRecord(
         async move {
             loop {
                 let (p, want) = live.read().clone();
+                let got_access = (*access_gate.read()).clone();
                 let out = if want.is_empty() {
                     Err(ManufacturingError::Invalid(
                         "planning scenario id is required".to_owned(),
                     ))
-                } else {
+                } else if matches!(got_access.as_ref(), Some(Ok(found)) if found.read) {
+                    if pair_stale(&live, &p, &want) {
+                        continue;
+                    }
                     p.scenario_detail(&want).await
+                } else {
+                    Err(ManufacturingError::Invalid(
+                        "planning scenario detail is unavailable here".to_owned(),
+                    ))
                 };
-                if !pair_stale(&live, &p, &want) {
-                    break out;
-                }
-            }
-        }
-    });
-    let access_record = record;
-    let access = use_resource(move || {
-        async move {
-            loop {
-                let _seen = (*access_record.read()).clone();
-                let (p, want) = live.read().clone();
-                let out = p.access().await;
                 if !pair_stale(&live, &p, &want) {
                     break out;
                 }
@@ -7214,13 +7561,22 @@ pub fn ScenarioRecord(
         async move {
             loop {
                 let (p, rec_want) = live.read().clone();
+                let got_access = (*access_gate.read()).clone();
                 let out = if rec_want.is_empty() {
                     Ok(RecommendationPage {
                         items: Vec::new(),
                         access: Access::none(),
                     })
-                } else {
+                } else if matches!(got_access.as_ref(), Some(Ok(found)) if found.read) {
+                    if pair_stale(&live, &p, &rec_want) {
+                        continue;
+                    }
                     p.list_scenario_recommendations(&rec_want).await
+                } else {
+                    Ok(RecommendationPage {
+                        items: Vec::new(),
+                        access: Access::none(),
+                    })
                 };
                 if !pair_stale(&live, &p, &rec_want) {
                     break out;
@@ -7274,7 +7630,40 @@ pub fn ScenarioRecord(
             }
         }
     });
-    let scope_changed = pair_stale(&live, &port, &id);
+    let scope_pending = pair_stale(&live, &port, &id);
+    let held_uncertain = scope_pending && {
+        let rec_now = rec_intent.read().clone();
+        let cancel_now = cancel_intent.read().clone();
+        held_scope_uncertain(
+            rec_now.is_some(),
+            !rec_key.read().is_empty(),
+            rec_done.pending(),
+            held_settled(&*rec_done.read(), |done| {
+                rec_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                _ => "",
+                            }
+                })
+            }),
+        ) || held_scope_uncertain(
+            cancel_now.is_some(),
+            !cancel_key.read().is_empty(),
+            cancel_done.pending(),
+            held_settled(&*cancel_done.read(), |done| {
+                cancel_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                })
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live.set((port.clone(), id.clone()));
         clear(record);
@@ -7297,6 +7686,10 @@ pub fn ScenarioRecord(
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut d = detail;
+        d.restart();
+    });
+    let retry_detail = Callback::new(move |_: ()| {
         let mut d = detail;
         d.restart();
     });
@@ -7420,6 +7813,24 @@ pub fn ScenarioRecord(
             }
             _ => false,
         };
+    let access_pending = access.pending();
+    let access_error = if access_pending {
+        None
+    } else {
+        access_failure((*got_access).as_ref())
+    };
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut d = detail;
+        d.restart();
+        let mut a = access;
+        a.restart();
+    });
+    let access_read = matches!((*got_access).as_ref(), Some(Ok(found)) if found.read);
+    let access_denied = matches!((*got_access).as_ref(), Some(Ok(found)) if !found.read);
+    let data_visible =
+        record_data_visible(matched, (*got_access).as_ref(), access_pending) && access_read;
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -7431,10 +7842,11 @@ pub fn ScenarioRecord(
                         p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
                     },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(scenario)) if scenario_record_matches(Some(scenario.id.as_str()), &id) => rsx! {
+                    View::Ready(Some(scenario)) if data_visible => rsx! {
                         {scenario_detail(scenario)}
                         match view((*got_detail).as_ref()) {
                             View::Ready(detail) if detail.scenario_id == scenario.id => scenario_shortages(detail),
+                            View::Fail(error) if scenario_detail_denied(error) && !detail.pending() => fail_block(error, retry_detail),
                             View::Ready(_) | View::Fail(_) => scenario_shortages_note(),
                             View::Wait => rsx! { p { class: "mfg-muted", "Loading shortages…" } },
                         }
@@ -7565,11 +7977,21 @@ pub fn ScenarioRecord(
                             }
                         }
                     },
+                    View::Ready(Some(_)) if matched && !access_pending => rsx! {},
                     View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
-                    View::Ready(None) => not_found("Planning scenario not found"),
+                    View::Ready(None) if access_pending => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Ready(None) if access_error.is_some() => rsx! {},
+                    View::Ready(None) if access_denied => rsx! {
+                        p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
+                    },
+                    View::Ready(None) if access_read => not_found("Planning scenario not found"),
+                    View::Ready(None) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                 }
             }
-            if matched {
+            if let Some(error) = &access_error {
+                { fail_block(error, retry_access) }
+            }
+            if data_visible {
                 { OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone()) }
             }
         }
@@ -7605,28 +8027,33 @@ pub fn RecommendationRecord(
     id: String,
 ) -> Element {
     let mut live = use_signal(|| (port.clone(), id.clone()));
-    let record = use_resource(move || {
+    let access = use_resource(move || {
         async move {
             loop {
                 let (p, want) = live.read().clone();
-                let out = if want.is_empty() {
-                    Ok(None)
-                } else {
-                    p.get_recommendation(&want).await
-                };
+                let out = p.access().await;
                 if !pair_stale(&live, &p, &want) {
                     break out;
                 }
             }
         }
     });
-    let access_record = record;
-    let access = use_resource(move || {
+    let access_gate = access;
+    let record = use_resource(move || {
         async move {
             loop {
-                let _seen = (*access_record.read()).clone();
                 let (p, want) = live.read().clone();
-                let out = p.access().await;
+                let got_access = (*access_gate.read()).clone();
+                let out = if want.is_empty() {
+                    Ok(None)
+                } else if matches!(got_access.as_ref(), Some(Ok(found)) if found.read) {
+                    if pair_stale(&live, &p, &want) {
+                        continue;
+                    }
+                    p.get_recommendation(&want).await
+                } else {
+                    Ok(None)
+                };
                 if !pair_stale(&live, &p, &want) {
                     break out;
                 }
@@ -7659,7 +8086,28 @@ pub fn RecommendationRecord(
             }
         }
     });
-    let scope_changed = pair_stale(&live, &port, &id);
+    let scope_pending = pair_stale(&live, &port, &id);
+    let held_uncertain = scope_pending && {
+        let rec_now = rec_intent.read().clone();
+        held_scope_uncertain(
+            rec_now.is_some(),
+            !rec_key.read().is_empty(),
+            rec_done.pending(),
+            held_settled(&*rec_done.read(), |done| {
+                rec_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                _ => "",
+                            }
+                })
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live.set((port.clone(), id.clone()));
         clear(record);
@@ -7674,6 +8122,8 @@ pub fn RecommendationRecord(
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut a = access;
+        a.restart();
     });
     let got_rec_done = rec_done.read();
     let rec_intent_now = rec_intent.read().clone();
@@ -7740,6 +8190,28 @@ pub fn RecommendationRecord(
         Some(Ok(access)) => access.clone(),
         _ => Access::none(),
     };
+    let access_pending = access.pending();
+    let access_error = if access_pending {
+        None
+    } else {
+        access_failure((*got_access).as_ref())
+    };
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut a = access;
+        a.restart();
+    });
+    let matched = !scope_changed
+        && match (*got).as_ref() {
+            Some(Ok(Some(rec))) => recommendation_matches(Some(rec.id.as_str()), &id),
+            _ => false,
+        };
+    let data_visible = matched
+        && !access_pending
+        && matches!((*got_access).as_ref(), Some(Ok(found)) if found.read);
+    let access_read = matches!((*got_access).as_ref(), Some(Ok(found)) if found.read);
+    let access_denied = matches!((*got_access).as_ref(), Some(Ok(found)) if !found.read);
     let rec_track = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
     rsx! {
         div { class: "mfg-root",
@@ -7749,14 +8221,26 @@ pub fn RecommendationRecord(
                 match view(if scope_changed { None } else { (*got).as_ref() }) {
                     View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(rec)) if recommendation_matches(Some(rec.id.as_str()), &id) => rsx! {
+                    View::Ready(Some(rec)) if data_visible => rsx! {
                         {recommendation_panel(rec.clone(), access_now.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, rec_busy || rec_error.as_ref().is_some_and(ambiguous), rec_done, reload_rec, retry_rec_review, rec_restart)}
                     },
+                    View::Ready(Some(_)) if matched && !access_pending => rsx! {},
                     View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
-                    View::Ready(None) => not_found("Planning recommendation not found"),
+                    View::Ready(None) if access_pending => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Ready(None) if access_error.is_some() => rsx! {},
+                    View::Ready(None) if access_denied => rsx! {
+                        p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
+                    },
+                    View::Ready(None) if access_read => not_found("Planning recommendation not found"),
+                    View::Ready(None) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                 }
             }
-            { OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone()) }
+            if let Some(error) = &access_error {
+                { fail_block(error, retry_access) }
+            }
+            if data_visible {
+                { OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone()) }
+            }
         }
     }
 }
@@ -7768,28 +8252,33 @@ pub fn OrderRecord(
     id: String,
 ) -> Element {
     let mut live = use_signal(|| (port.clone(), id.clone()));
-    let record = use_resource(move || {
+    let access = use_resource(move || {
         async move {
             loop {
                 let (p, want) = live.read().clone();
-                let out = if want.is_empty() {
-                    Ok(None)
-                } else {
-                    p.get_order(&want).await
-                };
+                let out = p.access().await;
                 if !pair_stale(&live, &p, &want) {
                     break out;
                 }
             }
         }
     });
-    let access_record = record;
-    let access = use_resource(move || {
+    let access_gate = access;
+    let record = use_resource(move || {
         async move {
             loop {
-                let _seen = (*access_record.read()).clone();
                 let (p, want) = live.read().clone();
-                let out = p.access().await;
+                let got_access = (*access_gate.read()).clone();
+                let out = if want.is_empty() {
+                    Ok(None)
+                } else if matches!(got_access.as_ref(), Some(Ok(found)) if found.read) {
+                    if pair_stale(&live, &p, &want) {
+                        continue;
+                    }
+                    p.get_order(&want).await
+                } else {
+                    Ok(None)
+                };
                 if !pair_stale(&live, &p, &want) {
                     break out;
                 }
@@ -7831,6 +8320,10 @@ pub fn OrderRecord(
             Some(Ok(Some(order))) => order_record_matches(Some(order.id.as_str()), &id),
             _ => false,
         };
+    let data_visible =
+        order_record_data_visible(matched, (*got_access).as_ref(), access_pending);
+    let access_read = matches!((*got_access).as_ref(), Some(Ok(found)) if found.read);
+    let access_denied = matches!((*got_access).as_ref(), Some(Ok(found)) if !found.read);
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -7842,20 +8335,28 @@ pub fn OrderRecord(
                         p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
                     },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(order)) if order_record_matches(Some(order.id.as_str()), &id) => rsx! {
+                    View::Ready(Some(order)) if data_visible => rsx! {
                         {order_detail(order)}
                     },
+                    View::Ready(Some(_)) if matched && !access_pending => rsx! {},
                     View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
-                    View::Ready(None) => not_found("Work order not found"),
+                    View::Ready(None) if access_pending => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Ready(None) if access_error.is_some() => rsx! {},
+                    View::Ready(None) if access_denied => rsx! {
+                        p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
+                    },
+                    View::Ready(None) if access_read => not_found("Work order not found"),
+                    View::Ready(None) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                 }
             }
             if matched && access_pending {
                 p { class: "mfg-muted", { "Loading…" } }
             }
+            if let Some(error) = &access_error {
+                { fail_block(error, retry_access) }
+            }
             if matched && !access_pending {
-                if let Some(error) = &access_error {
-                    { fail_block(error, retry_access) }
-                } else {
+                if access_read {
                     { OrderPanel(port.clone(), Some(id.clone()), None, false, access_now.clone()) }
                 }
             }
@@ -8033,7 +8534,20 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
             }
         }
     });
-    let scope_changed = port_stale(&live_port, &port);
+    let scope_pending = port_stale(&live_port, &port);
+    let held_uncertain = scope_pending && {
+        let now = intent.read().clone();
+        held_scope_uncertain(
+            now.is_some(),
+            !intent_key.read().is_empty(),
+            init_done.pending(),
+            held_settled(&*init_done.read(), |done| {
+                now.as_ref()
+                    .is_some_and(|draft| posting_receipt_ok(draft, done))
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(setup);
@@ -8125,7 +8639,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                     if let Some(note) = posting_refs_note(page) {
                         p { class: "mfg-muted", "{note}" }
                     }
-                    if page.configured == Some(true) {
+                    if posting_values_visible(page) {
                         if let Some(config) = &page.configuration {
                             dl { class: "mfg-fields",
                                 div { class: "mfg-field", dt { "Chart" } dd { "{config.chart_id}" } }
@@ -8434,7 +8948,42 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
             }
         }
     });
-    let scope_changed = port_stale(&live_port, &port);
+    let scope_pending = port_stale(&live_port, &port);
+    let held_uncertain = scope_pending && {
+        let prep_now = prep_intent.read().clone();
+        let prep_held_key = prep_key.read().clone();
+        let wh_now = wh_intent.read().clone();
+        let wh_held_key = wh_key.read().clone();
+        let prod_now = prod_intent.read().clone();
+        let prod_held_key = prod_key.read().clone();
+        held_scope_uncertain(
+            prep_now.is_some(),
+            !prep_held_key.is_empty(),
+            prep_done.pending(),
+            held_settled(&*prep_done.read(), |done| {
+                prep_now.as_ref().is_some_and(|draft| {
+                    initial_prepare_receipt_ok(draft, &prep_held_key, done)
+                })
+            }),
+        ) || held_scope_uncertain(
+            wh_now.is_some(),
+            !wh_held_key.is_empty(),
+            wh_done.pending(),
+            held_settled(&*wh_done.read(), |done| {
+                wh_now.is_some()
+                    && initial_master_receipt_ok("warehouses", &wh_held_key, done)
+            }),
+        ) || held_scope_uncertain(
+            prod_now.is_some(),
+            !prod_held_key.is_empty(),
+            prod_done.pending(),
+            held_settled(&*prod_done.read(), |done| {
+                prod_now.is_some()
+                    && initial_master_receipt_ok("products", &prod_held_key, done)
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(source);
@@ -8585,9 +9134,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
             page.available
                 && page.can_prepare
                 && page.context_key.is_some()
-                && page.selection.warehouse_id.as_deref() == Some(wh_sel_now.as_str())
-                && page.selection.product_id.as_deref() == Some(prod_sel_now.as_str())
-                && page.selection.count_date.as_deref() == Some(date_sel_now.as_str())
+                && initial_selection_reviewed(page, &wh_sel_now, &prod_sel_now, &date_sel_now)
         })
         .unwrap_or(false);
     let show_wh_now = *show_wh.read();
@@ -8615,8 +9162,10 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                     if let Some(note) = initial_note(page) {
                         p { class: "mfg-muted", "{note}" }
                     }
-                    p { class: "mfg-muted",
-                        "Production posting: {readiness_word(page.readiness.posting_configured, \"Configured\")} · Variance account 5400: {readiness_word(page.readiness.variance_account_available, \"Ready\")} · Open period: {readiness_word(page.readiness.posting_period_available, \"Ready\")}"
+                    if initial_can_prepare_section(page) {
+                        p { class: "mfg-muted",
+                            "Production posting: {readiness_word(page.readiness.posting_configured, \"Configured\")} · Variance account 5400: {initial_readiness_word(page.readiness.variance_account_available, initial_selection_reviewed(page, &wh_sel_now, &prod_sel_now, &date_sel_now))} · Open period: {initial_readiness_word(page.readiness.posting_period_available, initial_selection_reviewed(page, &wh_sel_now, &prod_sel_now, &date_sel_now))}"
+                        }
                     }
                     if let Some(record) = &page.record {
                         div { class: "mfg-done", role: "status",
@@ -8624,7 +9173,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             p { class: "mfg-muted", "Open the count record to submit, review or post it." }
                         }
                     }
-                    if page.record.is_none() {
+                    if initial_can_prepare_section(page) {
                         if page.warehouses.is_empty() {
                             p { class: "mfg-muted", "No eligible warehouse exists. Create one for a real branch; no default warehouse is created automatically." }
                         }
@@ -9179,7 +9728,31 @@ pub fn InitialStockRecord(
             }
         }
     });
-    let scope_changed = pair_stale(&live, &port, &id);
+    let scope_pending = pair_stale(&live, &port, &id);
+    let held_uncertain = scope_pending && {
+        let dec_now = dec_intent.read().clone();
+        let flow_now = flow_intent.read().clone();
+        held_scope_uncertain(
+            dec_now.is_some(),
+            !dec_key.read().is_empty(),
+            dec_done.pending(),
+            held_settled(&*dec_done.read(), |done| {
+                dec_now.as_ref().is_some_and(|draft| {
+                    initial_decide_receipt_ok(draft, &id, done)
+                })
+            }),
+        ) || held_scope_uncertain(
+            flow_now.is_some(),
+            !flow_key.read().is_empty(),
+            assign_done.pending(),
+            held_settled(&*assign_done.read(), |done| {
+                flow_now.as_ref().is_some_and(|draft| {
+                    initial_flow_receipt_ok(draft.expected_version, &id, done)
+                })
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live.set((port.clone(), id.clone()));
         clear(source);
@@ -9270,11 +9843,15 @@ pub fn InitialStockRecord(
         dec_problem.set(None);
         let mut r = dec_done;
         r.restart();
+        let mut s = source;
+        s.restart();
     });
     let retry_assign = Callback::new(move |_: ()| {
         flow_problem.set(None);
         let mut r = assign_done;
         r.restart();
+        let mut s = flow_source;
+        s.restart();
     });
     let record_now = page_now.as_ref().and_then(|page| page.record.clone());
     let actions_now = record_now
@@ -9534,6 +10111,20 @@ pub fn InitialStockRecord(
                                 p { class: "mfg-muted",
                                     "Count {done.id} flow is at version {done.version}. Reload to review the assignment."
                                 }
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        flow_intent.set(None);
+                                        flow_key.set(String::new());
+                                        flow_problem.set(None);
+                                        let mut r = assign_done;
+                                        r.restart();
+                                        let mut s = flow_source;
+                                        s.restart();
+                                    },
+                                    "Reload flow"
+                                }
                             }
                         } else {
                             div { class: "mfg-actions",
@@ -9707,7 +10298,42 @@ fn resource_panel(port: Arc<dyn ManufacturingPort>) -> Element {
             }
         }
     });
-    let scope_changed = port_stale(&live_port, &port);
+    let scope_pending = port_stale(&live_port, &port);
+    let held_uncertain = scope_pending && {
+        let create_now = create_intent.read().clone();
+        let create_held_key = create_key.read().clone();
+        let update_now = update_intent.read().clone();
+        let cal_now = cal_intent.read().clone();
+        held_scope_uncertain(
+            create_now.is_some(),
+            !create_held_key.is_empty(),
+            create_done.pending(),
+            held_settled(&*create_done.read(), |done| {
+                create_now.as_ref().is_some_and(|intent| {
+                    resource_create_receipt_ok(intent, &create_held_key, done)
+                })
+            }),
+        ) || held_scope_uncertain(
+            update_now.is_some(),
+            !update_key.read().is_empty(),
+            update_done.pending(),
+            held_settled(&*update_done.read(), |done| {
+                update_now.as_ref().is_some_and(|intent| {
+                    resource_update_receipt_ok(&intent.id, &intent.input, intent.expected, done)
+                })
+            }),
+        ) || held_scope_uncertain(
+            cal_now.is_some(),
+            !cal_key.read().is_empty(),
+            cal_done.pending(),
+            held_settled(&*cal_done.read(), |done| {
+                cal_now.as_ref().is_some_and(|intent| {
+                    calendar_receipt_ok(&intent.id, &intent.input, done)
+                })
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(list);
@@ -10552,7 +11178,21 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
             }
         }
     });
-    let scope_changed = port_stale(&live_port, &port);
+    let scope_pending = port_stale(&live_port, &port);
+    let held_uncertain = scope_pending && {
+        let now = intent.read().clone();
+        let held_key = intent_key.read().clone();
+        held_scope_uncertain(
+            now.is_some(),
+            !held_key.is_empty(),
+            done_res.pending(),
+            held_settled(&*done_res.read(), |done| {
+                now.as_ref()
+                    .is_some_and(|claimed| prep_receipt_ok(claimed, &held_key, done))
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(prep_res);
@@ -11166,7 +11806,20 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
             }
         }
     });
-    let scope_changed = port_stale(&live_port, &port);
+    let scope_pending = port_stale(&live_port, &port);
+    let held_uncertain = scope_pending && {
+        let now = intent.read().clone();
+        held_scope_uncertain(
+            now.is_some(),
+            !intent_key.read().is_empty(),
+            done_res.pending(),
+            held_settled(&*done_res.read(), |done| {
+                now.as_ref()
+                    .is_some_and(|draft| existing_receipt_ok(draft, done))
+            }),
+        )
+    };
+    let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
         live_port.set(port.clone());
         clear(load);
@@ -11588,6 +12241,99 @@ mod tests {
         };
         assert!(!initial_decide_receipt_ok(&decide, "cnt1", &receipt));
         assert!(!initial_flow_receipt_ok(i64::MAX, "cnt1", &receipt));
+        let first = InitialReceipt {
+            id: "cnt1".to_owned(),
+            status: None,
+            version: 2,
+            journal_id: None,
+        };
+        assert!(initial_flow_receipt_ok(0, "cnt1", &first));
+        assert!(initial_flow_receipt_ok(1, "cnt1", &first));
+        assert!(!initial_flow_receipt_ok(0, "cnt2", &first));
+        assert!(!initial_flow_receipt_ok(-1, "cnt1", &first));
+        let stale = InitialReceipt {
+            version: 1,
+            ..first.clone()
+        };
+        assert!(!initial_flow_receipt_ok(0, "cnt1", &stale));
+        assert!(!initial_flow_receipt_ok(2, "cnt1", &first));
+    }
+
+    fn initial_view_sample(available: bool, reason: Option<&str>) -> InitialView {
+        InitialView {
+            company_id: "co1".to_owned(),
+            available,
+            currency: None,
+            document_currency: None,
+            context_key: None,
+            unavailable_reason: reason.map(str::to_owned),
+            can_prepare: false,
+            can_create_warehouse: false,
+            can_create_product: false,
+            selection: InitialSelection::default(),
+            readiness: InitialReadiness {
+                schema_available: false,
+                posting_configured: false,
+                variance_account_available: false,
+                posting_period_available: false,
+            },
+            warehouses: Vec::new(),
+            branches: Vec::new(),
+            products: Vec::new(),
+            record: None,
+            access: Access::none(),
+        }
+    }
+
+    #[test]
+    fn initial_denied_state_hides_prepare_section() {
+        let denied = initial_view_sample(false, Some("stock-authority-required"));
+        assert!(!initial_can_prepare_section(&denied));
+        assert_eq!(
+            initial_note(&denied).as_deref(),
+            Some(
+                "Use a current Stock assignment for the actual Company and branch scope without a department."
+            )
+        );
+        assert!(draft_prepare(
+            &denied,
+            "wh1",
+            "prod1",
+            "2026-09-01",
+            "opening physical count",
+            "25",
+            "10.00",
+            ""
+        )
+        .is_err());
+        let mut schema = initial_view_sample(true, Some("schema-required"));
+        assert!(initial_can_prepare_section(&schema));
+        assert!(initial_note(&schema)
+            .expect("schema note")
+            .contains("not ready"));
+        schema.unavailable_reason = Some("manufacturing-posting-required".to_owned());
+        assert_eq!(
+            initial_note(&schema).as_deref(),
+            Some("Configure the real Manufacturing posting mapping first.")
+        );
+        schema.selection = InitialSelection {
+            warehouse_id: Some("wh1".to_owned()),
+            product_id: Some("prod1".to_owned()),
+            count_date: Some("2026-09-01".to_owned()),
+        };
+        assert!(initial_selection_reviewed(&schema, "wh1", "prod1", "2026-09-01"));
+        assert!(!initial_selection_reviewed(
+            &schema,
+            "wh1",
+            "prod1",
+            "2026-09-02"
+        ));
+        assert_eq!(
+            initial_readiness_word(true, false),
+            "Review selected sources first"
+        );
+        assert_eq!(initial_readiness_word(true, true), "Ready");
+        assert_eq!(initial_readiness_word(false, true), "Not ready");
     }
 
     #[test]
@@ -11880,6 +12626,69 @@ mod tests {
     }
 
     #[test]
+    fn scope_switch_waits_for_uncertain_held_write() {
+        assert!(held_scope_uncertain(true, true, true, false));
+        assert!(held_scope_uncertain(true, true, false, false));
+        assert!(held_scope_uncertain(true, true, true, true));
+        assert!(!held_scope_uncertain(true, true, false, true));
+        assert!(!held_scope_uncertain(true, false, true, false));
+        assert!(!held_scope_uncertain(false, true, true, false));
+        assert!(!held_scope_uncertain(false, false, false, false));
+        assert!(held_settled(
+            &Some(Some(Ok("done".to_owned()))),
+            |done| done == "done"
+        ));
+        assert!(!held_settled(
+            &Some(Some(Ok("done".to_owned()))),
+            |_| false
+        ));
+        assert!(!held_settled(
+            &Some(Some(Err(ManufacturingError::Unavailable(
+                "lost".to_owned()
+            )))),
+            |_: &String| true
+        ));
+        assert!(held_settled(
+            &Some(Some(Err(ManufacturingError::Conflict(
+                "version".to_owned()
+            )))),
+            |_: &String| true
+        ));
+        let unsettled: Option<Option<Result<String, ManufacturingError>>> = None;
+        assert!(!held_settled(&unsettled, |_| true));
+        let src_all = include_str!("screens.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
+        assert_eq!(
+            src_all
+                .matches("let scope_changed = scope_pending && !held_uncertain;")
+                .count(),
+            12
+        );
+        assert_eq!(
+            src_all
+                .matches("let held_uncertain = scope_pending &&")
+                .count(),
+            12
+        );
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn SpecList").nth(1).expect("SpecList");
+        let body = body.split("pub fn SpecRecord(").next().expect("SpecRecord");
+        let pending = body.find("let scope_pending =").expect("scope pending");
+        let held = body.find("held_scope_uncertain(").expect("held review gate");
+        assert!(body[held..held + 80].contains("review_now.is_some(),"));
+        let changed = body
+            .find("let scope_changed = scope_pending && !held_uncertain;")
+            .expect("deferred scope switch");
+        let clear = body.find("review_intent.set(None)").expect("intent clear");
+        assert!(pending < held);
+        assert!(held < changed);
+        assert!(changed < clear);
+        assert!(body.contains("live_port.set(port.clone())"));
+    }
+
+    #[test]
     fn reserve_wanted_retains_held_expiry_for_same_payload() {
         let first = reserve_wanted(
             &None,
@@ -11975,6 +12784,26 @@ mod tests {
             error_line(&ManufacturingError::NotFound),
             "That record was not found."
         );
+    }
+
+    #[test]
+    fn posting_values_require_available_configured_view() {
+        let mut view = unavailable_sample(Some("authority-required"));
+        view.configured = Some(true);
+        assert!(!posting_values_visible(&view));
+        view.available = true;
+        view.unavailable_reason = None;
+        assert!(posting_values_visible(&view));
+        view.configured = Some(false);
+        assert!(!posting_values_visible(&view));
+        view.configured = None;
+        assert!(!posting_values_visible(&view));
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn PostingSettings").nth(1).expect("PostingSettings");
+        let body = body.split("pub fn InitialStockSettings").next().expect("InitialStockSettings");
+        let gate = body.find("if posting_values_visible(page)").expect("values gate");
+        let saved = body.find("Saved Manufacturing mapping").expect("saved mapping");
+        assert!(gate < saved);
     }
 
     #[test]
@@ -12200,6 +13029,46 @@ mod tests {
     }
 
     #[test]
+    fn recommendation_record_access_denied_hides_detail_and_panel() {
+        let src = include_str!("screens.rs");
+        let body = src
+            .split("pub fn RecommendationRecord")
+            .nth(1)
+            .expect("RecommendationRecord");
+        let body = body.split("pub fn OrderRecord").next().expect("OrderRecord");
+        assert_eq!(body.matches("p.access().await").count(), 1);
+        let access_decl = body.find("let access = use_resource").expect("access resource");
+        let record_decl = body.find("let record = use_resource").expect("record resource");
+        assert!(access_decl < record_decl);
+        let guard = body
+            .find("Some(Ok(found)) if found.read")
+            .expect("read guard");
+        let fetch = body
+            .find("p.get_recommendation(&want).await")
+            .expect("recommendation fetch");
+        assert!(guard < fetch);
+        let gate = body.find("let data_visible =").expect("data gate");
+        let detail = body
+            .find("View::Ready(Some(rec)) if data_visible")
+            .expect("detail arm");
+        let fail = body.find("fail_block(error, retry_access)").expect("access fail block");
+        let panel_gate = body.find("if data_visible {").expect("panel gate");
+        let panel = body
+            .find("OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone())")
+            .expect("panel");
+        assert!(gate < detail);
+        assert!(detail < fail);
+        assert!(fail < panel_gate);
+        assert!(panel_gate < panel);
+        assert!(body.contains("let access_pending = access.pending();"));
+        assert!(body.contains("access_failure((*got_access).as_ref())"));
+        assert!(body.contains("View::Ready(None) if access_pending"));
+        assert!(body.contains("View::Ready(None) if access_denied"));
+        assert!(body.contains("View::Ready(None) if access_read"));
+        assert!(!body.contains("access_record"));
+    }
+
+    #[test]
     fn drawer_first_fields_use_autofocus() {
         let src = include_str!("screens.rs");
         let auto = ["auto", "focus: true"].concat();
@@ -12262,7 +13131,7 @@ mod tests {
         assert!(alert < generic);
         assert!(body[..generic].contains("role: \"alert\""));
         assert!(body.contains("Some(Ok(Some(order))) => order_record_matches"));
-        assert!(body.contains("View::Ready(Some(order)) if order_record_matches"));
+        assert!(body.contains("View::Ready(Some(order)) if data_visible"));
         let gate = body.find("if matched && !access_pending {").expect("panel gate");
         let panel = body
             .find("OrderPanel(port.clone(), Some(id.clone())")
@@ -12311,7 +13180,7 @@ mod tests {
             .expect("pending snapshot");
         let gate = body.find("if matched && access_pending").expect("loading gate");
         let panel_gate = body
-            .find("if matched && !access_pending")
+            .find("if matched && !access_pending {")
             .expect("panel gate");
         let panel = body
             .find("OrderPanel(port.clone(), Some(id.clone())")
@@ -12324,6 +13193,75 @@ mod tests {
         assert!(loading < panel_gate - gate);
         let panel_block = &body[panel_gate..panel];
         assert!(!panel_block.contains("Loading…"));
+    }
+
+    #[test]
+    fn order_record_access_failure_hides_loaded_order() {
+        let ok = Ok(Access {
+            read: true,
+            write: false,
+            review: false,
+            role: Some("viewer".to_owned()),
+        });
+        let none = Ok(Access::none());
+        let write_only = Ok(Access {
+            read: false,
+            write: true,
+            review: true,
+            role: Some("planner".to_owned()),
+        });
+        let denied = Err(ManufacturingError::Forbidden);
+        let signed_out = Err(ManufacturingError::Unauthorized);
+        assert!(order_record_data_visible(true, Some(&ok), false));
+        assert!(!order_record_data_visible(true, Some(&none), false));
+        assert!(!order_record_data_visible(true, Some(&write_only), false));
+        assert!(!order_record_data_visible(true, Some(&denied), false));
+        assert!(!order_record_data_visible(true, Some(&signed_out), false));
+        assert!(!order_record_data_visible(true, Some(&ok), true));
+        assert!(!order_record_data_visible(false, Some(&ok), false));
+        assert!(!order_record_data_visible(true, None, false));
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn OrderRecord").nth(1).expect("OrderRecord");
+        let body = body.split("pub fn OrderList").next().expect("OrderList");
+        let gate = body.find("let data_visible =").expect("data gate");
+        let detail = body
+            .find("View::Ready(Some(order)) if data_visible")
+            .expect("detail arm");
+        let panel = body
+            .find("OrderPanel(port.clone(), Some(id.clone())")
+            .expect("panel");
+        assert!(gate < detail);
+        assert!(detail < panel);
+        assert_eq!(body.matches("p.access().await").count(), 1);
+        let access_decl = body
+            .find("let access = use_resource")
+            .expect("access resource");
+        let record_decl = body
+            .find("let record = use_resource")
+            .expect("record resource");
+        assert!(access_decl < record_decl);
+        let read_guard = body
+            .find("Some(Ok(found)) if found.read")
+            .expect("read guard");
+        let fetch = body.find("p.get_order(&want).await").expect("order fetch");
+        assert!(read_guard < fetch);
+        let stale_guard = body
+            .find("if pair_stale(&live, &p, &want) {")
+            .expect("stale guard");
+        assert!(read_guard < stale_guard);
+        assert!(stale_guard < fetch);
+        let pending_arm = body
+            .find("View::Ready(None) if access_pending")
+            .expect("pending arm");
+        let denied_arm = body
+            .find("View::Ready(None) if access_denied")
+            .expect("denied arm");
+        let genuine = body
+            .find("View::Ready(None) if access_read")
+            .expect("genuine arm");
+        assert!(pending_arm < denied_arm);
+        assert!(denied_arm < genuine);
+        assert!(body.contains("View::Ready(None) if access_error.is_some()"));
     }
 
     #[test]
@@ -12441,6 +13379,39 @@ mod tests {
     }
 
     #[test]
+    fn spec_record_section_defaults_to_overview_and_rejects_unknown() {
+        assert_eq!(spec_record_section(None), Some("overview"));
+        assert_eq!(spec_record_section(Some("")), Some("overview"));
+        assert_eq!(spec_record_section(Some("overview")), Some("overview"));
+        assert_eq!(spec_record_section(Some("history")), None);
+        assert_eq!(spec_record_section(Some("Overview")), None);
+        assert_eq!(spec_record_section(Some("composition")), None);
+        assert_eq!(spec_record_section(Some(" overview")), None);
+        assert_eq!(spec_record_section(Some("overview ")), None);
+    }
+
+    #[test]
+    fn spec_record_section_denies_before_delegating_to_shared_renderer() {
+        let src = include_str!("screens.rs");
+        let body = src
+            .split("pub fn SpecRecordSection")
+            .nth(1)
+            .expect("SpecRecordSection");
+        let body = body.split("pub fn OrderPanel").next().expect("OrderPanel");
+        let gate = body
+            .find("spec_record_section(section.as_deref()).is_none()")
+            .expect("section gate");
+        let denied = body.find("Specification not found").expect("denied shell");
+        let shared = body
+            .find("SpecRecord(port, holding_slug, id)")
+            .expect("shared renderer");
+        assert!(gate < denied);
+        assert!(denied < shared);
+        assert!(!body[..shared].contains("get_spec"));
+        assert!(body.contains("aria_label: \"Specification record\""));
+    }
+
+    #[test]
     fn scenario_record_forbidden_suppresses_detail_and_panel() {
         assert!(scenario_record_denied(&ManufacturingError::Forbidden));
         assert!(!scenario_record_denied(&ManufacturingError::Unauthorized));
@@ -12471,13 +13442,228 @@ mod tests {
             .expect("alert");
         assert!(alert < generic);
         assert!(body[..generic].contains("role: \"alert\""));
-        assert!(body.contains("View::Ready(Some(scenario)) if scenario_record_matches"));
+        assert!(body.contains("View::Ready(Some(scenario)) if data_visible"));
         assert!(body.contains("if scope_changed { None }"));
-        let gate = body.find("if matched {").expect("panel gate");
+        assert!(body.contains("scenario_record_matches(Some(scenario.id.as_str()), &id)"));
+        assert!(
+            body.contains("record_data_visible(matched, (*got_access).as_ref(), access_pending)")
+        );
+        let gate = body.find("let data_visible =").expect("data gate");
+        let detail = body
+            .find("View::Ready(Some(scenario)) if data_visible")
+            .expect("detail arm");
+        let panel_gate = body.find("if data_visible {").expect("panel gate");
         let panel = body
             .find("OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone())")
             .expect("panel");
-        assert!(gate < panel);
+        assert!(gate < detail);
+        assert!(detail < panel_gate);
+        assert!(panel_gate < panel);
+        assert_eq!(body.matches("p.access().await").count(), 1);
+        let access_decl = body
+            .find("let access = use_resource")
+            .expect("access resource");
+        let record_decl = body
+            .find("let record = use_resource")
+            .expect("record resource");
+        assert!(access_decl < record_decl);
+        let read_guard = body
+            .find("Some(Ok(found)) if found.read")
+            .expect("read guard");
+        let fetch = body
+            .find("p.get_scenario(&want).await")
+            .expect("scenario fetch");
+        assert!(read_guard < fetch);
+        let pending_arm = body
+            .find("View::Ready(None) if access_pending")
+            .expect("pending arm");
+        let denied_arm = body
+            .find("View::Ready(None) if access_denied")
+            .expect("denied arm");
+        let genuine = body
+            .find("View::Ready(None) if access_read")
+            .expect("genuine arm");
+        assert!(pending_arm < denied_arm);
+        assert!(denied_arm < genuine);
+        assert!(body.contains("&& access_read"));
+    }
+
+    #[test]
+    fn scenario_detail_denied_surfaces_instead_of_unavailable_note() {
+        assert!(scenario_detail_denied(&ManufacturingError::Forbidden));
+        assert!(scenario_detail_denied(&ManufacturingError::Unauthorized));
+        assert!(!scenario_detail_denied(&ManufacturingError::NotFound));
+        assert!(!scenario_detail_denied(&ManufacturingError::Invalid(
+            "planning scenario detail is unavailable here".to_owned()
+        )));
+        assert!(!scenario_detail_denied(&ManufacturingError::Unavailable(
+            "x".to_owned()
+        )));
+        assert!(!scenario_detail_denied(&ManufacturingError::Conflict(
+            "x".to_owned()
+        )));
+        let src = include_str!("screens.rs");
+        assert!(src.matches("scenario_detail_denied(error)").count() >= 2);
+        let body = src.split("pub fn ScenarioRecord").nth(1).expect("ScenarioRecord");
+        let body = body
+            .split("pub fn ScenarioRecordSection")
+            .next()
+            .expect("ScenarioRecordSection");
+        let denied = body
+            .find("View::Fail(error) if scenario_detail_denied(error)")
+            .expect("detail denied arm");
+        body[denied..]
+            .find("fail_block(error, retry_detail)")
+            .expect("detail fail block");
+        let note = body
+            .find("View::Ready(_) | View::Fail(_) => scenario_shortages_note()")
+            .expect("shortages note arm");
+        assert!(denied < note);
+    }
+
+    #[test]
+    fn spec_and_scenario_record_access_failure_hides_loaded_record() {
+        assert!(spec_detail_denied(&ManufacturingError::Forbidden));
+        assert!(spec_detail_denied(&ManufacturingError::Unauthorized));
+        assert!(!spec_detail_denied(&ManufacturingError::NotFound));
+        assert!(!spec_detail_denied(&ManufacturingError::Invalid(
+            "specification detail is unavailable here".to_owned()
+        )));
+        let ok = Ok(Access::none());
+        let denied = Err(ManufacturingError::Forbidden);
+        let signed_out = Err(ManufacturingError::Unauthorized);
+        assert!(record_data_visible(true, Some(&ok), false));
+        assert!(!record_data_visible(true, Some(&denied), false));
+        assert!(!record_data_visible(true, Some(&signed_out), false));
+        assert!(!record_data_visible(true, Some(&ok), true));
+        assert!(!record_data_visible(false, Some(&ok), false));
+        assert!(!record_data_visible(true, None, false));
+        assert_eq!(
+            access_failure(Some(&denied)),
+            Some(ManufacturingError::Forbidden)
+        );
+        assert_eq!(access_failure(Some(&ok)), None);
+        assert_eq!(access_failure(None), None);
+        let src = include_str!("screens.rs");
+        let spec = src.split("pub fn SpecRecord(").nth(1).expect("SpecRecord");
+        let spec = spec.split("pub fn SpecRecordSection").next().expect("SpecRecordSection");
+        let gate = spec.find("let data_visible =").expect("spec data gate");
+        let detail = spec
+            .find("View::Ready(Some(spec)) if data_visible")
+            .expect("spec detail arm");
+        let denied_arm = spec
+            .find("View::Fail(error) if spec_detail_denied(error)")
+            .expect("spec detail denied arm");
+        let note = spec
+            .find("View::Ready(_) | View::Fail(_) => spec_composition_note()")
+            .expect("spec composition note arm");
+        assert!(gate < detail);
+        assert!(detail < denied_arm);
+        assert!(denied_arm < note);
+        assert_eq!(spec.matches("p.access().await").count(), 1);
+        let access_decl = spec
+            .find("let access = use_resource")
+            .expect("access resource");
+        let record_decl = spec
+            .find("let record = use_resource")
+            .expect("record resource");
+        let detail_decl = spec
+            .find("let detail = use_resource")
+            .expect("detail resource");
+        assert!(access_decl < record_decl);
+        assert!(record_decl < detail_decl);
+        let read_guard = spec
+            .find("Some(Ok(found)) if found.read")
+            .expect("read guard");
+        let fetch = spec.find("p.get_spec(&want).await").expect("spec fetch");
+        let detail_fetch = spec
+            .find("p.spec_detail(&want).await")
+            .expect("detail fetch");
+        assert!(read_guard < fetch);
+        assert!(read_guard < detail_fetch);
+        assert_eq!(spec.matches("Some(Ok(found)) if found.read").count(), 4);
+        assert_eq!(
+            spec.matches("if pair_stale(&live, &p, &want) {").count(),
+            2
+        );
+        let stale_guard = spec
+            .find("if pair_stale(&live, &p, &want) {")
+            .expect("stale guard");
+        assert!(read_guard < stale_guard);
+        assert!(stale_guard < fetch);
+        let pending_arm = spec
+            .find("View::Ready(None) if access_pending")
+            .expect("pending arm");
+        let denied_none_arm = spec
+            .find("View::Ready(None) if access_denied")
+            .expect("denied arm");
+        let genuine_arm = spec
+            .find("View::Ready(None) if access_read")
+            .expect("genuine arm");
+        assert!(pending_arm < denied_none_arm);
+        assert!(denied_none_arm < genuine_arm);
+        assert!(spec.contains("View::Ready(None) if access_error.is_some()"));
+        assert!(spec.contains("This record is unavailable in your current work scope."));
+        assert!(!spec.contains("record_data_visible(spec_matched"));
+        assert!(!spec.contains("access_record"));
+        let scenario = src
+            .split("pub fn ScenarioRecord(")
+            .nth(1)
+            .expect("ScenarioRecord");
+        let scenario = scenario
+            .split("pub fn ScenarioRecordSection")
+            .next()
+            .expect("ScenarioRecordSection");
+        let gate = scenario.find("let data_visible =").expect("scenario data gate");
+        let detail = scenario
+            .find("View::Ready(Some(scenario)) if data_visible")
+            .expect("scenario detail arm");
+        let panel = scenario
+            .find("if data_visible {")
+            .expect("scenario panel gate");
+        assert!(gate < detail);
+        assert!(detail < panel);
+    }
+
+    #[test]
+    fn scenario_list_denied_and_failure_show_no_rows_or_create_note() {
+        assert!(!scenario_list_ready(
+            Some(&ManufacturingError::Forbidden),
+            false
+        ));
+        assert!(!scenario_list_ready(
+            Some(&ManufacturingError::Unauthorized),
+            false
+        ));
+        assert!(!scenario_list_ready(
+            Some(&ManufacturingError::Unavailable("x".to_owned())),
+            false
+        ));
+        assert!(!scenario_list_ready(None, true));
+        assert!(scenario_list_ready(None, false));
+        assert!(error_line(&ManufacturingError::Forbidden).contains("permission"));
+        assert!(error_line(&ManufacturingError::Unauthorized).contains("Sign-in required"));
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn ScenarioList").nth(1).expect("ScenarioList");
+        let body = body
+            .split("pub fn ScenarioRecord")
+            .next()
+            .expect("ScenarioRecord");
+        let fail = body
+            .find("View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none())")
+            .expect("list fail arm");
+        let block = body.find("fail_block(error, retry_list)").expect("fail block");
+        let empty = body
+            .find("if !waiting && list_error.is_none() && rows.is_empty()")
+            .expect("empty gate");
+        let gate = body
+            .find("scenario_list_ready(list_error.as_ref(), waiting)")
+            .expect("note gate");
+        let create = body.find("\"New planning scenario\"").expect("create action");
+        assert!(fail < block);
+        assert!(block < empty);
+        assert!(gate < create);
+        assert!(body.contains("p.list_scenarios().await"));
     }
 
     #[test]
@@ -12520,5 +13706,38 @@ mod tests {
         );
         assert!(production_links("acme", false, false).is_empty());
         assert!(production_links("bad/slug", true, true).is_empty());
+    }
+
+    #[test]
+    fn initial_record_retry_refreshes_capability_source() {
+        let src = include_str!("screens.rs");
+        let body = src
+            .split("pub fn InitialStockRecord(")
+            .nth(1)
+            .expect("InitialStockRecord");
+        let body = body.split("fn page_currency").next().expect("page_currency");
+        let retry_dec = body
+            .split("let retry_dec = Callback::new")
+            .nth(1)
+            .expect("retry_dec");
+        let retry_dec = retry_dec.split("let retry_assign").next().expect("retry_assign");
+        assert!(retry_dec.contains("let mut s = source;"), "{retry_dec}");
+        let retry_assign = body
+            .split("let retry_assign = Callback::new")
+            .nth(1)
+            .expect("retry_assign");
+        let retry_assign = retry_assign
+            .split("let record_now")
+            .next()
+            .expect("record_now");
+        assert!(
+            retry_assign.contains("let mut s = flow_source;"),
+            "{retry_assign}"
+        );
+        let receipt = body
+            .split("if let Some(done) = &assign_receipt")
+            .nth(1)
+            .expect("assign receipt");
+        assert!(receipt.contains("\"Reload flow\""), "{receipt}");
     }
 }

@@ -1,7 +1,11 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use dioxus::dioxus_vdom;
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::prelude::{Element, Props, VirtualDom};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_manufacturing_product_ui::port::{
     Access, CalculateScenario, CalendarCommand, CalendarDay, CompleteOperation, CreateSpec,
@@ -19,7 +23,8 @@ use erpx_manufacturing_product_ui::port::{
     ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
-    Pick, POSTING_ROLES, PREP_CATEGORIES, PREP_CONTROLS, PrepDone, PrepIntent,
+    Pick, POSTING_ROLES, PREP_CATEGORIES, PREP_CONTROLS, PrepDone, PrepIntent, ScenarioRecord,
+    ScenarioRecordSection,
     active_resource_count, allowed_order_actions, approved_specs, calendar_expected, calendar_for,
     calendar_receipt_ok, can_cancel, can_cancel_order, can_discard, can_scrap_order, create_note,
     date_ok,
@@ -31,19 +36,25 @@ use erpx_manufacturing_product_ui::screens::{
     existing_note, existing_receipt_ok, find_order, find_recommendation, find_resource,
     find_scenario, find_spec,
     initial_action_label, initial_actions, initial_decide_receipt_ok, initial_expected_status,
-    initial_flow_receipt_ok, initial_master_receipt_ok, initial_note, initial_prepare_note,
+    initial_can_prepare_section, initial_flow_receipt_ok, initial_master_receipt_ok, initial_note,
+    initial_prepare_note,
     initial_prepare_receipt_ok, open_order_count, order_access_ok, order_action_label,
     order_actions, order_actions_for, order_current, order_event_rows, order_expected_status,
-    order_note, order_record_denied, order_record_matches, order_rows, pick_order,
+    order_note, order_record_data_visible, order_record_denied, order_record_matches,
+    order_record_section, order_rows, pick_order,
     pick_recommendation, pick_resource, pick_scenario,
     pick_spec,
     posting_account_name, posting_config_value, posting_note, posting_options, posting_receipt_ok,
+    posting_refs_note, posting_seed, posting_seed_same_company, posting_seed_stale,
     prep_note, prep_receipt_ok, profile_decision_actions, profile_options, profiles_note,
     proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, rec_review_note,
     HOLD_BLOCKED_TEXT, HoldDecision, ambiguous, hold_decision, reserve_expiry, resource_access_ok,
     resource_create_receipt_ok, resource_note, resource_rows,
     resource_update_receipt_ok, retryable, review_access_ok, review_actions, scenario_cancel_note,
-    scenario_rows, scenario_totals, selection_draft, spec_review_note, spec_rows,
+    scenario_detail_denied, scenario_record_denied, scenario_record_matches,
+    scenario_record_section, scenario_rows, scenario_totals, selection_draft, spec_detail_denied,
+    spec_record_section, spec_review_note,
+    spec_rows, panel_uncertain,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1339,6 +1350,73 @@ fn discard_waits_for_definite_answer_before_new_key() {
 }
 
 #[test]
+fn failed_mutation_retry_reuses_key_and_keeps_selection_after_permission_loss() {
+    let draft = spec_draft();
+    let (port, down) = down_port();
+    let err = run(port.create_spec(&draft, "key-retry-2001")).expect_err("lost mutation");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(retryable(&err));
+    assert!(ambiguous(&err));
+    let uncertain = panel_uncertain(false, false, Some(&err));
+    assert!(uncertain);
+    let prior = Some(draft.clone());
+    assert_eq!(
+        hold_decision(&prior, &draft, "key-retry-2001", uncertain),
+        HoldDecision::Reuse
+    );
+    let mut changed = draft.clone();
+    changed.name = "Widget B".to_owned();
+    assert_eq!(
+        hold_decision(&prior, &changed, "key-retry-2001", uncertain),
+        HoldDecision::Blocked
+    );
+    assert!(!can_discard(Some(&err), false));
+    let (port, retried) =
+        ok_port(r#"{"data":{"id":"mfg-spec-key-retry-2001","status":"draft","version":1},"context":{}}"#);
+    let done = run(port.create_spec(&draft, "key-retry-2001")).expect("retry with held key");
+    assert_eq!(done.id, "mfg-spec-key-retry-2001");
+    let lost_calls = down.calls();
+    let retry_calls = retried.calls();
+    assert_eq!(lost_calls.len(), 1);
+    assert_eq!(retry_calls.len(), 1);
+    assert_eq!(lost_calls[0].0, retry_calls[0].0);
+    assert_eq!(
+        header(&retry_calls[0].2, "idempotency-key"),
+        Some("key-retry-2001")
+    );
+    let (port, refused_calls) = err_port(403, "FORBIDDEN", "No access");
+    let refused = run(port.create_spec(&draft, "key-retry-2001")).expect_err("refused mutation");
+    assert_eq!(refused, ManufacturingError::Forbidden);
+    assert!(retryable(&refused));
+    assert!(!ambiguous(&refused));
+    assert_eq!(refused_calls.calls().len(), 1);
+    let released = panel_uncertain(false, false, Some(&refused));
+    assert!(!released);
+    assert_eq!(
+        hold_decision(&prior, &draft, "key-retry-2001", released),
+        HoldDecision::Fresh
+    );
+    assert!(can_discard(Some(&refused), false));
+    let mut mock = Mock::sample();
+    let page = run(mock.list_specs()).expect("spec page before permission loss");
+    assert_eq!(
+        pick_spec(&page, "spec1"),
+        Pick::Show("spec1".to_owned())
+    );
+    mock.access = Access::none();
+    let after = run(mock.list_specs()).expect("spec page after permission loss");
+    assert!(!after.access.write);
+    assert_eq!(
+        pick_spec(&after, "spec1"),
+        Pick::Show("spec1".to_owned())
+    );
+    assert!(find_spec(&after, "spec1").is_some());
+}
+
+#[test]
 fn mock_failure_surfaces_error() {
     let mut mock = Mock::sample();
     mock.fail = Some(ManufacturingError::Unavailable("down".to_owned()));
@@ -1865,6 +1943,88 @@ fn http_get_records_denied_is_error_not_none() {
     let err = run(port.list_scenario_recommendations("scn1"))
         .expect_err("denied scenario recommendations must fail");
     assert_eq!(err, ManufacturingError::Unauthorized);
+}
+
+#[test]
+fn http_scenario_detail_denied_and_stale_id_never_return_shortages() {
+    let workspace = r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[{"product_id":"mat1","required_milli":5000,"available_milli":2000,"incoming_milli":1000,"shortage_milli":2000}]}]}}"#;
+    let port = http(Rec::new(200, workspace));
+    let detail = run(port.scenario_detail("scn1")).expect("current scenario detail");
+    assert_eq!(detail.scenario_id, "scn1");
+    assert_eq!(detail.shortages.len(), 1);
+    assert_eq!(detail.shortages[0].product_id, "mat1");
+    let port = http(Rec::new(200, workspace));
+    let stale = run(port.scenario_detail("scn-old"))
+        .expect_err("stale scenario detail must fail");
+    assert_eq!(stale, ManufacturingError::NotFound);
+    assert!(!scenario_detail_denied(&stale));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let denied = run(port.scenario_detail("scn1"))
+        .expect_err("unauthorized scenario detail must fail");
+    assert_eq!(denied, ManufacturingError::Unauthorized);
+    assert!(scenario_detail_denied(&denied));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let forbidden = run(port.scenario_detail("scn1"))
+        .expect_err("forbidden scenario detail must fail");
+    assert_eq!(forbidden, ManufacturingError::Forbidden);
+    assert!(scenario_detail_denied(&forbidden));
+    let port = http(Rec::down("connection refused"));
+    let down = run(port.scenario_detail("scn1"))
+        .expect_err("failed scenario detail reload must fail");
+    assert_eq!(
+        down,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(!scenario_detail_denied(&down));
+}
+
+#[test]
+fn http_spec_detail_denied_and_stale_id_never_return_lines() {
+    let workspace = r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"lines":[{"specification_id":"spec1","product_id":"mat1","quantity_milli":5000,"substitution_group":null,"ordinal":0}],"operations":[]}]}}"#;
+    let port = http(Rec::new(200, workspace));
+    let detail = run(port.spec_detail("spec1")).expect("current spec detail");
+    assert_eq!(detail.specification_id, "spec1");
+    assert_eq!(detail.lines.len(), 1);
+    assert_eq!(detail.lines[0].product_id, "mat1");
+    assert_eq!(detail.lines[0].quantity_milli, 5000);
+    let port = http(Rec::new(200, workspace));
+    let stale = run(port.spec_detail("spec-old"))
+        .expect_err("stale spec detail must fail");
+    assert_eq!(
+        stale,
+        ManufacturingError::Unavailable("specification id mismatch".to_owned())
+    );
+    assert!(!spec_detail_denied(&stale));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let denied = run(port.spec_detail("spec1"))
+        .expect_err("unauthorized spec detail must fail");
+    assert_eq!(denied, ManufacturingError::Unauthorized);
+    assert!(spec_detail_denied(&denied));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let forbidden = run(port.spec_detail("spec1"))
+        .expect_err("forbidden spec detail must fail");
+    assert_eq!(forbidden, ManufacturingError::Forbidden);
+    assert!(spec_detail_denied(&forbidden));
+    let port = http(Rec::down("connection refused"));
+    let down = run(port.spec_detail("spec1"))
+        .expect_err("failed spec detail reload must fail");
+    assert_eq!(
+        down,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    assert!(!spec_detail_denied(&down));
 }
 
 #[test]
@@ -2987,7 +3147,7 @@ fn http_reserve_and_issue_post_real_commands() {
 fn http_report_qc_rework_complete_post_real_commands() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr-report"},"context":{}}"#,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
     );
     let port = http(rec.clone());
     let report = ReportOrder {
@@ -2999,6 +3159,7 @@ fn http_report_qc_rework_complete_post_real_commands() {
     let done = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-001"))
         .expect("report order");
     assert_eq!(done.status, "awaiting_qc");
+    assert_eq!(done.journal_id, None);
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -3119,6 +3280,19 @@ fn http_order_execution_receipts_bind_status_version_and_id() {
     let err = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-002"))
         .expect_err("wrong version must fail");
     assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr-report"},"context":{}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-9001"))
+        .expect_err("journaled production receipt must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned()
+        )
+    );
     let rec = Rec::new(403, r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#);
     let port = http(rec);
     let err = run(port.pass_qc_order("ord1", 4, "qc passed", None, &[], "key-passqc-0002"))
@@ -3341,28 +3515,91 @@ fn http_pages_carry_context_permissions_and_role() {
 #[test]
 fn http_access_defaults_to_none_without_permissions() {
     let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
-    let port = http(rec);
+    let port = http(rec.clone());
     let page = run(port.list_specs()).expect("page");
     assert_eq!(page.access, Access::none());
-    assert_eq!(run(port.access()).expect("cached none"), Access::none());
+    let error = run(port.access()).expect_err("empty context access");
+    assert!(matches!(error, ManufacturingError::Unavailable(_)));
+    let retry = run(port.access()).expect_err("empty context retry");
+    assert!(matches!(retry, ManufacturingError::Unavailable(_)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications"
+    );
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders"
+    );
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders"
+    );
     let rec = Rec::new(
         200,
         r#"{"data":{"specifications":[]},"context":{"role":"planner"}}"#,
     );
-    let port = http(rec);
+    let port = http(rec.clone());
     let page = run(port.list_specs()).expect("page without permissions");
     assert_eq!(page.access, Access::none());
+    let error = run(port.access()).expect_err("role only access");
+    assert!(matches!(error, ManufacturingError::Unavailable(_)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders"
+    );
 }
 
 #[test]
 fn http_access_does_not_leak_between_ports() {
-    let body = r#"{"data":{"specifications":[]},"context":{"permissions":["records.write"],"role":"planner"}}"#;
-    let rec_a = Rec::new(200, body);
-    let rec_b = Rec::new(200, body);
-    let port_a = http(rec_a);
-    let port_b = http(rec_b);
-    assert!(run(port_a.list_specs()).expect("page a").access.can_write());
-    assert_eq!(run(port_b.access()).expect("fresh port b"), Access::none());
+    let rec_a = Rec::new(
+        200,
+        r#"{"data":{"specifications":[]},"context":{"permissions":["records.write"],"role":"planner"}}"#,
+    );
+    let rec_b = Rec::new(
+        200,
+        r#"{"data":{"orders":[]},"context":{"permissions":["records.review"],"role":"reviewer"}}"#,
+    );
+    let port_a = http(rec_a.clone());
+    let port_b = http(rec_b.clone());
+    let stamp_a = Access {
+        read: false,
+        write: true,
+        review: false,
+        role: Some("planner".to_owned()),
+    };
+    let page_a = run(port_a.list_specs()).expect("page a");
+    assert_eq!(page_a.access, stamp_a);
+    assert!(page_a.access.can_write());
+    assert!(!page_a.access.read);
+    let stamp_b = Access {
+        read: false,
+        write: false,
+        review: true,
+        role: Some("reviewer".to_owned()),
+    };
+    assert_eq!(
+        run(port_b.access()).expect("fresh port b primes own orders"),
+        stamp_b
+    );
+    assert!(!stamp_b.read);
+    let calls_b = rec_b.calls();
+    assert_eq!(calls_b.len(), 1);
+    assert_eq!(calls_b[0].0, "GET");
+    assert_eq!(
+        calls_b[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders"
+    );
+    assert_eq!(run(port_a.access()).expect("port a warm"), stamp_a);
+    assert_eq!(rec_a.calls().len(), 1);
+    assert_eq!(run(port_b.access()).expect("port b warm"), stamp_b);
+    assert_eq!(rec_b.calls().len(), 1);
 }
 
 #[test]
@@ -5113,6 +5350,22 @@ fn order_record_view_exposes_only_the_routed_order_in_scope() {
     assert!(!order_record_denied(&down));
 }
 
+#[test]
+fn http_get_order_rejects_reply_without_read_grant() {
+    let granted = r#"{"data":{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1700000000000},"context":{"permissions":["records.read"],"role":"planner"}}"#;
+    let port = http(Rec::new(200, granted));
+    let found = run(port.get_order("ord1"))
+        .expect("granted order read")
+        .expect("order present with read grant");
+    assert_eq!(found.id, "ord1");
+    let ungranted = r#"{"data":{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1700000000000},"context":{"permissions":["records.write"],"role":"planner"}}"#;
+    let port = http(Rec::new(200, ungranted));
+    let err = run(port.get_order("ord1"))
+        .expect_err("reply without read grant must fail");
+    assert_eq!(err, ManufacturingError::Forbidden);
+    assert!(order_record_denied(&err));
+}
+
 fn posting_data(key: &str) -> String {
     format!(
         r#"{{"companyId":"co1","available":true,"configured":false,"version":0,"canConfigure":true,"contextKey":"{key}","configuration":null,"charts":[{{"id":"chart1","name":"Main THB chart","baseCurrency":"THB"}}],"accounts":[{{"id":"acct1","chartId":"chart1","code":"1001","name":"Receivable","category":"asset","currency":"THB","controlKind":"receivable"}}],"expectedSalesDefaults":{{"id":"defaults1","version":2}},"requiresApprovedDefaults":true,"unsupportedExistingMapping":false,"unavailableReason":null}}"#
@@ -5762,6 +6015,66 @@ fn http_initial_masters_and_flow_paths() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/cnt1/flow"
     );
+}
+
+#[test]
+fn http_assign_initial_flow_first_assignment_wire_scope_and_denials() {
+    let assign = FlowAssign {
+        step_key: "approve".to_owned(),
+        user_id: "user-2".to_owned(),
+        expected_version: 0,
+        record_version: 2,
+        reason: "hand to approver please".to_owned(),
+    };
+    let (port, rec) = ok_port(r#"{"data":{"id":"cnt1","version":2}}"#);
+    let done = run(port.assign_initial_flow("cnt1", &assign, "key-initial-2008"))
+        .expect("first flow assignment");
+    assert_eq!(done.id, "cnt1");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    for needle in [
+        r#""stepKey":"approve""#,
+        r#""userId":"user-2""#,
+        r#""expectedVersion":0"#,
+        r#""recordVersion":2"#,
+        r#""reason":"hand to approver please""#,
+        r#""saveDefault":false"#,
+    ] {
+        assert!(calls[0].0.contains(needle), "missing {needle} in {}", calls[0].0);
+    }
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/cnt1/flow"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-initial-2008"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    let (port, rec) = ok_port(r#"{"data":{"id":"cnt2","version":2}}"#);
+    let err = run(port.assign_initial_flow("cnt1", &assign, "key-initial-2009"))
+        .expect_err("foreign flow receipt must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "malformed initial physical stock flow receipt".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let (port, rec) = down_port();
+    let err = run(port.assign_initial_flow("cnt1", &assign, "key-initial-2010"))
+        .expect_err("down write outcome must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/initial-physical-stock/cnt1/flow"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-initial-2010"));
 }
 
 #[test]
@@ -7071,4 +7384,363 @@ fn mock_prep_profiles_existing_paths_and_forbidden_gate() {
         run(denied.confirm_existing(&draft, "key-mock-7406")).expect_err("denied existing must fail"),
         ManufacturingError::Forbidden
     );
+}
+
+#[test]
+fn order_record_section_defaults_overview_and_visibility_fails_closed() {
+    assert_eq!(order_record_section(None), Some("overview"));
+    assert_eq!(order_record_section(Some("")), Some("overview"));
+    assert_eq!(order_record_section(Some("overview")), Some("overview"));
+    assert_eq!(order_record_section(Some("history")), None);
+    assert_eq!(order_record_section(Some("Overview")), None);
+    assert_eq!(order_record_section(Some(" overview")), None);
+    let access = Access {
+        read: true,
+        write: true,
+        review: true,
+        role: Some("planner".to_owned()),
+    };
+    let granted = Ok(access);
+    assert!(order_record_data_visible(true, Some(&granted), false));
+    assert!(!order_record_data_visible(true, Some(&granted), true));
+    assert!(!order_record_data_visible(true, None, false));
+    let denied = Err(ManufacturingError::Forbidden);
+    assert!(!order_record_data_visible(true, Some(&denied), false));
+    let stale = order_record_matches(Some("ord1"), "ord2");
+    assert!(!stale);
+    assert!(!order_record_data_visible(stale, Some(&granted), false));
+}
+
+#[test]
+fn spec_record_section_defaults_overview_and_forbidden_read_fails_closed() {
+    assert_eq!(spec_record_section(None), Some("overview"));
+    assert_eq!(spec_record_section(Some("")), Some("overview"));
+    assert_eq!(spec_record_section(Some("overview")), Some("overview"));
+    assert_eq!(spec_record_section(Some("composition")), None);
+    assert_eq!(spec_record_section(Some("Overview")), None);
+    assert_eq!(spec_record_section(Some("overview ")), None);
+    let mock = Mock::sample();
+    let loaded = run(mock.get_spec("spec2"))
+        .expect("spec read")
+        .expect("routed spec present");
+    assert_eq!(loaded.id, "spec2");
+    assert_ne!(loaded.id, "spec1");
+    assert_eq!(run(mock.get_spec("")).expect("empty read"), None);
+    let mut denied = Mock::sample();
+    denied.fail = Some(ManufacturingError::Forbidden);
+    assert_eq!(
+        run(denied.get_spec("spec1")).expect_err("denied spec read must fail"),
+        ManufacturingError::Forbidden
+    );
+}
+
+#[test]
+fn scenario_record_identity_section_and_denied_gate() {
+    assert_eq!(scenario_record_section(None), Some("overview"));
+    assert_eq!(scenario_record_section(Some("")), Some("overview"));
+    assert_eq!(scenario_record_section(Some("overview")), Some("overview"));
+    assert_eq!(scenario_record_section(Some("shortages")), None);
+    assert_eq!(scenario_record_section(Some("Overview")), None);
+    assert_eq!(scenario_record_section(Some(" overview")), None);
+    assert!(scenario_record_matches(Some("scn1"), "scn1"));
+    assert!(!scenario_record_matches(Some("scn1"), "scn2"));
+    assert!(!scenario_record_matches(Some("scn1"), ""));
+    assert!(!scenario_record_matches(None, "scn1"));
+    assert!(scenario_record_denied(&ManufacturingError::Forbidden));
+    assert!(!scenario_record_denied(&ManufacturingError::Unauthorized));
+    assert!(!scenario_record_denied(&ManufacturingError::Unavailable(
+        "down".to_owned()
+    )));
+    let mock = Mock::sample();
+    let loaded = run(mock.get_scenario("scn1"))
+        .expect("scenario read")
+        .expect("routed scenario present");
+    assert!(scenario_record_matches(Some(loaded.id.as_str()), "scn1"));
+    assert!(!scenario_record_matches(Some(loaded.id.as_str()), "scn2"));
+}
+
+#[test]
+fn initial_stock_record_identity_and_prepare_section_gate() {
+    let mock = Mock::sample();
+    let settings = run(mock.initial_view(&InitialSelection::default())).expect("settings view");
+    assert!(settings.record.is_none());
+    assert!(initial_can_prepare_section(&settings));
+    let record_page = run(mock.initial_record("cnt1")).expect("record view");
+    let record = record_page.record.clone().expect("routed record present");
+    assert_eq!(record.id, "cnt1");
+    assert!(!initial_can_prepare_section(&record_page));
+    let flow = run(mock.initial_flow("cnt1")).expect("record flow");
+    assert_eq!(flow.record_id, "cnt1");
+    assert_ne!(flow.record_id, "cnt2");
+    let other = run(mock.initial_record("gone")).expect("other record view");
+    assert!(other.record.is_none());
+    let mut denied = Mock::sample();
+    denied.fail = Some(ManufacturingError::Forbidden);
+    assert_eq!(
+        run(denied.initial_record("cnt1")).expect_err("denied record read must fail"),
+        ManufacturingError::Forbidden
+    );
+    assert_eq!(
+        run(denied.initial_flow("cnt1")).expect_err("denied flow read must fail"),
+        ManufacturingError::Forbidden
+    );
+}
+
+#[test]
+fn posting_settings_refs_and_seed_staleness_after_navigation() {
+    let view = posting_sample();
+    assert!(posting_refs_note(&view).is_none());
+    let seed = posting_seed(&view);
+    assert!(!posting_seed_stale(&seed, &view));
+    assert!(posting_seed_same_company(&seed, &view));
+    let mut incomplete = view.clone();
+    incomplete.accounts.truncate(8);
+    assert!(posting_refs_note(&incomplete)
+        .expect("refs note")
+        .contains("nine roles"));
+    let mut no_charts = view.clone();
+    no_charts.charts.clear();
+    assert!(posting_refs_note(&no_charts).is_some());
+    let mut unavailable = view.clone();
+    unavailable.available = false;
+    assert!(posting_refs_note(&unavailable).is_none());
+    let mut navigated = view.clone();
+    navigated.company_id = "co2".to_owned();
+    assert!(posting_seed_stale(&seed, &navigated));
+    assert!(!posting_seed_same_company(&seed, &navigated));
+    let mut rescoped = view;
+    rescoped.context_key = Some("b".repeat(64));
+    assert!(posting_seed_stale(&seed, &rescoped));
+    assert!(posting_seed_same_company(&seed, &rescoped));
+    let mut denied = Mock::sample();
+    denied.fail = Some(ManufacturingError::Forbidden);
+    assert_eq!(
+        run(denied.posting_view()).expect_err("denied posting settings must fail"),
+        ManufacturingError::Forbidden
+    );
+}
+
+#[derive(Clone)]
+struct Port(Arc<dyn ManufacturingPort>);
+
+impl PartialEq for Port {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, Props)]
+struct ScnProps {
+    port: Port,
+    slug: String,
+    first_id: String,
+    second_id: String,
+    first_section: Option<String>,
+    second_section: Option<String>,
+    gate: Arc<AtomicBool>,
+}
+
+impl PartialEq for ScnProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port
+            && self.slug == other.slug
+            && self.first_id == other.first_id
+            && self.second_id == other.second_id
+            && self.first_section == other.first_section
+            && self.second_section == other.second_section
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn flipped(props: &ScnProps) -> bool {
+    props.gate.load(Ordering::Relaxed)
+}
+
+fn scn_root(props: ScnProps) -> Element {
+    let id = if flipped(&props) {
+        props.second_id.clone()
+    } else {
+        props.first_id.clone()
+    };
+    ScenarioRecord(props.port.0, props.slug.clone(), id)
+}
+
+fn scn_section_root(props: ScnProps) -> Element {
+    let (id, section) = if flipped(&props) {
+        (
+            props.second_id.clone(),
+            props.second_section.clone(),
+        )
+    } else {
+        (
+            props.first_id.clone(),
+            props.first_section.clone(),
+        )
+    };
+    ScenarioRecordSection(props.port.0, props.slug.clone(), id, section)
+}
+
+#[derive(Default)]
+struct Shown {
+    texts: Vec<String>,
+}
+
+impl Shown {
+    fn has(&self, needle: &str) -> bool {
+        self.texts.iter().any(|text| text.contains(needle))
+    }
+}
+
+fn collect(out: &mut Shown, mutations: &Mutations) {
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                out.texts.push(value.clone());
+            }
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => out.texts.push(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn settle(dom: &mut VirtualDom, out: &mut Shown) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(out, &mutations);
+        if done {
+            break;
+        }
+    }
+    let rebuilt = dom.rebuild_to_vec();
+    collect(out, &rebuilt);
+}
+
+fn scn_props(
+    mock: Mock,
+    first_id: &str,
+    second_id: &str,
+    first_section: Option<&str>,
+    second_section: Option<&str>,
+) -> ScnProps {
+    ScnProps {
+        port: Port(Arc::new(mock) as Arc<dyn ManufacturingPort>),
+        slug: "acme".to_owned(),
+        first_id: first_id.to_owned(),
+        second_id: second_id.to_owned(),
+        first_section: first_section.map(|section| section.to_owned()),
+        second_section: second_section.map(|section| section.to_owned()),
+        gate: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn show(root: fn(ScnProps) -> Element, props: ScnProps) -> Shown {
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut out = Shown::default();
+    collect(&mut out, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut out);
+    out
+}
+
+fn play(root: fn(ScnProps) -> Element, props: ScnProps) -> (Shown, Shown) {
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut first = Shown::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut second = Shown::default();
+    settle(&mut dom, &mut second);
+    (first, second)
+}
+
+fn two_scenarios() -> Mock {
+    let mut mock = Mock::sample();
+    mock.scenarios.push(Scenario {
+        id: "scn2".to_owned(),
+        specification_id: "spec1".to_owned(),
+        specification_version: 3,
+        demand_quantity_milli: 2_500,
+        due_date: "2026-09-05".to_owned(),
+        capacity_minutes: 240,
+        state: "calculated".to_owned(),
+        version: 1,
+        shortage_count: 0,
+    });
+    mock
+}
+
+#[test]
+fn scenario_record_forbidden_shows_scope_alert_without_detail() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ManufacturingError::Forbidden);
+    let shown = show(scn_root, scn_props(mock, "scn1", "scn1", None, None));
+    assert!(
+        shown.has("This record is unavailable in your current work scope."),
+        "texts {:?}",
+        shown.texts
+    );
+    for needle in [
+        "Demand quantity",
+        "2026-09-01",
+        "Planning scenario not found",
+        "No permission",
+        "Cancel scenario",
+    ] {
+        assert!(!shown.has(needle), "unexpected {needle:?} in {:?}", shown.texts);
+    }
+}
+
+#[test]
+fn scenario_section_forbidden_and_navigation_drop_stale_detail() {
+    let mut denied = Mock::sample();
+    denied.fail = Some(ManufacturingError::Forbidden);
+    let shown = show(
+        scn_section_root,
+        scn_props(denied, "scn1", "scn1", Some("overview"), Some("overview")),
+    );
+    assert!(
+        shown.has("This record is unavailable in your current work scope."),
+        "texts {:?}",
+        shown.texts
+    );
+    assert!(!shown.has("Demand quantity"), "texts {:?}", shown.texts);
+    assert!(!shown.has("Planning scenario not found"), "texts {:?}", shown.texts);
+    let (first, second) = play(
+        scn_section_root,
+        scn_props(
+            two_scenarios(),
+            "scn1",
+            "scn1",
+            Some("overview"),
+            Some("history"),
+        ),
+    );
+    assert!(
+        first.has("Demand quantity") && first.has("2026-09-01") && first.has("spec1 · v3"),
+        "texts {:?}",
+        first.texts
+    );
+    assert!(!first.has("Planning scenario not found"), "texts {:?}", first.texts);
+    assert!(second.has("Planning scenario not found"), "texts {:?}", second.texts);
+    assert!(!second.has("Demand quantity"), "texts {:?}", second.texts);
+    assert!(!second.has("2026-09-01"), "texts {:?}", second.texts);
+    let (first, second) = play(
+        scn_section_root,
+        scn_props(
+            two_scenarios(),
+            "scn1",
+            "scn2",
+            Some("overview"),
+            Some("overview"),
+        ),
+    );
+    assert!(first.has("2026-09-01"), "texts {:?}", first.texts);
+    assert!(second.has("2026-09-05"), "texts {:?}", second.texts);
+    assert!(!second.has("2026-09-01"), "texts {:?}", second.texts);
 }

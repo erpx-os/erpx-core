@@ -21,5 +21,6 @@ pub use port::{
 pub use screens::{
     ExistingPostingSetup, InitialStockRecord, InitialStockSettings, ManufacturingHome,
     ManufacturingSettings, OrderList, OrderPanel, OrderRecord, PostingPreparation,
-    PostingSettings, ResourceList, ScenarioList, ScenarioRecord, SpecList, SpecRecord,
+    PostingSettings, ResourceList, ScenarioList, ScenarioRecord, ScenarioRecordSection,
+    scenario_record_section, SpecList, SpecRecord,
 };

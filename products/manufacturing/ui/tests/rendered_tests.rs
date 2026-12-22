@@ -13,15 +13,18 @@ use erpx_manufacturing_product_ui::port::{
     Access, ExistingSales, ExistingView, FlowAssign, Fut, InitialBranch, InitialDecision,
     InitialFlow, InitialFlowStep, InitialProduct, InitialReadiness, InitialReceipt, InitialRecord,
     InitialSelection, InitialView, InitialWarehouse, ManufacturingError, ManufacturingPort,
-    MasterProduct, MasterWarehouse, Order, OrderEvent, OrderEventPage, OrderPage, PostingAccount,
-    PostingChart, PostingCommand, PostingConfig, PostingDefaults, PostingInput, PostingView,
-    PrepareInitial, PrepRate, PrepView, ProfileView, Recommendation, RecommendationPage, Resource,
-    ResourcePage, Scenario, ScenarioPage, Spec, SpecPage,
+    MasterProduct, MasterWarehouse, Order, OrderCommand, OrderEvent, OrderEventPage, OrderPage,
+    PostingAccount, PostingChart, PostingCommand, PostingConfig, PostingDefaults, PostingInput,
+    PostingView, PrepareInitial, PrepRate, PrepView, ProfileView, Recommendation,
+    RecommendationPage, ReportOrder, Resource,
+    ResourcePage, Scenario, ScenarioDetail, ScenarioPage, ScenarioShortage, Spec, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
     ExistingPostingSetup, InitialStockRecord, InitialStockSettings, ManufacturingHome,
-    ManufacturingSettings, OrderList, OrderPanel, OrderRecord, PostingPreparation, PostingSettings,
-    RecommendationRecord, ResourceList, ScenarioList, ScenarioRecord, SpecList, SpecRecord,
+    ManufacturingSettings, OrderList, OrderPanel, OrderRecord, OrderRecordSection,
+    PostingPreparation, PostingSettings,
+    RecommendationRecord, ResourceList, ScenarioList, ScenarioRecord, ScenarioRecordSection,
+    SpecList, SpecRecord, SpecRecordSection,
 };
 
 #[derive(Clone)]
@@ -38,6 +41,7 @@ struct RootProps {
     port: Port,
     slug: String,
     id: String,
+    section: Option<String>,
 }
 
 fn home(props: RootProps) -> Element {
@@ -58,6 +62,18 @@ fn scenarios(props: RootProps) -> Element {
 
 fn scenario(props: RootProps) -> Element {
     ScenarioRecord(props.port.0, props.slug, props.id)
+}
+
+fn scenario_section(props: RootProps) -> Element {
+    ScenarioRecordSection(props.port.0, props.slug, props.id, props.section)
+}
+
+fn spec_section(props: RootProps) -> Element {
+    SpecRecordSection(props.port.0, props.slug, props.id, props.section)
+}
+
+fn order_section(props: RootProps) -> Element {
+    OrderRecordSection(props.port.0, props.slug, props.id, props.section)
 }
 
 fn recommendation(props: RootProps) -> Element {
@@ -241,7 +257,14 @@ fn props(fake: Fake, id: &str) -> RootProps {
         port: Port(fake.arc()),
         slug: "acme".to_owned(),
         id: id.to_owned(),
+        section: None,
     }
+}
+
+fn section_props(fake: Fake, id: &str, section: Option<&str>) -> RootProps {
+    let mut out = props(fake, id);
+    out.section = section.map(|s| s.to_owned());
+    out
 }
 
 struct Fake {
@@ -263,6 +286,14 @@ struct Fake {
     decide_keys: Arc<Mutex<Vec<String>>>,
     decide_fail: Arc<Mutex<Option<ManufacturingError>>>,
     decide_latch: Option<Arc<Latch>>,
+    access_fail: Option<ManufacturingError>,
+    access_fail_live: Arc<Mutex<Option<ManufacturingError>>>,
+    access_latch: Option<Arc<Latch>>,
+    detail_fail: Option<ManufacturingError>,
+    detail_latch: Option<Arc<Latch>>,
+    report_log: Arc<Mutex<Vec<ReportOrder>>>,
+    report_fail: Arc<Mutex<Option<ManufacturingError>>>,
+    extra_events: Arc<Mutex<Vec<OrderEvent>>>,
 }
 
 fn initial_rendered() -> InitialView {
@@ -613,6 +644,14 @@ impl Fake {
             decide_keys: Arc::new(Mutex::new(Vec::new())),
             decide_fail: Arc::new(Mutex::new(None)),
             decide_latch: None,
+            access_fail: None,
+            access_fail_live: Arc::new(Mutex::new(None)),
+            access_latch: None,
+            detail_fail: None,
+            detail_latch: None,
+            report_log: Arc::new(Mutex::new(Vec::new())),
+            report_fail: Arc::new(Mutex::new(None)),
+            extra_events: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -676,7 +715,20 @@ impl Fake {
 impl ManufacturingPort for Fake {
     fn access<'a>(&'a self) -> Fut<'a, Access> {
         let access = self.access.clone();
-        Box::pin(async move { Ok(access) })
+        let fail = match self.access_fail.clone() {
+            Some(error) => Some(error),
+            None => self.access_fail_live.lock().unwrap().clone(),
+        };
+        let latch = self.access_latch.clone();
+        Box::pin(async move {
+            if let Some(latch) = latch {
+                latch.wait().await;
+            }
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(access),
+            }
+        })
     }
 
     fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage> {
@@ -705,6 +757,41 @@ impl ManufacturingPort for Fake {
             .find(|scenario| scenario.id == id)
             .cloned();
         self.ready(found)
+    }
+
+    fn scenario_detail<'a>(&'a self, id: &'a str) -> Fut<'a, ScenarioDetail> {
+        let fail = self.detail_fail.clone();
+        let latch = self.detail_latch.clone();
+        let found = self
+            .scenarios
+            .iter()
+            .find(|scenario| scenario.id == id)
+            .cloned();
+        Box::pin(async move {
+            if let Some(latch) = latch {
+                latch.wait().await;
+            }
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            let scenario = found.ok_or(ManufacturingError::NotFound)?;
+            let shortages = if scenario.shortage_count > 0 {
+                let available = scenario.demand_quantity_milli.saturating_sub(5_000);
+                vec![ScenarioShortage {
+                    product_id: "prod1".to_owned(),
+                    required_milli: scenario.demand_quantity_milli,
+                    available_milli: available,
+                    incoming_milli: 0,
+                    shortage_milli: scenario.demand_quantity_milli - available,
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok(ScenarioDetail {
+                scenario_id: id.to_owned(),
+                shortages,
+            })
+        })
     }
 
     fn list_recommendations<'a>(&'a self) -> Fut<'a, RecommendationPage> {
@@ -740,12 +827,21 @@ impl ManufacturingPort for Fake {
     }
 
     fn list_order_events<'a>(&'a self, order_id: &'a str) -> Fut<'a, OrderEventPage> {
-        let items: Vec<OrderEvent> = self
+        let mut items: Vec<OrderEvent> = self
             .order_events
             .iter()
             .filter(|event| event.order_id == order_id)
             .cloned()
             .collect();
+        items.extend(
+            self.extra_events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| event.order_id == order_id)
+                .cloned()
+                .collect::<Vec<OrderEvent>>(),
+        );
         self.ready(OrderEventPage {
             items,
             access: self.access.clone(),
@@ -762,6 +858,39 @@ impl ManufacturingPort for Fake {
     fn get_order<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Order>> {
         let found = self.orders.iter().find(|order| order.id == id).cloned();
         self.ready(found)
+    }
+
+    fn report_order<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        _entry_date: Option<&'a str>,
+        report: &'a ReportOrder,
+        _key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        self.report_log.lock().unwrap().push(report.clone());
+        if let Some(error) = self.report_fail.lock().unwrap().clone() {
+            return Box::pin(async move { Err(error) });
+        }
+        self.extra_events.lock().unwrap().push(OrderEvent {
+            id: format!("e{}", expected_version + 1),
+            order_id: id.to_owned(),
+            version: expected_version + 1,
+            action: "report".to_owned(),
+            actor_id: "planner1".to_owned(),
+            reason: reason.to_owned(),
+            status: "awaiting_qc".to_owned(),
+            created_at: 400,
+        });
+        Box::pin(async move {
+            Ok(OrderCommand {
+                id: id.to_owned(),
+                status: "awaiting_qc".to_owned(),
+                version: expected_version + 1,
+                journal_id: None,
+            })
+        })
     }
 
     fn posting_view<'a>(&'a self) -> Fut<'a, PostingView> {
@@ -1094,6 +1223,30 @@ fn scenario_list_renders_empty_state() {
 }
 
 #[test]
+fn scenario_list_forbidden_shows_fail_block_without_rows_or_note() {
+    let out = render(
+        scenarios,
+        props(Fake::failing(ManufacturingError::Forbidden), ""),
+    );
+    assert_has(&out, "No permission");
+    assert_lacks(&out, "scn1");
+    assert_lacks(&out, "No planning scenarios yet");
+    assert_lacks(&out, "New planning scenario");
+    assert_lacks(&out, "cannot create one");
+}
+
+#[test]
+fn scenario_list_pending_hides_create_note() {
+    let mut fake = Fake::readonly();
+    fake.latch = Some(Latch::new());
+    let out = render(scenarios, props(fake, ""));
+    assert_has(&out, "Loading…");
+    assert_lacks(&out, "cannot create one");
+    assert_lacks(&out, "No planning scenarios yet");
+    assert_lacks(&out, "scn1");
+}
+
+#[test]
 fn scenario_record_renders_detail_recommendation_and_cancel() {
     let out = render(scenario, props(Fake::sample(), "scn1"));
     for needle in [
@@ -1121,11 +1274,15 @@ fn scenario_record_renders_detail_recommendation_and_cancel() {
         "Cancellation reason",
         "Cancel scenario",
         "Production progress",
+        "Material shortages",
+        "Required 25.000 · available 20.000 · incoming 0.000",
+        "Total shortage 5.000.",
     ] {
         assert_has(&out, needle);
     }
     assert_lacks(&out, "rec2");
     assert_lacks(&out, "No recommendation for this scenario yet.");
+    assert_lacks(&out, "Shortage line detail is unavailable here.");
 }
 
 #[test]
@@ -1134,6 +1291,107 @@ fn scenario_record_renders_not_found() {
     assert_has(&out, "Planning scenario not found");
     assert_has(&out, "It may belong to another workspace, or it may no longer exist.");
     assert_lacks(&out, "scn1");
+}
+
+#[test]
+fn scenario_record_section_invalid_renders_not_found_without_detail() {
+    let out = render(
+        scenario_section,
+        section_props(Fake::sample(), "scn1", Some("history")),
+    );
+    assert_has(&out, "Planning scenario not found");
+    assert_has(
+        &out,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    for needle in [
+        "Demand quantity",
+        "spec1 · v3",
+        "rec1",
+        "Approve recommendation",
+        "Cancel scenario",
+    ] {
+        assert_lacks(&out, needle);
+    }
+}
+
+#[test]
+fn scenario_record_section_overview_renders_detail() {
+    let out = render(
+        scenario_section,
+        section_props(Fake::sample(), "scn1", Some("overview")),
+    );
+    assert_has(&out, "Demand quantity");
+    assert_has(&out, "spec1 · v3");
+    assert_has(&out, "rec1");
+    assert_lacks(&out, "Planning scenario not found");
+}
+
+#[test]
+fn spec_record_section_invalid_renders_not_found_without_detail() {
+    let (_, tree, _) = start(
+        spec_section,
+        section_props(Fake::sample(), "spec1", Some("history")),
+    );
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("Specification not found"),
+        "missing not-found in final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("It may belong to another workspace, or it may no longer exist."),
+        "missing not-found detail in final DOM: {shown:?}"
+    );
+    for stale in ["Widget A", "Batch quantity", "Retire specification"] {
+        assert!(
+            !shown.contains(stale),
+            "stale {stale:?} in final DOM: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn spec_record_section_overview_recovers_authorized_detail() {
+    let (_, tree, _) = start(
+        spec_section,
+        section_props(Fake::sample(), "spec1", Some("overview")),
+    );
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("Widget A"),
+        "authorized detail missing in final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("Retire specification"),
+        "authorized action missing in final DOM: {shown:?}"
+    );
+    assert!(
+        !shown.contains("Specification not found"),
+        "unexpected not-found in final DOM: {shown:?}"
+    );
+}
+
+#[test]
+fn spec_record_section_forbidden_surfaces_fail_without_detail() {
+    let (_, tree, _) = start(
+        spec_section,
+        section_props(
+            Fake::failing(ManufacturingError::Forbidden),
+            "spec1",
+            Some("overview"),
+        ),
+    );
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("No permission"),
+        "missing fail block in final DOM: {shown:?}"
+    );
+    for stale in ["Widget A", "Specification not found"] {
+        assert!(
+            !shown.contains(stale),
+            "unexpected {stale:?} in final DOM: {shown:?}"
+        );
+    }
 }
 
 #[test]
@@ -1154,6 +1412,42 @@ fn scenario_record_writer_without_review_hides_review() {
     assert_has(&out, "cannot review it");
     assert_lacks(&out, "Approve recommendation");
     assert_lacks(&out, "Reject recommendation");
+}
+
+#[test]
+fn scenario_detail_denied_surfaces_fail_block_instead_of_note() {
+    let mut fake = Fake::sample();
+    fake.detail_fail = Some(ManufacturingError::Forbidden);
+    let forbidden = render(scenario, props(fake, "scn1"));
+    assert_has(&forbidden, "Demand quantity");
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "Shortage line detail is unavailable here.");
+    assert_lacks(&forbidden, "Material shortages");
+    let mut fake = Fake::sample();
+    fake.detail_fail = Some(ManufacturingError::Unauthorized);
+    let signed_out = render(scenario, props(fake, "scn1"));
+    assert_has(&signed_out, "Demand quantity");
+    assert_has(&signed_out, "Sign-in required");
+    assert_lacks(&signed_out, "Shortage line detail is unavailable here.");
+    let mut fake = Fake::sample();
+    fake.detail_fail = Some(ManufacturingError::Unavailable("detail exploded".to_owned()));
+    let uncertain = render(scenario, props(fake, "scn1"));
+    assert_has(&uncertain, "Shortage line detail is unavailable here.");
+    assert_lacks(&uncertain, "No permission");
+    assert_lacks(&uncertain, "Sign-in required");
+    assert_lacks(&uncertain, "Material shortages");
+}
+
+#[test]
+fn scenario_detail_pending_shows_loading_shortages() {
+    let mut fake = Fake::sample();
+    fake.detail_latch = Some(Latch::new());
+    let out = render(scenario, props(fake, "scn1"));
+    assert_has(&out, "Demand quantity");
+    assert_has(&out, "Loading shortages…");
+    assert_lacks(&out, "Material shortages");
+    assert_lacks(&out, "Shortage line detail is unavailable here.");
+    assert_lacks(&out, "No permission");
 }
 
 #[test]
@@ -1191,6 +1485,28 @@ fn order_record_renders_not_found_for_wrong_company_order() {
 }
 
 #[test]
+fn order_record_section_invalid_renders_not_found_without_detail() {
+    let out = render(
+        order_section,
+        section_props(Fake::sample(), "ord1", Some("history")),
+    );
+    assert_has(&out, "Work order not found");
+    assert_has(
+        &out,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    for needle in [
+        "Widget A",
+        "ord1",
+        "Production progress",
+        "Reserve materials",
+        "Cancel work order",
+    ] {
+        assert_lacks(&out, needle);
+    }
+}
+
+#[test]
 fn order_record_renders_denied_scope_for_forbidden() {
     let out = render(
         order,
@@ -1214,6 +1530,272 @@ fn order_record_readonly_shows_reserve_permission_note() {
     assert_has(&out, "cannot reserve materials here");
     assert_has(&out, "records.write permission");
     assert_lacks(&out, "Reserve materials");
+}
+
+#[test]
+fn order_record_access_denied_hides_detail_and_panel() {
+    let mut fake = Fake::sample();
+    fake.access = Access::none();
+    let no_access = render(order, props(fake, "ord1"));
+    assert_has(&no_access, "Work order");
+    assert_lacks(&no_access, "Work order not found");
+    for needle in [
+        "Widget A",
+        "Production progress",
+        "Reserve materials",
+        "planner1",
+    ] {
+        assert_lacks(&no_access, needle);
+    }
+    let mut fake = Fake::sample();
+    fake.access = Access {
+        read: false,
+        write: true,
+        review: true,
+        role: Some("planner".to_owned()),
+    };
+    let no_read = render(order, props(fake, "ord1"));
+    assert_has(&no_read, "Work order");
+    assert_lacks(&no_read, "Work order not found");
+    for needle in [
+        "Widget A",
+        "Production progress",
+        "Reserve materials",
+        "planner1",
+    ] {
+        assert_lacks(&no_read, needle);
+    }
+    let mut fake = Fake::sample();
+    fake.access_fail = Some(ManufacturingError::Forbidden);
+    let forbidden = render(order, props(fake, "ord1"));
+    assert_has(&forbidden, "No permission");
+    assert_has(&forbidden, "You don't have permission");
+    for needle in ["Widget A", "Reserve materials", "planner1"] {
+        assert_lacks(&forbidden, needle);
+    }
+    let mut fake = Fake::sample();
+    fake.access_fail = Some(ManufacturingError::Unauthorized);
+    let signed_out = render(order, props(fake, "ord1"));
+    assert_has(&signed_out, "Sign-in required");
+    for needle in ["Widget A", "Reserve materials", "planner1"] {
+        assert_lacks(&signed_out, needle);
+    }
+}
+
+#[test]
+fn order_record_access_pending_hides_detail() {
+    let mut fake = Fake::sample();
+    fake.access_latch = Some(Latch::new());
+    let out = render(order, props(fake, "ord1"));
+    assert_has(&out, "Loading…");
+    for needle in ["Widget A", "Reserve materials", "planner1"] {
+        assert_lacks(&out, needle);
+    }
+}
+
+#[test]
+fn order_record_access_pending_then_forbidden_hides_detail_and_panel() {
+    let latch = Latch::new();
+    let mut fake = Fake::sample();
+    fake.access_latch = Some(latch.clone());
+    fake.access_fail = Some(ManufacturingError::Forbidden);
+    let (mut dom, mut tree, _) = start(order, props(fake, "ord1"));
+    let pending = tree.text_of(0);
+    assert!(
+        pending.contains("Loading…"),
+        "missing loading in pending final DOM: {pending:?}"
+    );
+    for stale in ["Widget A", "Production progress", "planner1"] {
+        assert!(
+            !pending.contains(stale),
+            "unexpected {stale:?} in pending final DOM: {pending:?}"
+        );
+    }
+    latch.release();
+    let mut denied = Rendered::default();
+    pump(&mut dom, &mut tree, &mut denied);
+    for stale in ["Widget A", "Production progress", "Reserve materials", "planner1"] {
+        assert_lacks(&denied, stale);
+    }
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("No permission"),
+        "missing fail block in denied final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("You don't have permission"),
+        "missing fail detail in denied final DOM: {shown:?}"
+    );
+    for stale in [
+        "Widget A",
+        "Production progress",
+        "Reserve materials",
+        "planner1",
+        "Loading…",
+    ] {
+        assert!(
+            !shown.contains(stale),
+            "unexpected {stale:?} in denied final DOM: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn order_record_access_pending_then_no_read_hides_detail_and_panel() {
+    let latch = Latch::new();
+    let mut fake = Fake::sample();
+    fake.access = Access::none();
+    fake.access_latch = Some(latch.clone());
+    let (mut dom, mut tree, _) = start(order, props(fake, "ord1"));
+    let pending = tree.text_of(0);
+    assert!(
+        pending.contains("Loading…"),
+        "missing loading in pending final DOM: {pending:?}"
+    );
+    for stale in ["Widget A", "Production progress", "planner1"] {
+        assert!(
+            !pending.contains(stale),
+            "unexpected {stale:?} in pending final DOM: {pending:?}"
+        );
+    }
+    latch.release();
+    let mut denied = Rendered::default();
+    pump(&mut dom, &mut tree, &mut denied);
+    for stale in ["Widget A", "Production progress", "Reserve materials", "planner1"] {
+        assert_lacks(&denied, stale);
+    }
+    assert_lacks(&denied, "cannot reserve materials here");
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("Work order"),
+        "missing heading in denied final DOM: {shown:?}"
+    );
+    for stale in [
+        "Widget A",
+        "Production progress",
+        "Reserve materials",
+        "planner1",
+        "cannot reserve materials here",
+        "Loading…",
+    ] {
+        assert!(
+            !shown.contains(stale),
+            "unexpected {stale:?} in denied final DOM: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn spec_record_access_pending_then_no_read_hides_detail() {
+    let latch = Latch::new();
+    let mut fake = Fake::sample();
+    fake.access = Access::none();
+    fake.access_latch = Some(latch.clone());
+    let (mut dom, mut tree, _) = start(spec, props(fake, "spec1"));
+    let pending = tree.text_of(0);
+    assert!(
+        pending.contains("Loading…"),
+        "missing loading in pending final DOM: {pending:?}"
+    );
+    for stale in ["Widget A", "Batch quantity", "9500 bps"] {
+        assert!(
+            !pending.contains(stale),
+            "unexpected {stale:?} in pending final DOM: {pending:?}"
+        );
+    }
+    latch.release();
+    let mut denied = Rendered::default();
+    pump(&mut dom, &mut tree, &mut denied);
+    for stale in ["Widget A", "Batch quantity", "9500 bps", "Retire specification"] {
+        assert_lacks(&denied, stale);
+    }
+    let shown = tree.text_of(0);
+    for stale in ["Widget A", "Batch quantity", "9500 bps", "Loading…"] {
+        assert!(
+            !shown.contains(stale),
+            "unexpected {stale:?} in denied final DOM: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn scenario_record_access_pending_then_no_read_hides_detail_and_panel() {
+    let latch = Latch::new();
+    let mut fake = Fake::sample();
+    fake.access = Access::none();
+    fake.access_latch = Some(latch.clone());
+    let (mut dom, mut tree, _) = start(scenario, props(fake, "scn1"));
+    let pending = tree.text_of(0);
+    assert!(
+        pending.contains("Loading…"),
+        "missing loading in pending final DOM: {pending:?}"
+    );
+    for stale in ["Demand quantity", "25.000", "Production progress"] {
+        assert!(
+            !pending.contains(stale),
+            "unexpected {stale:?} in pending final DOM: {pending:?}"
+        );
+    }
+    latch.release();
+    let mut denied = Rendered::default();
+    pump(&mut dom, &mut tree, &mut denied);
+    for stale in ["Demand quantity", "25.000", "Production progress"] {
+        assert_lacks(&denied, stale);
+    }
+    let shown = tree.text_of(0);
+    for stale in ["Demand quantity", "25.000", "Production progress", "Loading…"] {
+        assert!(
+            !shown.contains(stale),
+            "unexpected {stale:?} in denied final DOM: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn recommendation_record_access_pending_then_forbidden_hides_detail_and_panel() {
+    let latch = Latch::new();
+    let mut fake = Fake::sample();
+    fake.access_latch = Some(latch.clone());
+    fake.access_fail = Some(ManufacturingError::Forbidden);
+    let (mut dom, mut tree, _) = start(recommendation, props(fake, "rec1"));
+    let pending = tree.text_of(0);
+    assert!(
+        pending.contains("Planning recommendation"),
+        "missing heading in pending final DOM: {pending:?}"
+    );
+    for stale in ["rec1", "2026-08-20", "Approve recommendation", "Production progress"] {
+        assert!(
+            !pending.contains(stale),
+            "unexpected {stale:?} in pending final DOM: {pending:?}"
+        );
+    }
+    latch.release();
+    let mut denied = Rendered::default();
+    pump(&mut dom, &mut tree, &mut denied);
+    for stale in ["rec1", "2026-08-20", "Approve recommendation", "Production progress"] {
+        assert_lacks(&denied, stale);
+    }
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("No permission"),
+        "missing fail block in denied final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("You don't have permission"),
+        "missing fail detail in denied final DOM: {shown:?}"
+    );
+    for stale in [
+        "rec1",
+        "2026-08-20",
+        "Approve recommendation",
+        "Production progress",
+        "Loading…",
+    ] {
+        assert!(
+            !shown.contains(stale),
+            "unexpected {stale:?} in denied final DOM: {shown:?}"
+        );
+    }
 }
 
 #[test]
@@ -1388,7 +1970,7 @@ fn initial_stock_settings_renders_review_and_role_gates() {
     for needle in [
         "Manufacturing initial physical stock",
         "Production posting: Configured",
-        "Variance account 5400: Not ready",
+        "Variance account 5400: Review selected sources first",
         "Main warehouse",
         "SKU-1",
         "Review warehouse, item, accounts and current period",
@@ -1445,7 +2027,23 @@ fn initial_stock_settings_renders_unavailable_note() {
     fake.initial.can_create_product = false;
     let out = render(initial_settings, props(fake, ""));
     assert_has(&out, "current Stock assignment");
-    assert_has(&out, "No eligible warehouse exists");
+    assert_lacks(&out, "No eligible warehouse exists");
+    assert_lacks(&out, "Review warehouse, item, accounts and current period");
+    assert_lacks(&out, "Record counted quantity and verified cost");
+}
+
+#[test]
+fn initial_stock_settings_renders_schema_and_posting_notes() {
+    let mut fake = Fake::sample();
+    fake.initial.unavailable_reason = Some("schema-required".to_owned());
+    let schema = render(initial_settings, props(fake, ""));
+    assert_has(&schema, "Initial physical-count preparation is not ready.");
+    assert_has(&schema, "Variance account 5400: Review selected sources first");
+    assert_has(&schema, "Review warehouse, item, accounts and current period");
+    let mut fake = Fake::sample();
+    fake.initial.unavailable_reason = Some("manufacturing-posting-required".to_owned());
+    let posting = render(initial_settings, props(fake, ""));
+    assert_has(&posting, "Configure the real Manufacturing posting mapping first.");
 }
 
 #[test]
@@ -2046,6 +2644,220 @@ fn spec_record_hides_previous_detail_while_second_port_pends() {
     settle(&mut dom, &mut ready);
     assert_has(&ready, "Other Workspace Spec");
     assert_lacks(&ready, "Widget A");
+}
+
+#[test]
+fn spec_record_denied_after_success_hides_previous_detail_and_recovers() {
+    let props = switch_props(
+        Fake::sample(),
+        Fake::failing(ManufacturingError::Forbidden),
+        "spec1",
+        "spec1",
+    );
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(spec_switch_root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    assert_has(&first, "Widget A");
+    assert_has(&first, "Retire specification");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut denied = Rendered::default();
+    settle(&mut dom, &mut denied);
+    assert_has(&denied, "No permission");
+    assert_has(&denied, "You don't have permission");
+    for stale in [
+        "Widget A",
+        "Batch quantity",
+        "9500 bps",
+        "Review reason",
+        "Retire specification",
+    ] {
+        assert_lacks(&denied, stale);
+    }
+    gate.store(false, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut recovered = Rendered::default();
+    settle(&mut dom, &mut recovered);
+    assert_has(&recovered, "Widget A");
+    assert_has(&recovered, "9500 bps");
+    assert_has(&recovered, "Retire specification");
+    assert_lacks(&recovered, "No permission");
+}
+
+#[test]
+fn order_record_denied_after_success_hides_previous_detail_and_recovers() {
+    let mut denied_fake = Fake::sample();
+    denied_fake.access = Access::none();
+    let props = switch_props(Fake::sample(), denied_fake, "ord1", "ord1");
+    let gate = props.gate.clone();
+    let (mut dom, mut tree, mut first) = start(order_switch_root, props);
+    assert_has(&first, "planned \u{b7} approved recommendation");
+    assert_has(&first, "Reserve materials");
+    assert_has(&first, "planner1");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut denied = Rendered::default();
+    pump(&mut dom, &mut tree, &mut denied);
+    for stale in [
+        "planned \u{b7} approved recommendation",
+        "Reserve materials",
+        "planner1",
+        "Widget A",
+        "Work order not found",
+        "No permission",
+        "Try again",
+    ] {
+        assert_lacks(&denied, stale);
+    }
+    let hidden = tree.text_of(0);
+    assert!(
+        hidden.contains("This record is unavailable in your current work scope."),
+        "missing denied scope in denied final DOM: {hidden:?}"
+    );
+    for stale in [
+        "planned \u{b7} approved recommendation",
+        "Reserve materials",
+        "planner1",
+        "Widget A",
+        "Work order not found",
+        "No permission",
+        "Try again",
+    ] {
+        assert!(
+            !hidden.contains(stale),
+            "unexpected {stale:?} in denied final DOM: {hidden:?}"
+        );
+    }
+    gate.store(false, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut recovered = Rendered::default();
+    pump(&mut dom, &mut tree, &mut recovered);
+    assert_has(&recovered, "planned \u{b7} approved recommendation");
+    assert_has(&recovered, "planner1");
+    assert_lacks(
+        &recovered,
+        "This record is unavailable in your current work scope.",
+    );
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("planned \u{b7} approved recommendation"),
+        "missing detail in recovered final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("Reserve materials"),
+        "missing reserve control in recovered final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("planner1"),
+        "missing planner in recovered final DOM: {shown:?}"
+    );
+    assert!(
+        !shown.contains("This record is unavailable in your current work scope."),
+        "unexpected denied scope in recovered final DOM: {shown:?}"
+    );
+}
+
+#[test]
+fn order_record_access_error_after_success_hides_previous_detail_and_recovers() {
+    let mut error_fake = Fake::sample();
+    error_fake.access_fail = Some(ManufacturingError::Forbidden);
+    let props = switch_props(Fake::sample(), error_fake, "ord1", "ord1");
+    let gate = props.gate.clone();
+    let (mut dom, mut tree, mut first) = start(order_switch_root, props);
+    assert_has(&first, "planned \u{b7} approved recommendation");
+    assert_has(&first, "Reserve materials");
+    assert_has(&first, "planner1");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut errored = Rendered::default();
+    pump(&mut dom, &mut tree, &mut errored);
+    for stale in [
+        "planned \u{b7} approved recommendation",
+        "Reserve materials",
+        "planner1",
+        "Widget A",
+        "Work order not found",
+        "This record is unavailable in your current work scope.",
+    ] {
+        assert_lacks(&errored, stale);
+    }
+    let hidden = tree.text_of(0);
+    assert!(
+        hidden.contains("No permission"),
+        "missing fail block in error final DOM: {hidden:?}"
+    );
+    assert!(
+        hidden.contains("You don't have permission"),
+        "missing fail detail in error final DOM: {hidden:?}"
+    );
+    assert!(
+        hidden.contains("Try again"),
+        "missing retry in error final DOM: {hidden:?}"
+    );
+    for stale in [
+        "planned \u{b7} approved recommendation",
+        "Reserve materials",
+        "planner1",
+        "Widget A",
+        "Work order not found",
+        "This record is unavailable in your current work scope.",
+    ] {
+        assert!(
+            !hidden.contains(stale),
+            "unexpected {stale:?} in error final DOM: {hidden:?}"
+        );
+    }
+    gate.store(false, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut recovered = Rendered::default();
+    pump(&mut dom, &mut tree, &mut recovered);
+    assert_has(&recovered, "planned \u{b7} approved recommendation");
+    assert_has(&recovered, "planner1");
+    assert_lacks(&recovered, "No permission");
+    let shown = tree.text_of(0);
+    assert!(
+        shown.contains("planned \u{b7} approved recommendation"),
+        "missing detail in recovered final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("Reserve materials"),
+        "missing reserve control in recovered final DOM: {shown:?}"
+    );
+    assert!(
+        shown.contains("planner1"),
+        "missing planner in recovered final DOM: {shown:?}"
+    );
+    assert!(
+        !shown.contains("No permission"),
+        "unexpected fail block in recovered final DOM: {shown:?}"
+    );
+}
+
+#[test]
+fn order_record_access_retry_after_error_shows_detail() {
+    let mut fake = Fake::sample();
+    let fail = fake.access_fail_live.clone();
+    *fail.lock().unwrap() = Some(ManufacturingError::Forbidden);
+    let (mut dom, mut tree, mut out) = start(order, props(fake, "ord1"));
+    let denied = live_text(&tree);
+    assert!(denied.contains("No permission"), "{denied}");
+    assert!(denied.contains("Try again"), "{denied}");
+    assert!(!denied.contains("planner1"), "{denied}");
+    assert!(!denied.contains("Reserve materials"), "{denied}");
+    assert!(!denied.contains("Work order not found"), "{denied}");
+    *fail.lock().unwrap() = None;
+    press(&mut dom, &tree, "Try again");
+    pump(&mut dom, &mut tree, &mut out);
+    let shown = live_text(&tree);
+    assert!(
+        shown.contains("planned \u{b7} approved recommendation"),
+        "{shown}"
+    );
+    assert!(shown.contains("planner1"), "{shown}");
+    assert!(shown.contains("Reserve materials"), "{shown}");
+    assert!(!shown.contains("No permission"), "{shown}");
 }
 
 #[test]
@@ -2826,4 +3638,137 @@ fn initial_decision_unknown_outcome_retry_reuses_held_key() {
         recorded.len() >= 2 && recorded.iter().all(|key| key == &first[0]),
         "explicit retry must reuse the held key: {recorded:?}"
     );
+}
+
+fn live_text(tree: &Tree) -> String {
+    tree.text_of(0)
+}
+
+fn field_value(tree: &Tree, id: &str) -> Option<String> {
+    tree.live().into_iter().find_map(|idx| {
+        if tree
+            .els[idx]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "id" && value == id)
+        {
+            tree.els[idx]
+                .attrs
+                .iter()
+                .find(|(key, _)| key == "value")
+                .map(|(_, value)| value.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn reporting_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.orders[0].status = "in_progress".to_owned();
+    fake.orders[0].version = 3;
+    fake.order_events = vec![OrderEvent {
+        id: "e3".to_owned(),
+        order_id: "ord1".to_owned(),
+        version: 3,
+        action: "issue".to_owned(),
+        actor_id: "planner1".to_owned(),
+        reason: "materials issued".to_owned(),
+        status: "in_progress".to_owned(),
+        created_at: 300,
+    }];
+    fake
+}
+
+#[test]
+fn order_record_report_output_reload_shows_persisted_output() {
+    let fake = reporting_fake();
+    let log = fake.report_log.clone();
+    let (mut dom, mut tree, mut out) = start(order, props(fake, "ord1"));
+    let before = live_text(&tree);
+    assert!(before.contains("Production progress"), "{before}");
+    assert!(before.contains("in_progress"), "{before}");
+    assert!(before.contains("v3 \u{b7} issue"), "{before}");
+    type_text(&mut dom, &mut tree, &mut out, "mfg-order-output", "12.5");
+    type_text(&mut dom, &mut tree, &mut out, "mfg-order-scrap-qty", "0.5");
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-order-labor-cost",
+        "10.00",
+    );
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-order-overhead-cost",
+        "2.50",
+    );
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-order-report-reason",
+        "run finished",
+    );
+    press(&mut dom, &tree, "Report output");
+    pump(&mut dom, &mut tree, &mut out);
+    let recorded = log.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].output_quantity, "12.5");
+    assert_eq!(recorded[0].scrap_quantity, "0.5");
+    assert_eq!(recorded[0].labor_cost, "10.00");
+    assert_eq!(recorded[0].overhead_cost, "2.50");
+    let now = live_text(&tree);
+    assert!(now.contains("Report output recorded"), "{now}");
+    assert!(
+        now.contains("Work order is now awaiting_qc at version 4"),
+        "{now}"
+    );
+    press(&mut dom, &tree, "Reload progress");
+    pump(&mut dom, &mut tree, &mut out);
+    let reopened = live_text(&tree);
+    assert!(reopened.contains("awaiting_qc"), "{reopened}");
+    assert!(reopened.contains("v4 \u{b7} report"), "{reopened}");
+    assert!(reopened.contains("run finished"), "{reopened}");
+    assert!(!reopened.contains("Report output recorded"), "{reopened}");
+    assert_eq!(field_value(&tree, "mfg-order-output"), None, "{reopened}");
+}
+
+#[test]
+fn order_record_report_output_rejected_retains_draft_then_retries() {
+    let mut fake = reporting_fake();
+    let log = fake.report_log.clone();
+    let fail = fake.report_fail.clone();
+    *fail.lock().unwrap() = Some(ManufacturingError::Forbidden);
+    let (mut dom, mut tree, mut out) = start(order, props(fake, "ord1"));
+    type_text(&mut dom, &mut tree, &mut out, "mfg-order-output", "7.25");
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-order-report-reason",
+        "run finished",
+    );
+    press(&mut dom, &tree, "Report output");
+    pump(&mut dom, &mut tree, &mut out);
+    let denied = live_text(&tree);
+    assert!(denied.contains("No permission"), "{denied}");
+    assert!(denied.contains("in_progress"), "{denied}");
+    assert!(!denied.contains("Report output recorded"), "{denied}");
+    assert_eq!(
+        field_value(&tree, "mfg-order-output").as_deref(),
+        Some("7.25"),
+        "{denied}"
+    );
+    assert_eq!(log.lock().unwrap().len(), 1);
+    *fail.lock().unwrap() = None;
+    press(&mut dom, &tree, "Report output");
+    pump(&mut dom, &mut tree, &mut out);
+    let done = live_text(&tree);
+    assert!(done.contains("Report output recorded"), "{done}");
+    let recorded = log.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[1].output_quantity, "7.25");
 }

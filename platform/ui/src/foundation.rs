@@ -8250,6 +8250,278 @@ fn mfg_id_trims_and_rejects_empty() {
     assert_eq!(mfg_id("   "), None);
 }
 
+fn overview_query_ok(href: &str) -> bool {
+    let bare = href.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return true;
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let Some(key) = pct_decode(raw_key) else {
+            return false;
+        };
+        if key != "recordSection" && key != "section" {
+            continue;
+        }
+        if section.is_some() {
+            return false;
+        }
+        let Some(value) = pct_decode(raw_value) else {
+            return false;
+        };
+        if value != "overview" {
+            return false;
+        }
+        section = Some(value);
+    }
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ManufacturingRecord {
+    Spec(String),
+    Scenario(String),
+    Recommendation(String),
+    Order(String),
+    PostingSettings,
+    Planning,
+    InitialStock,
+    InitialStockRecord(String),
+}
+
+fn mfg_link_id(raw: &str) -> Option<String> {
+    let id = pct_decode(raw)?;
+    (id.trim() == id
+        && !id.is_empty()
+        && id.len() <= 180
+        && id != "."
+        && id != ".."
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace()))
+    .then_some(id)
+}
+
+fn mfg_section_ok(
+    section: fn(Option<&str>) -> Option<&'static str>,
+    path_section: Option<&str>,
+    href: &str,
+) -> bool {
+    path_section != Some("") && section(path_section).is_some() && overview_query_ok(href)
+}
+
+fn mfg_tail_id(
+    rest: &[&str],
+    kind: &str,
+    href: &str,
+    section: fn(Option<&str>) -> Option<&'static str>,
+) -> Option<String> {
+    if (rest.len() != 3 && rest.len() != 4) || rest[1] != kind {
+        return None;
+    }
+    let path_section = if rest.len() == 4 { Some(rest[3]) } else { None };
+    if !mfg_section_ok(section, path_section, href) {
+        return None;
+    }
+    mfg_link_id(rest[2])
+}
+
+fn mfg_holding_record(path: &str, slug: &str, href: &str) -> Option<ManufacturingRecord> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.get(2) != Some(&slug) {
+        return None;
+    }
+    let mut at = 3;
+    let mut scoped = false;
+    if parts.get(at) == Some(&"branches") {
+        scoped = true;
+        mfg_link_id(parts.get(at + 1)?)?;
+        at += 2;
+        if parts.get(at) == Some(&"departments") {
+            mfg_link_id(parts.get(at + 1)?)?;
+            at += 2;
+        }
+    } else if parts.get(at) == Some(&"departments") {
+        scoped = true;
+        mfg_link_id(parts.get(at + 1)?)?;
+        at += 2;
+    }
+    let pane = parts.get(at) == Some(&"@record") && parts.get(at + 1) == Some(&"production");
+    let base = if pane {
+        at + 1
+    } else if parts.get(at) == Some(&"production") {
+        at
+    } else {
+        return None;
+    };
+    if parts.get(base + 1) == Some(&"planning") {
+        if parts.len() == base + 2 {
+            return Some(ManufacturingRecord::Planning);
+        }
+        let tail = &parts[base + 2..];
+        return if tail.first() == Some(&"records") {
+            mfg_tail_id(
+                tail,
+                "planning_scenario",
+                href,
+                erpx_manufacturing_product_ui::screens::scenario_record_section,
+            )
+            .map(ManufacturingRecord::Scenario)
+        } else {
+            None
+        };
+    }
+    if parts.get(base + 1) != Some(&"manufacturing") {
+        return None;
+    }
+    let rest = &parts[base + 2..];
+    if rest.is_empty() {
+        return None;
+    }
+    if (rest.len() == 1 && rest[0] == "settings" && !pane && !scoped)
+        || (rest.len() == 2 && rest[0] == "settings" && rest[1] == "posting" && !scoped)
+    {
+        return Some(ManufacturingRecord::PostingSettings);
+    }
+    if rest.len() == 2 && rest[0] == "settings" && rest[1] == "initial-stock" && !scoped {
+        return Some(ManufacturingRecord::InitialStock);
+    }
+    if rest.len() == 3 && rest[0] == "settings" && rest[1] == "initial-stock" && !scoped {
+        return if mfg_section_ok(
+            erpx_manufacturing_product_ui::screens::order_record_section,
+            None,
+            href,
+        ) {
+            mfg_link_id(rest[2]).map(ManufacturingRecord::InitialStockRecord)
+        } else {
+            None
+        };
+    }
+    if rest[0] == "settings" {
+        return None;
+    }
+    if rest[0] == "records" {
+        return mfg_tail_id(
+            rest,
+            "manufacturing_spec",
+            href,
+            erpx_manufacturing_product_ui::screens::spec_record_section,
+        )
+        .map(ManufacturingRecord::Spec);
+    }
+    if rest.len() == 1 {
+        return if mfg_section_ok(
+            erpx_manufacturing_product_ui::screens::order_record_section,
+            None,
+            href,
+        ) {
+            mfg_link_id(rest[0]).map(ManufacturingRecord::Order)
+        } else {
+            None
+        };
+    }
+    if rest.len() == 2 {
+        return if mfg_section_ok(
+            erpx_manufacturing_product_ui::screens::order_record_section,
+            Some(rest[1]),
+            href,
+        ) {
+            mfg_link_id(rest[0]).map(ManufacturingRecord::Order)
+        } else {
+            None
+        };
+    }
+    None
+}
+
+fn mfg_short_record(path: &str, slug: &str, href: &str) -> Option<ManufacturingRecord> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.get(2) != Some(&slug) || parts.len() == 3 {
+        return None;
+    }
+    if parts.len() == 4 && parts[3] == "settings" {
+        return Some(ManufacturingRecord::PostingSettings);
+    }
+    if parts.len() == 4 && parts[3] == "initial-stock" {
+        return Some(ManufacturingRecord::InitialStock);
+    }
+    if parts.len() == 5 && parts[3] == "settings" && parts[4] == "posting" {
+        return Some(ManufacturingRecord::PostingSettings);
+    }
+    if parts.len() == 6 && parts[3] == "order" {
+        return if mfg_section_ok(
+            erpx_manufacturing_product_ui::screens::order_record_section,
+            Some(parts[5]),
+            href,
+        ) {
+            mfg_link_id(parts[4]).map(ManufacturingRecord::Order)
+        } else {
+            None
+        };
+    }
+    if parts.len() != 5 {
+        return None;
+    }
+    let id = mfg_link_id(parts[4])?;
+    match parts[3] {
+        "spec" => mfg_section_ok(
+            erpx_manufacturing_product_ui::screens::spec_record_section,
+            None,
+            href,
+        )
+        .then_some(ManufacturingRecord::Spec(id)),
+        "initial-stock" => overview_query_ok(href)
+            .then_some(ManufacturingRecord::InitialStockRecord(id)),
+        "scenario" => mfg_section_ok(
+            erpx_manufacturing_product_ui::screens::scenario_record_section,
+            None,
+            href,
+        )
+        .then_some(ManufacturingRecord::Scenario(id)),
+        "recommendation" => overview_query_ok(href)
+            .then_some(ManufacturingRecord::Recommendation(id)),
+        "order" => mfg_section_ok(
+            erpx_manufacturing_product_ui::screens::order_record_section,
+            None,
+            href,
+        )
+        .then_some(ManufacturingRecord::Order(id)),
+        _ => None,
+    }
+}
+fn manufacturing_record(row: &Row, slug: &str) -> Option<ManufacturingRecord> {
+    if slug.is_empty() {
+        return None;
+    }
+    let href = row.href.as_deref()?;
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let record = if path.starts_with("/holdings/") {
+        mfg_holding_record(path, slug, href)?
+    } else if path.starts_with("/manufacturing/") {
+        mfg_short_record(path, slug, href)?
+    } else {
+        return None;
+    };
+    let id = match &record {
+        ManufacturingRecord::Spec(id)
+        | ManufacturingRecord::Scenario(id)
+        | ManufacturingRecord::Recommendation(id)
+        | ManufacturingRecord::Order(id)
+        | ManufacturingRecord::InitialStockRecord(id) => Some(id.as_str()),
+        _ => None,
+    };
+    if let (Some(source), Some(id)) = (row.source_id.as_deref(), id) {
+        if source != id {
+            return None;
+        }
+    }
+    Some(record)
+}
+
 #[component]
 fn MfgHomeView(port: ManufacturingPort, slug: String) -> Element {
     erpx_manufacturing_product_ui::ManufacturingHome(port.0, slug)
@@ -8332,7 +8604,12 @@ fn MfgInitialStockRecordView(port: ManufacturingPort, slug: String, id: String) 
 }
 
 #[component]
-fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
+fn MfgRecommendationView(port: ManufacturingPort, slug: String, id: String) -> Element {
+    erpx_manufacturing_product_ui::screens::RecommendationRecord(port.0, slug, id)
+}
+
+#[component]
+fn ManufacturingPanel(port: ManufacturingPort, slug: String, record: Option<ManufacturingRecord>) -> Element {
     let mut screen = use_signal(|| MfgScreen::Home);
     let mut spec_text = use_signal(String::new);
     let mut spec_id = use_signal(|| None::<String>);
@@ -8640,6 +8917,43 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                         p { class: "fx-muted", "Enter an initial stock id to open the initial stock count." }
                     }
                 },
+            }
+            match &record {
+                Some(ManufacturingRecord::Spec(id)) if !(now == MfgScreen::Spec && spec.as_ref() == Some(id)) => rsx! {
+                    div { key: "manufacturing-record-spec-{slug}-{id}",
+                        MfgSpecRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(ManufacturingRecord::Scenario(id)) if !(now == MfgScreen::Scenario && scenario.as_ref() == Some(id)) => rsx! {
+                    div { key: "manufacturing-record-scenario-{slug}-{id}",
+                        MfgScenarioRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(ManufacturingRecord::Recommendation(id)) => rsx! {
+                    div { key: "manufacturing-record-recommendation-{slug}-{id}",
+                        MfgRecommendationView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(ManufacturingRecord::Order(id)) if !(now == MfgScreen::Order && order.as_ref() == Some(id)) => rsx! {
+                    div { key: "manufacturing-record-order-{slug}-{id}",
+                        MfgOrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(ManufacturingRecord::PostingSettings) if now != MfgScreen::PostingSettings => rsx! {
+                    MfgPostingSettingsView { port: port.clone(), slug: slug.clone() }
+                },
+                Some(ManufacturingRecord::Planning) if now != MfgScreen::Scenarios => rsx! {
+                    MfgScenarioListView { port: port.clone(), slug: slug.clone() }
+                },
+                Some(ManufacturingRecord::InitialStock) if now != MfgScreen::InitialStock => rsx! {
+                    MfgInitialStockSettingsView { port: port.clone(), slug: slug.clone() }
+                },
+                Some(ManufacturingRecord::InitialStockRecord(id)) if !(now == MfgScreen::InitialStockRecord && stock.as_ref() == Some(id)) => rsx! {
+                    div { key: "manufacturing-record-initial-stock-{slug}-{id}",
+                        MfgInitialStockRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                _ => rsx! {},
             }
         }
     }
@@ -24668,6 +24982,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let active_support_record = active.as_ref().and_then(support_record);
     let active_pos_record = active.as_ref().and_then(|row| pos_record(row, &panel_slug));
     let active_sales_record = active.as_ref().and_then(sales_record);
+    let active_manufacturing_record = active
+        .as_ref()
+        .and_then(|row| manufacturing_record(row, &panel_slug));
     let active_done = active.as_ref().is_none_or(|row| row.done);
     let active_pending = active.as_ref().is_some_and(|row| row.pending);
     let retry_target = if active_pending && !active_done {
@@ -25118,7 +25435,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if mfg_on {
                     div { key: "manufacturing-{mount_stamp}",
-                        ManufacturingPanel { port: manufacturing.clone(), slug: panel_slug.clone() }
+                        ManufacturingPanel { port: manufacturing.clone(), slug: panel_slug.clone(), record: active_manufacturing_record.clone() }
                     }
                 }
                 if pms_on {
@@ -26796,6 +27113,10 @@ mod tests {
         let sections = ordered_sections(Some(&work), None);
         let tiles = area_tiles(Some(&work));
 
+        assert!(sections
+            .iter()
+            .any(|section| section.id() == "manufacturing"));
+        assert!(tiles.iter().any(|tile| area_term(tile) == "manufacturing"));
         assert!(manufacturing_active(
             Some("manufacturing"),
             &sections,
@@ -26803,6 +27124,33 @@ mod tests {
         ));
         assert!(!manufacturing_active(Some("finance"), &sections, &tiles));
         assert!(!manufacturing_active(None, &sections, &tiles));
+        assert!(manufacturing_active(
+            Some("manufacturing"),
+            &sections,
+            &[]
+        ));
+        assert!(!manufacturing_active(Some("manufacturing"), &[], &[]));
+        let unentitled =
+            work_context(true, &["finance.read"]).with_sections(vec![
+                erpx_client::Section::new(
+                    "manufacturing",
+                    "Manufacturing",
+                    Some("manufacturing.bom".to_owned()),
+                ),
+            ]);
+        let unentitled_sections = ordered_sections(Some(&unentitled), None);
+        let unentitled_tiles = area_tiles(Some(&unentitled));
+        assert!(unentitled_sections
+            .iter()
+            .all(|section| section.id() != "manufacturing"));
+        assert!(unentitled_tiles
+            .iter()
+            .all(|tile| area_term(tile) != "manufacturing"));
+        assert!(!manufacturing_active(
+            Some("manufacturing"),
+            &unentitled_sections,
+            &unentitled_tiles
+        ));
     }
 
     #[test]
@@ -28604,6 +28952,140 @@ mod tests {
             None,
         )]);
         assert_eq!(sales_record(&bare[0]), Some(SalesRecord::Order("o3".to_owned())));
+    }
+
+    #[test]
+    fn manufacturing_record_wires_scoped_links_and_fails_closed() {
+        let rows = snapshot(&[
+            fin_item(1, "Posting", "manufacturing · posting", Some("/holdings/acme/production/manufacturing/settings/posting"), None),
+            fin_item(2, "Posting", "manufacturing · posting", Some("/holdings/acme/production/manufacturing/settings"), None),
+            fin_item(3, "Posting pane", "manufacturing · posting", Some("/holdings/acme/@record/production/manufacturing/settings/posting"), None),
+            fin_item(4, "Initial stock settings", "manufacturing · stock", Some("/holdings/acme/production/manufacturing/settings/initial-stock"), None),
+            fin_item(5, "Initial stock", "manufacturing · stock", Some("/holdings/acme/production/manufacturing/settings/initial-stock/stock-1"), Some("stock-1")),
+            fin_item(6, "Spec", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1"), Some("spec-1")),
+            fin_item(7, "Spec overview", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1/overview"), Some("spec-1")),
+            fin_item(8, "Spec query", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1?recordSection=overview"), Some("spec-1")),
+            fin_item(9, "Spec encoded", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec%2D1"), Some("spec-1")),
+            fin_item(10, "Planning", "manufacturing · planning", Some("/holdings/acme/production/planning"), None),
+            fin_item(11, "Scenario", "manufacturing · scenario", Some("/holdings/acme/production/planning/records/planning_scenario/scn-1"), Some("scn-1")),
+            fin_item(12, "Scenario pane", "manufacturing · scenario", Some("/holdings/acme/@record/production/planning/records/planning_scenario/scn-1/overview"), Some("scn-1")),
+            fin_item(13, "Order", "manufacturing · order", Some("/holdings/acme/production/manufacturing/order-1"), Some("order-1")),
+            fin_item(14, "Order overview", "manufacturing · order", Some("/holdings/acme/production/manufacturing/order-1/overview"), Some("order-1")),
+            fin_item(15, "Order pane", "manufacturing · order", Some("/holdings/acme/@record/production/manufacturing/order-1/overview?recordSection=overview"), Some("order-1")),
+            fin_item(16, "Posting short", "manufacturing · posting", Some("/manufacturing/acme/settings"), None),
+            fin_item(17, "Posting short", "manufacturing · posting", Some("/manufacturing/acme/settings/posting"), None),
+            fin_item(18, "Initial stock short", "manufacturing · stock", Some("/manufacturing/acme/initial-stock"), None),
+            fin_item(19, "Initial stock short", "manufacturing · stock", Some("/manufacturing/acme/initial-stock/stock-9"), Some("stock-9")),
+            fin_item(20, "Spec short", "manufacturing · spec", Some("/manufacturing/acme/spec/spec-2"), Some("spec-2")),
+            fin_item(21, "Scenario short", "manufacturing · scenario", Some("/manufacturing/acme/scenario/scn-2"), Some("scn-2")),
+            fin_item(22, "Recommendation short", "manufacturing · recommendation", Some("/manufacturing/acme/recommendation/rec-1"), Some("rec-1")),
+            fin_item(23, "Order short", "manufacturing · order", Some("/manufacturing/acme/order/order-2"), Some("order-2")),
+            fin_item(24, "Order short section", "manufacturing · order", Some("/manufacturing/acme/order/order-2/overview"), Some("order-2")),
+            fin_item(25, "Other holding", "manufacturing · order", Some("/holdings/other/production/manufacturing/order-1"), Some("order-1")),
+            fin_item(26, "Other short holding", "manufacturing · order", Some("/manufacturing/other/order/order-1"), Some("order-1")),
+            fin_item(27, "Unknown segment", "manufacturing · order", Some("/holdings/acme/production/manufacturing/bogus/order-1/extra"), Some("order-1")),
+            fin_item(28, "Bad order section", "manufacturing · order", Some("/holdings/acme/production/manufacturing/order-1/history"), Some("order-1")),
+            fin_item(29, "Bad spec section", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1/composition"), Some("spec-1")),
+            fin_item(30, "Bad query", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1?recordSection=bogus"), Some("spec-1")),
+            fin_item(31, "Duplicate query", "manufacturing · order", Some("/holdings/acme/production/manufacturing/order-1?recordSection=overview&section=overview"), Some("order-1")),
+            fin_item(32, "Pane settings alone", "manufacturing · posting", Some("/holdings/acme/@record/production/manufacturing/settings"), None),
+            fin_item(33, "Bad settings", "manufacturing · posting", Some("/holdings/acme/production/manufacturing/settings/bogus"), None),
+            fin_item(34, "Mismatch", "manufacturing · order", Some("/holdings/acme/production/manufacturing/order-1"), Some("order-9")),
+            fin_item(35, "Encoded slash", "manufacturing · order", Some("/manufacturing/acme/order/a%2Fb"), Some("a/b")),
+            fin_item(36, "Encoded dot dot", "manufacturing · order", Some("/holdings/acme/production/manufacturing/%2e%2e"), Some("..")),
+            fin_item(37, "Bare path", "manufacturing · order", Some("/production/manufacturing/order-1"), Some("order-1")),
+            fin_item(38, "Short nav", "manufacturing · home", Some("/manufacturing/acme"), None),
+            fin_item(39, "Holding nav", "manufacturing · home", Some("/holdings/acme/production/manufacturing"), None),
+            fin_item(40, "Unknown production", "manufacturing · home", Some("/holdings/acme/production/other"), None),
+            fin_item(41, "Finance", "finance · invoice", Some("/holdings/acme/finance/invoices/inv-1"), Some("inv-1")),
+            fin_item(42, "No href", "manufacturing · order", None, Some("order-1")),
+            fin_item(43, "Unknown short kind", "manufacturing · order", Some("/manufacturing/acme/bogus/x-1"), Some("x-1")),
+            fin_item(44, "Bad short settings", "manufacturing · posting", Some("/manufacturing/acme/settings/bogus"), None),
+            fin_item(45, "Bad planning tail", "manufacturing · planning", Some("/holdings/acme/production/planning/bogus"), None),
+        ]);
+        assert_eq!(manufacturing_record(&rows[0], "acme"), Some(ManufacturingRecord::PostingSettings));
+        assert_eq!(manufacturing_record(&rows[1], "acme"), Some(ManufacturingRecord::PostingSettings));
+        assert_eq!(manufacturing_record(&rows[2], "acme"), Some(ManufacturingRecord::PostingSettings));
+        assert_eq!(manufacturing_record(&rows[3], "acme"), Some(ManufacturingRecord::InitialStock));
+        assert_eq!(manufacturing_record(&rows[4], "acme"), Some(ManufacturingRecord::InitialStockRecord("stock-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[5], "acme"), Some(ManufacturingRecord::Spec("spec-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[6], "acme"), Some(ManufacturingRecord::Spec("spec-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[7], "acme"), Some(ManufacturingRecord::Spec("spec-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[8], "acme"), Some(ManufacturingRecord::Spec("spec-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[9], "acme"), Some(ManufacturingRecord::Planning));
+        assert_eq!(manufacturing_record(&rows[10], "acme"), Some(ManufacturingRecord::Scenario("scn-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[11], "acme"), Some(ManufacturingRecord::Scenario("scn-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[12], "acme"), Some(ManufacturingRecord::Order("order-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[13], "acme"), Some(ManufacturingRecord::Order("order-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[14], "acme"), Some(ManufacturingRecord::Order("order-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[15], "acme"), Some(ManufacturingRecord::PostingSettings));
+        assert_eq!(manufacturing_record(&rows[16], "acme"), Some(ManufacturingRecord::PostingSettings));
+        assert_eq!(manufacturing_record(&rows[17], "acme"), Some(ManufacturingRecord::InitialStock));
+        assert_eq!(manufacturing_record(&rows[18], "acme"), Some(ManufacturingRecord::InitialStockRecord("stock-9".to_owned())));
+        assert_eq!(manufacturing_record(&rows[19], "acme"), Some(ManufacturingRecord::Spec("spec-2".to_owned())));
+        assert_eq!(manufacturing_record(&rows[20], "acme"), Some(ManufacturingRecord::Scenario("scn-2".to_owned())));
+        assert_eq!(manufacturing_record(&rows[21], "acme"), Some(ManufacturingRecord::Recommendation("rec-1".to_owned())));
+        assert_eq!(manufacturing_record(&rows[22], "acme"), Some(ManufacturingRecord::Order("order-2".to_owned())));
+        assert_eq!(manufacturing_record(&rows[23], "acme"), Some(ManufacturingRecord::Order("order-2".to_owned())));
+        assert_eq!(manufacturing_record(&rows[0], ""), None);
+        assert_eq!(manufacturing_record(&rows[0], "other"), None);
+        assert_eq!(manufacturing_record(&rows[15], "other"), None);
+        for row in &rows[24..] {
+            assert_eq!(manufacturing_record(row, "acme"), None, "{}", row.title);
+        }
+        let long180 = "x".repeat(180);
+        let long181 = "x".repeat(181);
+        let wide90 = "\u{e9}".repeat(90);
+        let wide91 = "\u{e9}".repeat(91);
+        let href180 = format!("/holdings/acme/production/manufacturing/{long180}");
+        let href181 = format!("/holdings/acme/production/manufacturing/{long181}");
+        let href_wide90 = format!("/manufacturing/acme/order/{wide90}");
+        let href_wide91 = format!("/manufacturing/acme/order/{wide91}");
+        let edge = snapshot(&[
+            fin_item(46, "Spec trailing slash", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1/"), Some("spec-1")),
+            fin_item(47, "Order trailing slash", "manufacturing · order", Some("/holdings/acme/production/manufacturing/order-1/"), Some("order-1")),
+            fin_item(48, "Short order trailing slash", "manufacturing · order", Some("/manufacturing/acme/order/order-2/"), Some("order-2")),
+            fin_item(49, "Scenario trailing slash", "manufacturing · scenario", Some("/holdings/acme/production/planning/records/planning_scenario/scn-1/"), Some("scn-1")),
+            fin_item(50, "Long 180", "manufacturing · order", Some(href180.as_str()), Some(long180.as_str())),
+            fin_item(51, "Long 181", "manufacturing · order", Some(href181.as_str()), Some(long181.as_str())),
+            fin_item(52, "Wide 180 bytes", "manufacturing · order", Some(href_wide90.as_str()), Some(wide90.as_str())),
+            fin_item(53, "Wide 182 bytes", "manufacturing · order", Some(href_wide91.as_str()), Some(wide91.as_str())),
+        ]);
+        assert_eq!(manufacturing_record(&edge[0], "acme"), None);
+        assert_eq!(manufacturing_record(&edge[1], "acme"), None);
+        assert_eq!(manufacturing_record(&edge[2], "acme"), None);
+        assert_eq!(manufacturing_record(&edge[3], "acme"), None);
+        assert_eq!(manufacturing_record(&edge[4], "acme"), Some(ManufacturingRecord::Order(long180.clone())));
+        assert_eq!(manufacturing_record(&edge[5], "acme"), None);
+        assert_eq!(manufacturing_record(&edge[6], "acme"), Some(ManufacturingRecord::Order(wide90.clone())));
+        assert_eq!(manufacturing_record(&edge[7], "acme"), None);
+        let scoped_rows = snapshot(&[
+            fin_item(60, "Branch order", "manufacturing · order", Some("/holdings/acme/branches/main/production/manufacturing/ord1/overview"), Some("ord1")),
+            fin_item(61, "Department order", "manufacturing · order", Some("/holdings/acme/departments/ops/production/manufacturing/ord1?recordSection=overview"), Some("ord1")),
+            fin_item(62, "Branch dept pane spec", "manufacturing · spec", Some("/holdings/acme/branches/main/departments/ops/@record/production/manufacturing/records/manufacturing_spec/spec-3/overview"), Some("spec-3")),
+            fin_item(63, "Branch pane scenario", "manufacturing · scenario", Some("/holdings/acme/branches/main/@record/production/planning/records/planning_scenario/scn-3"), Some("scn-3")),
+            fin_item(64, "Branch planning", "manufacturing · planning", Some("/holdings/acme/branches/main/production/planning"), None),
+            fin_item(65, "Scoped posting", "manufacturing · posting", Some("/holdings/acme/branches/main/production/manufacturing/settings/posting"), None),
+            fin_item(66, "Scoped initial stock", "manufacturing · stock", Some("/holdings/acme/departments/ops/production/manufacturing/settings/initial-stock/stk-3"), Some("stk-3")),
+            fin_item(67, "Empty branch", "manufacturing · order", Some("/holdings/acme/branches//production/manufacturing/ord1/overview"), Some("ord1")),
+            fin_item(68, "Slash branch", "manufacturing · order", Some("/holdings/acme/branches/ma%2Fy/production/manufacturing/ord1/overview"), Some("ord1")),
+            fin_item(69, "Foreign branch order", "manufacturing · order", Some("/holdings/other/branches/main/production/manufacturing/ord1/overview"), Some("ord1")),
+            fin_item(70, "Recommendation query", "manufacturing · recommendation", Some("/manufacturing/acme/recommendation/rec-9?recordSection=overview"), Some("rec-9")),
+            fin_item(71, "Recommendation bad query", "manufacturing · recommendation", Some("/manufacturing/acme/recommendation/rec-9?recordSection=history"), Some("rec-9")),
+            fin_item(72, "Short stock bad query", "manufacturing · stock", Some("/manufacturing/acme/initial-stock/stk-9?recordSection=history"), Some("stk-9")),
+        ]);
+        assert_eq!(manufacturing_record(&scoped_rows[0], "acme"), Some(ManufacturingRecord::Order("ord1".to_owned())));
+        assert_eq!(manufacturing_record(&scoped_rows[1], "acme"), Some(ManufacturingRecord::Order("ord1".to_owned())));
+        assert_eq!(manufacturing_record(&scoped_rows[2], "acme"), Some(ManufacturingRecord::Spec("spec-3".to_owned())));
+        assert_eq!(manufacturing_record(&scoped_rows[3], "acme"), Some(ManufacturingRecord::Scenario("scn-3".to_owned())));
+        assert_eq!(manufacturing_record(&scoped_rows[4], "acme"), Some(ManufacturingRecord::Planning));
+        assert_eq!(manufacturing_record(&scoped_rows[10], "acme"), Some(ManufacturingRecord::Recommendation("rec-9".to_owned())));
+        for row in [&scoped_rows[5], &scoped_rows[6], &scoped_rows[7], &scoped_rows[8], &scoped_rows[9], &scoped_rows[11], &scoped_rows[12]] {
+            assert_eq!(manufacturing_record(row, "acme"), None, "{}", row.title);
+        }
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("fn ManufacturingPanel(port: ManufacturingPort, slug: String, record: Option<ManufacturingRecord>)"));
+        assert!(source.contains("record: active_manufacturing_record.clone()"));
     }
 
     #[test]
@@ -31992,9 +32474,154 @@ mod tests {
             held_for_selector(Some(old_context.clone()), switched.as_deref()),
             None
         );
+        assert_eq!(
+            held_for_selector(Some(old_context.clone()), confirmed.as_deref()),
+            Some(old_context.clone())
+        );
+        assert_eq!(
+            held_context(Some(old_context.clone())),
+            Some(old_context.clone())
+        );
+        let switched_context =
+            erpx_client::Context::new("co-northstar", "as-9", 43, 5, None, None)
+                .expect("switched held");
+        assert_eq!(
+            held_for_selector(Some(switched_context.clone()), switched.as_deref()),
+            Some(switched_context.clone())
+        );
+        assert_ne!(
+            people_key(&Some(old_context.clone())),
+            people_key(&Some(switched_context.clone()))
+        );
+        let old_branch = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            42,
+            3,
+            Some("bangkok".to_owned()),
+            Some("payroll".to_owned()),
+        )
+        .expect("old branch held");
+        let switched_branch = erpx_client::Context::new(
+            "co-northstar",
+            "as-9",
+            43,
+            5,
+            Some("chiangmai".to_owned()),
+            Some("logistics".to_owned()),
+        )
+        .expect("switched branch held");
+        let port_headers = |held: Option<erpx_client::Context>| {
+            use erpx_manufacturing_product_ui::ManufacturingPort as _;
+            use std::future::Future as _;
+            let mock = Mock::new(vec![ok(r#"{"data":{"specifications":[]}}"#)], vec![]);
+            let headers = mock.headers.clone();
+            let context = held_context(held);
+            let mut port = erpx_manufacturing_product_ui::HttpManufacturingPort::new(
+                "https://acme.example.test",
+                "acme",
+                Vec::new(),
+                mock,
+            );
+            if let Some(context) = context {
+                port = port.with_context(context);
+            }
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(&waker);
+            let mut fut = Box::pin(port.list_specs());
+            loop {
+                match fut.as_mut().poll(&mut cx) {
+                    std::task::Poll::Ready(result) => {
+                        assert!(result.is_ok());
+                        break;
+                    }
+                    std::task::Poll::Pending => std::thread::yield_now(),
+                }
+            }
+            headers.lock().expect("port headers").clone()
+        };
+        let kept_headers = port_headers(held_for_selector(
+            Some(old_branch.clone()),
+            confirmed.as_deref(),
+        ));
+        let kept_values = |name: &str| {
+            kept_headers
+                .iter()
+                .flat_map(|entry| entry.iter())
+                .filter(|(seen, _)| seen == name)
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            kept_values("x-erpx-context-company"),
+            vec!["co-acme".to_owned()]
+        );
+        assert_eq!(
+            kept_values("x-erpx-workspace-branch"),
+            vec!["bangkok".to_owned()]
+        );
+        assert_eq!(
+            kept_values("x-erpx-workspace-department"),
+            vec!["payroll".to_owned()]
+        );
+        let dropped_headers =
+            port_headers(held_for_selector(Some(old_branch), switched.as_deref()));
+        assert!(
+            !dropped_headers
+                .iter()
+                .flat_map(|entry| entry.iter())
+                .any(|(name, _)| name == "x-erpx-context-company")
+        );
+        let switched_headers = port_headers(held_for_selector(
+            Some(switched_branch),
+            switched.as_deref(),
+        ));
+        let switched_values = |name: &str| {
+            switched_headers
+                .iter()
+                .flat_map(|entry| entry.iter())
+                .filter(|(seen, _)| seen == name)
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            switched_values("x-erpx-context-company"),
+            vec!["co-northstar".to_owned()]
+        );
+        assert_eq!(
+            switched_values("x-erpx-workspace-branch"),
+            vec!["chiangmai".to_owned()]
+        );
+        assert_eq!(
+            switched_values("x-erpx-workspace-department"),
+            vec!["logistics".to_owned()]
+        );
+        assert!(
+            !switched_headers
+                .iter()
+                .flat_map(|entry| entry.iter())
+                .any(|(_, value)| value == "co-acme")
+        );
         assert!(live_finance_port(Some(old_context.clone())) != live_finance_port(None));
         assert!(live_sales_port(Some(old_context.clone())) != live_sales_port(None));
         assert!(live_people_port(Some(old_context.clone())) != live_people_port(None));
+        assert!(
+            live_manufacturing_port(Some(old_context.clone()))
+                != live_manufacturing_port(None)
+        );
+        assert!(
+            live_manufacturing_port(Some(switched_context.clone()))
+                != live_manufacturing_port(Some(old_context))
+        );
+        let source = include_str!("foundation.rs");
+        let key = source.find("let ports_key = format!").expect("ports key");
+        let stale = source
+            .find("if ports_stale(bound_now.as_deref(), Some(&ports_key))")
+            .expect("ports stale");
+        let rebind = source
+            .find("manufacturing_port.set(live_manufacturing_port(held_now.clone()))")
+            .expect("manufacturing rebind");
+        assert!(key < stale && stale < rebind);
     }
 
     #[test]
@@ -32303,6 +32930,291 @@ mod tests {
     }
 
     #[test]
+    fn switching_company_branch_and_department_in_one_window_leaves_the_second_unchanged() {
+        let base = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+        let context_a = base
+            .replace("\"branchSlug\":null", "\"branchSlug\":\"bangkok\"")
+            .replace("\"departmentSlug\":null", "\"departmentSlug\":\"payroll\"");
+        let context_b = context_a
+            .replace("ho-1", "ho-2")
+            .replace("co-acme", "co-beacon")
+            .replace("\"acme\"", "\"beacon\"")
+            .replace("as-7", "as-9")
+            .replace("\"revision\":42", "\"revision\":43")
+            .replace("\"version\":3", "\"version\":5")
+            .replace("\"assignmentVersion\":3", "\"assignmentVersion\":5")
+            .replace("\"bangkok\"", "\"chiangmai\"")
+            .replace("\"payroll\"", "\"logistics\"");
+        let mock_a = Mock::new(vec![ok(&context_a), ok(PAGE)], vec![]);
+        let headers_a = mock_a.headers.clone();
+        let mut window_a = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            vec![("cookie".to_owned(), "erpx_company_h001=co-beacon".to_owned())],
+            mock_a,
+        )
+        .with_requested_company(Some("co-acme".to_owned()));
+        let mock_b = Mock::new(vec![ok(&context_b), ok(PAGE)], vec![]);
+        let headers_b = mock_b.headers.clone();
+        let mut window_b = erpx_client::HttpInbox::new(
+            "https://beacon.example.test",
+            "beacon",
+            vec![("cookie".to_owned(), "erpx_company_h001=co-acme".to_owned())],
+            mock_b,
+        )
+        .with_requested_company(Some("co-beacon".to_owned()));
+        window_a.bootstrap().unwrap();
+        window_b.bootstrap().unwrap();
+        window_a.refresh().unwrap();
+        window_b.refresh().unwrap();
+
+        let work_a = window_a.work_context().expect("window a context");
+        assert_eq!(work_a.company_id(), Some("co-acme"));
+        assert_eq!(work_a.branch_slug(), Some("bangkok"));
+        assert_eq!(work_a.department_slug(), Some("payroll"));
+        let work_b = window_b.work_context().expect("window b context");
+        assert_eq!(work_b.company_id(), Some("co-beacon"));
+        assert_eq!(work_b.branch_slug(), Some("chiangmai"));
+        assert_eq!(work_b.department_slug(), Some("logistics"));
+        let stamp_a_before = stamp_of(window_a.work_context());
+        let stamp_b_before = stamp_of(window_b.work_context());
+        assert_eq!(
+            stamp_a_before.as_ref().and_then(|stamp| stamp.3.as_deref()),
+            Some("bangkok")
+        );
+        assert_eq!(
+            stamp_a_before.as_ref().and_then(|stamp| stamp.4.as_deref()),
+            Some("payroll")
+        );
+        assert_eq!(
+            stamp_b_before.as_ref().and_then(|stamp| stamp.3.as_deref()),
+            Some("chiangmai")
+        );
+        assert_eq!(
+            stamp_b_before.as_ref().and_then(|stamp| stamp.4.as_deref()),
+            Some("logistics")
+        );
+        assert_ne!(stamp_a_before, stamp_b_before);
+        assert_ne!(
+            work_stamp(window_a.work_context()),
+            work_stamp(window_b.work_context())
+        );
+        let held_b_before = window_b.context().cloned();
+        assert_eq!(
+            held_b_before.as_ref().map(|context| context.branch()),
+            Some(Some("chiangmai"))
+        );
+        assert_eq!(
+            held_b_before.as_ref().map(|context| context.department()),
+            Some(Some("logistics"))
+        );
+        let selector_b_before = selector_next(window_b.work_context(), false, false, 1700000000000)
+            .map(|confirmed| selector_stamp(Some(&confirmed)));
+        let sent_a = headers_a.lock().expect("headers a");
+        let branch_a: Vec<String> = sent_a
+            .iter()
+            .flat_map(|entry| entry.iter())
+            .filter(|(name, _)| name == "x-erpx-workspace-branch")
+            .map(|(_, value)| value.clone())
+            .collect();
+        let department_a: Vec<String> = sent_a
+            .iter()
+            .flat_map(|entry| entry.iter())
+            .filter(|(name, _)| name == "x-erpx-workspace-department")
+            .map(|(_, value)| value.clone())
+            .collect();
+        drop(sent_a);
+        assert!(!branch_a.is_empty() && branch_a.iter().all(|value| *value == "bangkok"));
+        assert!(
+            !department_a.is_empty() && department_a.iter().all(|value| *value == "payroll")
+        );
+        let sent_b = headers_b.lock().expect("headers b");
+        let branch_b: Vec<String> = sent_b
+            .iter()
+            .flat_map(|entry| entry.iter())
+            .filter(|(name, _)| name == "x-erpx-workspace-branch")
+            .map(|(_, value)| value.clone())
+            .collect();
+        let department_b: Vec<String> = sent_b
+            .iter()
+            .flat_map(|entry| entry.iter())
+            .filter(|(name, _)| name == "x-erpx-workspace-department")
+            .map(|(_, value)| value.clone())
+            .collect();
+        drop(sent_b);
+        assert!(
+            !branch_b.is_empty() && branch_b.iter().all(|value| *value == "chiangmai")
+        );
+        assert!(
+            !department_b.is_empty() && department_b.iter().all(|value| *value == "logistics")
+        );
+
+        let confirmed_a = selector_next(window_a.work_context(), false, false, 1700000000000)
+            .expect("window a selector");
+        let selector_a_before = selector_stamp(Some(&confirmed_a));
+        let held_a_before = window_a.context().cloned();
+        let switched_work = erpx_client::WorkContext::new(
+            true,
+            vec!["payroll.read".to_owned()],
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            Some("chiangmai".to_owned()),
+            Some("logistics".to_owned()),
+            Some(1893456000000),
+        )
+        .with_company(
+            Some("co-northstar".to_owned()),
+            Some("northstar".to_owned()),
+            None,
+        );
+        let switched = selector_next(Some(&switched_work), false, false, 1700000000000)
+            .expect("switched selector");
+        assert_eq!(switched.company, "co-northstar");
+        assert_eq!(switched.branch_slug.as_deref(), Some("chiangmai"));
+        assert_eq!(switched.department_slug.as_deref(), Some("logistics"));
+        assert_eq!(
+            confirmed_live(&switched, 1700000000000).as_deref(),
+            Some("co-northstar")
+        );
+        assert_ne!(selector_stamp(Some(&switched)), selector_a_before);
+        assert_ne!(switched, confirmed_a);
+        assert_eq!(
+            held_for_selector(held_a_before.clone(), Some("co-northstar")),
+            None
+        );
+        assert_eq!(held_for_snapshot(held_a_before, Some(&switched)), None);
+        let context_switched = context_a
+            .replace("co-acme", "co-northstar")
+            .replace("\"acme\"", "\"northstar\"")
+            .replace("\"bangkok\"", "\"chiangmai\"")
+            .replace("\"payroll\"", "\"logistics\"");
+        let people_a_before = people_key(&window_a.context().cloned());
+        let sent_a_before = headers_a.lock().expect("headers a").len();
+        let sent_b_before = headers_b.lock().expect("headers b").len();
+        window_a.set_context(held_for_selector(
+            window_a.context().cloned(),
+            Some("co-northstar"),
+        ));
+        assert!(window_a.context().is_none());
+        assert!(window_a.work_context().is_none());
+        {
+            let mut queue = window_a.transport().get.lock().expect("queue a");
+            queue.push(ok(&context_switched));
+            queue.push(ok(PAGE));
+        }
+        window_a.bootstrap().unwrap();
+        window_a.refresh().unwrap();
+        let work_after = window_a.work_context().expect("switched window a context");
+        assert_eq!(work_after.company_id(), Some("co-northstar"));
+        assert_eq!(work_after.company_slug(), Some("northstar"));
+        assert_eq!(work_after.branch_slug(), Some("chiangmai"));
+        assert_eq!(work_after.department_slug(), Some("logistics"));
+        assert_ne!(stamp_of(window_a.work_context()), stamp_a_before);
+        assert_eq!(
+            stamp_of(window_a.work_context())
+                .as_ref()
+                .and_then(|stamp| stamp.0.as_deref()),
+            Some("co-northstar")
+        );
+        assert_eq!(
+            stamp_of(window_a.work_context())
+                .as_ref()
+                .and_then(|stamp| stamp.3.as_deref()),
+            Some("chiangmai")
+        );
+        assert_eq!(
+            window_a.context().map(|context| context.company()),
+            Some("co-northstar")
+        );
+        assert_eq!(
+            window_a.context().map(|context| context.branch()),
+            Some(Some("chiangmai"))
+        );
+        assert_eq!(
+            window_a.context().map(|context| context.department()),
+            Some(Some("logistics"))
+        );
+        assert_eq!(
+            held_for_selector(window_a.context().cloned(), Some("co-acme")),
+            None
+        );
+        assert_ne!(people_key(&window_a.context().cloned()), people_a_before);
+        assert!(ports_stale(
+            Some(&people_a_before),
+            Some(&people_key(&window_a.context().cloned())),
+        ));
+        let selector_after =
+            selector_next(window_a.work_context(), false, false, 1700000000000)
+                .expect("switched window a selector");
+        assert_eq!(selector_after.company, switched.company);
+        assert_eq!(selector_after.branch_slug.as_deref(), Some("chiangmai"));
+        assert_eq!(
+            selector_after.department_slug.as_deref(),
+            Some("logistics")
+        );
+        assert_ne!(selector_stamp(Some(&selector_after)), selector_a_before);
+        let sent_after = headers_a.lock().expect("headers a");
+        assert_eq!(sent_after.len(), sent_a_before + 2);
+        assert!(
+            !sent_after[sent_a_before]
+                .iter()
+                .any(|(name, _)| name == "x-erpx-context-company")
+        );
+        let refreshed = sent_after[sent_a_before + 1].clone();
+        drop(sent_after);
+        let header_values = |name: &str| {
+            refreshed
+                .iter()
+                .filter(|(seen, _)| seen == name)
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            header_values("x-erpx-context-company"),
+            vec!["co-northstar".to_owned()]
+        );
+        assert_eq!(
+            header_values("x-erpx-workspace-branch"),
+            vec!["chiangmai".to_owned()]
+        );
+        assert_eq!(
+            header_values("x-erpx-workspace-department"),
+            vec!["logistics".to_owned()]
+        );
+        assert!(
+            !refreshed.iter().any(|(_, value)| value == "co-acme"
+                || value == "bangkok"
+                || value == "payroll")
+        );
+        assert_eq!(headers_b.lock().expect("headers b").len(), sent_b_before);
+
+        assert_ne!(stamp_of(window_a.work_context()), stamp_a_before);
+        assert_eq!(stamp_of(window_b.work_context()), stamp_b_before);
+        assert_eq!(
+            selector_next(window_b.work_context(), false, false, 1700000000000)
+                .map(|confirmed| selector_stamp(Some(&confirmed))),
+            selector_b_before
+        );
+        assert_eq!(window_b.context().cloned(), held_b_before);
+        assert_eq!(
+            people_key(&window_b.context().cloned()),
+            people_key(&held_b_before)
+        );
+        assert_eq!(
+            held_for_selector(held_b_before.clone(), Some("co-beacon")),
+            held_b_before.clone()
+        );
+        assert_eq!(
+            held_for_selector(held_b_before.clone(), Some("co-northstar")),
+            None
+        );
+        assert_eq!(
+            held_for_selector(held_b_before, Some("co-acme")),
+            None
+        );
+    }
+
+    #[test]
     fn held_context_wins_over_the_stored_selector() {
         let held =
             erpx_client::Context::new("co-beacon", "as-9", 43, 5, None, None).expect("held context");
@@ -32491,6 +33403,576 @@ mod tests {
         );
         assert_eq!(drawer_targets_for(false, false), drawer_targets(false));
         assert_eq!(retry_id(7), "fx-retry-7");
+    }
+
+    fn inbox_reopen_root(_props: ()) -> Element {
+        let mut state = use_signal(|| {
+            (
+                stamped_inbox(
+                    vec![ok(PAGE)],
+                    vec![ok(
+                        r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#,
+                    )],
+                ),
+                None::<String>,
+                String::new(),
+                None::<erpx_client::Context>,
+            )
+        });
+        let mut selected = use_signal(|| Some(1u64));
+        let mut drawer_open = use_signal(|| true);
+        let mut error = use_signal(|| None::<String>);
+        let mut notice = use_signal(|| None::<String>);
+        let rows = snapshot(state.read().0.items());
+        let selected_now = *selected.read();
+        let active = rows.iter().find(|row| Some(row.id) == selected_now);
+        let active_title = active.map(|row| row.title.clone()).unwrap_or_default();
+        let active_done = active.is_some_and(|row| row.done);
+        let selected_label = selected_now
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let notice_now = notice.read().clone();
+        let error_now = error.read().clone();
+        let drawer_now = *drawer_open.read();
+        rsx! {
+            div {
+                for row in rows.iter() {
+                    p { key: "{row.id}", "{row.title} · "
+                        if row.done { "Read" } else { "Open" }
+                    }
+                }
+                p { "Selected:{selected_label}" }
+                if drawer_now {
+                    div {
+                        "Drawer open"
+                        h2 { "{active_title}" }
+                        if active_done { "Read" } else { "Open" }
+                    }
+                }
+                if let Some(text) = notice_now {
+                    p { "{text}" }
+                }
+                if let Some(text) = error_now {
+                    p { "{text}" }
+                }
+                button {
+                    aria_label: "Complete task",
+                    onclick: move |_| complete_task(state, 1, false, selected, drawer_open, error, notice),
+                    "Complete task"
+                }
+                button {
+                    aria_label: "Close drawer",
+                    onclick: move |_| close_drawer(drawer_open),
+                    "Close drawer"
+                }
+                button {
+                    onclick: move |_| drawer_open.set(true),
+                    "Review task"
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inbox_drawer_complete_close_and_reopen_shows_persisted_output() {
+        let mut live = PanelLive::start(inbox_reopen_root, ());
+        assert!(live.text().contains("Drawer open"), "{}", live.text());
+        assert!(live
+            .text()
+            .contains("Approve the March payroll run · Open"));
+        assert!(live.text().contains("Selected:1"));
+        live.click("Close drawer");
+        assert!(!live.text().contains("Drawer open"), "{}", live.text());
+        assert!(
+            live.text().contains("Approve the March payroll run · Open"),
+            "{}",
+            live.text()
+        );
+        assert!(live.text().contains("Selected:1"));
+        live.click_text("Review task");
+        assert!(live.text().contains("Drawer open"), "{}", live.text());
+        live.click("Complete task");
+        assert!(!live.text().contains("Drawer open"), "{}", live.text());
+        assert!(
+            live.text().contains("Task read · Approve the March payroll run"),
+            "{}",
+            live.text()
+        );
+        assert!(
+            live.text().contains("Approve the March payroll run · Read"),
+            "{}",
+            live.text()
+        );
+        assert!(live.text().contains("Selected:1"));
+        live.click_text("Review task");
+        assert!(live.text().contains("Drawer open"), "{}", live.text());
+        assert!(
+            live.text().contains("Approve the March payroll run · Read"),
+            "{}",
+            live.text()
+        );
+    }
+
+    #[derive(Clone)]
+    struct OrderShop {
+        events: Arc<std::sync::Mutex<Vec<String>>>,
+        posts: Arc<std::sync::Mutex<Vec<String>>>,
+        gets: Arc<std::sync::Mutex<Vec<String>>>,
+        fail_report: Arc<std::sync::Mutex<Option<u16>>>,
+    }
+
+    fn shop_context() -> &'static str {
+        r#"{"companyId":"co1","assignmentId":"asg1","assignmentVersion":3,"revision":7,"branchSlug":"bkk","departmentSlug":"ops","permissions":["records.read","records.write"],"role":"planner"}"#
+    }
+
+    fn shop_order() -> &'static str {
+        r#"{"id":"order-1","specificationId":"spec-1","specificationName":"Widget A","specification_version":3,"plannedQuantityMilli":25000,"status":"in_progress","version":3,"warehouseId":"wh1","updatedAt":1700000000000}"#
+    }
+
+    fn shop_field<'a>(body: &'a str, key: &str) -> &'a str {
+        let marker = format!("\"{key}\":");
+        let start = body.find(&marker).expect("shop field") + marker.len();
+        let rest = &body[start..];
+        let end = rest.find(',').unwrap_or(rest.len());
+        rest[..end].trim_matches('"')
+    }
+
+    impl OrderShop {
+        fn new() -> Self {
+            Self {
+                events: Arc::new(std::sync::Mutex::new(vec![
+                    r#"{"id":"e3","order_id":"order-1","version":3,"action":"issue","actor_id":"planner1","reason":"materials issued","status":"in_progress","created_at":300}"#
+                        .to_owned(),
+                ])),
+                posts: Arc::new(std::sync::Mutex::new(Vec::new())),
+                gets: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_report: Arc::new(std::sync::Mutex::new(None)),
+            }
+        }
+
+        fn events_body(&self) -> String {
+            let rows = self.events.lock().expect("events").join(",");
+            let mut body = String::from("{\"data\":[");
+            body.push_str(&rows);
+            body.push_str("],\"context\":");
+            body.push_str(shop_context());
+            body.push('}');
+            body
+        }
+    }
+
+    impl erpx_client::Transport for OrderShop {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.gets.lock().expect("gets").push(url.to_owned());
+            if url.ends_with("/production/orders")
+                && headers.iter().any(|(name, value)| {
+                    name.as_str() == "x-erpx-context-company" && value.as_str() == "co1"
+                })
+                && headers.iter().any(|(name, value)| {
+                    name.as_str() == "x-erpx-context-assignment" && value.as_str() == "asg1"
+                })
+            {
+                let mut body = String::from("{\"data\":[],\"context\":");
+                body.push_str(shop_context());
+                body.push('}');
+                return Ok(erpx_client::TransportResponse { status: 200, body });
+            }
+            if url.ends_with("/production/orders/order-1/events") {
+                return Ok(erpx_client::TransportResponse {
+                    status: 200,
+                    body: self.events_body(),
+                });
+            }
+            if url.ends_with("/production/orders/order-1") {
+                let mut body = String::from("{\"data\":");
+                body.push_str(shop_order());
+                body.push_str(",\"context\":");
+                body.push_str(shop_context());
+                body.push('}');
+                return Ok(erpx_client::TransportResponse { status: 200, body });
+            }
+            Ok(erpx_client::TransportResponse {
+                status: 404,
+                body: r#"{"error":{"code":"NOT_FOUND","message":"absent"}}"#.to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.posts.lock().expect("posts").push(body.to_owned());
+            if url.ends_with("/production") && body.contains("\"action\":\"report\"") {
+                if let Some(status) = *self.fail_report.lock().expect("fail") {
+                    return Ok(erpx_client::TransportResponse {
+                        status,
+                        body: r#"{"error":{"code":"FORBIDDEN","message":"no write access"}}"#
+                            .to_owned(),
+                    });
+                }
+                let version: i64 = shop_field(body, "expectedVersion")
+                    .parse()
+                    .expect("expectedVersion");
+                let version = version + 1;
+                let reason = shop_field(body, "reason").to_owned();
+                let mut event = String::from("{\"id\":\"e");
+                event.push_str(&version.to_string());
+                event.push_str("\",\"order_id\":\"order-1\",\"version\":");
+                event.push_str(&version.to_string());
+                event.push_str(",\"action\":\"report\",\"actor_id\":\"planner1\",\"reason\":\"");
+                event.push_str(&reason);
+                event.push_str("\",\"status\":\"awaiting_qc\",\"created_at\":400}");
+                self.events.lock().expect("events").push(event);
+                let mut reply = String::from(
+                    "{\"data\":{\"id\":\"order-1\",\"status\":\"awaiting_qc\",\"version\":",
+                );
+                reply.push_str(&version.to_string());
+                reply.push_str(",\"journalId\":null},\"context\":");
+                reply.push_str(shop_context());
+                reply.push('}');
+                return Ok(erpx_client::TransportResponse {
+                    status: 200,
+                    body: reply,
+                });
+            }
+            Ok(erpx_client::TransportResponse {
+                status: 404,
+                body: r#"{"error":{"code":"NOT_FOUND","message":"absent"}}"#.to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Ok(erpx_client::TransportResponse {
+                status: 404,
+                body: r#"{"error":{"code":"NOT_FOUND","message":"absent"}}"#.to_owned(),
+            })
+        }
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct OrderShopProps {
+        port: ManufacturingPort,
+        slug: String,
+        record: Option<ManufacturingRecord>,
+    }
+
+    fn order_shop_root(props: OrderShopProps) -> Element {
+        rsx! {
+            ManufacturingPanel { port: props.port, slug: props.slug, record: props.record }
+        }
+    }
+
+    fn order_navigate_root(props: OrderShopProps) -> Element {
+        let mut record = use_signal(|| props.record.clone());
+        let reopen_record = props.record.clone();
+        rsx! {
+            div {
+                button {
+                    aria_label: "Close record",
+                    onclick: move |_| record.set(None),
+                    "Close record"
+                }
+                button {
+                    aria_label: "Reopen order",
+                    onclick: move |_| record.set(reopen_record.clone()),
+                    "Reopen order"
+                }
+                ManufacturingPanel { port: props.port.clone(), slug: props.slug.clone(), record: record.read().clone() }
+            }
+        }
+    }
+
+    fn shop_port(shop: OrderShop) -> ManufacturingPort {
+        let context = erpx_client::Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("shop context");
+        let http = erpx_manufacturing_product_ui::HttpManufacturingPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            shop,
+        )
+        .with_context(context);
+        ManufacturingPort(Arc::new(http))
+    }
+
+    fn panel_field_value(live: &PanelLive, id: &str) -> Option<String> {
+        fn find_field(tree: &Tree, idx: usize, id: &str) -> Option<String> {
+            if tree.attr(idx, "id") == Some(id) {
+                return tree.attr(idx, "value").map(str::to_owned);
+            }
+            for kid in tree.els[idx].kids.clone() {
+                if let Some(value) = find_field(tree, kid, id) {
+                    return Some(value);
+                }
+            }
+            None
+        }
+        find_field(&live.tree, 0, id)
+    }
+
+    #[test]
+    fn inbox_order_report_output_close_reopen_shows_persisted_and_retained_draft() {
+        let rows = snapshot(&[fin_item(
+            1,
+            "Work order order-1",
+            "manufacturing \u{b7} order",
+            Some("/holdings/acme/production/manufacturing/order-1"),
+            Some("order-1"),
+        )]);
+        assert_eq!(
+            manufacturing_record(&rows[0], "acme"),
+            Some(ManufacturingRecord::Order("order-1".to_owned()))
+        );
+        let foreign = snapshot(&[fin_item(
+            2,
+            "Work order order-1",
+            "manufacturing \u{b7} order",
+            Some("/holdings/other/production/manufacturing/order-1"),
+            Some("order-1"),
+        )]);
+        assert_eq!(manufacturing_record(&foreign[0], "acme"), None);
+        let mismatched = snapshot(&[fin_item(
+            3,
+            "Work order order-1",
+            "manufacturing \u{b7} order",
+            Some("/holdings/acme/production/manufacturing/order-1"),
+            Some("order-9"),
+        )]);
+        assert_eq!(manufacturing_record(&mismatched[0], "acme"), None);
+        let shop = OrderShop::new();
+        let record = manufacturing_record(&rows[0], "acme");
+        let mut live = PanelLive::start(
+            order_navigate_root,
+            OrderShopProps {
+                port: shop_port(shop.clone()),
+                slug: "acme".to_owned(),
+                record,
+            },
+        );
+        let opened = live.text();
+        assert!(opened.contains("Production progress"), "{opened}");
+        assert!(opened.contains("in_progress"), "{opened}");
+        assert!(opened.contains("v3 \u{b7} issue"), "{opened}");
+        live.send_form("mfg-order-output", "input", "12.5");
+        live.send_form("mfg-order-scrap-qty", "input", "0.5");
+        live.send_form("mfg-order-labor-cost", "input", "10.00");
+        live.send_form("mfg-order-overhead-cost", "input", "2.50");
+        live.send_form("mfg-order-report-reason", "input", "run finished");
+        live.click("Open manufacturing home");
+        live.click("Open work order");
+        let kept = live.text();
+        assert_eq!(
+            panel_field_value(&live, "mfg-order-output").as_deref(),
+            Some("12.5"),
+            "{kept}"
+        );
+        assert_eq!(
+            panel_field_value(&live, "mfg-order-report-reason").as_deref(),
+            Some("run finished"),
+            "{kept}"
+        );
+        live.click_text("Report output");
+        let recorded = live.text();
+        assert!(recorded.contains("Report output recorded"), "{recorded}");
+        assert!(
+            recorded.contains("Work order is now awaiting_qc at version 4"),
+            "{recorded}"
+        );
+        let posts = shop.posts.lock().expect("posts").clone();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].contains("\"action\":\"report\""), "{}", posts[0]);
+        assert!(
+            posts[0].contains("\"outputQuantity\":\"12.5\""),
+            "{}",
+            posts[0]
+        );
+        assert!(
+            posts[0].contains("\"expectedVersion\":3"),
+            "{}",
+            posts[0]
+        );
+        let events_before = shop
+            .gets
+            .lock()
+            .expect("gets")
+            .iter()
+            .filter(|url| url.ends_with("/production/orders/order-1/events"))
+            .count();
+        live.click("Close record");
+        let closed = live.text();
+        assert!(!closed.contains("Report output recorded"), "{closed}");
+        assert_eq!(
+            panel_field_value(&live, "mfg-order-output"),
+            None,
+            "{closed}"
+        );
+        live.click("Reopen order");
+        let reopened = live.text();
+        assert!(reopened.contains("awaiting_qc"), "{reopened}");
+        assert!(reopened.contains("v4 \u{b7} report"), "{reopened}");
+        assert!(reopened.contains("run finished"), "{reopened}");
+        assert!(!reopened.contains("Report output recorded"), "{reopened}");
+        assert_eq!(panel_field_value(&live, "mfg-order-output"), None, "{reopened}");
+        let events_after = shop
+            .gets
+            .lock()
+            .expect("gets")
+            .iter()
+            .filter(|url| url.ends_with("/production/orders/order-1/events"))
+            .count();
+        assert!(events_after > events_before, "{events_before} {events_after}");
+    }
+
+    #[test]
+    fn inbox_order_report_output_rejected_keeps_draft_and_in_progress() {
+        let shop = OrderShop::new();
+        *shop.fail_report.lock().expect("fail") = Some(403);
+        let rows = snapshot(&[fin_item(
+            1,
+            "Work order order-1",
+            "manufacturing \u{b7} order",
+            Some("/holdings/acme/production/manufacturing/order-1"),
+            Some("order-1"),
+        )]);
+        let record = manufacturing_record(&rows[0], "acme");
+        let mut live = PanelLive::start(
+            order_shop_root,
+            OrderShopProps {
+                port: shop_port(shop.clone()),
+                slug: "acme".to_owned(),
+                record,
+            },
+        );
+        live.send_form("mfg-order-output", "input", "7.25");
+        live.send_form("mfg-order-report-reason", "input", "run finished");
+        live.click_text("Report output");
+        let denied = live.text();
+        assert!(denied.contains("No permission"), "{denied}");
+        assert!(denied.contains("in_progress"), "{denied}");
+        assert!(!denied.contains("Report output recorded"), "{denied}");
+        assert_eq!(
+            panel_field_value(&live, "mfg-order-output").as_deref(),
+            Some("7.25"),
+            "{denied}"
+        );
+        assert_eq!(shop.posts.lock().expect("posts").len(), 1);
+        *shop.fail_report.lock().expect("fail") = None;
+        live.click_text("Report output");
+        let done = live.text();
+        assert!(done.contains("Report output recorded"), "{done}");
+        let posts = shop.posts.lock().expect("posts").clone();
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert!(
+            posts[1].contains("\"outputQuantity\":\"7.25\""),
+            "{}",
+            posts[1]
+        );
+    }
+
+    #[test]
+    fn inbox_order_report_output_navigate_away_and_back_shows_persisted_output() {
+        let rows = snapshot(&[fin_item(
+            1,
+            "Work order order-1",
+            "manufacturing \u{b7} order",
+            Some("/holdings/acme/production/manufacturing/order-1"),
+            Some("order-1"),
+        )]);
+        assert_eq!(
+            manufacturing_record(&rows[0], "acme"),
+            Some(ManufacturingRecord::Order("order-1".to_owned()))
+        );
+        let shop = OrderShop::new();
+        let record = manufacturing_record(&rows[0], "acme");
+        let mut live = PanelLive::start(
+            order_navigate_root,
+            OrderShopProps {
+                port: shop_port(shop.clone()),
+                slug: "acme".to_owned(),
+                record,
+            },
+        );
+        let opened = live.text();
+        assert!(opened.contains("Production progress"), "{opened}");
+        assert!(opened.contains("in_progress"), "{opened}");
+        assert!(opened.contains("v3 \u{b7} issue"), "{opened}");
+        live.send_form("mfg-order-output", "input", "12.5");
+        live.send_form("mfg-order-scrap-qty", "input", "0.5");
+        live.send_form("mfg-order-labor-cost", "input", "10.00");
+        live.send_form("mfg-order-overhead-cost", "input", "2.50");
+        live.send_form("mfg-order-report-reason", "input", "run finished");
+        live.click_text("Report output");
+        let recorded = live.text();
+        assert!(recorded.contains("Report output recorded"), "{recorded}");
+        assert!(
+            recorded.contains("Work order is now awaiting_qc at version 4"),
+            "{recorded}"
+        );
+        let posts = shop.posts.lock().expect("posts").clone();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].contains("\"action\":\"report\""), "{}", posts[0]);
+        assert!(
+            posts[0].contains("\"outputQuantity\":\"12.5\""),
+            "{}",
+            posts[0]
+        );
+        assert!(
+            posts[0].contains("\"expectedVersion\":3"),
+            "{}",
+            posts[0]
+        );
+        let events_before = shop
+            .gets
+            .lock()
+            .expect("gets")
+            .iter()
+            .filter(|url| url.ends_with("/production/orders/order-1/events"))
+            .count();
+        live.click("Close record");
+        let closed = live.text();
+        assert!(!closed.contains("Report output recorded"), "{closed}");
+        assert_eq!(
+            panel_field_value(&live, "mfg-order-output"),
+            None,
+            "{closed}"
+        );
+        live.click("Reopen order");
+        let reopened = live.text();
+        assert!(reopened.contains("awaiting_qc"), "{reopened}");
+        assert!(reopened.contains("v4 \u{b7} report"), "{reopened}");
+        assert!(reopened.contains("run finished"), "{reopened}");
+        assert!(!reopened.contains("Report output recorded"), "{reopened}");
+        assert_eq!(
+            panel_field_value(&live, "mfg-order-output"),
+            None,
+            "{reopened}"
+        );
+        let events_after = shop
+            .gets
+            .lock()
+            .expect("gets")
+            .iter()
+            .filter(|url| url.ends_with("/production/orders/order-1/events"))
+            .count();
+        assert!(events_after > events_before, "{events_before} {events_after}");
     }
 
     #[test]
