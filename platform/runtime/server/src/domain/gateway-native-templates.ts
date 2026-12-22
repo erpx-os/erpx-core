@@ -148,6 +148,8 @@ export const gwTemplates: readonly GwTemplate[] = [
   t('iam', 'GET', 'iam/people-relationships'),
   t('iam', 'POST', 'iam/people-relationships/preview'),
   t('iam', 'POST', 'iam/people-relationships/apply'),
+  t('iam', 'GET', 'iam/directory-operations'),
+  t('iam', 'GET', 'iam/people-access'),
   t('iam', 'POST', 'iam/people-access/preview'),
   t('iam', 'POST', 'iam/people-access/apply'),
   t('calendar', 'GET', 'calendar'),
