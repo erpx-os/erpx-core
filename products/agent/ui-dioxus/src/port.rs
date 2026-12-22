@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -79,6 +79,14 @@ const MAX_AUDIENCE: usize = 8;
 const MAX_AUDIENCE_CHARS: usize = 64;
 const MAX_SUBMISSION_ROWS: usize = 50;
 const SAFE_INT: i64 = 9_007_199_254_740_991;
+pub const WORKSPACE_GENERATION_FEATURE: &str = "workspace-generation";
+const MAX_PAGES: usize = 20;
+const MAX_NODES: usize = 200;
+const MAX_DEPTH: usize = 8;
+const MAX_CHILDREN: usize = 20;
+const MAX_PROPS: usize = 16;
+const MAX_TEXT_CHARS: usize = 4000;
+const MAX_ROUTE_CHARS: usize = 180;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -165,6 +173,82 @@ pub struct GenerationRecord {
     pub output_tokens: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkspacePropValue {
+    Text(String),
+    Number(i64),
+    Boolean(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceNode {
+    pub id: String,
+    pub component: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, WorkspacePropValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<WorkspaceNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspacePage {
+    pub id: String,
+    pub title: String,
+    pub route: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<WorkspaceNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceDocument {
+    pub id: String,
+    pub company_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub version: i64,
+    #[serde(default)]
+    pub state: String,
+    pub menu_id: String,
+    pub pages: Vec<WorkspacePage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceDraftProvenance {
+    pub snapshot_id: String,
+    pub funding: String,
+    pub provider: String,
+    pub model: String,
+    pub feature: String,
+    pub connection_id: Option<String>,
+    pub revision: i64,
+    pub settings_version: i64,
+    pub source_version: i64,
+    pub menu_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceDraftRecord {
+    pub definition: WorkspaceDocument,
+    pub provenance: WorkspaceDraftProvenance,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceGenerationRecord {
+    pub draft: WorkspaceDraftRecord,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PublishGate {
     pub outcome: String,
@@ -208,6 +292,14 @@ pub struct SubmissionRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenerateInput {
     pub source: Value,
+    pub instruction: String,
+    pub synthetic_row_count: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceGenerateInput {
+    pub source: Value,
+    pub workspace_draft: Value,
     pub instruction: String,
     pub synthetic_row_count: Option<i64>,
 }
@@ -343,6 +435,17 @@ pub trait MenuEditorPort: Send + Sync {
         Box::pin(async move {
             Err(unavailable(
                 "Menu generation is not available in this workspace.",
+            ))
+        })
+    }
+
+    fn generate_workspace<'a>(
+        &'a self,
+        _input: &'a WorkspaceGenerateInput,
+    ) -> Fut<'a, WorkspaceGenerationRecord> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Workspace menu generation is not available in this workspace.",
             ))
         })
     }
@@ -632,6 +735,192 @@ pub fn parse_definition(value: &Value) -> Result<MenuDefinition, MenuEditorError
     Ok(definition)
 }
 
+fn core_segment(segment: &str) -> bool {
+    segment == "core"
+        || segment.starts_with("core_")
+        || segment.starts_with("core-")
+        || segment.starts_with("core.")
+        || segment.ends_with(".core")
+        || segment.contains(".core.")
+}
+
+fn plain_text(value: &str, max: usize) -> bool {
+    let lower = value.to_lowercase();
+    !value.trim().is_empty()
+        && value.chars().count() <= max
+        && !value.contains(['<', '>', '\\'])
+        && !value.contains("{{")
+        && !value.contains("}}")
+        && !value.contains("://")
+        && !lower.contains("javascript:")
+        && !lower.contains("vbscript:")
+        && !lower.contains("data:text/html")
+        && !value
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+}
+
+fn workspace_route_ok(route: &str) -> bool {
+    !route.is_empty()
+        && route.chars().count() <= MAX_ROUTE_CHARS
+        && !route.starts_with('/')
+        && !route.ends_with('/')
+        && !route.contains("//")
+        && !route.contains("..")
+        && !core_ref(&route.replace('/', "."))
+        && route.split('/').all(|segment| {
+            !segment.is_empty()
+                && !core_segment(segment)
+                && segment.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                })
+        })
+}
+
+fn workspace_nodes_ok(
+    nodes: &[WorkspaceNode],
+    fields: &BTreeSet<String>,
+    ids: &mut BTreeSet<String>,
+    count: &mut usize,
+    depth: usize,
+) -> bool {
+    if depth > MAX_DEPTH && !nodes.is_empty() {
+        return false;
+    }
+    if nodes.len() > MAX_CHILDREN {
+        return false;
+    }
+    for node in nodes {
+        *count += 1;
+        if *count > MAX_NODES
+            || !bounded(&node.id, MAX_ID_CHARS)
+            || !ids.insert(node.id.clone())
+            || !identifier(&node.component)
+            || core_ref(&node.component)
+            || core_segment(&node.component)
+        {
+            return false;
+        }
+        if let Some(field) = &node.field {
+            if !identifier(field)
+                || core_ref(field)
+                || core_segment(field)
+                || !fields.contains(field)
+            {
+                return false;
+            }
+        }
+        if node.label.as_deref().is_some_and(|label| !plain_text(label, MAX_LABEL_CHARS)) {
+            return false;
+        }
+        if node.text.as_deref().is_some_and(|text| !plain_text(text, MAX_TEXT_CHARS)) {
+            return false;
+        }
+        if node.props.len() > MAX_PROPS {
+            return false;
+        }
+        for (name, value) in &node.props {
+            if !identifier(name) || core_ref(name) || core_segment(name) {
+                return false;
+            }
+            if name == "field"
+                && let WorkspacePropValue::Text(text) = value
+                && (core_ref(text) || core_segment(text))
+            {
+                return false;
+            }
+        }
+        if !workspace_nodes_ok(&node.children, fields, ids, count, depth + 1) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn validate_workspace_document(
+    document: &WorkspaceDocument,
+    menu: &MenuDefinition,
+) -> Result<(), MenuEditorError> {
+    let invalid = |message: &str| MenuEditorError::Invalid(message.to_owned());
+    if !bounded(&document.id, MAX_ID_CHARS)
+        || !bounded(&document.company_id, MAX_ID_CHARS)
+        || !bounded(&document.title, MAX_TITLE_CHARS)
+    {
+        return Err(invalid(
+            "Provide a supplementary workspace document id, Company scope, and title.",
+        ));
+    }
+    if document.version < 1 {
+        return Err(invalid(
+            "Provide a supplementary workspace document version of at least 1.",
+        ));
+    }
+    if !DEFINITION_STATES.contains(&document.state.as_str()) {
+        return Err(invalid("Provide a valid workspace document state."));
+    }
+    if !bounded(&document.menu_id, MAX_ID_CHARS) || core_ref(&document.menu_id) {
+        return Err(invalid(
+            "Provide the supplementary menu id this workspace document extends.",
+        ));
+    }
+    if document.menu_id != menu.id || document.company_id != menu.company_id {
+        return Err(invalid(
+            "Bind a supplementary workspace document only to its own Company menu.",
+        ));
+    }
+    if document.id.eq_ignore_ascii_case(&document.menu_id) {
+        return Err(invalid(
+            "Provide distinct ids for a supplementary workspace document, its menu, pages, and nodes.",
+        ));
+    }
+    if document.pages.is_empty() || document.pages.len() > MAX_PAGES {
+        return Err(invalid(
+            "Provide between 1 and 20 pages in a supplementary workspace document.",
+        ));
+    }
+    let fields: BTreeSet<String> = menu.fields.iter().map(|field| field.name.clone()).collect();
+    let mut ids: BTreeSet<String> = BTreeSet::from([document.id.clone(), document.menu_id.clone()]);
+    let mut routes: BTreeSet<String> = BTreeSet::new();
+    let mut count = 0usize;
+    for page in &document.pages {
+        if !bounded(&page.id, MAX_ID_CHARS)
+            || !ids.insert(page.id.clone())
+            || !bounded(&page.title, MAX_TITLE_CHARS)
+            || !workspace_route_ok(&page.route)
+            || !routes.insert(page.route.clone())
+            || page.children.is_empty()
+            || !workspace_nodes_ok(&page.children, &fields, &mut ids, &mut count, 1)
+        {
+            return Err(invalid(
+                "Provide unique bounded pages, routes, and nodes for the supplementary workspace document.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn workspace_value(value: &Value) -> Option<WorkspaceDocument> {
+    let mut document: WorkspaceDocument = serde_json::from_value(value.clone()).ok()?;
+    if document.state.is_empty() {
+        document.state = "draft".to_owned();
+    }
+    Some(document)
+}
+
+pub fn parse_workspace_document(
+    value: &Value,
+    menu: &MenuDefinition,
+) -> Result<WorkspaceDocument, MenuEditorError> {
+    let document = workspace_value(value).ok_or_else(|| {
+        MenuEditorError::Invalid(
+            "Provide a declarative supplementary workspace document without executable content."
+                .to_owned(),
+        )
+    })?;
+    validate_workspace_document(&document, menu)?;
+    Ok(document)
+}
+
 fn instruction_ok(instruction: &str) -> bool {
     !instruction.trim().is_empty() && instruction.chars().count() <= MAX_INSTRUCTION_CHARS
 }
@@ -658,6 +947,24 @@ pub fn generate_body(input: &GenerateInput) -> Result<Value, MenuEditorError> {
     if let Some(count) = input.synthetic_row_count {
         body["syntheticRowCount"] = Value::from(count);
     }
+    Ok(body)
+}
+
+pub fn workspace_generate_body(
+    input: &WorkspaceGenerateInput,
+) -> Result<Value, MenuEditorError> {
+    let menu = parse_definition(&input.source)?;
+    let document = parse_workspace_document(&input.workspace_draft, &menu)?;
+    let mut body = generate_body(&GenerateInput {
+        source: input.source.clone(),
+        instruction: input.instruction.clone(),
+        synthetic_row_count: input.synthetic_row_count,
+    })?;
+    body["workspaceDraft"] = serde_json::to_value(&document).map_err(|_| {
+        MenuEditorError::Invalid(
+            "Provide a valid supplementary workspace document.".to_owned(),
+        )
+    })?;
     Ok(body)
 }
 
@@ -731,6 +1038,10 @@ pub fn generate_key(body: &str) -> String {
     command_key("agent-menu-generate", &[body])
 }
 
+pub fn workspace_generate_key(body: &str) -> String {
+    command_key("agent-menu-generate-workspace", &[body])
+}
+
 pub fn publish_key(initial: bool, body: &str) -> String {
     command_key(
         if initial {
@@ -762,7 +1073,11 @@ pub fn workspace_submission_key(
 
 fn workspace_error(fail: ws::Fail) -> MenuEditorError {
     let key = fail.key.clone();
+    let unknown = fail.unknown();
     match fail.error {
+        HttpError::SessionExpired { code, message, .. } if unknown => {
+            MenuEditorError::Unavailable(format!("{code}: {message} (idempotency-key {key})"))
+        }
         HttpError::SessionExpired { .. } => MenuEditorError::Unauthorized,
         HttpError::Status {
             status: 403,
@@ -1155,6 +1470,48 @@ fn generation_of(
     })
 }
 
+fn workspace_draft_of(
+    data: &Value,
+    menu: &MenuDefinition,
+    source: &WorkspaceDocument,
+    scope: Option<&str>,
+) -> Result<WorkspaceGenerationRecord, MenuEditorError> {
+    let draft_value = data.get("workspaceDraft").ok_or_else(malformed)?;
+    let mut record: WorkspaceDraftRecord =
+        serde_json::from_value(draft_value.clone()).map_err(|_| malformed())?;
+    if record.definition.state.is_empty() {
+        record.definition.state = "draft".to_owned();
+    }
+    let definition = &record.definition;
+    if definition.state != "draft"
+        || definition.id != source.id
+        || definition.company_id != source.company_id
+        || definition.company_id != menu.company_id
+        || definition.menu_id != menu.id
+        || definition.version != source.version
+        || scope.is_some_and(|held| held != definition.company_id)
+    {
+        return Err(malformed());
+    }
+    validate_workspace_document(definition, menu).map_err(|_| malformed())?;
+    let provenance = &record.provenance;
+    if !FUNDINGS.contains(&provenance.funding.as_str())
+        || !bounded(&provenance.snapshot_id, MAX_ID_CHARS)
+        || !bounded(&provenance.provider, MAX_ID_CHARS)
+        || !bounded(&provenance.model, MAX_ID_CHARS)
+        || provenance.feature != WORKSPACE_GENERATION_FEATURE
+        || provenance.source_version != source.version
+        || provenance.menu_version != menu.version
+        || provenance
+            .connection_id
+            .as_deref()
+            .is_some_and(|value| !bounded(value, MAX_ID_CHARS))
+    {
+        return Err(malformed());
+    }
+    Ok(WorkspaceGenerationRecord { draft: record })
+}
+
 fn gate_of(
     data: &Value,
     menu_id: &str,
@@ -1499,6 +1856,37 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
             let reply = self.fetch("/generate", Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
             generation_of(&data, &source, scope.as_deref())
+        })
+    }
+
+    fn generate_workspace<'a>(
+        &'a self,
+        input: &'a WorkspaceGenerateInput,
+    ) -> Fut<'a, WorkspaceGenerationRecord> {
+        Box::pin(async move {
+            self.check_slug()?;
+            let menu = parse_definition(&input.source)?;
+            let document = parse_workspace_document(&input.workspace_draft, &menu)?;
+            let scope = self.company_scope();
+            if scope
+                .as_deref()
+                .is_some_and(|held| held != document.company_id.as_str())
+            {
+                return Err(MenuEditorError::Invalid(
+                    "The supplementary workspace document belongs to another Company scope."
+                        .to_owned(),
+                ));
+            }
+            let body = workspace_generate_body(input)?.to_string();
+            let key = workspace_generate_key(&body);
+            if !valid_command_key(&key) {
+                return Err(MenuEditorError::Invalid(
+                    "a valid request key is required".into(),
+                ));
+            }
+            let reply = self.fetch("/generate", Some(&key), Some(&body))?;
+            let data = data_of(&reply.body)?;
+            workspace_draft_of(&data, &menu, &document, scope.as_deref())
         })
     }
 
@@ -2885,6 +3273,47 @@ mod tests {
     }
 
     #[test]
+    fn workspace_submission_unknown_session_expiry_keeps_outcome_unknown() {
+        let sent = serde_json::json!({
+            "expectedDocumentVersion": 7,
+            "expectedMenuVersion": 3,
+            "values": serde_json::json!({"note": "done", "days": 2}),
+        })
+        .to_string();
+        let key = workspace_submission_key("acme", "hr", "leave-form", "nonce-1", &sent);
+        let needle = format!("idempotency-key {key}");
+        let stub = Stub::new(vec![reply(
+            503,
+            r#"{"error":{"code":"SESSION_EXPIRED","message":"session gone"}}"#,
+        )]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("unknown session expiry after write attempt");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains(needle.as_str())),
+            "{error:?}"
+        );
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+        drop(seen);
+        let stub = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"SESSION_EXPIRED","message":"session gone"}}"#,
+        )]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("rejected session expiry");
+        assert!(
+            matches!(error, MenuEditorError::Unauthorized),
+            "{error:?}"
+        );
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+    }
+
+    #[test]
     fn workspace_submission_guard_blocks_stale_and_allows_current() {
         let ok = r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#;
         let stub = Stub::new(vec![reply(200, ok)]);
@@ -3258,6 +3687,180 @@ mod tests {
             },
         ))
         .expect_err("unknown action");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+    }
+
+    fn workspace_document() -> Value {
+        serde_json::json!({
+            "id": "shift-workspace",
+            "companyId": "company",
+            "title": "Shift workspace",
+            "version": 1,
+            "state": "draft",
+            "menuId": "shift-record",
+            "pages": [{
+                "id": "shift-main",
+                "title": "Main",
+                "route": "shifts/main",
+                "children": [{
+                    "id": "node-note",
+                    "component": "menu_field_value",
+                    "field": "note",
+                    "label": "Note",
+                    "children": [{
+                        "id": "node-text",
+                        "component": "text",
+                        "text": "Shift notes"
+                    }]
+                }]
+            }]
+        })
+    }
+
+    fn workspace_generate_input() -> WorkspaceGenerateInput {
+        WorkspaceGenerateInput {
+            source: source(),
+            workspace_draft: workspace_document(),
+            instruction: "Draft a shift workspace".to_owned(),
+            synthetic_row_count: None,
+        }
+    }
+
+    fn workspace_reply() -> String {
+        r#"{"data":{"workspaceDraft":{"definition":{"id":"shift-workspace","companyId":"company","title":"Shift workspace","version":1,"state":"draft","menuId":"shift-record","pages":[{"id":"shift-main","title":"Main","route":"shifts/main","children":[{"id":"node-note","component":"menu_field_value","field":"note","label":"Note"}]}]},"provenance":{"snapshotId":"snap-1","funding":"byok","provider":"prov","model":"m1","feature":"workspace-generation","connectionId":null,"revision":3,"settingsVersion":1,"sourceVersion":1,"menuVersion":2}}}}"#
+            .to_owned()
+    }
+
+    #[test]
+    fn workspace_generate_body_is_closed_and_requires_draft() {
+        let body = workspace_generate_body(&workspace_generate_input()).expect("workspace body");
+        assert_eq!(
+            keys_of(&body),
+            BTreeSet::from([
+                "instruction".to_owned(),
+                "source".to_owned(),
+                "workspaceDraft".to_owned()
+            ])
+        );
+        assert_eq!(body["workspaceDraft"]["id"], "shift-workspace");
+        assert_eq!(body["workspaceDraft"]["pages"][0]["route"], "shifts/main");
+        let counted = workspace_generate_body(&WorkspaceGenerateInput {
+            synthetic_row_count: Some(3),
+            ..workspace_generate_input()
+        })
+        .expect("workspace body with count");
+        assert_eq!(counted["syntheticRowCount"], 3);
+        for claim in ["actorId", "companyId", "hasPublishPermission", "funding"] {
+            assert!(body.get(claim).is_none(), "closed body leaked {claim}");
+        }
+        let mut unknown = workspace_document();
+        unknown["actorId"] = serde_json::json!("forged");
+        assert!(
+            workspace_generate_body(&WorkspaceGenerateInput {
+                workspace_draft: unknown,
+                ..workspace_generate_input()
+            })
+            .is_err()
+        );
+        let mut unbound = workspace_document();
+        unbound["pages"][0]["children"][0]["field"] = serde_json::json!("amount");
+        assert!(
+            workspace_generate_body(&WorkspaceGenerateInput {
+                workspace_draft: unbound,
+                ..workspace_generate_input()
+            })
+            .is_err()
+        );
+        let mut core_route = workspace_document();
+        core_route["pages"][0]["route"] = serde_json::json!("core/main");
+        assert!(
+            workspace_generate_body(&WorkspaceGenerateInput {
+                workspace_draft: core_route,
+                ..workspace_generate_input()
+            })
+            .is_err()
+        );
+        let mut wrong_menu = workspace_document();
+        wrong_menu["menuId"] = serde_json::json!("other-menu");
+        assert!(
+            workspace_generate_body(&WorkspaceGenerateInput {
+                workspace_draft: wrong_menu,
+                ..workspace_generate_input()
+            })
+            .is_err()
+        );
+        let mut raw_props = workspace_document();
+        raw_props["pages"][0]["children"][0]["props"] =
+            serde_json::json!({"rows": [{"note": "secret"}]});
+        assert!(
+            workspace_generate_body(&WorkspaceGenerateInput {
+                workspace_draft: raw_props,
+                ..workspace_generate_input()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn workspace_generate_posts_and_parses() {
+        let stub = Stub::new(vec![reply(200, &workspace_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let record = run(port.generate_workspace(&workspace_generate_input())).expect("workspace draft");
+        assert_eq!(record.draft.definition.id, "shift-workspace");
+        assert_eq!(record.draft.definition.state, "draft");
+        assert_eq!(record.draft.provenance.feature, WORKSPACE_GENERATION_FEATURE);
+        assert_eq!(record.draft.provenance.funding, "byok");
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/generate"
+        );
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some(workspace_generate_key(&calls[0].3).as_str())
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(
+            keys_of(&sent),
+            BTreeSet::from([
+                "instruction".to_owned(),
+                "source".to_owned(),
+                "workspaceDraft".to_owned()
+            ])
+        );
+        drop(calls);
+        for forged in [
+            workspace_reply().replace("\"state\":\"draft\"", "\"state\":\"published\""),
+            workspace_reply().replace("\"version\":1,\"state\":\"draft\"", "\"version\":9,\"state\":\"draft\""),
+            workspace_reply().replace("\"menuId\":\"shift-record\"", "\"menuId\":\"other\""),
+            workspace_reply().replace("\"funding\":\"byok\"", "\"funding\":\"stolen\""),
+            workspace_reply().replace(
+                "\"feature\":\"workspace-generation\"",
+                "\"feature\":\"menu-generation\""
+            ),
+            workspace_reply().replace("\"sourceVersion\":1", "\"sourceVersion\":7"),
+            generation_reply(),
+        ] {
+            let stub = Stub::new(vec![reply(200, &forged)]);
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+            let error = run(port.generate_workspace(&workspace_generate_input()))
+                .expect_err("invalid workspace draft rejected");
+            assert!(
+                matches!(error, MenuEditorError::Unavailable(_)),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_workspace_generate_is_unavailable() {
+        let port = Down;
+        let error = run(port.generate_workspace(&workspace_generate_input())).expect_err("unavailable");
         assert!(
             matches!(error, MenuEditorError::Unavailable(_)),
             "{error:?}"
