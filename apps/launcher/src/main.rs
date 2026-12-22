@@ -153,9 +153,23 @@ fn usable_client_file(path: &std::path::Path) -> bool {
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+const SKIP_ONCE: &str = "ERPX_SKIP_LOCAL_DISCOVERY_ONCE";
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn discovery_blocked(
+    explicit: Option<&std::ffi::OsStr>,
+    skip: Option<&std::ffi::OsStr>,
+) -> bool {
+    explicit.is_some_and(|value| !value.is_empty()) || skip.is_some_and(|value| value == "1")
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn discover_local_client() {
     use std::os::unix::process::CommandExt;
-    if std::env::var_os("ERPX_CLIENT_CONFIG").is_some_and(|value| !value.is_empty()) {
+    if discovery_blocked(
+        std::env::var_os("ERPX_CLIENT_CONFIG").as_deref(),
+        std::env::var_os(SKIP_ONCE).as_deref(),
+    ) {
         return;
     }
     let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) else {
@@ -648,6 +662,38 @@ mod tests {
         }
         assert!(!super::usable_client_file(&path));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn stale_restart_skip_once_blocks_rediscovery_and_preserves_explicit_config() {
+        use std::ffi::OsStr;
+        assert!(!super::discovery_blocked(None, None));
+        assert!(!super::discovery_blocked(None, Some(OsStr::new("0"))));
+        assert!(!super::discovery_blocked(Some(OsStr::new("")), None));
+        assert!(super::discovery_blocked(None, Some(OsStr::new("1"))));
+        assert!(super::discovery_blocked(
+            Some(OsStr::new("/explicit/client.json")),
+            None
+        ));
+        assert!(super::discovery_blocked(
+            Some(OsStr::new("/explicit/client.json")),
+            Some(OsStr::new("1"))
+        ));
+        let source = include_str!("main.rs");
+        let discover = part(
+            source,
+            "fn discover_local_client()",
+            "fn discover_local_client() {}",
+        );
+        assert!(source.contains("\"ERPX_SKIP_LOCAL_DISCOVERY_ONCE\""));
+        assert!(discover.contains("var_os(SKIP_ONCE)"));
+        assert!(discover.contains("discovery_blocked("));
+        assert!(!discover.contains("set_var"));
+        assert!(!discover.contains("remove_var"));
+        let gate = discover.find("discovery_blocked(").expect("skip gate");
+        let exec = discover.find(".exec()").expect("discovery exec");
+        assert!(gate < exec);
     }
 
     #[test]

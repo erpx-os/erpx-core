@@ -5,6 +5,7 @@ pub const BASE_ENV: &str = "ERPX_INBOX_BASE_URL";
 const COOKIE_ENV: &str = "ERPX_INBOX_COOKIE";
 const CLIENT_CONFIG_ENV: &str = "ERPX_CLIENT_CONFIG";
 const SLUG_ENV: &str = "ERPX_HOLDING_SLUG";
+pub const SKIP_LOCAL_DISCOVERY_ONCE_ENV: &str = "ERPX_SKIP_LOCAL_DISCOVERY_ONCE";
 
 const DENIED_HOSTS: [&str; 2] = ["erpx.jesadakorn.com", "console-erpx.jesadakorn.com"];
 
@@ -597,6 +598,35 @@ fn pin_plan(
     (true, pinned_slug(text, env_slug))
 }
 
+fn drop_stale(pin_needed: bool, strip: &Option<String>, remembered: bool) -> bool {
+    pin_needed && strip.is_none() && remembered
+}
+
+#[cfg(any(unix, test))]
+fn restart_envs(
+    origin: &str,
+    mode_name: &str,
+    vars: &[String],
+    stale: bool,
+    slug: Option<&str>,
+) -> Option<Vec<(String, Option<String>)>> {
+    if !loopback_origin(origin) && server_origin(origin).is_err() && slug.is_none() {
+        return None;
+    }
+    let mut envs = vec![
+        (BASE_ENV.to_owned(), Some(origin.to_owned())),
+        (MODE_ENV.to_owned(), Some(mode_name.to_owned())),
+    ];
+    for var in vars {
+        envs.push((var.clone(), None));
+    }
+    if stale && loopback_origin(origin) {
+        envs.push((CLIENT_CONFIG_ENV.to_owned(), None));
+        envs.push((SKIP_LOCAL_DISCOVERY_ONCE_ENV.to_owned(), Some("1".to_owned())));
+    }
+    Some(envs)
+}
+
 fn client_text(path: &str) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > 32 * 1024 {
@@ -680,7 +710,8 @@ pub fn apply() -> Result<(), String> {
         text.as_deref(),
         crate::select::setting(SLUG_ENV).as_deref(),
     );
-    if vars.is_empty() && strip.is_none() {
+    let stale = drop_stale(pin_needed, &strip, remembered.is_some());
+    if vars.is_empty() && strip.is_none() && !stale {
         if current.as_deref() == Some(origin) {
             return Ok(());
         }
@@ -694,10 +725,25 @@ pub fn apply() -> Result<(), String> {
         let exe =
             std::env::current_exe().map_err(|error| format!("restart the launcher: {error}"))?;
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        let Some(envs) =
+            restart_envs(origin, mode.name(), &vars, stale, strip.as_deref())
+        else {
+            return Err(
+                "restart the launcher to apply the selected run mode: endpoint origin is not a valid safe destination"
+                    .to_owned(),
+            );
+        };
         let mut command = std::process::Command::new(exe);
-        command.args(args).env(BASE_ENV, origin).env(MODE_ENV, mode.name());
-        for var in vars {
-            command.env_remove(var);
+        command.args(args);
+        for (name, value) in envs {
+            match value {
+                Some(value) => {
+                    command.env(name, value);
+                }
+                None => {
+                    command.env_remove(name);
+                }
+            }
         }
         if let Some(slug) = &strip {
             command.env(SLUG_ENV, slug);
@@ -724,6 +770,9 @@ pub fn apply() -> Result<(), String> {
         Err(match &strip {
             Some(slug) => format!(
                 "{hint}; also unset {CLIENT_CONFIG_ENV} and set {SLUG_ENV}={slug}"
+            ),
+            None if stale => format!(
+                "{hint}; also unset {CLIENT_CONFIG_ENV} and set {SKIP_LOCAL_DISCOVERY_ONCE_ENV}=1"
             ),
             None => hint,
         })
@@ -1764,6 +1813,99 @@ mod tests {
             pin_plan(&[], None, None, LOCAL, true, None, Some("acme")),
             (true, Some("acme".to_owned()))
         );
+    }
+
+    #[test]
+    fn disabling_lan_sharing_without_a_usable_slug_drops_the_stale_config() {
+        let local_arg = vec!["--mode=local".to_owned()];
+        let lan_no_slug = r#"{"baseUrl":"https://192.168.1.20:8443"}"#;
+        let (pin, strip) = pin_plan(&local_arg, None, None, LOCAL, true, Some(lan_no_slug), None);
+        assert!(pin);
+        assert_eq!(strip, None);
+        assert!(drop_stale(pin, &strip, true));
+        assert!(!drop_stale(pin, &strip, false));
+        let lan_slug =
+            r#"{"baseUrl":"https://192.168.1.20:8443","holdingSlug":"acme"}"#;
+        let (pin, strip) = pin_plan(&local_arg, None, None, LOCAL, true, Some(lan_slug), None);
+        assert_eq!(strip, Some("acme".to_owned()));
+        assert!(!drop_stale(pin, &strip, true));
+        let pinned = pinned_config_text("acme");
+        let (pin, strip) = pin_plan(&local_arg, None, None, LOCAL, true, Some(&pinned), None);
+        assert!(!pin);
+        assert!(!drop_stale(pin, &strip, true));
+        let (pin, strip) = pin_plan(&local_arg, None, None, LOCAL, false, Some(lan_no_slug), None);
+        assert!(!drop_stale(pin, &strip, false));
+    }
+
+    #[test]
+    fn stale_lan_drop_restart_plan_sets_skip_local_discovery_once() {
+        assert_eq!(
+            SKIP_LOCAL_DISCOVERY_ONCE_ENV,
+            "ERPX_SKIP_LOCAL_DISCOVERY_ONCE"
+        );
+        assert_eq!(
+            restart_envs(LOCAL, "local", &[], true, None),
+            Some(vec![
+                (BASE_ENV.to_owned(), Some(LOCAL.to_owned())),
+                (MODE_ENV.to_owned(), Some("local".to_owned())),
+                (CLIENT_CONFIG_ENV.to_owned(), None),
+                (
+                    SKIP_LOCAL_DISCOVERY_ONCE_ENV.to_owned(),
+                    Some("1".to_owned())
+                ),
+            ])
+        );
+        assert_eq!(
+            restart_envs("http://localhost:3100", "local", &[], true, None),
+            Some(vec![
+                (
+                    BASE_ENV.to_owned(),
+                    Some("http://localhost:3100".to_owned())
+                ),
+                (MODE_ENV.to_owned(), Some("local".to_owned())),
+                (CLIENT_CONFIG_ENV.to_owned(), None),
+                (
+                    SKIP_LOCAL_DISCOVERY_ONCE_ENV.to_owned(),
+                    Some("1".to_owned())
+                ),
+            ])
+        );
+        let vars = vec!["ERPX_FINANCE_BASE_URL".to_owned()];
+        assert_eq!(
+            restart_envs(LOCAL, "local", &vars, false, None),
+            Some(vec![
+                (BASE_ENV.to_owned(), Some(LOCAL.to_owned())),
+                (MODE_ENV.to_owned(), Some("local".to_owned())),
+                ("ERPX_FINANCE_BASE_URL".to_owned(), None),
+            ])
+        );
+        assert_eq!(
+            restart_envs(LOCAL, "local", &[], false, Some("acme")),
+            Some(vec![
+                (BASE_ENV.to_owned(), Some(LOCAL.to_owned())),
+                (MODE_ENV.to_owned(), Some("local".to_owned())),
+            ])
+        );
+        assert_eq!(
+            restart_envs("https://192.168.1.20:8443", "server", &[], true, None),
+            Some(vec![
+                (
+                    BASE_ENV.to_owned(),
+                    Some("https://192.168.1.20:8443".to_owned())
+                ),
+                (MODE_ENV.to_owned(), Some("server".to_owned())),
+            ])
+        );
+        assert_eq!(
+            restart_envs("http://127.0.0.1:3101", "local", &[], true, None),
+            None
+        );
+        assert_eq!(
+            restart_envs("https://8.8.8.8:8443", "server", &[], false, None),
+            None
+        );
+        assert_eq!(restart_envs("not a url", "local", &[], true, None), None);
+        assert!(restart_envs("not a url", "local", &[], false, Some("acme")).is_some());
     }
 
     #[cfg(unix)]
