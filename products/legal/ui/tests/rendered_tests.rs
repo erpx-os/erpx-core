@@ -1,3 +1,6 @@
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
 use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -8,13 +11,15 @@ use dioxus::dioxus_vdom::{
     AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId,
 };
 use dioxus::prelude::*;
+use erpx_client::{Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
-    CreateReceipt, Fut, KnowledgeResult, LawApplicability, LawCheck, LawCorpus, LawImpact,
-    LawRevision, LawSource, LegalCitation, LegalCreate, LegalDetail, LegalError,
-    LegalKnowledgeSource, LegalPort, LegalRecord, LegalReports, RecordFacts, RecordPage,
-    ReleaseGate, ReleaseInputs, ReleaseStatus, ReleaseSubmission, ReportAccess, ReportCost,
-    ReportInvitation, ReportJob, ReportRegister, ReportUpcoming, ReportWorkflow,
-    ReportWorkflowRow, RuntimeHealth, RuntimeTask, TemplateDetail, TransitionReceipt,
+    CreateReceipt, Fut, HttpLegalPort, KnowledgeResult, LEGAL_RELEASE_CRITERIA,
+    LEGAL_RELEASE_SCOPE, LawApplicability, LawCheck, LawCorpus, LawImpact, LawRevision, LawSource,
+    LegalCitation, LegalCreate, LegalDetail, LegalError, LegalKnowledgeSource, LegalPort,
+    LegalRecord, LegalReports, RecordFacts, RecordPage, ReleaseGate, ReleaseInputs, ReleaseStatus,
+    ReleaseSubmission, ReportAccess, ReportCost, ReportInvitation, ReportJob, ReportRegister,
+    ReportUpcoming, ReportWorkflow, ReportWorkflowRow, RuntimeHealth, RuntimeTask, TemplateDetail,
+    TransitionReceipt,
 };
 use erpx_legal_product_ui::screens::{
     CitationList, CitationRecord, CitationRecordAt, ComplianceSectionRecord, ContractList, ContractRecord, DeadlineList,
@@ -3224,6 +3229,221 @@ fn releases_list_failure_shows_error_without_release_details() {
     assert_lacks(&failed, "Submit Company release for independent review");
 }
 
+#[derive(Clone)]
+struct WrappedReleases {
+    wrap: bool,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl WrappedReleases {
+    fn new(wrap: bool) -> Self {
+        Self {
+            wrap,
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn enveloped(&self, data: serde_json::Value) -> String {
+        if self.wrap {
+            serde_json::json!({ "data": data, "context": {} }).to_string()
+        } else {
+            data.to_string()
+        }
+    }
+}
+
+impl Transport for WrappedReleases {
+    fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.calls
+            .lock()
+            .expect("wrap calls lock")
+            .push(url.to_owned());
+        let body = if url.ends_with("/legal/release-acceptance") {
+            self.enveloped(wrapped_release_data())
+        } else if url.ends_with("/legal/runtime-health") {
+            self.enveloped(wrapped_health_data())
+        } else {
+            return Err("unexpected wrapped probe url".to_owned());
+        };
+        Ok(TransportResponse { status: 200, body })
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("wrapped probe does not post".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("wrapped probe does not patch".to_owned())
+    }
+}
+
+fn wrapped_release_data() -> serde_json::Value {
+    let gates: Vec<serde_json::Value> = LEGAL_RELEASE_CRITERIA
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let passed = index == 0;
+            serde_json::json!({
+                "id": id,
+                "label": format!("Wrap gate {id}"),
+                "owner": "legal",
+                "permission": "legal.release.review",
+                "state": if passed { "passed" } else { "pending" },
+                "reviewerId": if passed {
+                    serde_json::Value::String("u2".to_owned())
+                } else {
+                    serde_json::Value::Null
+                },
+                "reason": if passed {
+                    serde_json::Value::String("Evidence reviewed and accepted.".to_owned())
+                } else {
+                    serde_json::Value::Null
+                },
+                "reviewedAt": if passed {
+                    serde_json::Value::from(123)
+                } else {
+                    serde_json::Value::Null
+                },
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "state": "pending",
+        "inputs": {
+            "scopeVersion": LEGAL_RELEASE_SCOPE,
+            "softwareVersion": "2.0.0-wrap",
+            "configurationRevision": 3,
+            "setupVersion": 2,
+            "setupAccepted": true,
+            "establishmentCount": 1,
+            "currencyCompatible": true,
+        },
+        "release": {
+            "id": "rel-wrap-1",
+            "version": 1,
+            "requestedBy": "u-admin",
+            "reason": "Initial Company acceptance",
+            "scopeVersion": LEGAL_RELEASE_SCOPE,
+            "softwareVersion": "2.0.0-wrap",
+            "configurationRevision": 3,
+            "setupVersion": 2,
+            "evidenceSha256": "a".repeat(64),
+            "evidence": [],
+            "revokedAt": serde_json::Value::Null,
+            "createdAt": 1_770_000_000_000i64,
+        },
+        "gates": gates,
+        "blockers": ["Wrapper probe blocker: independent acceptance pending."],
+    })
+}
+
+fn wrapped_health_data() -> serde_json::Value {
+    serde_json::json!({
+        "companyReady": true,
+        "notice": "Wrapped probe workers reporting.",
+        "tasks": [{
+            "task": "legal_worker",
+            "failure_count": 0,
+            "last_error": serde_json::Value::Null,
+            "stale": false,
+        }],
+    })
+}
+
+fn assert_wrapped_rendered(rendered: &Rendered) {
+    assert_has(rendered, "Company release acceptance");
+    assert_has(rendered, "Company release pending");
+    assert_has(rendered, LEGAL_RELEASE_SCOPE);
+    assert_has(rendered, "2.0.0-wrap");
+    assert_has(rendered, "Configuration revision");
+    assert_has(rendered, "Independently accepted");
+    assert_has(
+        rendered,
+        "Wrapper probe blocker: independent acceptance pending.",
+    );
+    assert_has(rendered, "Submitted by");
+    assert_has(rendered, "u-admin");
+    assert_has(rendered, "Acceptance gates");
+    for id in LEGAL_RELEASE_CRITERIA {
+        assert_has(rendered, &format!("Wrap gate {id}"));
+    }
+    assert_has(rendered, "reviewed by u2");
+    assert_has(rendered, "legal.release.review");
+    assert_has(rendered, "Legal worker");
+    assert_has(rendered, "Company operations eligible");
+    assert_has(rendered, "Wrapped probe workers reporting.");
+    assert_has(rendered, "legal worker");
+    assert_has(rendered, "Recent heartbeat");
+    assert_lacks(rendered, "missing data envelope");
+    assert_lacks(rendered, "malformed release status");
+}
+
+fn wrapped_releases_props(stub: WrappedReleases) -> RootProps {
+    RootProps {
+        port: Port(Arc::new(HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            stub,
+        ))),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+        kind: "obligation",
+    }
+}
+
+#[test]
+fn releases_list_renders_rows_after_data_context_wrap() {
+    let stub = WrappedReleases::new(true);
+    let calls = stub.calls.clone();
+    let rendered = render(releases_list_root, wrapped_releases_props(stub));
+    assert_wrapped_rendered(&rendered);
+    let calls = calls.lock().expect("wrap calls lock").clone();
+    assert!(
+        calls
+            .iter()
+            .any(|url| url.ends_with("/legal/release-acceptance")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|url| url.ends_with("/legal/runtime-health")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn releases_list_renders_rows_from_plain_auxiliary_bodies() {
+    let stub = WrappedReleases::new(false);
+    let calls = stub.calls.clone();
+    let rendered = render(releases_list_root, wrapped_releases_props(stub));
+    assert_wrapped_rendered(&rendered);
+    let calls = calls.lock().expect("wrap calls lock").clone();
+    assert!(
+        calls
+            .iter()
+            .any(|url| url.ends_with("/legal/release-acceptance")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|url| url.ends_with("/legal/runtime-health")),
+        "{calls:?}"
+    );
+}
+
 #[test]
 fn kind_create_renders_request_form() {
     let rendered = render(kind_create_root, props_kind(Fake::sample(), "request"));
@@ -4412,4 +4632,1218 @@ fn transition_error_retry_only_when_retryable() {
     );
     assert!(unknown.tree.button_disabled("Cancel"));
     assert!(unknown.tree.field_disabled("Reason"));
+}
+
+#[derive(Clone)]
+struct MatterStore {
+    posts: Arc<Mutex<Vec<(String, Vec<(String, String)>, String)>>>,
+    gets: Arc<Mutex<Vec<String>>>,
+    rows: Arc<Mutex<Vec<serde_json::Value>>>,
+}
+
+impl MatterStore {
+    fn new() -> Self {
+        Self {
+            posts: Arc::new(Mutex::new(Vec::new())),
+            gets: Arc::new(Mutex::new(Vec::new())),
+            rows: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn posts(&self) -> Vec<(String, Vec<(String, String)>, String)> {
+        self.posts.lock().expect("post log").clone()
+    }
+
+    fn gets(&self) -> Vec<String> {
+        self.gets.lock().expect("get log").clone()
+    }
+
+    fn rows(&self) -> Vec<serde_json::Value> {
+        self.rows.lock().expect("rows").clone()
+    }
+}
+
+impl Transport for MatterStore {
+    fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.gets.lock().expect("get log").push(url.to_owned());
+        let rows = self.rows();
+        if url.contains("/legal/records?") {
+            let page = url
+                .split("page=")
+                .nth(1)
+                .and_then(|tail| tail.split('&').next())
+                .and_then(|digits| digits.parse::<i64>().ok())
+                .unwrap_or(1);
+            let total = rows.len() as i64;
+            let body = serde_json::json!({
+                "data": {"records": rows, "total": total, "page": page}
+            })
+            .to_string();
+            return Ok(TransportResponse { status: 200, body });
+        }
+        let Some(tail) = url.rsplit("/legal/records/").next() else {
+            return Err("matter store route".to_owned());
+        };
+        let id = tail.split('?').next().unwrap_or_default();
+        if id.is_empty() || id.contains('/') {
+            return Err("matter store route".to_owned());
+        }
+        let Some(row) = rows
+            .iter()
+            .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id))
+            .cloned()
+        else {
+            let body = serde_json::json!({
+                "error": {"code": "LEGAL_NOT_FOUND", "message": "record not found"}
+            })
+            .to_string();
+            return Ok(TransportResponse { status: 404, body });
+        };
+        let body = serde_json::json!({
+            "data": {"item": row, "can_edit": true, "can_hold": true}
+        })
+        .to_string();
+        Ok(TransportResponse { status: 200, body })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.posts.lock().expect("post log").push((
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        let key = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.clone())
+            .ok_or_else(|| "missing idempotency key".to_owned())?;
+        let sent: serde_json::Value =
+            serde_json::from_str(body).map_err(|error| error.to_string())?;
+        let item = sent
+            .get("item")
+            .cloned()
+            .ok_or_else(|| "missing item".to_owned())?;
+        let text = |field: &str| {
+            item.get(field)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let row = serde_json::json!({
+            "id": key.clone(),
+            "kind": text("kind"),
+            "title": text("title"),
+            "description": text("description"),
+            "classification": text("classification"),
+            "jurisdiction": text("jurisdiction"),
+            "priority": text("priority"),
+            "due_date": item.get("dueDate").cloned().unwrap_or(serde_json::Value::Null),
+            "owner_id": text("ownerId"),
+            "state": "active",
+            "version": 1,
+        });
+        self.rows.lock().expect("rows").push(row);
+        let body = serde_json::json!({"data": {"id": key, "version": 1}}).to_string();
+        Ok(TransportResponse { status: 200, body })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("matter store patch route".to_owned())
+    }
+}
+
+struct MatterLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl MatterLive {
+    fn start(port: Arc<dyn LegalPort>) -> Self {
+        install();
+        let props = RootProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+            kind: "matter",
+        };
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(kind_create_root, props),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click_submit(&mut self, needle: &str) {
+        let id = self.tree.submit_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn type_label(&mut self, label: &str, value: &str) {
+        let id = self.tree.field_id(label);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut boxed = Box::pin(future);
+    loop {
+        match boxed.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[test]
+fn kind_create_matter_create_then_v1_reread() {
+    let store = MatterStore::new();
+    let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), store.clone());
+    let mut live = MatterLive::start(Arc::new(http));
+    assert!(live.showing("Create Matter"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Parties"), "{}", live.tree.text_of(0));
+    live.type_label("Title", "Labour dispute");
+    live.type_label("Owner user ID", "u2");
+    live.type_label("Parties", "Acme v Supplier");
+    live.type_label("Exposure (minor currency units)", "125000");
+    live.click_submit("Create Matter");
+    assert!(live.showing("Matter created"), "{}", live.tree.text_of(0));
+    assert!(live.showing("(version 1)"), "{}", live.tree.text_of(0));
+    let posts = store.posts();
+    assert_eq!(posts.len(), 1, "one create post");
+    assert_eq!(
+        posts[0].0,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/legal/records-write/commands"
+    );
+    let sent: serde_json::Value = serde_json::from_str(&posts[0].2).expect("sent body");
+    assert_eq!(
+        sent.get("action").and_then(serde_json::Value::as_str),
+        Some("create")
+    );
+    let item = sent.get("item").expect("sent item");
+    assert_eq!(
+        item.get("kind").and_then(serde_json::Value::as_str),
+        Some("matter")
+    );
+    assert_eq!(
+        item.get("title").and_then(serde_json::Value::as_str),
+        Some("Labour dispute")
+    );
+    assert_eq!(
+        item.get("ownerId").and_then(serde_json::Value::as_str),
+        Some("u2")
+    );
+    assert_eq!(
+        item.get("classification")
+            .and_then(serde_json::Value::as_str),
+        Some("confidential")
+    );
+    assert_eq!(
+        item.get("data")
+            .and_then(|data| data.get("parties"))
+            .and_then(serde_json::Value::as_str),
+        Some("Acme v Supplier")
+    );
+    assert_eq!(
+        item.get("data")
+            .and_then(|data| data.get("exposure"))
+            .and_then(serde_json::Value::as_i64),
+        Some(125_000)
+    );
+    let rows = store.rows();
+    assert_eq!(rows.len(), 1, "one persisted row");
+    let id = rows[0]
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .expect("row id")
+        .to_owned();
+    assert_eq!(
+        posts[0]
+            .1
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.as_str()),
+        Some(id.as_str())
+    );
+    assert!(live.showing(&id), "{}", live.tree.text_of(0));
+    assert!(store.gets().is_empty(), "create alone reads nothing");
+    let reader = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), store.clone());
+    let facts = run(reader.facts_kind("matter", &id))
+        .expect("independent facts read")
+        .expect("facts row");
+    assert_eq!(facts.id, id);
+    assert_eq!(facts.version, 1);
+    assert_eq!(facts.state, "active");
+    let page = run(reader.list_kind("matter", 1)).expect("independent list read");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, id);
+    assert_eq!(page.items[0].kind, "matter");
+    assert_eq!(page.items[0].title, "Labour dispute");
+    assert_eq!(page.items[0].owner_id, "u2");
+    assert_eq!(store.gets().len(), 2, "facts read plus list read");
+}
+
+struct LiveLease {
+    authority: String,
+    connect_ip: std::net::IpAddr,
+    port: u16,
+    host: String,
+    headers: Vec<(String, String)>,
+    slug: String,
+}
+
+pub struct LiveLegalTransport {
+    authority: String,
+    connect_ip: std::net::IpAddr,
+    port: u16,
+    host: String,
+}
+
+const LIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const LIVE_IO_TIMEOUT: Duration = Duration::from_secs(10);
+const LIVE_MAX_HEAD: usize = 64 * 1024;
+const LIVE_MAX_BODY: usize = 16 * 1024 * 1024;
+
+fn live_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn live_visible(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+fn live_header_value(value: &str) -> bool {
+    value.len() <= 8192 && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+fn live_lease() -> LiveLease {
+    let path = std::env::var("ERPX_LEGAL_LEASE_FILE").unwrap_or_default();
+    assert!(!path.is_empty(), "live legal lease file is not configured");
+    let text = std::fs::read_to_string(&path).expect("live legal lease file is unreadable");
+    let value: serde_json::Value =
+        serde_json::from_str(&text).expect("live legal lease file is not valid JSON");
+    let object = value
+        .as_object()
+        .expect("live legal lease must be a JSON object");
+    let field = |key: &str| object.get(key).and_then(serde_json::Value::as_str);
+    let base_url = field("base_url").expect("live legal lease base_url is missing");
+    let rest = base_url
+        .strip_prefix("http://")
+        .expect("live legal lease base_url must be a loopback http origin");
+    assert!(
+        !rest.is_empty()
+            && rest.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+            && !rest.contains('@')
+            && !rest.contains('?')
+            && !rest.contains('#')
+            && !rest.contains('\\'),
+        "live legal lease base_url is not a loopback http origin"
+    );
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    assert!(
+        !authority.is_empty() && !authority.contains('/'),
+        "live legal lease base_url is not a loopback http origin"
+    );
+    let (connect_ip, port) = if let Some(plain) = authority.strip_prefix('[') {
+        let (inside, tail) = plain
+            .split_once(']')
+            .expect("live legal lease base_url authority is malformed");
+        assert!(
+            inside == "::1",
+            "live legal lease base_url host is not loopback"
+        );
+        let digits = tail
+            .strip_prefix(':')
+            .expect("live legal lease base_url port is missing");
+        (std::net::Ipv6Addr::LOCALHOST.into(), live_port(digits))
+    } else {
+        let (host, digits) = authority
+            .rsplit_once(':')
+            .expect("live legal lease base_url port is missing");
+        let ip = match host {
+            "127.0.0.1" => std::net::IpAddr::from([127, 0, 0, 1]),
+            "localhost" => std::net::IpAddr::from([127, 0, 0, 1]),
+            _ => panic!("live legal lease base_url host is not loopback"),
+        };
+        (ip, live_port(digits))
+    };
+    let host = field("host").expect("live legal lease host is missing");
+    assert!(
+        live_visible(host, 253) && !host.contains('/'),
+        "live legal lease host is invalid"
+    );
+    let slug = field("slug").expect("live legal lease slug is missing");
+    assert!(
+        live_visible(slug, 256) && !slug.contains('/') && !slug.contains('\\'),
+        "live legal lease slug is invalid"
+    );
+    let cookie = field("cookie").unwrap_or_default();
+    assert!(
+        cookie.is_empty() || (live_header_value(cookie) && cookie.trim() == cookie),
+        "live legal lease cookie is invalid"
+    );
+    let mut headers: Vec<(String, String)> = Vec::new();
+    if let Some(map) = object.get("headers") {
+        let map = map
+            .as_object()
+            .expect("live legal lease headers must be a JSON object");
+        for (name, raw) in map {
+            let header_value = raw
+                .as_str()
+                .expect("live legal lease header values must be strings");
+            assert!(live_token(name), "live legal lease header name is invalid");
+            assert!(
+                live_header_value(header_value),
+                "live legal lease header value is invalid"
+            );
+            if name.eq_ignore_ascii_case("host")
+                || name.eq_ignore_ascii_case("content-length")
+                || name.eq_ignore_ascii_case("connection")
+                || name.eq_ignore_ascii_case("transfer-encoding")
+                || (!cookie.is_empty() && name.eq_ignore_ascii_case("cookie"))
+            {
+                continue;
+            }
+            headers.push((name.clone(), header_value.to_owned()));
+        }
+    }
+    if !cookie.is_empty() {
+        headers.push(("cookie".to_owned(), cookie.to_owned()));
+    }
+    LiveLease {
+        authority: authority.to_owned(),
+        connect_ip,
+        port,
+        host: host.to_owned(),
+        headers,
+        slug: slug.to_owned(),
+    }
+}
+
+fn live_port(digits: &str) -> u16 {
+    assert!(
+        !digits.is_empty() && digits.len() <= 5 && digits.bytes().all(|byte| byte.is_ascii_digit()),
+        "live legal lease base_url port is invalid"
+    );
+    let port: u16 = digits
+        .parse()
+        .expect("live legal lease base_url port is invalid");
+    assert!(port != 0, "live legal lease base_url port is invalid");
+    port
+}
+
+fn live_slug() -> String {
+    live_lease().slug
+}
+
+fn live_legal_port() -> HttpLegalPort<LiveLegalTransport> {
+    let lease = live_lease();
+    let transport = LiveLegalTransport {
+        authority: lease.authority.clone(),
+        connect_ip: lease.connect_ip,
+        port: lease.port,
+        host: lease.host.clone(),
+    };
+    let stamp = |name: &str| {
+        lease
+            .headers
+            .iter()
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+    let context = erpx_client::Context::new(
+        stamp("x-erpx-context-company").expect("live legal lease company stamp is missing"),
+        stamp("x-erpx-context-assignment").expect("live legal lease assignment stamp is missing"),
+        stamp("x-erpx-context-revision")
+            .expect("live legal lease revision stamp is missing")
+            .parse()
+            .expect("live legal lease revision stamp is invalid"),
+        stamp("x-erpx-context-assignment-version")
+            .expect("live legal lease assignment version stamp is missing")
+            .parse()
+            .expect("live legal lease assignment version stamp is invalid"),
+        None,
+        None,
+    )
+    .expect("live legal lease context is invalid");
+    HttpLegalPort::new(
+        format!("http://{}", lease.authority),
+        lease.slug.clone(),
+        lease.headers.clone(),
+        transport,
+    )
+    .with_context(context)
+}
+
+struct LiveReader {
+    stream: TcpStream,
+    buffer: Vec<u8>,
+    offset: usize,
+}
+
+impl LiveReader {
+    fn fill(&mut self) -> Result<bool, String> {
+        if self.offset > 0 {
+            self.buffer.drain(..self.offset);
+            self.offset = 0;
+        }
+        let mut chunk = [0u8; 8192];
+        let read = self
+            .stream
+            .read(&mut chunk)
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Ok(false);
+        }
+        self.buffer.extend_from_slice(&chunk[..read]);
+        Ok(true)
+    }
+
+    fn head(&mut self) -> Result<(u16, Vec<(String, String)>), String> {
+        loop {
+            if let Some(end) = find_subslice(&self.buffer[self.offset..], b"\r\n\r\n") {
+                let head_end = self.offset + end;
+                let text = String::from_utf8(self.buffer[self.offset..head_end].to_vec())
+                    .map_err(|error| error.to_string())?;
+                self.offset = head_end + 4;
+                let mut lines = text.split("\r\n");
+                let status_line = lines.next().ok_or("malformed http reply")?;
+                let status: u16 = status_line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|token| token.parse().ok())
+                    .ok_or("malformed http status")?;
+                let mut headers = Vec::new();
+                for line in lines {
+                    if let Some((name, value)) = line.split_once(':') {
+                        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+                    }
+                }
+                return Ok((status, headers));
+            }
+            if self.buffer.len() - self.offset > LIVE_MAX_HEAD {
+                return Err("http head too large".to_owned());
+            }
+            if !self.fill()? {
+                return Err("malformed http reply".to_owned());
+            }
+        }
+    }
+
+    fn exact(&mut self, count: usize, out: &mut Vec<u8>) -> Result<(), String> {
+        let mut remaining = count;
+        while remaining > 0 {
+            let available = self.buffer.len() - self.offset;
+            if available == 0 {
+                if !self.fill()? {
+                    return Err("truncated http body".to_owned());
+                }
+                continue;
+            }
+            let take = available.min(remaining);
+            out.extend_from_slice(&self.buffer[self.offset..self.offset + take]);
+            self.offset += take;
+            remaining -= take;
+        }
+        Ok(())
+    }
+
+    fn line(&mut self) -> Result<String, String> {
+        loop {
+            if let Some(end) = find_subslice(&self.buffer[self.offset..], b"\n") {
+                let stop = self.offset + end + 1;
+                let text = String::from_utf8(self.buffer[self.offset..stop].to_vec())
+                    .map_err(|error| error.to_string())?;
+                self.offset = stop;
+                return Ok(text.trim_end_matches(['\r', '\n']).to_owned());
+            }
+            if self.buffer.len() - self.offset > LIVE_MAX_HEAD {
+                return Err("http line too large".to_owned());
+            }
+            if !self.fill()? {
+                return Err("truncated http body".to_owned());
+            }
+        }
+    }
+
+    fn body(&mut self, headers: &[(String, String)]) -> Result<Vec<u8>, String> {
+        let chunked = headers.iter().any(|(name, value)| {
+            name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked")
+        });
+        if chunked {
+            return self.chunked_body();
+        }
+        if let Some((_, value)) = headers.iter().find(|(name, _)| name == "content-length") {
+            let count: usize = value
+                .trim()
+                .parse()
+                .map_err(|_| "malformed http length".to_owned())?;
+            if count > LIVE_MAX_BODY {
+                return Err("http body too large".to_owned());
+            }
+            let mut out = Vec::with_capacity(count);
+            self.exact(count, &mut out)?;
+            return Ok(out);
+        }
+        let mut out = Vec::new();
+        loop {
+            let available = self.buffer.len() - self.offset;
+            if available > 0 {
+                if out.len() + available > LIVE_MAX_BODY {
+                    return Err("http body too large".to_owned());
+                }
+                out.extend_from_slice(&self.buffer[self.offset..]);
+                self.offset = self.buffer.len();
+            }
+            if !self.fill()? {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn chunked_body(&mut self) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        loop {
+            let size_line = self.line()?;
+            let size_text = size_line.split(';').next().unwrap_or_default().trim();
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| "malformed http chunk".to_owned())?;
+            if size == 0 {
+                loop {
+                    if self.line()?.is_empty() {
+                        return Ok(out);
+                    }
+                }
+            }
+            if out.len() + size > LIVE_MAX_BODY {
+                return Err("http body too large".to_owned());
+            }
+            self.exact(size, &mut out)?;
+            let ending = self.line()?;
+            if !ending.is_empty() {
+                return Err("malformed http chunk".to_owned());
+            }
+        }
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+impl LiveLegalTransport {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<TransportResponse, String> {
+        let rest = url
+            .strip_prefix("http://")
+            .ok_or_else(|| "live legal url scheme rejected".to_owned())?;
+        let (authority, path) = match rest.find('/') {
+            Some(index) => (&rest[..index], &rest[index..]),
+            None => (rest, "/"),
+        };
+        if authority != self.authority
+            || url.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+            || path.contains('#')
+            || path.contains('\\')
+        {
+            return Err("live legal url rejected".to_owned());
+        }
+        let address = SocketAddr::new(self.connect_ip, self.port);
+        let mut stream = TcpStream::connect_timeout(&address, LIVE_CONNECT_TIMEOUT)
+            .map_err(|error| error.to_string())?;
+        stream
+            .set_read_timeout(Some(LIVE_IO_TIMEOUT))
+            .map_err(|error| error.to_string())?;
+        stream
+            .set_write_timeout(Some(LIVE_IO_TIMEOUT))
+            .map_err(|error| error.to_string())?;
+        let mut request: Vec<u8> =
+            format!("{method} {path} HTTP/1.1\r\nhost: {}\r\n", self.host).into_bytes();
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+                return Err("live legal header rejected".to_owned());
+            }
+            request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+        }
+        request.extend_from_slice(b"connection: close\r\n");
+        if let Some(body) = body {
+            request.extend_from_slice(format!("content-length: {}\r\n", body.len()).as_bytes());
+        }
+        request.extend_from_slice(b"\r\n");
+        if let Some(body) = body {
+            request.extend_from_slice(body.as_bytes());
+        }
+        stream
+            .write_all(&request)
+            .map_err(|error| error.to_string())?;
+        let mut reader = LiveReader {
+            stream,
+            buffer: Vec::new(),
+            offset: 0,
+        };
+        let (status, response_headers) = reader.head()?;
+        let bytes = reader.body(&response_headers)?;
+        let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+        Ok(TransportResponse { status, body: text })
+    }
+}
+
+impl Transport for LiveLegalTransport {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.send("GET", url, headers, None)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("POST", url, headers, Some(body))
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("PATCH", url, headers, Some(body))
+    }
+}
+
+struct ThailandLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl ThailandLive {
+    fn start() -> Self {
+        install();
+        let props = RootProps {
+            port: Port(Arc::new(live_legal_port())),
+            holding_slug: live_slug(),
+            id: String::new(),
+            kind: "obligation",
+        };
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(thailand_list_root, props),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click_submit(&mut self, needle: &str) {
+        let id = self.tree.submit_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn type_label(&mut self, label: &str, value: &str) {
+        let id = self.tree.field_id(label);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+
+    fn wait_for(&mut self, needle: &str) -> bool {
+        for _ in 0..120 {
+            self.settle();
+            if self.showing(needle) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn run_thailand_live<T>(future: impl std::future::Future<Output = T>) -> T {
+    use std::future::Future as _;
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut boxed = Box::pin(future);
+    loop {
+        match boxed.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+fn thailand_live_ids(text: &str) -> Vec<String> {
+    let after_import = text.split("Imported ").nth(1).expect("imported line");
+    let stated: usize = after_import
+        .split_whitespace()
+        .next()
+        .expect("imported count")
+        .parse()
+        .expect("imported count number");
+    let joined = after_import
+        .split("Thailand drafts: ")
+        .nth(1)
+        .expect("imported ids");
+    let joined = joined
+        .split("Verified on re-read")
+        .next()
+        .expect("imported ids end");
+    let ids: Vec<String> = joined
+        .split(", ")
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .collect();
+    assert_eq!(ids.len(), stated, "imported ids in {text:?}");
+    ids
+}
+
+#[test]
+#[ignore = "requires the lease578 seeded legal lease through ERPX_LEGAL_LEASE_FILE"]
+fn thailand_list_live_preview_commit_relist_counts_match() {
+    let owner = "fixture-a";
+    let preview_port = live_legal_port();
+    let direct =
+        run_thailand_live(preview_port.preview_thailand(owner)).expect("live thailand preview");
+    let preview_rows = direct
+        .rows
+        .as_array()
+        .map(Vec::len)
+        .expect("direct preview rows");
+    assert_eq!(direct.count as usize, preview_rows, "direct preview count");
+    assert!(
+        direct.errors.is_empty(),
+        "direct preview errors: {:?}",
+        direct.errors
+    );
+    assert_eq!(direct.digest.len(), 64, "direct preview digest");
+    let expected_rule = direct
+        .rows
+        .as_array()
+        .expect("direct preview row array")
+        .iter()
+        .filter(|row| row.get("kind").and_then(|value| value.as_str()) == Some("rule"))
+        .count();
+    let expected_template = direct
+        .rows
+        .as_array()
+        .expect("direct preview row array")
+        .iter()
+        .filter(|row| row.get("kind").and_then(|value| value.as_str()) == Some("template"))
+        .count();
+    assert_eq!(expected_rule + expected_template, preview_rows);
+    let mut live = ThailandLive::start();
+    assert!(
+        live.showing("Thailand legal resources"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.type_label("Reviewer responsible for these Thailand drafts", owner);
+    live.click_submit("Preview Thailand drafts");
+    let ready = format!(
+        "{preview_rows} drafts ready · 0 errors · {} rows checked",
+        direct.count
+    );
+    assert!(
+        live.wait_for(&ready),
+        "missing {ready:?} in {}",
+        live.tree.text_of(0)
+    );
+    live.click_submit("Import reviewed Thailand drafts");
+    let verified =
+        format!("Verified on re-read: {preview_rows} of {preview_rows} Thailand drafts.");
+    assert!(
+        live.wait_for(&verified),
+        "missing {verified:?} in {}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Open the Rules and Templates lists"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let text = live.tree.text_of(0);
+    let ids = thailand_live_ids(&text);
+    assert_eq!(ids.len(), preview_rows, "committed ids in {text:?}");
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "committed ids unique in {text:?}");
+    let reread_port = live_legal_port();
+    let found_count =
+        run_thailand_live(reread_port.relist_thailand(&ids)).expect("live thailand relist");
+    assert_eq!(found_count, preview_rows, "independent relist count");
+    let mut found: Vec<(String, String, String, String)> = Vec::new();
+    for kind in ["rule", "template"] {
+        let mut page = 1i64;
+        let mut seen: Vec<String> = Vec::new();
+        loop {
+            let listed =
+                run_thailand_live(reread_port.list_kind(kind, page)).expect("live thailand list");
+            let more = listed.has_more;
+            let echoed = listed.page;
+            let fresh = listed
+                .items
+                .iter()
+                .filter(|item| !seen.contains(&item.id))
+                .count();
+            for item in &listed.items {
+                if !seen.contains(&item.id) {
+                    seen.push(item.id.clone());
+                }
+                if ids.contains(&item.id) {
+                    found.push((
+                        item.id.clone(),
+                        item.kind.clone(),
+                        item.state.clone(),
+                        item.owner_id.clone(),
+                    ));
+                }
+            }
+            if !more || echoed != page || fresh == 0 || page >= 20 {
+                break;
+            }
+            page += 1;
+        }
+    }
+    assert_eq!(found.len(), preview_rows, "independent list found rows");
+    assert_eq!(
+        found.iter().filter(|row| row.1 == "rule").count(),
+        expected_rule,
+        "independent rule drafts"
+    );
+    assert_eq!(
+        found.iter().filter(|row| row.1 == "template").count(),
+        expected_template,
+        "independent template drafts"
+    );
+    assert!(
+        found.iter().all(|row| row.2 == "draft" && row.3 == owner),
+        "found drafts must persist as draft rows owned by {owner}: {found:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires the lease578 seeded legal lease through ERPX_LEGAL_LEASE_FILE"]
+fn releases_list_live_lease_renders_seeded_rows() {
+    let rendered = render(
+        releases_list_root,
+        RootProps {
+            port: Port(Arc::new(live_legal_port())),
+            holding_slug: live_slug(),
+            id: String::new(),
+            kind: "obligation",
+        },
+    );
+    assert_has(&rendered, "Company release acceptance");
+    assert_has(&rendered, "Refresh release status");
+    assert!(
+        rendered.has("Company release pending") || rendered.has("Company release accepted"),
+        "missing release state line in texts {:?}",
+        rendered.short_texts()
+    );
+    assert_has(&rendered, LEGAL_RELEASE_SCOPE);
+    assert_has(&rendered, "Build");
+    assert_has(&rendered, "Configuration revision");
+    assert_has(&rendered, "Company setup");
+    assert_has(&rendered, "Submitted by fixture-b");
+    assert_has(&rendered, "reviewed by fixture-a");
+    assert_has(&rendered, "Acceptance gates");
+    for label in [
+        "Scoped Legal UAT journeys, independent review and executed copies",
+        "Named legal specialist accepts rules, templates, applicability and Company policy",
+        "Current assignments, confidential membership and cross-Company denial",
+        "Quarantine, scanner, OCR, provenance, private files and legal holds",
+        "Company provider policy, citation evaluation, insufficient evidence and provider failure",
+        "Lint, typecheck, migration upgrade and isolated production browser acceptance",
+        "Jobs, email, off-machine restore (RPO 1h / RTO 4h), rollback and alerts",
+    ] {
+        assert_has(&rendered, label);
+    }
+    assert_has(&rendered, "legal.manage");
+    assert_has(&rendered, "organization.manage");
+    assert_has(&rendered, "Legal worker");
+    assert_lacks(&rendered, "missing data envelope");
+    assert_lacks(&rendered, "malformed release status");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "does not include Legal");
+    assert_lacks(&rendered, "That record was not found.");
+}
+
+struct Matter578Live {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl Matter578Live {
+    fn start(port: Arc<dyn LegalPort>, slug: String) -> Self {
+        install();
+        let props = RootProps {
+            port: Port(port),
+            holding_slug: slug,
+            id: String::new(),
+            kind: "matter",
+        };
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(kind_create_root, props),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click_submit(&mut self, needle: &str) {
+        let id = self.tree.submit_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn type_label(&mut self, label: &str, value: &str) {
+        let id = self.tree.field_id(label);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+fn run_live_matter578<T>(future: impl std::future::Future<Output = T>) -> T {
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut boxed = Box::pin(future);
+    loop {
+        match boxed.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+fn live_matter578_id(text: &str) -> String {
+    text.split_whitespace()
+        .find(|token| token.starts_with("erpx-v1-"))
+        .expect("created matter id")
+        .to_owned()
+}
+
+#[test]
+#[ignore]
+fn kind_create_matter_live_lease_create_then_v1_reread() {
+    let slug = live_slug();
+    assert!(!slug.is_empty(), "live matter slug required");
+    let mut live = Matter578Live::start(Arc::new(live_legal_port()), slug);
+    assert!(live.showing("Create Matter"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Parties"), "{}", live.tree.text_of(0));
+    live.type_label("Title", "Labour dispute");
+    live.type_label("Owner user ID", "fixture-a");
+    live.type_label("Due date", "2027-01-31");
+    live.type_label("Parties", "Acme v Supplier");
+    live.type_label("Exposure (minor currency units)", "125000");
+    live.click_submit("Create Matter");
+    assert!(live.showing("Matter created"), "{}", live.tree.text_of(0));
+    assert!(live.showing("(version 1)"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.showing("does not include Legal"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Complete the required fields"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Try again"), "{}", live.tree.text_of(0));
+    let id = live_matter578_id(&live.tree.text_of(0));
+    assert_eq!(id.len(), 72, "created matter id shape");
+    let reader = live_legal_port();
+    let facts = run_live_matter578(reader.facts_kind("matter", &id))
+        .expect("independent facts read")
+        .expect("facts row");
+    assert_eq!(facts.id, id);
+    assert_eq!(facts.version, 1);
+    assert_eq!(facts.state, "draft");
+    assert!(facts.can_edit, "maker can edit the fresh matter");
+    let detail = run_live_matter578(reader.get_kind("matter", &id))
+        .expect("independent detail read")
+        .expect("detail row");
+    assert_eq!(detail.record.id, id);
+    assert_eq!(detail.record.kind, "matter");
+    assert_eq!(detail.record.title, "Labour dispute");
+    assert_eq!(detail.record.description, "");
+    assert_eq!(detail.record.classification, "confidential");
+    assert_eq!(detail.record.jurisdiction, "Thailand");
+    assert_eq!(detail.record.priority, "normal");
+    assert_eq!(detail.record.due_date, "2027-01-31");
+    assert_eq!(detail.record.owner_id, "fixture-a");
+    assert_eq!(detail.record.state, "draft");
+    assert_eq!(detail.doc_count, 0);
+    let mut found = None;
+    for page in 1..=10 {
+        let page_data =
+            run_live_matter578(reader.list_kind("matter", page)).expect("independent list read");
+        if let Some(record) = page_data.items.iter().find(|record| record.id == id) {
+            found = Some(record.clone());
+            break;
+        }
+        if !page_data.has_more {
+            break;
+        }
+    }
+    let listed = found.expect("listed matter row");
+    assert_eq!(listed.kind, "matter");
+    assert_eq!(listed.title, "Labour dispute");
+    assert_eq!(listed.owner_id, "fixture-a");
+    assert_eq!(listed.classification, "confidential");
+    assert_eq!(listed.jurisdiction, "Thailand");
+    assert_eq!(listed.priority, "normal");
+    assert_eq!(listed.due_date, "2027-01-31");
+    assert_eq!(listed.state, "draft");
 }
