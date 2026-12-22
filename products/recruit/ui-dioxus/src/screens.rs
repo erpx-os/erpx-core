@@ -43,6 +43,23 @@ pub fn view<'a, T>(value: Option<&'a Result<T, RecruitError>>) -> View<'a, T> {
     }
 }
 
+pub fn read_error<T>(value: Option<&Result<T, RecruitError>>) -> Option<RecruitError> {
+    match view(value) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    }
+}
+
+pub fn entry_error(
+    value: Option<&Result<Workspace, RecruitError>>,
+) -> Option<RecruitError> {
+    read_error(value)
+}
+
+pub fn entry_blocked(error: Option<&RecruitError>) -> bool {
+    error.is_some()
+}
+
 pub fn hire_handoff_view<'a>(
     pending: bool,
     value: Option<&'a Result<Option<HireHandoffDetail>, RecruitError>>,
@@ -135,6 +152,34 @@ pub fn application_view<'a>(
     }
 }
 
+pub fn application_doc_context(
+    record_pending: bool,
+    doc_pending: bool,
+    value: Option<&Result<Option<ApplicationDocumentContext>, RecruitError>>,
+) -> Option<ApplicationDocumentContext> {
+    if record_pending || doc_pending {
+        return None;
+    }
+    match view(value) {
+        View::Ready(Some(ctx)) => Some(ctx.clone()),
+        _ => None,
+    }
+}
+
+pub fn application_doc_context_error(
+    record_pending: bool,
+    doc_pending: bool,
+    value: Option<&Result<Option<ApplicationDocumentContext>, RecruitError>>,
+) -> Option<RecruitError> {
+    if record_pending || doc_pending {
+        return None;
+    }
+    match view(value) {
+        View::Fail(error) if *error != RecruitError::Forbidden => Some(error.clone()),
+        _ => None,
+    }
+}
+
 pub fn hire_workspace_view<'a>(
     pending: bool,
     value: Option<&'a Result<Option<HireWorkspace>, RecruitError>>,
@@ -181,6 +226,29 @@ pub fn requisition_view<'a>(
     }
 }
 
+pub fn requisition_detail_view<'a>(
+    pending: bool,
+    value: Option<&'a Result<Option<RequisitionDetail>, RecruitError>>,
+    want: Option<&str>,
+) -> View<'a, Option<RequisitionDetail>> {
+    if pending {
+        return View::Wait;
+    }
+    match view(value) {
+        View::Ready(option) => {
+            let stale = option
+                .as_ref()
+                .is_some_and(|detail| want != Some(detail.requisition.id.as_str()));
+            if stale {
+                View::Wait
+            } else {
+                View::Ready(option)
+            }
+        }
+        other => other,
+    }
+}
+
 pub fn embedded_handoff_denied(error: Option<&RecruitError>) -> bool {
     matches!(error, Some(RecruitError::Forbidden))
 }
@@ -209,6 +277,15 @@ pub fn held_uncertain(held: bool, error: Option<&RecruitError>) -> bool {
 
 pub fn held_locked(held: bool, pending: bool, error: Option<&RecruitError>) -> bool {
     held && (pending || error.is_some_and(retryable))
+}
+
+pub fn document_held(
+    add_held: bool,
+    add_error: Option<&RecruitError>,
+    bind_held: bool,
+    bind_error: Option<&RecruitError>,
+) -> bool {
+    held_uncertain(add_held, add_error) || held_uncertain(bind_held, bind_error)
 }
 
 pub fn conflict_blocked(error: Option<&RecruitError>) -> bool {
@@ -888,6 +965,10 @@ pub fn legal_privacy_actions(view: &CandidatePrivacy) -> Vec<PrivacyAction> {
 
 pub fn candidate_record_section_ok(section: &str) -> bool {
     section.is_empty() || section == "overview"
+}
+
+pub fn candidate_record_section_is_index(section: &str) -> bool {
+    candidate_record_section_ok(section)
 }
 
 pub fn requisition_record_section_ok(section: &str) -> bool {
@@ -3814,8 +3895,12 @@ fn document_section_body(
         .or_else(|| add_saved.clone())
         .or_else(|| docs_page.clone());
     let write_error = bind_error.clone().or_else(|| add_error.clone());
-    let held = held_uncertain(doc_add_draft.read().is_some(), add_error.as_ref())
-        || held_uncertain(doc_bind_draft.read().is_some(), bind_error.as_ref());
+    let held = document_held(
+        doc_add_draft.read().is_some(),
+        add_error.as_ref(),
+        doc_bind_draft.read().is_some(),
+        bind_error.as_ref(),
+    );
     let busy = (doc_add_draft.read().is_some() && add_pending)
         || (doc_bind_draft.read().is_some() && bind_pending);
     let bindable_set = effective_page.as_ref().and_then(can_bind_document_set);
@@ -3859,6 +3944,7 @@ fn document_section_body(
         let purpose_for_submit = purpose_now.clone();
         let file_for_submit = ready_file.clone();
         let error_for_submit = add_error.clone();
+        let bind_error_for_submit = bind_error.clone();
         Callback::new(move |_: ()| {
             if held_uncertain(doc_add_draft.read().is_some(), error_for_submit.as_ref()) {
                 return;
@@ -3869,7 +3955,10 @@ fn document_section_body(
             if held_without_error(doc_add_draft.read().is_some(), error_for_submit.as_ref()) {
                 return;
             }
-            if held_uncertain(doc_bind_draft.read().is_some(), error_for_submit.as_ref()) {
+            if held_uncertain(
+                doc_bind_draft.read().is_some(),
+                bind_error_for_submit.as_ref(),
+            ) {
                 return;
             }
             let Some(file) = file_for_submit.clone() else {
@@ -3892,6 +3981,7 @@ fn document_section_body(
         let purpose_for_bind = purpose_now.clone();
         let page_for_bind = effective_page.clone();
         let error_for_bind = bind_error.clone();
+        let add_error_for_bind = add_error.clone();
         Callback::new(move |_: ()| {
             if held_uncertain(doc_bind_draft.read().is_some(), error_for_bind.as_ref()) {
                 return;
@@ -3902,7 +3992,7 @@ fn document_section_body(
             if held_without_error(doc_bind_draft.read().is_some(), error_for_bind.as_ref()) {
                 return;
             }
-            if held_uncertain(doc_add_draft.read().is_some(), error_for_bind.as_ref()) {
+            if held_uncertain(doc_add_draft.read().is_some(), add_error_for_bind.as_ref()) {
                 return;
             }
             let Some(page) = page_for_bind.clone() else {
@@ -4142,6 +4232,7 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
     let (req_value, req_caption) = tile(view((*got_reqs).as_ref()), |page: &RequisitionPage| {
         page.items.len()
     });
+    let requisitions_error = read_error((*got_reqs).as_ref());
     let got_apps = applications.read();
     let (app_value, app_caption) = tile(view((*got_apps).as_ref()), |page: &ApplicationPage| {
         page.items.len()
@@ -4154,18 +4245,12 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
         View::Ready(found) => found.candidates.clone(),
         _ => Vec::new(),
     };
-    let workspace_error = match view((*got_workspace).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let workspace_error = entry_error((*got_workspace).as_ref());
     let applications_now: Vec<Application> = match view((*got_apps).as_ref()) {
         View::Ready(page) => page.items.clone(),
         _ => Vec::new(),
     };
-    let applications_error = match view((*got_apps).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let applications_error = read_error((*got_apps).as_ref());
     let application_rows_now: Vec<Row> = match view((*got_apps).as_ref()) {
         View::Ready(page) => home_application_rows(page),
         _ => Vec::new(),
@@ -4180,11 +4265,12 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
         .filter(|row| !row.consumed)
         .map(hire_handoff_row)
         .collect();
-    let handoffs_error = match view((*got_handoffs).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let handoffs_error = read_error((*got_handoffs).as_ref());
     let handoffs_denied = embedded_handoff_denied(handoffs_error.as_ref());
+    let retry_requisitions = Callback::new(move |_: ()| {
+        let mut r = requisitions;
+        r.restart();
+    });
     let retry_workspace = Callback::new(move |_: ()| {
         let mut r = workspace;
         r.restart();
@@ -4208,6 +4294,19 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
         .iter()
         .find(|app| Some(&app.id) == want_application.as_ref())
         .cloned();
+    if let Some(error) = &workspace_error {
+        if entry_blocked(Some(error)) {
+            return rsx! {
+                div { class: "rec-root",
+                    style { "{CSS}" }
+                    {head("Recruit home", &holding_slug)}
+                    section { class: "rec-card", aria_label: "Recruit workspace",
+                        {fail_block(error, retry_workspace)}
+                    }
+                }
+            };
+        }
+    }
     rsx! {
         div { class: "rec-root",
             style { "{CSS}" }
@@ -4227,6 +4326,11 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
                     span { class: "rec-tile-label", "Candidates" }
                     span { class: "rec-tile-value", "{cand_value}" }
                     span { class: "rec-tile-caption", "{cand_caption}" }
+                }
+            }
+            if let Some(error) = &requisitions_error {
+                section { class: "rec-card", aria_label: "Requisitions",
+                    {fail_block(error, retry_requisitions)}
                 }
             }
             section { class: "rec-card", aria_label: "Candidates",
@@ -4728,12 +4832,15 @@ fn RequisitionRecordBodyView(port: RecPort, holding_slug: String, id: String) ->
 #[allow(non_snake_case)]
 fn requisition_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
-    let want = id.clone();
+    let mut want_pick = use_signal(|| id.clone());
+    if want_pick.read().as_str() != id.as_str() {
+        want_pick.set(id.clone());
+    }
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
         async move {
             let stamp = flight_stamp(&p);
+            let want = want_pick.read().clone();
             let outcome = if want.is_empty() {
                 Ok(None)
             } else {
@@ -4742,6 +4849,8 @@ fn requisition_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
             stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
+    let record_pending = *record.state().read() == UseResourceState::Pending;
+    let want_now = want_pick.read().clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -4772,7 +4881,11 @@ fn requisition_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
             stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
-    let req_now = match view((*got).as_ref()) {
+    let req_now = match requisition_detail_view(
+        record_pending,
+        (*got).as_ref(),
+        Some(want_now.as_str()),
+    ) {
         View::Ready(Some(detail)) => Some(detail.requisition.clone()),
         _ => None,
     };
@@ -4883,7 +4996,11 @@ fn requisition_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
             style { "{CSS}" }
             {head("Requisition", &holding_slug)}
             section { class: "rec-card", aria_label: "Requisition record",
-                match view((*got).as_ref()) {
+                match requisition_detail_view(
+                    record_pending,
+                    (*got).as_ref(),
+                    Some(want_now.as_str()),
+                ) {
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -5242,14 +5359,14 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
             _ => None,
         };
     let got_doc_context = doc_context.read();
-    let document_context = if record_pending || doc_pending {
-        None
-    } else {
-        match view((*got_doc_context).as_ref()) {
-            View::Ready(Some(ctx)) => Some(ctx.clone()),
-            _ => None,
-        }
-    };
+    let document_context =
+        application_doc_context(record_pending, doc_pending, (*got_doc_context).as_ref());
+    let document_context_error =
+        application_doc_context_error(record_pending, doc_pending, (*got_doc_context).as_ref());
+    let retry_doc = Callback::new(move |_: ()| {
+        let mut r = doc_context;
+        r.restart();
+    });
     let change_pending = *change.state().read() == UseResourceState::Pending;
     let got_change = change.read();
     let saved = hide_pending(
@@ -6333,6 +6450,9 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
                                     p { class: "rec-muted", role: "status", "{note}" }
                                 }
                             }
+                            if let Some(error) = &document_context_error {
+                                {fail_block(error, retry_doc)}
+                            }
                             {application_detail_full(detail)}
                             {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
                         {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
@@ -6568,14 +6688,14 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
             _ => None,
         };
     let got_doc_context = doc_context.read();
-    let document_context = if record_pending || doc_pending {
-        None
-    } else {
-        match view((*got_doc_context).as_ref()) {
-            View::Ready(Some(ctx)) => Some(ctx.clone()),
-            _ => None,
-        }
-    };
+    let document_context =
+        application_doc_context(record_pending, doc_pending, (*got_doc_context).as_ref());
+    let document_context_error =
+        application_doc_context_error(record_pending, doc_pending, (*got_doc_context).as_ref());
+    let retry_doc = Callback::new(move |_: ()| {
+        let mut r = doc_context;
+        r.restart();
+    });
     let change_pending = *change.state().read() == UseResourceState::Pending;
     let got_change = change.read();
     let saved = hide_pending(
@@ -7174,6 +7294,9 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
                             if let Some(note) = hire_delivery_notice(ctx, detail) {
                                 p { class: "rec-muted", role: "status", "{note}" }
                             }
+                        }
+                        if let Some(error) = &document_context_error {
+                            {fail_block(error, retry_doc)}
                         }
                         {application_detail_full(detail)}
                         {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
@@ -8355,6 +8478,7 @@ mod tests {
         application_handoff_id,
         can_draft_offer, can_reject,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
+        application_doc_context, application_doc_context_error,
         application_record_section_ok, application_view, candidate_privacy_record_section_ok,
         candidate_privacy_view,
         candidate_view,
@@ -8838,6 +8962,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn application_doc_context_denied_hides_panels_without_retry() {
+        use crate::port::RecruitError;
+        let ctx = doc_context();
+        let ready = Ok(Some(ctx.clone()));
+        assert_eq!(
+            application_doc_context(false, false, Some(&ready)),
+            Some(ctx.clone())
+        );
+        assert_eq!(
+            application_doc_context_error(false, false, Some(&ready)),
+            None
+        );
+        let denied = Err(RecruitError::Forbidden);
+        assert_eq!(application_doc_context(false, false, Some(&denied)), None);
+        assert_eq!(
+            application_doc_context_error(false, false, Some(&denied)),
+            None
+        );
+        let unavailable = Err(RecruitError::Unavailable("down".to_owned()));
+        assert_eq!(
+            application_doc_context(false, false, Some(&unavailable)),
+            None
+        );
+        let error = application_doc_context_error(false, false, Some(&unavailable))
+            .expect("unavailable document context must surface for retry");
+        assert!(super::retryable(&error));
+        let expired = Err(RecruitError::Unauthorized);
+        assert!(application_doc_context_error(false, false, Some(&expired)).is_some());
+        for error in [
+            RecruitError::NotFound,
+            RecruitError::Conflict("stale".to_owned()),
+            RecruitError::Invalid("bad".to_owned()),
+        ] {
+            let failed = Err(error.clone());
+            assert_eq!(application_doc_context(false, false, Some(&failed)), None);
+            assert_eq!(
+                application_doc_context_error(false, false, Some(&failed)),
+                Some(error.clone())
+            );
+            assert!(!super::retryable(&error));
+        }
+        assert_eq!(
+            application_doc_context_error(true, false, Some(&unavailable)),
+            None
+        );
+        assert_eq!(
+            application_doc_context_error(false, true, Some(&unavailable)),
+            None
+        );
+        assert_eq!(application_doc_context(true, false, Some(&ready)), None);
+        assert_eq!(application_doc_context(false, true, Some(&ready)), None);
+    }
+
     fn next_steps_follow_pipeline() {
         assert_eq!(next_step("applied"), Some("Schedule interview"));
         assert_eq!(next_step("interview"), Some("Record proposal"));
@@ -9184,6 +9362,27 @@ mod tests {
     }
 
     #[test]
+    fn document_held_pairs_each_draft_with_its_own_error() {
+        use crate::port::RecruitError;
+        let lost = RecruitError::Unavailable("confirmation could not be read".into());
+        let expired = RecruitError::Unauthorized;
+        let forbidden = RecruitError::Forbidden;
+        let conflict = RecruitError::Conflict("moved".into());
+        assert!(super::document_held(true, Some(&lost), false, None));
+        assert!(super::document_held(false, None, true, Some(&lost)));
+        assert!(super::document_held(true, None, true, Some(&lost)));
+        assert!(super::document_held(true, Some(&lost), true, None));
+        assert!(super::document_held(true, Some(&expired), false, None));
+        assert!(super::document_held(false, None, true, Some(&expired)));
+        assert!(!super::document_held(true, None, true, None));
+        assert!(!super::document_held(true, Some(&forbidden), false, None));
+        assert!(!super::document_held(false, None, true, Some(&forbidden)));
+        assert!(!super::document_held(true, Some(&conflict), true, None));
+        assert!(!super::document_held(false, Some(&lost), false, None));
+        assert!(!super::document_held(false, None, false, Some(&lost)));
+    }
+
+    #[test]
     fn forbidden_error_reads_as_denied_but_is_not_retryable_or_held() {
         use crate::port::RecruitError;
         let forbidden = RecruitError::Forbidden;
@@ -9219,6 +9418,100 @@ mod tests {
             hire_handoff_view(false, Some(&failed), Some("hand-1")),
             View::Fail(error) if *error == RecruitError::Forbidden
         ));
+    }
+
+    #[test]
+    fn read_error_surfaces_home_failures_for_recovery_or_denial() {
+        use crate::port::{RecruitError, RequisitionPage};
+        let waiting: Option<Result<RequisitionPage, RecruitError>> = None;
+        assert!(super::read_error(waiting.as_ref()).is_none());
+        let ready: Option<Result<RequisitionPage, RecruitError>> =
+            Some(Ok(RequisitionPage { items: Vec::new() }));
+        assert!(super::read_error(ready.as_ref()).is_none());
+        let expired: Option<Result<RequisitionPage, RecruitError>> =
+            Some(Err(RecruitError::Unauthorized));
+        let expired_error = super::read_error(expired.as_ref()).expect("failed read");
+        assert!(super::retryable(&expired_error));
+        let lost: Option<Result<RequisitionPage, RecruitError>> =
+            Some(Err(RecruitError::Unavailable("lost".into())));
+        let lost_error = super::read_error(lost.as_ref()).expect("failed read");
+        assert!(super::retryable(&lost_error));
+        let denied: Option<Result<RequisitionPage, RecruitError>> =
+            Some(Err(RecruitError::Forbidden));
+        let denied_error = super::read_error(denied.as_ref()).expect("failed read");
+        assert!(!super::retryable(&denied_error));
+        let line = super::error_line(&denied_error);
+        assert!(line.contains("Access denied"), "{line}");
+        assert!(!line.contains("Sign-in required"), "{line}");
+    }
+
+    #[test]
+    fn home_entry_denial_blocks_workspace_and_unavailable_is_retryable() {
+        use crate::port::{RecruitError, Workspace};
+        let waiting: Option<Result<Workspace, RecruitError>> = None;
+        assert!(super::entry_error(waiting.as_ref()).is_none());
+        let opened: Option<Result<Workspace, RecruitError>> = Some(Ok(Workspace {
+            requisitions: Vec::new(),
+            candidates: Vec::new(),
+            people: Vec::new(),
+            can_write: None,
+            purchases_present: false,
+            candidate_new_work: false,
+            application_new_work: false,
+        }));
+        assert!(super::entry_error(opened.as_ref()).is_none());
+        let expired: Option<Result<Workspace, RecruitError>> =
+            Some(Err(RecruitError::Unauthorized));
+        let expired_error = super::entry_error(expired.as_ref()).expect("entry denied");
+        assert!(super::retryable(&expired_error));
+        let expired_line = super::error_line(&expired_error);
+        assert!(expired_line.contains("Sign-in required"), "{expired_line}");
+        assert!(!expired_line.contains("Access denied"), "{expired_line}");
+        let denied: Option<Result<Workspace, RecruitError>> =
+            Some(Err(RecruitError::Forbidden));
+        let denied_error = super::entry_error(denied.as_ref()).expect("entry denied");
+        assert!(!super::retryable(&denied_error));
+        let denied_line = super::error_line(&denied_error);
+        assert!(denied_line.contains("Access denied"), "{denied_line}");
+        assert!(!denied_line.contains("Sign-in required"), "{denied_line}");
+        let lost: Option<Result<Workspace, RecruitError>> =
+            Some(Err(RecruitError::Unavailable("down".into())));
+        let lost_error = super::entry_error(lost.as_ref()).expect("entry failed");
+        assert!(super::retryable(&lost_error));
+        assert_eq!(super::error_line(&lost_error), "down");
+    }
+
+    #[test]
+    fn home_workspace_failure_blocks_home_on_any_entry_error() {
+        use crate::port::{RecruitError, Workspace};
+        assert!(!super::entry_blocked(None));
+        let opened: Option<Result<Workspace, RecruitError>> = Some(Ok(Workspace {
+            requisitions: Vec::new(),
+            candidates: Vec::new(),
+            people: Vec::new(),
+            can_write: None,
+            purchases_present: false,
+            candidate_new_work: false,
+            application_new_work: false,
+        }));
+        assert!(!super::entry_blocked(super::entry_error(opened.as_ref()).as_ref()));
+        let expired = RecruitError::Unauthorized;
+        assert!(super::entry_blocked(Some(&expired)));
+        assert!(super::retryable(&expired));
+        assert!(super::error_line(&expired).contains("Sign-in required"));
+        let denied = RecruitError::Forbidden;
+        assert!(super::entry_blocked(Some(&denied)));
+        assert!(!super::retryable(&denied));
+        assert!(super::error_line(&denied).contains("Access denied"));
+        let lost = RecruitError::Unavailable("down".into());
+        assert!(super::entry_blocked(Some(&lost)));
+        assert!(super::retryable(&lost));
+        let invalid = RecruitError::Invalid("bad".into());
+        assert!(super::entry_blocked(Some(&invalid)));
+        assert_eq!(super::error_line(&invalid), "bad");
+        let missing = RecruitError::NotFound;
+        assert!(super::entry_blocked(Some(&missing)));
+        assert_eq!(super::error_line(&missing), "That record was not found.");
     }
 
     #[test]
@@ -9518,6 +9811,15 @@ mod tests {
     }
 
     #[test]
+    fn candidate_record_section_default_slot_is_index_overview_only() {
+        assert!(super::candidate_record_section_is_index("overview"));
+        assert!(super::candidate_record_section_is_index(""));
+        assert!(!super::candidate_record_section_is_index("history"));
+        assert!(!super::candidate_record_section_is_index("documents"));
+        assert!(!super::candidate_record_section_is_index("Overview"));
+    }
+
+    #[test]
     fn candidate_view_hides_pending_and_stale_candidate() {
         use super::View;
         use crate::port::RecruitError;
@@ -9630,6 +9932,59 @@ mod tests {
     }
 
     #[test]
+    fn requisition_detail_view_hides_pending_and_stale_and_surfaces_denial() {
+        use super::View;
+        use crate::port::{RecruitError, RequisitionDetail};
+        let detail = |id: &str| RequisitionDetail {
+            requisition: Requisition {
+                id: id.to_owned(),
+                ..req("open", Some(true), Some(true), Some(true), Some(true))
+            },
+            events: Vec::new(),
+        };
+        let matching = Ok(Some(detail("req1")));
+        let stale = Ok(Some(detail("req2")));
+        assert!(matches!(
+            super::requisition_detail_view(true, Some(&matching), Some("req1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            super::requisition_detail_view(false, Some(&stale), Some("req1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            super::requisition_detail_view(false, Some(&matching), None),
+            View::Wait
+        ));
+        match super::requisition_detail_view(false, Some(&matching), Some("req1")) {
+            View::Ready(Some(found)) => assert_eq!(found.requisition.id, "req1"),
+            View::Ready(None) => panic!("matching requisition detail must be ready"),
+            View::Wait => panic!("matching requisition detail must not wait"),
+            View::Fail(_) => panic!("matching requisition detail must not fail"),
+        }
+        assert!(matches!(
+            super::requisition_detail_view(false, Some(&Ok(None)), Some("req9")),
+            View::Ready(None)
+        ));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            super::requisition_detail_view(true, Some(&failed), Some("req1")),
+            View::Wait
+        ));
+        match super::requisition_detail_view(false, Some(&failed), Some("req1")) {
+            View::Fail(error) => {
+                assert_eq!(*error, RecruitError::Forbidden);
+                assert!(!super::retryable(error));
+                let line = super::error_line(error);
+                assert!(line.contains("Access denied"), "{line}");
+                assert!(!line.contains("Sign-in required"), "{line}");
+            }
+            View::Ready(_) => panic!("denied requisition detail must fail"),
+            View::Wait => panic!("denied requisition detail must not wait"),
+        }
+    }
+
+    #[test]
     fn candidate_privacy_view_hides_pending_and_stale_privacy() {
         use super::View;
         use crate::port::RecruitError;
@@ -9677,6 +10032,31 @@ mod tests {
             candidate_privacy_view(false, None, Some("cand1")),
             View::Wait
         ));
+    }
+
+    #[test]
+    fn candidate_privacy_record_forbidden_fails_closed_without_retry() {
+        use super::View;
+        use crate::port::RecruitError;
+        assert!(candidate_privacy_record_section_ok("overview"));
+        assert!(candidate_privacy_record_section_ok(""));
+        assert!(!candidate_privacy_record_section_ok("history"));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            candidate_privacy_view(true, Some(&failed), Some("cand1")),
+            View::Wait
+        ));
+        match candidate_privacy_view(false, Some(&failed), Some("cand1")) {
+            View::Fail(error) => {
+                assert_eq!(*error, RecruitError::Forbidden);
+                let line = super::error_line(error);
+                assert!(line.contains("Access denied"), "{line}");
+                assert!(!line.contains("Sign-in required"), "{line}");
+                assert!(!super::retryable(error));
+            }
+            View::Ready(_) => panic!("forbidden privacy must not render record"),
+            View::Wait => panic!("settled forbidden privacy must not wait"),
+        }
     }
 
     #[test]

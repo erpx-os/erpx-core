@@ -53,5 +53,5 @@ a.rec-btn{display:inline-flex;align-items:center;justify-content:center}
 .rec-input[disabled]{opacity:.7}
 .rec-root button:focus-visible,.rec-root a:focus-visible,.rec-root input:focus-visible,.rec-root select:focus-visible,.rec-root textarea:focus-visible{outline:3px solid var(--ui-focus-ring-color,#2f69f5);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.rec-root,.rec-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
-@media (max-width:640px){.rec-filters{flex-direction:column;align-items:stretch}.rec-filter{flex-basis:auto}.rec-board{grid-template-columns:1fr}.rec-field{flex-direction:column;gap:2px}.rec-field dd{text-align:left}.rec-row{flex-wrap:wrap}.rec-row-amount{white-space:normal;overflow-wrap:anywhere;min-width:0}}
+@media (max-width:640px){.rec-filters{flex-direction:column;align-items:stretch}.rec-filter{flex-basis:auto}.rec-board{grid-template-columns:1fr}.rec-field{flex-direction:column;gap:2px}.rec-field dd{text-align:left}.rec-row{flex-wrap:wrap}.rec-row-amount{white-space:normal;overflow-wrap:anywhere;min-width:0}.rec-input{font-size:var(--ui-font-size-md,1rem)}}
 .rec-area{resize:vertical;min-height:88px}

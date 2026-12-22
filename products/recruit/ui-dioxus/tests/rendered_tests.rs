@@ -8,8 +8,9 @@ use std::task::{Poll, Waker};
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_recruit_product_ui::port::{
-    Application, ApplicationDetail, ApplicationEvent, ApplicationPage, Candidate,
-    CandidatePrivacy, ERASED_CANDIDATE_LABEL, Fut, HireHandoff, HireHandoffDetail,
+    Application, ApplicationDetail, ApplicationDocumentContext, ApplicationEvent, ApplicationPage,
+    Candidate, CandidatePrivacy, DocumentPage, ERASED_CANDIDATE_LABEL, Fut, HireHandoff,
+    HireHandoffDetail,
     HireHandoffQueueRow,
     HirePayGroupOption,
     HirePersonMatch, HireReceipt, HireWorkspace, HireWorkspaceHandoff, Offer, Owner,
@@ -23,7 +24,8 @@ use erpx_recruit_product_ui::screens::{
     ApplicationRecordSection, CandidatePipeline, CandidatePrivacyRecord,
     CandidatePrivacyRecordPane, CandidatePrivacyRecordPaneSection, CandidateRecord,
     CandidateRecordPane, CandidateRecordPaneSection, CandidateRecordSection, HireHandoffQueue,
-    HireHandoffRecord, HireHandoffRecordPane, HireHandoffRecordPaneSection, RecruitHome,
+    HireHandoffRecord, HireHandoffRecordPane, HireHandoffRecordPaneSection, HireHandoffRecordSection,
+    RecruitHome,
     RequisitionList, RequisitionRecord, RequisitionRecordPane, RequisitionRecordPaneSection,
     RequisitionRecordSection,
 };
@@ -136,6 +138,10 @@ fn hire_handoff_record_pane_root(props: RootProps) -> Element {
 
 fn hire_handoff_record_pane_section_root(props: RootProps) -> Element {
     HireHandoffRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn hire_handoff_record_section_root(props: RootProps) -> Element {
+    HireHandoffRecordSection(props.port.0, props.holding_slug, props.id, props.section)
 }
 
 fn switchable_requisition_list_root(props: RootProps) -> Element {
@@ -424,10 +430,18 @@ struct Fake {
     hire_workspace_fail: Option<RecruitError>,
     workspace: Option<Workspace>,
     fail: Option<RecruitError>,
+    req_fail: Option<RecruitError>,
+    stale_req_detail: bool,
     proposals: Arc<AtomicUsize>,
     proposal_keys: Arc<Mutex<Vec<String>>>,
     proposal_pending: bool,
     proposal_fail_first: bool,
+    doc_context: Option<ApplicationDocumentContext>,
+    doc_context_fail: Option<RecruitError>,
+    doc_context_fail_first: bool,
+    doc_context_calls: Arc<AtomicUsize>,
+    detail_fail_first: bool,
+    detail_calls: Arc<AtomicUsize>,
     stale_detail: bool,
     stamp: Arc<Mutex<String>>,
     list_held: Arc<AtomicBool>,
@@ -470,10 +484,26 @@ impl Fake {
             hire_workspace: None,
             hire_workspace_fail: None,
             fail: None,
+            req_fail: None,
+            stale_req_detail: false,
             proposals: Arc::new(AtomicUsize::new(0)),
             proposal_keys: Arc::new(Mutex::new(Vec::new())),
             proposal_pending: false,
             proposal_fail_first: false,
+            doc_context: Some(ApplicationDocumentContext {
+                candidate_id: Some("cand1".to_owned()),
+                candidate_version: Some(3),
+                can_read_documents: Some(true),
+                can_manage_documents: Some(true),
+                offer_documents_editable: Some(true),
+                candidate_settle_existing: None,
+                offer_settle_existing: None,
+            }),
+            doc_context_fail: None,
+            doc_context_fail_first: false,
+            doc_context_calls: Arc::new(AtomicUsize::new(0)),
+            detail_fail_first: false,
+            detail_calls: Arc::new(AtomicUsize::new(0)),
             stale_detail: false,
             stamp: Arc::new(Mutex::new(String::new())),
             list_held: Arc::new(AtomicBool::new(false)),
@@ -565,7 +595,7 @@ impl RecruitPort for Fake {
         let page = RequisitionPage {
             items: self.requisitions.clone(),
         };
-        let fail = self.fail.clone();
+        let fail = self.req_fail.clone().or_else(|| self.fail.clone());
         let hold = self.list_held.load(Ordering::SeqCst);
         let held = self.list_held.clone();
         let wake = self.list_wake.clone();
@@ -622,7 +652,11 @@ impl RecruitPort for Fake {
     }
 
     fn get_requisition_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RequisitionDetail>> {
-        let found = self.requisitions.iter().find(|req| req.id == id).cloned();
+        let found = if self.stale_req_detail {
+            self.requisitions.first().cloned()
+        } else {
+            self.requisitions.iter().find(|req| req.id == id).cloned()
+        };
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -667,11 +701,16 @@ impl RecruitPort for Fake {
     }
 
     fn get_application_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<ApplicationDetail>> {
+        let call = self.detail_calls.fetch_add(1, Ordering::SeqCst);
+        let fail_first = self.detail_fail_first;
         let found = self.detail.as_ref().cloned().filter(|detail| {
             self.stale_detail || detail.application.id == id
         });
         let fail = self.fail.clone();
         Box::pin(async move {
+            if fail_first && call == 0 {
+                return Err(RecruitError::Unauthorized);
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
@@ -783,6 +822,41 @@ impl RecruitPort for Fake {
                 }),
             }
         })
+    }
+
+    fn get_application_document_context<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<ApplicationDocumentContext>> {
+        let call = self.doc_context_calls.fetch_add(1, Ordering::SeqCst);
+        let ctx = self.doc_context.clone();
+        let fail = self.doc_context_fail.clone();
+        let fail_first = self.doc_context_fail_first;
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            if fail_first && call == 0 {
+                return Err(RecruitError::Unavailable(
+                    "document context down".to_owned(),
+                ));
+            }
+            match ctx {
+                Some(ctx) => Ok(Some(ctx)),
+                None => Err(RecruitError::Unavailable(
+                    "Application documents are unavailable here.".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn list_candidate_documents<'a>(
+        &'a self,
+        _candidate_id: &'a str,
+        _purpose: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, DocumentPage> {
+        Box::pin(async move { Ok(DocumentPage { items: Vec::new() }) })
     }
 }
 
@@ -1494,6 +1568,36 @@ fn hire_handoff_record_pane_section_unknown_hides_record() {
 }
 
 #[test]
+fn hire_handoff_record_section_overview_renders_and_denied_scope_hides_record() {
+    let mut root_props = props(Fake::sample(), "hire1");
+    root_props.section = "overview".to_owned();
+    let rendered = render(hire_handoff_record_section_root, root_props);
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "jane.doe@example.com");
+    assert_has(&rendered, "2027-03-01");
+    assert_has(&rendered, "THB 65000.00");
+    assert_lacks(&rendered, "Hire handoff not found");
+    assert_lacks(&rendered, "Access denied");
+    let mut root_props = props(Fake::sample(), "hire1");
+    root_props.section = "history".to_owned();
+    let rendered = render(hire_handoff_record_section_root, root_props);
+    assert_has(&rendered, "Hire handoff not found");
+    assert_lacks(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "jane.doe@example.com");
+    assert_lacks(&rendered, "THB 65000.00");
+    let mut root_props = props(Fake::failing(RecruitError::Forbidden), "hire1");
+    root_props.section = "overview".to_owned();
+    let live = Live::start_with(hire_handoff_record_section_root, root_props);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Jane Doe"));
+    assert!(!live.showing("jane.doe@example.com"));
+    assert!(!live.showing("THB 65000.00"));
+    assert!(!live.showing("Hire handoff not found"));
+}
+
+#[test]
 fn candidate_privacy_record_pane_renders_detail_and_actions() {
     let rendered = render(privacy_record_pane_root, props(Fake::sample(), "cand1"));
     assert_has(&rendered, "Candidate privacy");
@@ -2167,6 +2271,18 @@ impl Live {
         self.send("click", Box::new(Click), id);
     }
 
+    fn click_containing(&mut self, needle: &str) {
+        let live_nodes = self.tree.live();
+        let idx = live_nodes
+            .into_iter()
+            .find(|idx| {
+                self.tree.els[*idx].tag == "button" && self.tree.text_of(*idx).contains(needle)
+            })
+            .expect("button containing text");
+        let id = self.tree.id_of(idx);
+        self.send("click", Box::new(Click), id);
+    }
+
     fn fill(&mut self, html_id: &str, value: &str) {
         let id = self.tree.field_id(html_id);
         self.send(
@@ -2270,6 +2386,35 @@ fn proposal_unknown_outcome_blocks_resubmit_and_retry_reuses_key() {
     assert_eq!(sent[0], sent[1]);
     assert!(live.showing("Interview feedback saved"));
     assert!(!live.showing("Submit interview feedback"));
+}
+
+#[test]
+fn candidate_pipeline_document_context_failure_retry_recovers_documents() {
+    let mut fake = Fake::sample();
+    fake.doc_context = Some(ApplicationDocumentContext {
+        candidate_id: Some("cand1".to_owned()),
+        candidate_version: Some(3),
+        can_read_documents: Some(true),
+        can_manage_documents: Some(true),
+        offer_documents_editable: Some(true),
+        candidate_settle_existing: None,
+        offer_settle_existing: None,
+    });
+    fake.doc_context_fail_first = true;
+    let calls = fake.doc_context_calls.clone();
+    let mut live = Live::start_with(pipeline_root, props(fake, ""));
+    assert!(live.showing("Candidate pipeline"));
+    live.click_containing("Jane Doe");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live.showing("Change application"));
+    assert!(live.showing("document context down"));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("Candidate documents"));
+    live.click("Try again");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!live.showing("document context down"));
+    assert!(live.showing("Candidate documents"));
+    assert!(live.showing("No documents yet."));
 }
 
 #[test]
@@ -2427,4 +2572,204 @@ fn requisition_list_old_actor_inflight_error_never_presented_after_switch() {
     switch_actor_and_release(&mut live, &held, &wake, "old-session-failure-511");
     assert_new_actor_scope(&mut live, &old_calls, &new_calls, &new_creates);
     assert!(old_creates.lock().expect("old creates").is_empty());
+}
+
+#[test]
+fn recruit_home_expired_workspace_blocks_home_but_requisition_failure_shows_retry_section() {
+    let blocked = Live::start_with(
+        home_root,
+        props(Fake::failing(RecruitError::Unauthorized), ""),
+    );
+    assert!(blocked.showing("Sign-in required"));
+    assert!(blocked.showing("session has expired"));
+    assert!(!blocked.showing("First page"));
+    assert!(!blocked.showing("Jane Doe"));
+    assert!(!blocked.showing("Engineer"));
+    let mut fake = Fake::sample();
+    fake.req_fail = Some(RecruitError::Unavailable(
+        "requisitions down".to_owned(),
+    ));
+    let req_calls = fake.list_calls.clone();
+    let mut open = Live::start_with(home_root, props(fake, ""));
+    assert!(open.showing("requisitions down"));
+    assert!(open.showing("Try again"));
+    assert!(open.showing("First page"));
+    assert!(open.showing("Jane Doe"));
+    assert!(!open.showing("Sign-in required"));
+    assert!(!open.showing("Access denied"));
+    let before = req_calls.lock().expect("list calls").len();
+    open.click("Try again");
+    assert!(req_calls.lock().expect("list calls").len() > before);
+    assert!(open.showing("requisitions down"));
+    assert!(open.showing("Jane Doe"));
+}
+
+#[test]
+fn requisition_record_stale_detail_shows_loading_and_hides_record() {
+    let mut fake = Fake::sample();
+    fake.stale_req_detail = true;
+    let rendered = render(requisition_record_root, props(fake, "req2"));
+    assert_has(&rendered, "Loading…");
+    assert_lacks(&rendered, "Engineer");
+    assert_lacks(&rendered, "Designer");
+    assert_lacks(&rendered, "Headcount opened");
+    assert_lacks(&rendered, "Approve requisition");
+    assert_lacks(&rendered, "Requisition not found");
+}
+
+#[test]
+fn recruit_home_forbidden_requisitions_shows_access_denied_without_retry() {
+    let mut fake = Fake::sample();
+    fake.req_fail = Some(RecruitError::Forbidden);
+    let rendered = render(home_root, props(fake, ""));
+    assert_has(&rendered, "Access denied");
+    assert_has(&rendered, "Jane Doe");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "Try again");
+}
+
+#[test]
+fn application_record_document_context_forbidden_hides_panels_without_retry() {
+    let mut fake = Fake::sample();
+    fake.doc_context_fail = Some(RecruitError::Forbidden);
+    let rendered = render(application_record_root, props(fake, "app1"));
+    assert_has(&rendered, "Jane Doe");
+    assert_has(&rendered, "Change application");
+    assert_lacks(&rendered, "Candidate documents");
+    assert_lacks(&rendered, "Access denied");
+    assert_lacks(&rendered, "Try again");
+}
+
+#[test]
+fn application_record_document_context_failure_retry_recovers_documents() {
+    let mut fake = Fake::sample();
+    fake.doc_context_fail_first = true;
+    let calls = fake.doc_context_calls.clone();
+    let mut live = Live::start_with(application_record_root, props(fake, "app1"));
+    assert!(live.showing("Jane Doe"));
+    assert!(live.showing("document context down"));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("Candidate documents"));
+    live.click("Try again");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!live.showing("document context down"));
+    assert!(live.showing("Candidate documents"));
+    assert!(live.showing("No documents yet."));
+}
+
+#[test]
+fn application_record_forbidden_final_dom_hides_record_without_retry() {
+    let live = Live::start_with(
+        application_record_root,
+        props(Fake::failing(RecruitError::Forbidden), "app1"),
+    );
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Jane Doe"));
+    assert!(!live.showing("jane.doe@example.com"));
+    assert!(!live.showing("Strong panel evidence"));
+    assert!(!live.showing("Interview feedback"));
+    assert!(!live.showing("Accept proposal"));
+    assert!(!live.showing("Withdraw candidate"));
+    assert!(!live.showing("Application not found"));
+}
+
+#[test]
+fn application_record_section_forbidden_final_dom_hides_record_without_retry() {
+    let mut root_props = props(Fake::failing(RecruitError::Forbidden), "app1");
+    root_props.section = "overview".to_owned();
+    let live = Live::start_with(application_record_section_root, root_props);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Jane Doe"));
+    assert!(!live.showing("jane.doe@example.com"));
+    assert!(!live.showing("Strong panel evidence"));
+    assert!(!live.showing("Accept proposal"));
+    assert!(!live.showing("Withdraw candidate"));
+    assert!(!live.showing("Application not found"));
+}
+
+#[test]
+fn application_record_pane_section_forbidden_final_dom_hides_record_without_retry() {
+    let mut root_props = props(Fake::failing(RecruitError::Forbidden), "app1");
+    root_props.section = "overview".to_owned();
+    let live = Live::start_with(application_record_pane_section_root, root_props);
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Jane Doe"));
+    assert!(!live.showing("jane.doe@example.com"));
+    assert!(!live.showing("Strong panel evidence"));
+    assert!(!live.showing("Accept proposal"));
+    assert!(!live.showing("Withdraw candidate"));
+    assert!(!live.showing("Application not found"));
+}
+
+#[test]
+fn application_record_pane_section_unauthorized_final_dom_shows_sign_in_recovery() {
+    let mut root_props = props(Fake::failing(RecruitError::Unauthorized), "app1");
+    root_props.section = "overview".to_owned();
+    let live = Live::start_with(application_record_pane_section_root, root_props);
+    assert!(live.showing("Sign-in required"));
+    assert!(live.showing("session has expired"));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("Access denied"));
+    assert!(!live.showing("Jane Doe"));
+    assert!(!live.showing("jane.doe@example.com"));
+    assert!(!live.showing("Strong panel evidence"));
+    assert!(!live.showing("Application not found"));
+}
+
+#[test]
+fn application_record_missing_final_dom_hides_record() {
+    let live = Live::start_with(application_record_root, props(Fake::sample(), "gone"));
+    assert!(live.showing("Application not found"));
+    assert!(!live.showing("Jane Doe"));
+    assert!(!live.showing("jane.doe@example.com"));
+    assert!(!live.showing("Strong panel evidence"));
+    assert!(!live.showing("Access denied"));
+    assert!(!live.showing("Sign-in required"));
+}
+
+#[test]
+fn application_record_unauthorized_retry_recovers_authorized_record() {
+    let mut fake = Fake::sample();
+    fake.detail_fail_first = true;
+    let calls = fake.detail_calls.clone();
+    let mut live = Live::start_with(application_record_root, props(fake, "app1"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live.showing("Sign-in required"));
+    assert!(live.showing("session has expired"));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("jane.doe@example.com"));
+    assert!(!live.showing("Strong panel evidence"));
+    live.click("Try again");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Try again"));
+    assert!(live.showing("Jane Doe"));
+    assert!(live.showing("jane.doe@example.com"));
+    assert!(live.showing("Strong panel evidence"));
+    assert!(live.showing("Accept proposal"));
+    assert!(live.showing("Withdraw candidate"));
+}
+
+#[test]
+fn requisition_record_forbidden_final_dom_hides_record_without_retry() {
+    let live = Live::start_with(
+        requisition_record_root,
+        props(Fake::failing(RecruitError::Forbidden), "req2"),
+    );
+    assert!(live.showing("Access denied"));
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Designer"));
+    assert!(!live.showing("Engineer"));
+    assert!(!live.showing("Headcount opened"));
+    assert!(!live.showing("Approve requisition"));
+    assert!(!live.showing("Reject requisition"));
+    assert!(!live.showing("Cancel requisition"));
+    assert!(!live.showing("Requisition not found"));
 }

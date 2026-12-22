@@ -1,6 +1,8 @@
 pub mod port;
 pub mod screens;
 
+use dioxus::prelude::*;
+
 pub use port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationDocumentContext,
     ApplicationEvent, ApplicationPage, ApplicationReceipt, BytesTransport, Candidate,
@@ -39,3 +41,25 @@ pub use screens::{
     review_purchase_ok, size_text,
     HIRE_DELIVERY_NOTICE, OFFER_DOCUMENT_DESCRIPTION,
 };
+
+#[component]
+pub fn RecruitRoot(children: Element) -> Element {
+    rsx! {
+        a { href: "#workspace-content", "Skip to main content" }
+        main { id: "workspace-content", tabindex: "-1",
+            {children}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    const SOURCE: &str = include_str!("lib.rs");
+
+    #[test]
+    fn root_skip_link_targets_main_landmark() {
+        assert!(SOURCE.contains("href: \"#workspace-content\""));
+        assert!(SOURCE.contains("main { id: \"workspace-content\", tabindex: \"-1\""));
+        assert!(SOURCE.contains("\"Skip to main content\""));
+    }
+}

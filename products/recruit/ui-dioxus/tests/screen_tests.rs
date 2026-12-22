@@ -8,16 +8,20 @@ use dioxus::prelude::*;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, Candidate,
-    CandidatePrivacy, Fut, HireConsume, HirePayGroupCreate, HttpRecruitPort, OfferAction, Owner,
+    CandidatePrivacy, Fut, HireConsume, HirePayGroupCreate, HireWorkspace, HttpRecruitPort,
+    OfferAction, Owner,
     PrivacyAction, PrivacyReceipt,
     ProposalAction, Recommendation, RecruitError, RecruitPort, Requisition, RequisitionAction,
     RequisitionDetail, RequisitionEvent, RequisitionPage, RequisitionReceipt, Workspace,
 };
 use erpx_recruit_product_ui::screens::{
-    CandidatePrivacyRecordSection, HireHandoffRecordSection, View, application_create_ok,
+    ApplicationRecordPaneSection, CandidatePrivacyRecordSection, CandidateRecordPane,
+    CandidateRecordPaneSection, HireHandoffRecordSection, RequisitionRecordPane,
+    RequisitionRecordPaneSection, View, application_create_ok,
     application_record_section_ok, application_rows, can_create_application,
     can_create_candidate, candidate_draft_ok, candidate_privacy_record_section_ok,
-    candidate_record_section_ok, error_line, hire_handoff_record_section_ok, held_locked,
+    can_consume_hire_handoff, candidate_privacy_view, candidate_record_section_ok, error_line, hire_handoff_record_section_ok,
+    hire_workspace_view, held_locked,
     held_uncertain, requisition_event_line,
     requisition_record_section_ok, requisition_rows, requisition_view, retryable, scope_key,
 };
@@ -2466,6 +2470,31 @@ fn http_change_application_unknown_result_locks_held_draft() {
 }
 
 #[test]
+fn http_change_application_receipt_rejects_illegal_source_status() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"app1","status":"selected","version":3},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.change_application(
+        "app1",
+        ApplicationAction::Select,
+        2,
+        "Panel selected the candidate",
+        None,
+        "applied",
+        "rec-application-change-test1",
+    ))
+    .expect_err("receipt from an illegal source status must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed application receipt".to_owned())
+    );
+    assert_locks(&err);
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
 fn http_create_proposal_success_receipt() {
     let rec = Rec::new(
         200,
@@ -4129,6 +4158,586 @@ fn candidate_privacy_record_section_denies_invalid_before_fetch_and_overview_fet
     }
 }
 
+fn application_pane_root(props: NavProps) -> Element {
+    ApplicationRecordPaneSection(
+        props.port.0,
+        "acme".to_owned(),
+        props.id,
+        props.section,
+    )
+}
+
+fn candidate_pane_root(props: NavProps) -> Element {
+    CandidateRecordPaneSection(
+        props.port.0,
+        "acme".to_owned(),
+        props.id,
+        props.section,
+    )
+}
+
+fn requisition_pane_root(props: NavProps) -> Element {
+    RequisitionRecordPaneSection(
+        props.port.0,
+        "acme".to_owned(),
+        props.id,
+        props.section,
+    )
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SwitchNavProps {
+    port: NavPort,
+    id: String,
+    section: String,
+    next_id: String,
+    next_section: String,
+}
+
+fn application_pane_switch_root(props: SwitchNavProps) -> Element {
+    let mut id = use_signal(|| props.id.clone());
+    let mut section = use_signal(|| props.section.clone());
+    let next_id = props.next_id.clone();
+    let next_section = props.next_section.clone();
+    use_effect(move || {
+        id.set(next_id.clone());
+        section.set(next_section.clone());
+    });
+    ApplicationRecordPaneSection(
+        props.port.0,
+        "acme".to_owned(),
+        id.read().clone(),
+        section.read().clone(),
+    )
+}
+
+fn candidate_pane_switch_root(props: SwitchNavProps) -> Element {
+    let mut id = use_signal(|| props.id.clone());
+    let mut section = use_signal(|| props.section.clone());
+    let next_id = props.next_id.clone();
+    let next_section = props.next_section.clone();
+    use_effect(move || {
+        id.set(next_id.clone());
+        section.set(next_section.clone());
+    });
+    CandidateRecordPaneSection(
+        props.port.0,
+        "acme".to_owned(),
+        id.read().clone(),
+        section.read().clone(),
+    )
+}
+
+fn requisition_pane_switch_root(props: SwitchNavProps) -> Element {
+    let mut id = use_signal(|| props.id.clone());
+    let mut section = use_signal(|| props.section.clone());
+    let next_id = props.next_id.clone();
+    let next_section = props.next_section.clone();
+    use_effect(move || {
+        id.set(next_id.clone());
+        section.set(next_section.clone());
+    });
+    RequisitionRecordPaneSection(
+        props.port.0,
+        "acme".to_owned(),
+        id.read().clone(),
+        section.read().clone(),
+    )
+}
+
+fn nav_batches<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+) -> Vec<Vec<String>> {
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut batches = Vec::new();
+    let mut first = Vec::new();
+    nav_collect(&mut first, &dom.rebuild_to_vec());
+    batches.push(first);
+    let mut empty = 0;
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        let mut batch = Vec::new();
+        nav_collect(&mut batch, &mutations);
+        if !batch.is_empty() {
+            batches.push(batch);
+            empty = 0;
+        } else if done {
+            empty += 1;
+            if empty >= 3 {
+                break;
+            }
+        }
+    }
+    batches
+}
+
+fn assert_switched_to(batches: &[Vec<String>], new_marker: &str, old_marker: &str) {
+    let switch = batches
+        .iter()
+        .position(|batch| nav_has(batch, new_marker))
+        .unwrap_or_else(|| panic!("navigation never showed {new_marker:?} in {batches:?}"));
+    for batch in &batches[switch..] {
+        assert!(
+            !nav_has(batch, old_marker),
+            "stale {old_marker:?} after switch in {batch:?}"
+        );
+    }
+}
+
+#[test]
+fn application_record_pane_section_alias_identity_section_forbidden_navigation() {
+    let body = r#"{"data":{"application":{"id":"app1","company_id":"co1","requisition_id":"req1","candidate_id":"cand1","status":"selected","owner_id":"user-2","version":4,"job_title":"Engineer","candidate_name":"Jane Doe","candidate_email":"jane@example.test","retention_until":"2028-01-01","owner_eligible":1},"history":[],"proposal":{"id":"talent-proposal-1","application_id":"app1","application_version":4,"recommendation":"hire","score_bps":8750,"evidence":"Strong interview evidence","status":"accepted","submitted_by":"user-1","version":2},"offer":{"id":"talent-offer-1","company_id":"co1","application_id":"app1","application_version":4,"currency":"THB","base_amount_minor":4500050,"start_date":"2026-11-25","expires_on":"2026-12-01","terms":"Twelve-month contract","status":"draft","created_by":"user-1","approved_by":null,"accepted_evidence":null,"version":1},"handoff":null,"owners":[{"id":"user-2","name":"Recruiter"}],"actorId":"user-2","canReview":true,"canWrite":true,"purchases":null},"context":{}}"#;
+    for section in ["", "overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            application_pane_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "app1".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(nav_has(&texts, "Jane Doe"), "section {section:?}");
+        assert!(nav_has(&texts, "Engineer"), "section {section:?}");
+        assert!(!nav_has(&texts, "Application not found"), "section {section:?}");
+        let calls = rec.calls();
+        assert!(!calls.is_empty(), "section {section:?} must fetch");
+        assert!(calls.iter().all(|call| call.0 == "GET"), "section {section:?}");
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.1.ends_with("/talent/applications/app1/detail")),
+            "section {section:?} calls {calls:?}"
+        );
+    }
+    for section in ["history", "documents", "Overview", " overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            application_pane_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "app1".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(
+            nav_has(&texts, "Application not found"),
+            "section {section:?} texts {texts:?}"
+        );
+        assert!(!nav_has(&texts, "Jane Doe"), "section {section:?}");
+        assert!(rec.calls().is_empty(), "section {section:?} must not fetch");
+    }
+    let mismatched = body
+        .replace("\"id\":\"app1\",\"company_id\"", "\"id\":\"app2\",\"company_id\"")
+        .replace("\"application_id\":\"app1\"", "\"application_id\":\"app2\"");
+    let rec = Rec::new(200, &mismatched);
+    let texts = nav_render(
+        application_pane_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "app1".to_owned(),
+            section: "overview".to_owned(),
+        },
+    );
+    assert!(nav_has(&texts, "application id mismatch"), "{texts:?}");
+    assert!(!nav_has(&texts, "Jane Doe"), "{texts:?}");
+    assert!(!nav_has(&texts, "Application not found"), "{texts:?}");
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+    );
+    let texts = nav_render(
+        application_pane_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "app1".to_owned(),
+            section: "overview".to_owned(),
+        },
+    );
+    assert!(nav_has(&texts, "Access denied"), "{texts:?}");
+    assert!(!nav_has(&texts, "Jane Doe"), "{texts:?}");
+    assert!(!nav_has(&texts, "Application not found"), "{texts:?}");
+    assert!(!nav_has(&texts, "Try again"), "{texts:?}");
+    let batches = nav_batches(
+        application_pane_switch_root,
+        SwitchNavProps {
+            port: NavPort(Arc::new(Mock::sample())),
+            id: "app1".to_owned(),
+            section: "overview".to_owned(),
+            next_id: "app2".to_owned(),
+            next_section: "overview".to_owned(),
+        },
+    );
+    assert_switched_to(&batches, "John Smith", "Jane Doe");
+}
+
+#[test]
+fn candidate_record_pane_section_alias_identity_section_forbidden_navigation() {
+    let body = r#"{"data":{"requisitions":[],"candidates":[{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":"081-555-0100","retention_until":"2028-01-01","status":"active","version":3,"updated_at":5},{"id":"cand2","legal_name":"John Smith","email":"john@example.test","phone":"081-555-0200","retention_until":"2028-02-01","status":"active","version":1,"updated_at":6}],"applications":[],"people":[]},"context":{}}"#;
+    for section in ["", "overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            candidate_pane_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "cand2".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(nav_has(&texts, "John Smith"), "section {section:?}");
+        assert!(nav_has(&texts, "john@example.test"), "section {section:?}");
+        assert!(!nav_has(&texts, "Jane Doe"), "section {section:?}");
+        assert!(!nav_has(&texts, "jane@example.test"), "section {section:?}");
+        assert!(!nav_has(&texts, "Candidate not found"), "section {section:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "section {section:?}");
+        assert_eq!(calls[0].0, "GET", "section {section:?}");
+        assert!(
+            calls[0].1.ends_with("/talent/workspace"),
+            "section {section:?} calls {calls:?}"
+        );
+    }
+    for section in ["privacy", "history", "documents", "Overview", " overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            candidate_pane_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "cand2".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(
+            nav_has(&texts, "Candidate not found"),
+            "section {section:?} texts {texts:?}"
+        );
+        assert!(!nav_has(&texts, "John Smith"), "section {section:?}");
+        assert!(rec.calls().is_empty(), "section {section:?} must not fetch");
+    }
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+    );
+    let texts = nav_render(
+        candidate_pane_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "cand2".to_owned(),
+            section: "overview".to_owned(),
+        },
+    );
+    assert!(nav_has(&texts, "Access denied"), "{texts:?}");
+    assert!(!nav_has(&texts, "John Smith"), "{texts:?}");
+    assert!(!nav_has(&texts, "Candidate not found"), "{texts:?}");
+    assert!(!nav_has(&texts, "Try again"), "{texts:?}");
+    let mut mock = Mock::sample();
+    mock.candidates.push(Candidate {
+        id: "cand2".to_owned(),
+        name: "John Smith".to_owned(),
+        email: "john@example.test".to_owned(),
+        phone: Some("081-555-0200".to_owned()),
+        retention_until: "2028-02-01".to_owned(),
+        status: "active".to_owned(),
+        version: 1,
+        updated_at: 6,
+    });
+    let batches = nav_batches(
+        candidate_pane_switch_root,
+        SwitchNavProps {
+            port: NavPort(Arc::new(mock)),
+            id: "cand1".to_owned(),
+            section: "overview".to_owned(),
+            next_id: "cand2".to_owned(),
+            next_section: "overview".to_owned(),
+        },
+    );
+    assert_switched_to(&batches, "John Smith", "Jane Doe");
+}
+
+#[test]
+fn requisition_record_pane_section_alias_identity_section_forbidden_navigation() {
+    let body = r#"{"data":{"requisition":{"id":"req2","job_title":"Designer","openings":1,"target_start_date":"2027-02-01","status":"draft","version":1,"created_by":"user-1","canApprove":true,"canReject":true,"canCancel":true},"events":[{"version":1,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10}]},"context":{}}"#;
+    for section in ["", "overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            requisition_pane_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "req2".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(nav_has(&texts, "Designer"), "section {section:?}");
+        assert!(nav_has(&texts, "Headcount opened"), "section {section:?}");
+        assert!(!nav_has(&texts, "Engineer"), "section {section:?}");
+        assert!(!nav_has(&texts, "Requisition not found"), "section {section:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "section {section:?}");
+        assert_eq!(calls[0].0, "GET", "section {section:?}");
+        assert!(
+            calls[0].1.ends_with("/talent/requisitions/req2"),
+            "section {section:?} calls {calls:?}"
+        );
+    }
+    for section in ["history", "documents", "Overview", " overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            requisition_pane_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "req2".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(
+            nav_has(&texts, "Requisition not found"),
+            "section {section:?} texts {texts:?}"
+        );
+        assert!(!nav_has(&texts, "Designer"), "section {section:?}");
+        assert!(rec.calls().is_empty(), "section {section:?} must not fetch");
+    }
+    let mismatched = body.replace("\"id\":\"req2\"", "\"id\":\"req1\"");
+    let rec = Rec::new(200, &mismatched);
+    let texts = nav_render(
+        requisition_pane_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "req2".to_owned(),
+            section: "overview".to_owned(),
+        },
+    );
+    assert!(nav_has(&texts, "requisition id mismatch"), "{texts:?}");
+    assert!(!nav_has(&texts, "Designer"), "{texts:?}");
+    assert!(!nav_has(&texts, "Requisition not found"), "{texts:?}");
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+    );
+    let texts = nav_render(
+        requisition_pane_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "req2".to_owned(),
+            section: "overview".to_owned(),
+        },
+    );
+    assert!(nav_has(&texts, "Access denied"), "{texts:?}");
+    assert!(!nav_has(&texts, "Designer"), "{texts:?}");
+    assert!(!nav_has(&texts, "Requisition not found"), "{texts:?}");
+    assert!(!nav_has(&texts, "Try again"), "{texts:?}");
+    let batches = nav_batches(
+        requisition_pane_switch_root,
+        SwitchNavProps {
+            port: NavPort(Arc::new(Mock::sample())),
+            id: "req2".to_owned(),
+            section: "overview".to_owned(),
+            next_id: "req1".to_owned(),
+            next_section: "overview".to_owned(),
+        },
+    );
+    assert_switched_to(&batches, "Engineer", "Designer");
+}
+
+fn candidate_pane_only_root(props: NavProps) -> Element {
+    CandidateRecordPane(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn requisition_pane_only_root(props: NavProps) -> Element {
+    RequisitionRecordPane(props.port.0, "acme".to_owned(), props.id)
+}
+
+fn candidate_pane_only_switch_root(props: SwitchNavProps) -> Element {
+    let mut id = use_signal(|| props.id.clone());
+    let next_id = props.next_id.clone();
+    use_effect(move || {
+        id.set(next_id.clone());
+    });
+    CandidateRecordPane(props.port.0, "acme".to_owned(), id.read().clone())
+}
+
+fn requisition_pane_only_switch_root(props: SwitchNavProps) -> Element {
+    let mut id = use_signal(|| props.id.clone());
+    let next_id = props.next_id.clone();
+    use_effect(move || {
+        id.set(next_id.clone());
+    });
+    RequisitionRecordPane(props.port.0, "acme".to_owned(), id.read().clone())
+}
+
+#[test]
+fn candidate_record_pane_alias_identity_forbidden_navigation() {
+    let body = r#"{"data":{"requisitions":[],"candidates":[{"id":"cand1","legal_name":"Jane Doe","email":"jane@example.test","phone":"081-555-0100","retention_until":"2028-01-01","status":"active","version":3,"updated_at":5},{"id":"cand2","legal_name":"John Smith","email":"john@example.test","phone":"081-555-0200","retention_until":"2028-02-01","status":"active","version":1,"updated_at":6}],"applications":[],"people":[]},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let texts = nav_render(
+        candidate_pane_only_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "cand2".to_owned(),
+            section: String::new(),
+        },
+    );
+    assert!(nav_has(&texts, "John Smith"), "{texts:?}");
+    assert!(nav_has(&texts, "john@example.test"), "{texts:?}");
+    assert!(!nav_has(&texts, "Jane Doe"), "{texts:?}");
+    assert!(!nav_has(&texts, "jane@example.test"), "{texts:?}");
+    assert!(!nav_has(&texts, "Candidate not found"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert!(
+        calls[0].1.ends_with("/talent/workspace"),
+        "calls {calls:?}"
+    );
+    let rec = Rec::new(200, body);
+    let texts = nav_render(
+        candidate_pane_only_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "cand9".to_owned(),
+            section: String::new(),
+        },
+    );
+    assert!(nav_has(&texts, "Candidate not found"), "{texts:?}");
+    assert!(!nav_has(&texts, "John Smith"), "{texts:?}");
+    assert!(!nav_has(&texts, "Jane Doe"), "{texts:?}");
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+    );
+    let texts = nav_render(
+        candidate_pane_only_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "cand2".to_owned(),
+            section: String::new(),
+        },
+    );
+    assert!(nav_has(&texts, "Access denied"), "{texts:?}");
+    assert!(!nav_has(&texts, "John Smith"), "{texts:?}");
+    assert!(!nav_has(&texts, "Candidate not found"), "{texts:?}");
+    assert!(!nav_has(&texts, "Try again"), "{texts:?}");
+    let mut mock = Mock::sample();
+    mock.candidates.push(Candidate {
+        id: "cand2".to_owned(),
+        name: "John Smith".to_owned(),
+        email: "john@example.test".to_owned(),
+        phone: Some("081-555-0200".to_owned()),
+        retention_until: "2028-02-01".to_owned(),
+        status: "active".to_owned(),
+        version: 1,
+        updated_at: 6,
+    });
+    let batches = nav_batches(
+        candidate_pane_only_switch_root,
+        SwitchNavProps {
+            port: NavPort(Arc::new(mock)),
+            id: "cand1".to_owned(),
+            section: "overview".to_owned(),
+            next_id: "cand2".to_owned(),
+            next_section: "overview".to_owned(),
+        },
+    );
+    assert_switched_to(&batches, "John Smith", "Jane Doe");
+}
+
+#[test]
+fn requisition_record_pane_alias_identity_forbidden_navigation() {
+    let body = r#"{"data":{"requisition":{"id":"req2","job_title":"Designer","openings":1,"target_start_date":"2027-02-01","status":"draft","version":1,"created_by":"user-1","canApprove":true,"canReject":true,"canCancel":true},"events":[{"version":1,"action":"create","actor_id":"user-1","reason":"Headcount opened","status":"draft","created_at":10}]},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let texts = nav_render(
+        requisition_pane_only_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "req2".to_owned(),
+            section: String::new(),
+        },
+    );
+    assert!(nav_has(&texts, "Designer"), "{texts:?}");
+    assert!(nav_has(&texts, "Headcount opened"), "{texts:?}");
+    assert!(!nav_has(&texts, "Engineer"), "{texts:?}");
+    assert!(!nav_has(&texts, "Requisition not found"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert!(
+        calls[0].1.ends_with("/talent/requisitions/req2"),
+        "calls {calls:?}"
+    );
+    let mismatched = body.replace("\"id\":\"req2\"", "\"id\":\"req1\"");
+    let rec = Rec::new(200, &mismatched);
+    let texts = nav_render(
+        requisition_pane_only_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "req2".to_owned(),
+            section: String::new(),
+        },
+    );
+    assert!(nav_has(&texts, "requisition id mismatch"), "{texts:?}");
+    assert!(!nav_has(&texts, "Designer"), "{texts:?}");
+    assert!(!nav_has(&texts, "Requisition not found"), "{texts:?}");
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+    );
+    let texts = nav_render(
+        requisition_pane_only_root,
+        NavProps {
+            port: nav_port(&rec),
+            id: "req2".to_owned(),
+            section: String::new(),
+        },
+    );
+    assert!(nav_has(&texts, "Access denied"), "{texts:?}");
+    assert!(!nav_has(&texts, "Designer"), "{texts:?}");
+    assert!(!nav_has(&texts, "Requisition not found"), "{texts:?}");
+    assert!(!nav_has(&texts, "Try again"), "{texts:?}");
+    let batches = nav_batches(
+        requisition_pane_only_switch_root,
+        SwitchNavProps {
+            port: NavPort(Arc::new(Mock::sample())),
+            id: "req2".to_owned(),
+            section: "overview".to_owned(),
+            next_id: "req1".to_owned(),
+            next_section: "overview".to_owned(),
+        },
+    );
+    assert_switched_to(&batches, "Engineer", "Designer");
+}
+
+#[test]
+fn requisition_record_pane_section_navigation_clears_stale_context() {
+    let batches = nav_batches(
+        requisition_pane_switch_root,
+        SwitchNavProps {
+            port: NavPort(Arc::new(Mock::sample())),
+            id: "req2".to_owned(),
+            section: "overview".to_owned(),
+            next_id: "req2".to_owned(),
+            next_section: "history".to_owned(),
+        },
+    );
+    assert!(
+        batches.iter().any(|batch| nav_has(batch, "Designer")),
+        "overview never showed Designer in {batches:?}"
+    );
+    assert_switched_to(&batches, "Requisition not found", "Designer");
+    let batches = nav_batches(
+        requisition_pane_switch_root,
+        SwitchNavProps {
+            port: NavPort(Arc::new(Mock::sample())),
+            id: "req2".to_owned(),
+            section: "history".to_owned(),
+            next_id: "req2".to_owned(),
+            next_section: "overview".to_owned(),
+        },
+    );
+    assert_switched_to(&batches, "Designer", "Requisition not found");
+}
+
 fn hire_workspace_body() -> &'static str {
     r#"{"companyId":"co1","handoff":{"id":"hire1","applicationId":"app1","offerVersion":4,"candidateVersion":3,"legalName":"Jane Doe","email":"jane.doe@example.com","jobTitle":"Engineer","currency":"THB","baseAmountMinor":6500000,"startDate":"2027-03-01"},"receipt":null,"payGroups":[{"id":"pg-1","name":"Monthly","currency":"THB","frequency":"monthly"}],"people":[{"id":"person-1","legalName":"Jane Doe","version":2,"status":"active","mergedIntoId":null}],"canConsume":true,"canCreatePayGroup":false,"purchase":{"newWork":true,"settleExisting":true,"history":true,"revision":"r1"}}"#
 }
@@ -4194,6 +4803,42 @@ fn http_get_hire_workspace_request_and_parse() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/people/hire-handoffs/hire1/pay-groups"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_hire_workspace_hides_erased_placeholder_and_rejects_wrong_company() {
+    let body = hire_workspace_body()
+        .replace(
+            r#""legalName":"Jane Doe","email""#,
+            r#""legalName":"Erased recruitment contact","email""#,
+        )
+        .replace("jane.doe@example.com", "talent-candidate-1@erased.invalid");
+    let rec = Rec::new(200, &format!(r#"{{"data":{},"context":{{}}}}"#, body));
+    let port = http(rec.clone());
+    let found = run(port.get_hire_workspace("hire1"))
+        .expect("erased hire workspace read")
+        .expect("workspace present");
+    assert_eq!(found.handoff.legal_name, "Erased candidate");
+    assert_eq!(found.handoff.email, "");
+    assert_eq!(found.company_id, "co1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/hire-handoffs/hire1/pay-groups"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let wrong_company =
+        hire_workspace_body().replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+    let port = http(Rec::new(
+        200,
+        &format!(r#"{{"data":{},"context":{{}}}}"#, wrong_company),
+    ));
+    assert_eq!(
+        run(port.get_hire_workspace("hire1")).expect_err("wrong-company workspace must fail"),
+        RecruitError::Unavailable("hire handoff company mismatch".to_owned())
+    );
 }
 
 #[test]
@@ -4710,5 +5355,133 @@ fn http_application_retry_replay_then_stale_requisition_response_is_hidden() {
     assert_eq!(
         calls[2].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/talent/requisitions/req1"
+    );
+}
+
+#[test]
+fn stale_hire_workspace_and_failed_reload_cannot_remain_actionable() {
+    let rec = Rec::new(
+        200,
+        &format!(r#"{{"data":{},"context":{{}}}}"#, hire_workspace_body()),
+    );
+    let port = http(rec.clone());
+    let prior = run(port.get_hire_workspace("hire1"))
+        .expect("hire workspace read")
+        .expect("workspace present");
+    assert_eq!(prior.handoff.id, "hire1");
+    assert!(can_consume_hire_handoff(&prior));
+    let ready: Result<Option<HireWorkspace>, RecruitError> = Ok(Some(prior));
+    assert!(matches!(
+        hire_workspace_view(false, Some(&ready), Some("hire2")),
+        View::Wait
+    ));
+    assert!(matches!(
+        hire_workspace_view(false, Some(&ready), None),
+        View::Wait
+    ));
+    assert!(matches!(
+        hire_workspace_view(true, Some(&ready), Some("hire1")),
+        View::Wait
+    ));
+    match hire_workspace_view(false, Some(&ready), Some("hire1")) {
+        View::Ready(Some(found)) => {
+            assert_eq!(found.handoff.id, "hire1");
+            assert!(can_consume_hire_handoff(&found));
+        }
+        View::Ready(None) => panic!("matching hire workspace must be ready"),
+        View::Wait => panic!("matching hire workspace must not wait"),
+        View::Fail(_) => panic!("matching hire workspace must not fail"),
+    }
+    for error in [RecruitError::Forbidden, RecruitError::Unauthorized] {
+        let failed: Result<Option<HireWorkspace>, RecruitError> = Err(error.clone());
+        match hire_workspace_view(false, Some(&failed), Some("hire1")) {
+            View::Fail(found) => assert_eq!(*found, error),
+            View::Ready(_) => panic!("failed reload must not expose a workspace"),
+            View::Wait => panic!("failed reload must surface its error"),
+        }
+        assert!(matches!(
+            hire_workspace_view(true, Some(&failed), Some("hire1")),
+            View::Wait
+        ));
+    }
+    let absent: Result<Option<HireWorkspace>, RecruitError> = Ok(None);
+    assert!(matches!(
+        hire_workspace_view(false, Some(&absent), Some("hire1")),
+        View::Ready(None)
+    ));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_candidate_privacy_retry_replay_preserves_selection_across_permission_change() {
+    let seq = Seq::new(vec![
+        Err("connection refused".to_owned()),
+        Ok((
+            200,
+            r#"{"data":{"id":"cand1","status":"withdrawn","version":4,"privacyHold":true},"context":{}}"#.to_owned(),
+        )),
+    ]);
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        seq.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect_err("first privacy attempt must be unknown");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let prior = Mock::sample().privacy.expect("privacy fixture");
+    let denied: Result<Option<CandidatePrivacy>, RecruitError> = Err(RecruitError::Forbidden);
+    match candidate_privacy_view(false, Some(&denied), Some("cand1")) {
+        View::Fail(found) => {
+            assert_eq!(*found, RecruitError::Forbidden);
+            assert_not_locks(found);
+            assert!(!held_uncertain(true, Some(found)));
+        }
+        _ => panic!("forbidden reload must fail closed for cand1"),
+    }
+    let expired: Result<Option<CandidatePrivacy>, RecruitError> =
+        Err(RecruitError::Unauthorized);
+    match candidate_privacy_view(false, Some(&expired), Some("cand1")) {
+        View::Fail(found) => assert_locks(found),
+        _ => panic!("unauthorized reload must stay retryable for cand1"),
+    }
+    let ready: Result<Option<CandidatePrivacy>, RecruitError> = Ok(Some(prior));
+    assert!(matches!(
+        candidate_privacy_view(false, Some(&ready), Some("cand9")),
+        View::Wait
+    ));
+    match candidate_privacy_view(false, Some(&ready), Some("cand1")) {
+        View::Ready(Some(found)) => assert_eq!(found.id, "cand1"),
+        _ => panic!("cand1 selection must survive the permission change"),
+    }
+    let receipt = run(port.change_candidate_privacy(
+        "cand1",
+        PrivacyAction::Withdraw,
+        3,
+        "Candidate withdrew consent",
+        "rec-privacy-change-test1",
+    ))
+    .expect("privacy retry receipt");
+    assert_eq!(receipt.id, "cand1");
+    assert_eq!(receipt.status, "withdrawn");
+    assert_eq!(receipt.version, 4);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("rec-privacy-change-test1")
     );
 }

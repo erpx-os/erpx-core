@@ -465,13 +465,13 @@ impl ApplicationAction {
 
     pub fn target<'a>(self, current: &'a str) -> Option<&'a str> {
         match self {
-            ApplicationAction::Interview => Some("interview"),
-            ApplicationAction::Select => Some("selected"),
-            ApplicationAction::Reject => Some("rejected"),
-            ApplicationAction::Withdraw => Some("withdrawn"),
-            ApplicationAction::Reassign => {
-                known_application_status(current).then_some(current)
+            ApplicationAction::Interview => (current == "applied").then_some("interview"),
+            ApplicationAction::Select => (current == "interview").then_some("selected"),
+            ApplicationAction::Reject => (current == "applied").then_some("rejected"),
+            ApplicationAction::Withdraw => {
+                matches!(current, "applied" | "interview" | "selected").then_some("withdrawn")
             }
+            ApplicationAction::Reassign => known_application_status(current).then_some(current),
         }
     }
 }
@@ -1631,7 +1631,14 @@ impl<T: Transport> HttpRecruitPort<T> {
             ));
         }
         let target_id = target_id.trim();
-        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let page = self
+            .list_documents(target_type, target_id, purpose, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The documents could not be confirmed: {err}. Retry the submitted document action before adding it again, or refresh the documents if this keeps failing."
+                );
+                confirm_err(err, message)
+            })?;
         let set_id = match page.items.iter().find(|set| set.state == "draft") {
             Some(set) => set.id.clone(),
             None => {
@@ -1663,7 +1670,14 @@ impl<T: Transport> HttpRecruitPort<T> {
         ]);
         let reservation = self.reserve_document_file(&set_id, file, &reserve_key)?;
         self.upload_document_bytes(&reservation, file)?;
-        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let page = self
+            .list_documents(target_type, target_id, purpose, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The uploaded document was saved, but its confirmation could not be read: {err}. Retry the submitted document action before adding it again."
+                );
+                read_err(err, message)
+            })?;
         let appeared = page.items.iter().any(|set| {
             set.id == set_id
                 && set.links.iter().any(|link| {
@@ -1697,7 +1711,14 @@ impl<T: Transport> HttpRecruitPort<T> {
             return Err(RecruitError::Invalid("document set is required".into()));
         }
         let target_id = target_id.trim();
-        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let page = self
+            .list_documents(target_type, target_id, purpose, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The documents could not be confirmed: {err}. Retry the submitted document action before binding them again, or refresh the documents if this keeps failing."
+                );
+                confirm_err(err, message)
+            })?;
         let set = page
             .items
             .iter()
@@ -1727,7 +1748,14 @@ impl<T: Transport> HttpRecruitPort<T> {
         let suffix = format!("/attachment-sets/{}/bind", escape(set_id));
         let reply = self.post_files(&suffix, &body.to_string(), &key)?;
         bind_manifest_ok(&data_of(&reply.body)?, set_id, purpose, &link_ids)?;
-        let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
+        let page = self
+            .list_documents(target_type, target_id, purpose, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The documents were bound, but their confirmation could not be read: {err}. Retry the submitted document action before binding them again."
+                );
+                read_err(err, message)
+            })?;
         let bound = page.items.iter().any(|item| {
             item.id == set_id
                 && item.state == "bound"
@@ -1740,6 +1768,21 @@ impl<T: Transport> HttpRecruitPort<T> {
             ));
         }
         Ok(page)
+    }
+}
+
+fn read_err(err: RecruitError, message: String) -> RecruitError {
+    match err {
+        RecruitError::Unauthorized => err,
+        _ => RecruitError::Unavailable(message),
+    }
+}
+
+fn confirm_err(err: RecruitError, message: String) -> RecruitError {
+    if matches!(err, RecruitError::Unavailable(_)) {
+        RecruitError::Unavailable(message)
+    } else {
+        err
     }
 }
 
@@ -2774,9 +2817,10 @@ fn hire_workspace_of(data: &Value, want_id: &str) -> Option<HireWorkspace> {
     {
         return None;
     }
-    if req_text(row, "candidateStatus").as_deref() == Some("erased")
+    let erased = req_text(row, "candidateStatus").as_deref() == Some("erased")
         || req_text(row, "candidate_status").as_deref() == Some("erased")
-    {
+        || email.trim().ends_with("@erased.invalid");
+    if erased {
         legal_name = ERASED_CANDIDATE_LABEL.to_owned();
         email = String::new();
     }
@@ -5409,6 +5453,47 @@ mod tests {
     }
 
     #[test]
+    fn application_change_receipt_rejects_illegal_source_status() {
+        for (action, current, want) in [
+            (ApplicationAction::Interview, "interview", "interview"),
+            (ApplicationAction::Interview, "selected", "interview"),
+            (ApplicationAction::Interview, "offered", "interview"),
+            (ApplicationAction::Select, "applied", "selected"),
+            (ApplicationAction::Select, "selected", "selected"),
+            (ApplicationAction::Reject, "interview", "rejected"),
+            (ApplicationAction::Reject, "selected", "rejected"),
+            (ApplicationAction::Withdraw, "offered", "withdrawn"),
+            (ApplicationAction::Withdraw, "accepted", "withdrawn"),
+            (ApplicationAction::Withdraw, "rejected", "withdrawn"),
+            (ApplicationAction::Withdraw, "withdrawn", "withdrawn"),
+        ] {
+            let data = json!({"id": "app1", "status": want, "version": 5});
+            assert!(
+                application_change_receipt_of(&data, "app1", action, 4, current).is_err(),
+                "{action:?} from {current} accepted {want}"
+            );
+        }
+        for data in [
+            json!({"status": "interview", "version": 5}),
+            json!({"id": "app1", "version": 5}),
+            json!({"id": "app1", "status": "interview"}),
+            json!({"id": "app1", "status": "interview", "version": "5"}),
+        ] {
+            assert!(
+                application_change_receipt_of(
+                    &data,
+                    "app1",
+                    ApplicationAction::Interview,
+                    4,
+                    "applied"
+                )
+                .is_err(),
+                "{data}"
+            );
+        }
+    }
+
+    #[test]
     fn receipt_rejects_unknown_status() {
         for status in ["mystery", "pending", "draft", "submitted", ""] {
             let data = json!({"id": "app1", "status": status, "version": 5});
@@ -6430,6 +6515,48 @@ mod tests {
     }
 
     #[test]
+    fn http_workspace_entry_maps_denied_and_failure_closed() {
+        let port = |status: u16, body: &str| {
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), Rec::new(status, body))
+        };
+        assert_eq!(
+            run(port(401, r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#).get_workspace())
+                .expect_err("signed-out workspace entry must fail"),
+            RecruitError::Unauthorized
+        );
+        assert_eq!(
+            run(port(403, r#"{"error":{"code":"TALENT_PRIVACY_FORBIDDEN","message":"denied"}}"#).get_workspace())
+                .expect_err("non-reviewer workspace entry must fail"),
+            RecruitError::Forbidden
+        );
+        assert_eq!(
+            run(port(503, r#"{"error":{"code":"TALENT_WORKSPACE_SOURCE_INVALID","message":"down"}}"#).get_workspace())
+                .expect_err("failed workspace entry must fail"),
+            RecruitError::Unavailable("down".to_owned())
+        );
+        let bad = json!({"data": {"requisitions": [], "candidates": [{"id": "c1", "legal_name": "Jane", "status": "pending", "version": 1}], "people": []}});
+        assert!(matches!(
+            run(port(200, &bad.to_string()).get_workspace()),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"requisitions":[],"candidates":[],"applications":[],"people":[],"actorId":"u1","canReview":true,"canWrite":false}}"#,
+        );
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone());
+        let workspace = run(port.get_workspace()).expect("workspace entry");
+        assert!(workspace.candidates.is_empty());
+        assert_eq!(workspace.can_write, Some(false));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://example.test/api/v1/holdings/acme/talent/workspace"
+        );
+    }
+
+    #[test]
     fn hire_handoff_queue_row_parses_owner_facts() {
         let row = json!({
             "id": "hire1", "offer_id": "offer1", "application_id": "app1",
@@ -6775,6 +6902,16 @@ mod tests {
     fn hire_workspace_hides_erased_candidate_contact() {
         let mut body = hire_workspace_body();
         body["handoff"]["candidateStatus"] = json!("erased");
+        let parsed = hire_workspace_of(&body, "hand-1").expect("workspace");
+        assert_eq!(parsed.handoff.legal_name, ERASED_CANDIDATE_LABEL);
+        assert_eq!(parsed.handoff.email, "");
+    }
+
+    #[test]
+    fn hire_workspace_hides_erased_placeholder_without_status() {
+        let mut body = hire_workspace_body();
+        body["handoff"]["legalName"] = json!("Erased recruitment contact");
+        body["handoff"]["email"] = json!("talent-candidate-1@erased.invalid");
         let parsed = hire_workspace_of(&body, "hand-1").expect("workspace");
         assert_eq!(parsed.handoff.legal_name, ERASED_CANDIDATE_LABEL);
         assert_eq!(parsed.handoff.email, "");
@@ -7417,6 +7554,205 @@ mod tests {
         assert_eq!(page.items[0].state, "bound");
         assert!(page.items[0].links[0].ready());
         assert_eq!(script.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_add_candidate_document_readback_failure_after_ack_is_unknown() {
+        let created = json!({"data": {"id": "set1", "state": "draft", "targetType": "talent_candidate", "targetId": "cand1", "componentKind": "record", "purposeKey": "cv", "expectedTargetVersion": 3}}).to_string();
+        let reserved = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "uploadUrl": "/api/v1/holdings/acme/uploads/intent1/content", "expiresAt": 99}}).to_string();
+        let uploaded = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "sourceId": "src1", "state": "scan_pending", "status": "scan_pending"}}).to_string();
+        let after = doc_set_json("draft", "draft", "available");
+        let key = "rec-document-add-0123456789abcdef0123456789abcdef";
+        let script = Script::new(vec![
+            (200, r#"{"data":[]}"#),
+            (200, created.as_str()),
+            (200, reserved.as_str()),
+            (403, r#"{"error":{"message":"forbidden"}}"#),
+        ]);
+        let put = PutRec::new(200, &uploaded);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put.clone()));
+        let err = run(port.add_candidate_document(&doc_file(), "cand1", "cv", 3, key))
+            .expect_err("readback failure after upload ack is unknown");
+        assert!(
+            matches!(&err, RecruitError::Unavailable(message) if message.contains("confirmation could not be read")),
+            "{err:?}"
+        );
+        assert_eq!(put.calls().len(), 1);
+        let first_calls = script.calls();
+        assert_eq!(first_calls.len(), 4);
+        let retry_script = Script::new(vec![
+            (200, after.as_str()),
+            (200, reserved.as_str()),
+            (200, after.as_str()),
+        ]);
+        let retry_put = PutRec::new(200, &uploaded);
+        let retry_port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), retry_script.clone())
+                .with_document_transport(Arc::new(retry_put.clone()));
+        let page = run(retry_port.add_candidate_document(&doc_file(), "cand1", "cv", 3, key))
+            .expect("same-key retry converges");
+        assert_eq!(page.items[0].links[0].id, "link1");
+        assert_eq!(retry_put.calls().len(), 1);
+        let retry_calls = retry_script.calls();
+        assert_eq!(retry_calls.len(), 3);
+        assert_eq!(key_of(&retry_calls[1].2), key_of(&first_calls[2].2));
+    }
+
+    #[test]
+    fn http_bind_candidate_documents_readback_failure_after_ack_is_unknown() {
+        let draft = doc_set_json("draft", "draft", "available");
+        let manifest = json!({"data": {"setId": "set1", "version": 2, "manifest": [{"linkId": "link1", "checksumSha256": "a".repeat(64), "sourceId": "src1", "purposeKey": "cv", "mediaType": "application/pdf", "bytes": 3}]}}).to_string();
+        let script = Script::new(vec![
+            (200, draft.as_str()),
+            (200, manifest.as_str()),
+            (409, r#"{"error":{"message":"conflict"}}"#),
+        ]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let err = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect_err("readback failure after bind ack is unknown");
+        assert!(
+            matches!(&err, RecruitError::Unavailable(message) if message.contains("confirmation could not be read")),
+            "{err:?}"
+        );
+        assert_eq!(script.calls().len(), 3);
+    }
+
+    #[test]
+    fn http_add_candidate_document_retry_first_list_failure_stays_unknown() {
+        let key = "rec-document-add-0123456789abcdef0123456789abcdef";
+        let script = Script::new(vec![(403, r#"{"error":{"message":"forbidden"}}"#)]);
+        let put = PutRec::new(200, "{}");
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put.clone()));
+        let err = run(port.add_candidate_document(&doc_file(), "cand1", "cv", 3, key))
+            .expect_err("first-list forbidden passes through");
+        assert!(matches!(err, RecruitError::Forbidden), "{err:?}");
+        assert!(put.calls().is_empty());
+        assert_eq!(script.calls().len(), 1);
+
+        let script = Script::new(vec![(500, r#"{"error":{"message":"boom"}}"#)]);
+        let put = PutRec::new(200, "{}");
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put.clone()));
+        let err = run(port.add_candidate_document(&doc_file(), "cand1", "cv", 3, key))
+            .expect_err("first-list unavailable stays unknown");
+        assert!(
+            matches!(&err, RecruitError::Unavailable(message) if message.contains("could not be confirmed") && !message.contains("was saved")),
+            "{err:?}"
+        );
+        assert!(put.calls().is_empty());
+        assert_eq!(script.calls().len(), 1);
+
+        let script = Script::new(vec![(401, r#"{"error":{"message":"unauthorized"}}"#)]);
+        let put = PutRec::new(200, "{}");
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put.clone()));
+        let err = run(port.add_candidate_document(&doc_file(), "cand1", "cv", 3, key))
+            .expect_err("first-list unauthorized passes through");
+        assert!(matches!(err, RecruitError::Unauthorized), "{err:?}");
+        assert!(put.calls().is_empty());
+        assert_eq!(script.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_bind_candidate_documents_retry_first_list_failure_stays_unknown() {
+        let script = Script::new(vec![(409, r#"{"error":{"message":"conflict"}}"#)]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let err = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect_err("first-list conflict passes through");
+        assert!(
+            matches!(&err, RecruitError::Conflict(message) if message == "conflict"),
+            "{err:?}"
+        );
+        assert_eq!(script.calls().len(), 1);
+
+        let script = Script::new(vec![(500, r#"{"error":{"message":"boom"}}"#)]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let err = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect_err("first-list unavailable stays unknown");
+        assert!(
+            matches!(&err, RecruitError::Unavailable(message) if message.contains("could not be confirmed") && !message.contains("were bound")),
+            "{err:?}"
+        );
+        assert_eq!(script.calls().len(), 1);
+
+        let script = Script::new(vec![(401, r#"{"error":{"message":"unauthorized"}}"#)]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let err = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect_err("first-list unauthorized passes through");
+        assert!(matches!(err, RecruitError::Unauthorized), "{err:?}");
+        assert_eq!(script.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_document_readback_unauthorized_passes_through() {
+        let created = json!({"data": {"id": "set1", "state": "draft", "targetType": "talent_candidate", "targetId": "cand1", "componentKind": "record", "purposeKey": "cv", "expectedTargetVersion": 3}}).to_string();
+        let reserved = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "uploadUrl": "/api/v1/holdings/acme/uploads/intent1/content", "expiresAt": 99}}).to_string();
+        let uploaded = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "sourceId": "src1", "state": "scan_pending", "status": "scan_pending"}}).to_string();
+        let script = Script::new(vec![
+            (200, r#"{"data":[]}"#),
+            (200, created.as_str()),
+            (200, reserved.as_str()),
+            (401, r#"{"error":{"message":"unauthorized"}}"#),
+        ]);
+        let put = PutRec::new(200, &uploaded);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put.clone()));
+        let err = run(port.add_candidate_document(
+            &doc_file(),
+            "cand1",
+            "cv",
+            3,
+            "rec-document-add-0123456789abcdef0123456789abcdef",
+        ))
+        .expect_err("add readback unauthorized passes through");
+        assert!(matches!(err, RecruitError::Unauthorized), "{err:?}");
+        assert_eq!(put.calls().len(), 1);
+        assert_eq!(script.calls().len(), 4);
+
+        let draft = doc_set_json("draft", "draft", "available");
+        let manifest = json!({"data": {"setId": "set1", "version": 2, "manifest": [{"linkId": "link1", "checksumSha256": "a".repeat(64), "sourceId": "src1", "purposeKey": "cv", "mediaType": "application/pdf", "bytes": 3}]}}).to_string();
+        let script = Script::new(vec![
+            (200, draft.as_str()),
+            (200, manifest.as_str()),
+            (401, r#"{"error":{"message":"unauthorized"}}"#),
+        ]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let err = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect_err("bind readback unauthorized passes through");
+        assert!(matches!(err, RecruitError::Unauthorized), "{err:?}");
+        assert_eq!(script.calls().len(), 3);
     }
 
     #[test]
