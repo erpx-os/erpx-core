@@ -9230,8 +9230,8 @@ fn IdentitiesView(port: CrmPort, slug: String) -> Element {
 }
 
 #[component]
-fn ReportsView(port: CrmPort, slug: String) -> Element {
-    erpx_crm_product_ui::ReportsPanel(port.0, slug)
+fn ReportsView(port: CrmPort, slug: String, filters: erpx_crm_product_ui::port::ReportFilters) -> Element {
+    erpx_crm_product_ui::screens::ReportsPanelWithFilters(port.0, slug, filters)
 }
 
 #[component]
@@ -9259,11 +9259,108 @@ fn CaseHistoryView(port: CrmPort, slug: String, lead_id: String) -> Element {
     erpx_crm_product_ui::CaseHistoryPanel(port.0, slug, lead_id)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CrmDestination {
+    Pipeline,
+    Page(String),
+    Drawer(String),
+    Reports(erpx_crm_product_ui::port::ReportFilters),
+}
+
+fn crm_destination(row: &Row, slug: &str) -> Option<CrmDestination> {
+    let href = row.href.as_deref()?.split('#').next()?;
+    let (path, query) = href.split_once('?').unwrap_or((href, ""));
+    let segments: Vec<_> = path.strip_prefix('/')?.split('/').collect();
+    let scoped = match segments.as_slice() {
+        ["holdings", owner, rest @ ..] if !slug.is_empty() && *owner == slug => rest,
+        ["holdings", ..] => return None,
+        rest => rest,
+    };
+    let (drawer, route) = match scoped {
+        ["@record", rest @ ..] => (true, rest),
+        route => (false, route),
+    };
+    let mut from = None;
+    let mut to = None;
+    let mut section = None;
+    let mut view = None;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let slot = match pct_decode(name)?.as_str() {
+            "from" => &mut from,
+            "to" => &mut to,
+            "recordSection" => &mut section,
+            "view" => &mut view,
+            _ => continue,
+        };
+        if slot.replace(pct_decode(value)?).is_some() {
+            return None;
+        }
+    }
+    match route {
+        ["crm"] | ["sales"] | ["customers-sales", "sales", "pipeline"] | ["customers-sales", "sales"]
+            if !drawer && section.is_none() =>
+        {
+            if !matches!(view.as_deref(), None | Some("pipeline" | "reports")) {
+                return None;
+            }
+            let filters = erpx_crm_product_ui::screens::build_report_filters(
+                from.as_deref().unwrap_or_default(), to.as_deref().unwrap_or_default(), "", "", "", "",
+            ).ok()?;
+            if filters.from.is_some() || filters.to.is_some() || view.as_deref() == Some("reports") {
+                Some(CrmDestination::Reports(filters))
+            } else {
+                Some(CrmDestination::Pipeline)
+            }
+        }
+        ["crm", id, tail @ ..] | ["customers-sales", "sales", "pipeline", id, tail @ ..]
+            if record_id_ok(id) && !id.contains('%')
+                && row.source_id.as_deref().is_none_or(|source| source == *id)
+                && matches!((tail, section.as_deref()), ([], None | Some("overview")) | (["overview"], None)) =>
+        {
+            Some(if drawer {
+                CrmDestination::Drawer((*id).to_owned())
+            } else {
+                CrmDestination::Page((*id).to_owned())
+            })
+        }
+        _ => None,
+    }
+}
+
 #[component]
-fn CrmPanel(port: CrmPort, slug: String) -> Element {
-    let mut screen = use_signal(|| CrmScreen::Home);
-    let mut lead_text = use_signal(String::new);
-    let mut lead_id = use_signal(|| None::<String>);
+fn CrmWindow(port: CrmPort, slug: String, destination: Option<CrmDestination>) -> Element {
+    let scope = erpx_crm_product_ui::screens::lead_scope_key(&port.0, &slug);
+    let key = format!("{scope}:{destination:?}");
+    rsx! {
+        for identity in [key] {
+            CrmPanel { key: "{identity}", port: port.clone(), slug: slug.clone(), destination: destination.clone() }
+        }
+    }
+}
+
+#[component]
+fn CrmPanel(port: CrmPort, slug: String, destination: Option<CrmDestination>) -> Element {
+    let mut screen = use_signal(|| match &destination {
+        Some(CrmDestination::Page(_)) => CrmScreen::Lead,
+        Some(CrmDestination::Pipeline | CrmDestination::Drawer(_)) => CrmScreen::Leads,
+        Some(CrmDestination::Reports(_)) => CrmScreen::Reports,
+        None => CrmScreen::Home,
+    });
+    let page = match &destination {
+        Some(CrmDestination::Page(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let filters = match &destination {
+        Some(CrmDestination::Reports(filters)) => filters.clone(),
+        _ => Default::default(),
+    };
+    let mut drawer = use_signal(|| match &destination {
+        Some(CrmDestination::Drawer(id)) => Some(id.clone()),
+        _ => None,
+    });
+    let mut lead_text = use_signal(|| page.clone().unwrap_or_default());
+    let mut lead_id = use_signal(|| page);
     let mut activity_text = use_signal(String::new);
     let mut activity_id = use_signal(|| None::<String>);
     let now = *screen.read();
@@ -9390,6 +9487,20 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                 },
                 CrmScreen::Leads => rsx! {
                     LeadListView { port: port.clone(), slug: slug.clone() }
+                    if let Some(id) = drawer.read().clone() {
+                        aside {
+                            class: "fx-drawer",
+                            role: "dialog",
+                            aria_label: "Lead details",
+                            onkeydown: move |event| if event.key() == Key::Named(NamedKey::Escape) { drawer.set(None) },
+                            div { class: "fx-drawer-head",
+                                button { aria_label: "Close lead drawer", onclick: move |_| drawer.set(None), "Close" }
+                            }
+                            div { class: "fx-drawer-body",
+                                LeadRecordView { port: port.clone(), slug: slug.clone(), id }
+                            }
+                        }
+                    }
                 },
                 CrmScreen::Capture => rsx! {
                     LeadCaptureView { port: port.clone(), slug: slug.clone(), on_created: created }
@@ -9528,7 +9639,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     IdentitiesView { port: port.clone(), slug: slug.clone() }
                 },
                 CrmScreen::Reports => rsx! {
-                    ReportsView { port: port.clone(), slug: slug.clone() }
+                    ReportsView { port: port.clone(), slug: slug.clone(), filters }
                 },
                 CrmScreen::Work => rsx! {
                     WorkView { port: port.clone(), slug: slug.clone() }
@@ -22963,6 +23074,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         area_denied.as_deref(),
         *selected.read(),
     );
+    let active_crm = active.as_ref().and_then(|row| crm_destination(row, &panel_slug));
     let active_id = active.as_ref().map(|row| row.id);
     let active_title = active.as_ref().map(|row| row.title.clone()).unwrap_or_default();
     let active_context = active.as_ref().map(|row| row.context.clone()).unwrap_or_default();
@@ -23406,7 +23518,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if crm_on {
                     div { key: "crm-{mount_stamp}",
-                        CrmPanel { port: crm.clone(), slug: panel_slug.clone() }
+                        CrmWindow { port: crm.clone(), slug: panel_slug.clone(), destination: active_crm }
                     }
                 }
                 if customer_on {
@@ -33484,6 +33596,124 @@ mod tests {
         assert!(first.text().contains("acme"));
         assert!(!first.text().contains("northstar"));
         assert!(second.text().contains("northstar"));
+    }
+
+    mod crm_windows {
+        use super::*;
+        use erpx_crm_product_ui::port as api;
+
+        struct Fixture(&'static str, &'static str, bool);
+
+        impl Fixture {
+            fn lead(&self, prefix: &str) -> Result<api::Lead, api::CrmError> {
+                if !self.2 {
+                    return Err(api::CrmError::Unauthorized);
+                }
+                Ok(api::Lead {
+                    id: "l1".into(),
+                    title: format!("{prefix}-{}-{}", self.0, self.1),
+                    contact_name: String::new(),
+                    state: "open".into(),
+                    owner_name: String::new(),
+                    customer_name: String::new(),
+                    expected_minor: None,
+                    currency: "THB".into(),
+                    due_date: String::new(),
+                    close_date: String::new(),
+                })
+            }
+        }
+
+        impl api::CrmPort for Fixture {
+            fn company_id(&self) -> Option<String> {
+                Some(self.0.into())
+            }
+            fn scope_ids(&self) -> Vec<String> {
+                vec![self.1.into()]
+            }
+            fn list_leads<'a>(&'a self, _: Option<&'a str>) -> api::Fut<'a, api::LeadPage> {
+                Box::pin(async move {
+                    Ok(api::LeadPage {
+                        items: vec![self.lead("List")?],
+                        next_cursor: None,
+                    })
+                })
+            }
+            fn get_lead<'a>(&'a self, id: &'a str) -> api::Fut<'a, Option<api::Lead>> {
+                Box::pin(async move {
+                    assert_eq!(id, "l1");
+                    self.lead("Detail").map(Some)
+                })
+            }
+            fn list_activities<'a>(&'a self, _: &'a str) -> api::Fut<'a, api::ActivityPage> {
+                Box::pin(async { Ok(api::ActivityPage { items: vec![] }) })
+            }
+            fn get_activity<'a>(&'a self, _: &'a str) -> api::Fut<'a, Option<api::Activity>> {
+                Box::pin(async { Ok(None) })
+            }
+        }
+
+        fn destination(href: &str) -> Option<CrmDestination> {
+            let rows = snapshot(&[fin_item(1, "Lead", "CRM", Some(href), Some("l1"))]);
+            crm_destination(&rows[0], "acme")
+        }
+
+        fn root(target: Option<CrmDestination>) -> Element {
+            let mut port = use_signal(|| CrmPort(Arc::new(Fixture("A", "east", true))));
+            let current = port.read().clone();
+            rsx! {
+                button { aria_label: "Company", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "east", true)))), "Company" }
+                button { aria_label: "Branch", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "west", true)))), "Branch" }
+                button { aria_label: "Revoke", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "west", false)))), "Revoke" }
+                CrmWindow { port: current, slug: "acme", destination: target }
+            }
+        }
+
+        #[test]
+        fn crm_shell_drawer_over_list_and_separate_page() {
+            let mut live = PanelLive::start(root, destination("/holdings/acme/@record/customers-sales/sales/pipeline/l1"));
+            assert!(live.text().contains("List-A-east"), "{}", live.text());
+            assert!(live.text().contains("Detail-A-east"), "{}", live.text());
+            live.click("Close lead drawer");
+            assert!(live.text().contains("List-A-east"));
+            assert!(!live.text().contains("Detail-A-east"));
+            let page = PanelLive::start(root, destination("/crm/l1"));
+            assert!(page.text().contains("Detail-A-east"));
+            assert!(!page.text().contains("List-A-east"));
+        }
+
+        #[test]
+        fn crm_shell_legacy_destinations_and_report_dates() {
+            for href in ["/crm", "/customers-sales/sales?view=pipeline"] {
+                assert!(PanelLive::start(root, destination(href)).text().contains("List-A-east"));
+            }
+            for path in ["/crm?", "/holdings/acme/sales?view=reports&", "/customers-sales/sales?view=reports&"] {
+                let Some(CrmDestination::Reports(f)) =
+                    destination(&format!("{path}from=2026-01-01&to=2026-01-31"))
+                else { panic!("Expected a report") };
+                assert_eq!(f.from.as_deref(), Some("2026-01-01"));
+                assert_eq!(f.to.as_deref(), Some("2026-01-31"));
+            }
+            for bad in ["/holdings/other/crm/l1", "/crm/l2", "/crm?from=bad", "/crm?to=x&to=y"] {
+                assert_eq!(destination(bad), None);
+            }
+        }
+
+        #[test]
+        fn crm_shell_rebinds_company_branch_and_revoked_grant() {
+            let other = PanelLive::start(root, destination("/crm"));
+            let mut live = PanelLive::start(root, destination("/@record/crm/l1"));
+            live.click("Company");
+            assert!(!live.text().contains("A-east"));
+            assert!(live.text().contains("List-B-east"));
+            live.click("Branch");
+            assert!(!live.text().contains("B-east"));
+            assert!(live.text().contains("Detail-B-west"));
+            live.click("Revoke");
+            assert!(!live.text().contains("B-west"), "{}", live.text());
+            assert!(live.text().contains("Sign-in required"), "{}", live.text());
+            assert!(other.text().contains("List-A-east"));
+        }
     }
 
     #[test]

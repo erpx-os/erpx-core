@@ -6809,6 +6809,15 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    ReportsPanelWithFilters(port, holding_slug, ReportFilters::default())
+}
+
+#[allow(non_snake_case)]
+pub fn ReportsPanelWithFilters(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    initial: ReportFilters,
+) -> Element {
     let stamp_now = source_fingerprint(&[
         tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
         port.user_id().unwrap_or_default(),
@@ -6818,13 +6827,13 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     if *live_stamp.read() != stamp_now {
         live_stamp.set(stamp_now.clone());
     }
-    let f_from = use_signal(String::new);
-    let f_to = use_signal(String::new);
+    let f_from = use_signal(|| initial.from.clone().unwrap_or_default());
+    let f_to = use_signal(|| initial.to.clone().unwrap_or_default());
     let f_branch = use_signal(String::new);
     let f_property = use_signal(String::new);
     let f_campaign = use_signal(String::new);
     let f_owner = use_signal(String::new);
-    let applied = use_signal(ReportFilters::default);
+    let applied = use_signal(|| initial.clone());
     let filter_failed = use_signal(|| None::<String>);
     let first = port.clone();
     let report = use_resource(move || {
@@ -8449,7 +8458,24 @@ struct LeadLoad {
 }
 
 #[allow(non_snake_case)]
+pub fn lead_scope_key(port: &Arc<dyn CrmPort>, holding_slug: &str) -> String {
+    source_fingerprint(&[
+        tenant_key(holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        format!("{:p}", Arc::as_ptr(port)),
+    ])
+}
+
+#[allow(non_snake_case)]
 pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let key = lead_scope_key(&port, &holding_slug);
+    rsx! { for identity in [key] { ScopedLeadList { key: "{identity}", port: HomePort(port.clone()), holding_slug: holding_slug.clone() } } }
+}
+
+#[component]
+fn ScopedLeadList(port: HomePort, holding_slug: String) -> Element {
+    let port = port.0;
     let stamp_now = source_fingerprint(&[
         tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
         port.user_id().unwrap_or_default(),
@@ -10051,6 +10077,13 @@ pub fn LeadRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = lead_scope_key(&port, &holding_slug);
+    rsx! { for identity in [scope] { ScopedLeadRecord { key: "{identity}:{id}", port: HomePort(port.clone()), holding_slug: holding_slug.clone(), id: id.clone() } } }
+}
+
+#[component]
+fn ScopedLeadRecord(port: HomePort, holding_slug: String, id: String) -> Element {
+    let port = port.0;
     let stamp_now = source_fingerprint(&[
         tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
         port.user_id().unwrap_or_default(),
