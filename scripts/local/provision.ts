@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 import { migrateDatabase } from "@erpx/platform-runtime-server/adapters/runtime/migrations";
 import type { DatabaseManifest } from "@erpx/platform-runtime-server/adapters/runtime/env";
+import { holdingGrantRestrictions } from './holding-grant-restrictions';
 
 const quote = (name: string) => {
   if (!/^[a-z][a-z0-9_]{2,55}$/.test(name)) throw new Error('INVALID_DATABASE_IDENTIFIER');
@@ -114,7 +115,7 @@ async function setMigrationDefaults(db: PostgresDatabase, migrationRole: string,
   await db.pool.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migration} IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO ${jobs}`);
 }
 
-async function grantTables(db: PostgresDatabase, role: string, readOnly: boolean, revokeWorkspaceWrites: boolean) {
+async function grantTables(db: PostgresDatabase, role: string, readOnly: boolean, kind: 'app' | 'jobs' | null) {
   const client = await db.pool.connect();
   let discard = false;
   try {
@@ -123,9 +124,8 @@ async function grantTables(db: PostgresDatabase, role: string, readOnly: boolean
     await client.query(`GRANT ${readOnly ? 'SELECT' : 'SELECT,INSERT,UPDATE,DELETE'} ON ALL TABLES IN SCHEMA public TO ${quote(role)}`);
     if (!readOnly) await client.query(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${quote(role)}`);
     await client.query(`REVOKE ALL ON erpx_migrations FROM ${quote(role)}`);
-    if (revokeWorkspaceWrites) {
-      await client.query(`REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.workspace_document_activation_grants FROM ${quote(role)}`);
-      await client.query(`REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.workspace_document_activation_grants FROM ${quote(role)}`);
+    if (kind) {
+      for (const statement of holdingGrantRestrictions(role, kind)) await client.query(statement);
     }
     await client.query('COMMIT');
   } catch (error) {
@@ -227,7 +227,7 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
           const role = processRole === 'app' ? appRole : jobsRole;
           await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(role)}`);
           const readOnly = entry.track.endsWith('-read') && processRole === 'app';
-          await grantTables(adminDb, role, readOnly, entry.track === 'holding-write');
+          await grantTables(adminDb, role, readOnly, entry.track === 'holding-write' ? processRole : null);
           const url = new URL(adminUrl);
           url.username = role;
           url.password = password;
@@ -367,7 +367,7 @@ export async function provisionHolding(options: {
           const role = processRole === 'app' ? appRole : jobsRole;
           await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(role)}`);
           const readOnly = entry.track.endsWith('-read') && processRole === 'app';
-          await grantTables(adminDb, role, readOnly, entry.track === 'holding-write');
+          await grantTables(adminDb, role, readOnly, entry.track === 'holding-write' ? processRole : null);
           const url = new URL(adminUrl);
           url.username = role;
           url.password = password;

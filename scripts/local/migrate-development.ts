@@ -5,6 +5,7 @@ import { assertHospitalityDevelopmentTarget } from "@erpx/platform-shared-ui/lib
 import { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 import { migrateDatabase } from "@erpx/platform-runtime-server/adapters/runtime/migrations";
 import { assertDevNativeMigrationLoopback, createDevNativeMigrationPlanner, verifyDevNativeMigrationIdentity } from "./dev-native-migration-plan";
+import { holdingGrantRestrictions } from "./holding-grant-restrictions";
 import type { DatabaseManifest } from "@erpx/platform-runtime-server/adapters/runtime/env";
 
 const path = process.env.ERPX_DATABASE_MANIFEST;
@@ -49,8 +50,7 @@ for (const [binding, connectionString] of Object.entries(migration.databases)) {
         await tx.exec(`GRANT ${privileges} ON ALL TABLES IN SCHEMA public TO "${role}"`);
         await tx.exec(`REVOKE ALL ON erpx_migrations FROM "${role}"`);
         if (track==="holding-write") {
-          await tx.exec(`REVOKE GRANT OPTION FOR ALL PRIVILEGES ON TABLE public.workspace_document_activation_grants FROM "${role}"`);
-          await tx.exec(`REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.workspace_document_activation_grants FROM "${role}"`);
+          for (const statement of holdingGrantRestrictions(role, kind)) await tx.exec(statement);
         }
         if (!readOnly || kind==="jobs") await tx.exec(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "${role}"`);
       }

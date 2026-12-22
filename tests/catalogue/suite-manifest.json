@@ -147341,6 +147341,31 @@
       ]
     },
     {
+      "id": "shared.runtime.holding-grant-restrictions.unit",
+      "lane": "unit",
+      "owner": "shared.runtime",
+      "modules": [
+        "agent",
+        "crm"
+      ],
+      "files": [
+        "tests/unit/shared.runtime/holding-grant-restrictions.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Protect application and jobs role privileges during holding database provisioning and migration."
+      },
+      "apps": [
+        "sales"
+      ],
+      "packages": []
+    },
+    {
       "id": "shared.runtime.indexed-property-transactions.integration",
       "lane": "integration",
       "owner": "shared.runtime",
