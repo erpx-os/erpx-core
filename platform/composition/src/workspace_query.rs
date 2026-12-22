@@ -199,6 +199,9 @@ impl Actor {
     pub fn from_work_context(current: &AuthorizedWorkContext) -> Result<Self, BusinessError> {
         let workspace = current.selection().workspace();
         let assignment = current.selection().assignment();
+        if assignment.revoked {
+            return Err(record_denied());
+        }
         if assignment.company_id != workspace.company_id {
             return Err(invalid());
         }
@@ -922,11 +925,21 @@ impl WorkspaceQueryAuthorizer {
         policy: Arc<dyn PublishedBindingPort>,
         live: Option<Arc<dyn ActorAuthorityPort>>,
     ) -> Result<Self, BusinessError> {
-        if bindings
-            .iter()
-            .any(|(target, key)| !target.valid() || !key.valid())
-        {
+        if bindings.is_empty() {
             return Err(invalid());
+        }
+        let mut keys: Vec<&WorkspaceBindingKey> = Vec::with_capacity(bindings.len());
+        let mut workspace_id: Option<&str> = None;
+        for (target, key) in &bindings {
+            if !target.valid() || !key.valid() || keys.contains(&key) {
+                return Err(invalid());
+            }
+            match workspace_id {
+                None => workspace_id = Some(key.workspace_id.as_str()),
+                Some(expected) if expected != key.workspace_id => return Err(invalid()),
+                _ => {}
+            }
+            keys.push(key);
         }
         Ok(Self {
             trusted,
@@ -3536,16 +3549,18 @@ mod tests {
 
     #[test]
     fn adapter_denies_missing_unpublished_and_mismatched_actor() {
-        let empty = WorkspaceQueryAuthorizer::new(
+        let empty = match WorkspaceQueryAuthorizer::new(
             trusted_actor(),
             BTreeMap::new(),
             Arc::new(FakePort {
                 binding: Some(published_binding()),
                 fail: false,
             }),
-        )
-        .unwrap();
-        assert!(!block_on(empty.menu(&actor(), &target())).unwrap().admitted);
+        ) {
+            Ok(_) => panic!("expected error"),
+            Err(e) => e,
+        };
+        assert_eq!(empty.code, "WORKSPACE_QUERY_INVALID");
         let mut draft = published_binding();
         draft.menu.state = MenuDefinitionState::Draft;
         let auth = authorizer(trusted_actor(), Some(draft), false);
@@ -3561,6 +3576,52 @@ mod tests {
                 .decisions
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn adapter_rejects_shared_key_and_mixed_workspace_bindings() {
+        fn port() -> Arc<FakePort> {
+            Arc::new(FakePort {
+                binding: None,
+                fail: false,
+            })
+        }
+        fn other_target() -> Target {
+            Target {
+                app: "ops".to_string(),
+                module: "people".to_string(),
+                record_type: "person".to_string(),
+            }
+        }
+        fn key(workspace_id: &str, menu_id: &str) -> WorkspaceBindingKey {
+            WorkspaceBindingKey {
+                workspace_id: workspace_id.to_string(),
+                menu_id: menu_id.to_string(),
+            }
+        }
+        let distinct = BTreeMap::from([
+            (target(), key("ws1", "menu1")),
+            (other_target(), key("ws1", "menu2")),
+        ]);
+        assert!(WorkspaceQueryAuthorizer::new(trusted_actor(), distinct, port()).is_ok());
+        let shared = BTreeMap::from([
+            (target(), key("ws1", "menu1")),
+            (other_target(), key("ws1", "menu1")),
+        ]);
+        let shared = match WorkspaceQueryAuthorizer::new(trusted_actor(), shared, port()) {
+            Ok(_) => panic!("expected error"),
+            Err(e) => e,
+        };
+        assert_eq!(shared.code, "WORKSPACE_QUERY_INVALID");
+        let mixed = BTreeMap::from([
+            (target(), key("ws1", "menu1")),
+            (other_target(), key("ws2", "menu2")),
+        ]);
+        let mixed = match WorkspaceQueryAuthorizer::new(trusted_actor(), mixed, port()) {
+            Ok(_) => panic!("expected error"),
+            Err(e) => e,
+        };
+        assert_eq!(mixed.code, "WORKSPACE_QUERY_INVALID");
     }
 
     #[test]

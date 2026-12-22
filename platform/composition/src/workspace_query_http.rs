@@ -1,7 +1,8 @@
 use crate::workspace_query::{
-    Actor, ActorAuthorityPort, Agg, AggKind, Answer, Broker, Cell, Filter, MAX_TARGET_LEN, Op,
-    OwnerQuery, PublishedBindingPort, Query, RecordAuth, RecordFacts, Row, Sort, Target,
-    TrustedActor, Val, WorkspaceBindingKey, WorkspaceQueryAuthorizer,
+    Actor, ActorAuthorityPort, Agg, AggKind, Answer, Broker, Cell, FieldAuth, FieldFacts,
+    Filter, Fut, MAX_TARGET_LEN, MenuAuth, MenuFacts, Op, OwnerQuery, PublishedBindingPort,
+    Query, RecordAuth, RecordFacts, Row, Sort, Target, TrustedActor, Val, WorkspaceBindingKey,
+    WorkspaceQueryAuthorizer,
     authority::{PgActorAuthorityPort, QUERY_DESTINATION, QUERY_READ},
 };
 use crate::http_scope::{BusinessScopeSlugs, selected_company_target};
@@ -30,7 +31,7 @@ use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, Failu
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     sync::{Arc, Mutex},
 };
@@ -361,6 +362,147 @@ fn ensure_current_record(fresh: &RecordFacts, actor_company: &str) -> Result<(),
     Ok(())
 }
 
+fn stale_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_QUERY_SCOPE_STALE",
+        "This workspace scope changed during the read.",
+    )
+}
+
+fn ensure_same_scope<T: PartialEq>(before: &T, after: &T) -> Result<(), BusinessError> {
+    if before != after {
+        return Err(stale_scope());
+    }
+    Ok(())
+}
+
+fn query_field_names(query: &Query) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = query.fields().iter().cloned().collect();
+    names.extend(query.filters().iter().map(|filter| filter.field.clone()));
+    names.extend(query.sorts().iter().map(|sort| sort.field.clone()));
+    if let Some(agg) = query.agg() {
+        names.extend(agg.field.clone());
+        names.extend(agg.group_by.clone());
+    }
+    names
+}
+
+fn ensure_same_menu(
+    before: &MenuFacts,
+    after: &MenuFacts,
+    names: &BTreeSet<String>,
+) -> Result<(), BusinessError> {
+    if !after.admitted
+        || before.admitted != after.admitted
+        || before.holding_id != after.holding_id
+        || before.company_id != after.company_id
+        || before.version != after.version
+        || before.menu_version != after.menu_version
+    {
+        return Err(stale_scope());
+    }
+    if names
+        .iter()
+        .any(|name| before.fields.get(name.as_str()) != after.fields.get(name.as_str()))
+    {
+        return Err(stale_scope());
+    }
+    Ok(())
+}
+
+fn ensure_same_field(
+    before: &FieldFacts,
+    after: &FieldFacts,
+    names: &BTreeSet<String>,
+) -> Result<(), BusinessError> {
+    if before.effective_at != after.effective_at {
+        return Err(stale_scope());
+    }
+    if names
+        .iter()
+        .any(|name| before.decisions.get(name.as_str()) != after.decisions.get(name.as_str()))
+    {
+        return Err(stale_scope());
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct CapturedFacts {
+    menu: Option<MenuFacts>,
+    record: Option<RecordFacts>,
+    field: Option<FieldFacts>,
+}
+
+struct CapturingAuth<'a> {
+    inner: &'a WorkspaceQueryAuthorizer,
+    facts: Arc<Mutex<CapturedFacts>>,
+}
+
+impl MenuAuth for CapturingAuth<'_> {
+    fn menu<'a>(&'a self, actor: &'a Actor, target: &'a Target) -> Fut<'a, MenuFacts> {
+        Box::pin(async move {
+            let facts = self.inner.menu(actor, target).await?;
+            if let Ok(mut captured) = self.facts.lock() {
+                captured.menu = Some(facts.clone());
+            }
+            Ok(facts)
+        })
+    }
+}
+
+impl RecordAuth for CapturingAuth<'_> {
+    fn record<'a>(&'a self, actor: &'a Actor, target: &'a Target) -> Fut<'a, RecordFacts> {
+        Box::pin(async move {
+            let facts = self.inner.record(actor, target).await?;
+            if let Ok(mut captured) = self.facts.lock() {
+                captured.record = Some(facts.clone());
+            }
+            Ok(facts)
+        })
+    }
+}
+
+impl FieldAuth for CapturingAuth<'_> {
+    fn field<'a>(
+        &'a self,
+        actor: &'a Actor,
+        target: &'a Target,
+        now: i64,
+    ) -> Fut<'a, FieldFacts> {
+        Box::pin(async move {
+            let facts = self.inner.field(actor, target, now).await?;
+            if let Ok(mut captured) = self.facts.lock() {
+                captured.field = Some(facts.clone());
+            }
+            Ok(facts)
+        })
+    }
+}
+
+fn admitted_facts(
+    captured: &Arc<Mutex<CapturedFacts>>,
+) -> Result<(MenuFacts, RecordFacts, FieldFacts), Error> {
+    let admitted = captured
+        .lock()
+        .map_err(|_| PgTransactionError::Business(stale_scope()))?;
+    Ok((
+        admitted
+            .menu
+            .clone()
+            .ok_or_else(|| PgTransactionError::Business(stale_scope()))?,
+        admitted
+            .record
+            .clone()
+            .ok_or_else(|| PgTransactionError::Business(stale_scope()))?,
+        admitted
+            .field
+            .clone()
+            .ok_or_else(|| PgTransactionError::Business(stale_scope()))?,
+    ))
+}
+
 fn require_policy(
     policy: &Option<Arc<dyn PublishedBindingPort>>,
 ) -> Result<Arc<dyn PublishedBindingPort>, BusinessError> {
@@ -658,23 +800,46 @@ impl WorkspaceQueryHttpService {
                     identity
                         .ensure_same(&fresh_identity)
                         .map_err(PgTransactionError::Business)?;
+                    let target = prepared.query.target();
+                    let captured = Arc::new(Mutex::new(CapturedFacts::default()));
+                    let capturing = CapturingAuth {
+                        inner: &authorizer,
+                        facts: captured.clone(),
+                    };
                     let answer = prepared
                         .broker
                         .run(
-                            &authorizer,
-                            &authorizer,
-                            &authorizer,
+                            &capturing,
+                            &capturing,
+                            &capturing,
                             &prepared.actor,
                             &prepared.query,
                             service.clock.as_ref(),
                         )
                         .await
                         .map_err(PgTransactionError::Business)?;
-                    let fresh = authorizer
-                        .record(&prepared.actor, prepared.query.target())
+                    let (admitted_menu, admitted_record, admitted_field) =
+                        admitted_facts(&captured)?;
+                    let names = query_field_names(&prepared.query);
+                    let after_menu = authorizer
+                        .menu(&prepared.actor, target)
                         .await
                         .map_err(PgTransactionError::Business)?;
-                    ensure_current_record(&fresh, prepared.actor.company_id())
+                    let after_record = authorizer
+                        .record(&prepared.actor, target)
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                    let after_field = authorizer
+                        .field(&prepared.actor, target, service.clock.now().get())
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                    ensure_same_menu(&admitted_menu, &after_menu, &names)
+                        .map_err(PgTransactionError::Business)?;
+                    ensure_same_scope(&admitted_record, &after_record)
+                        .map_err(PgTransactionError::Business)?;
+                    ensure_same_field(&admitted_field, &after_field, &names)
+                        .map_err(PgTransactionError::Business)?;
+                    ensure_current_record(&after_record, prepared.actor.company_id())
                         .map_err(PgTransactionError::Business)?;
                     Ok(WorkspaceQueryResponseDto::from(answer))
                 }
@@ -1146,6 +1311,82 @@ mod tests {
             assert_eq!(error.kind, FailureKind::Forbidden);
             assert_eq!(error.code, "WORKSPACE_QUERY_RECORD_DENIED");
         }
+    }
+
+    #[test]
+    fn scoped_revalidation_rejects_stale_menu_record_and_field() {
+        fn record(company_id: &str, version: i64) -> RecordFacts {
+            RecordFacts {
+                admitted: true,
+                holding_id: "h1".into(),
+                company_id: company_id.into(),
+                branch_id: None,
+                department_id: None,
+                version,
+            }
+        }
+        let before = record("c1", 1);
+        assert!(ensure_same_scope(&before, &record("c1", 1)).is_ok());
+        for stale in [record("c2", 1), record("c1", 2)] {
+            let error = ensure_same_scope(&before, &stale).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_STALE");
+        }
+        use crate::workspace_query::{Decision, MenuField};
+        let names: BTreeSet<String> = ["total".into()].into_iter().collect();
+        let menu = crate::workspace_query::MenuFacts {
+            admitted: true,
+            holding_id: "h1".into(),
+            company_id: "c1".into(),
+            version: 3,
+            menu_version: 7,
+            fields: BTreeMap::from([
+                (
+                    "total".into(),
+                    MenuField {
+                        readable: true,
+                        masked: false,
+                    },
+                ),
+                (
+                    "secret".into(),
+                    MenuField {
+                        readable: true,
+                        masked: false,
+                    },
+                ),
+            ]),
+        };
+        assert!(ensure_same_menu(&menu, &menu.clone(), &names).is_ok());
+        let mut moved = menu.clone();
+        moved.menu_version = 8;
+        assert!(ensure_same_menu(&menu, &moved, &names).is_err());
+        let mut denied = menu.clone();
+        denied.admitted = false;
+        assert!(ensure_same_menu(&menu, &denied, &names).is_err());
+        let mut unrelated = menu.clone();
+        unrelated.fields.get_mut("secret").unwrap().masked = true;
+        assert!(ensure_same_menu(&menu, &unrelated, &names).is_ok());
+        let mut mask = menu.clone();
+        mask.fields.get_mut("total").unwrap().masked = true;
+        assert!(ensure_same_menu(&menu, &mask, &names).is_err());
+        let field = crate::workspace_query::FieldFacts {
+            decisions: BTreeMap::from([
+                ("total".into(), Decision::Share),
+                ("secret".into(), Decision::Share),
+            ]),
+            effective_at: 42,
+        };
+        assert!(ensure_same_field(&field, &field.clone(), &names).is_ok());
+        let mut republished = field.clone();
+        republished.effective_at = 43;
+        assert!(ensure_same_field(&field, &republished, &names).is_err());
+        let mut unrelated_decision = field.clone();
+        unrelated_decision.decisions.insert("secret".into(), Decision::Masked);
+        assert!(ensure_same_field(&field, &unrelated_decision, &names).is_ok());
+        let mut used_decision = field.clone();
+        used_decision.decisions.insert("total".into(), Decision::Deny);
+        assert!(ensure_same_field(&field, &used_decision, &names).is_err());
     }
 
     struct NonePort;
