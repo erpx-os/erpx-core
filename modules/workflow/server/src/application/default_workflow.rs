@@ -4,28 +4,39 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind}
 use std::future::Future;
 use std::pin::Pin;
 
+pub type SelectionFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, PgTransactionError<BusinessError>>> + Send + 'a>>;
+
 pub trait SelectionStore<C>: Send + Sync {
     fn current<'a>(
         &'a mut self,
         connection: &'a mut C,
         company: &'a CompanyId,
         product: &'a str,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<Option<Selection>, PgTransactionError<BusinessError>>>
-                + Send
-                + 'a,
-        >,
-    >;
+    ) -> SelectionFuture<'a, Option<Selection>>;
 
     fn install<'a>(
         &'a mut self,
         connection: &'a mut C,
         company: &'a CompanyId,
         selection: &'a Selection,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<bool, PgTransactionError<BusinessError>>> + Send + 'a>,
-    >;
+    ) -> SelectionFuture<'a, bool>;
+
+    fn replace<'a>(
+        &'a mut self,
+        connection: &'a mut C,
+        company: &'a CompanyId,
+        expected: &'a Selection,
+        selection: &'a Selection,
+    ) -> SelectionFuture<'a, bool> {
+        if expected.origin != Origin::Default
+            || selection.origin != Origin::Default
+            || expected.product != selection.product
+        {
+            return Box::pin(async { Err(source_invalid()) });
+        }
+        self.install(connection, company, selection)
+    }
 }
 
 fn source_invalid() -> PgTransactionError<BusinessError> {
@@ -114,7 +125,15 @@ pub async fn initialize<C>(
                 version: default.version,
                 origin: Origin::Default,
             };
-            if store.install(connection, company, &selection).await? {
+            let installed = match &current {
+                Some(expected) => {
+                    store
+                        .replace(connection, company, expected, &selection)
+                        .await?
+                }
+                None => store.install(connection, company, &selection).await?,
+            };
+            if installed {
                 return Ok(Outcome::Installed(selection));
             }
             let winner = store
@@ -153,7 +172,7 @@ pub async fn require_active_selection<C>(
                 Err(selection_stale())
             }
         }
-        Plan::Install(_) => Err(source_invalid()),
+        Plan::Install(_) => Err(selection_stale()),
     }
 }
 
@@ -161,13 +180,14 @@ pub async fn require_active_selection<C>(
 mod tests {
     use super::*;
     use crate::domain::default_workflow::WorkflowDefault;
-    use std::collections::hash_map::Entry;
     use std::collections::HashMap;
+    use std::collections::hash_map::Entry;
 
     #[derive(Default)]
     struct MemoryStore {
         values: HashMap<(String, String), Selection>,
         installs: usize,
+        replaces: usize,
     }
 
     impl SelectionStore<()> for MemoryStore {
@@ -196,8 +216,9 @@ mod tests {
             _connection: &'a mut (),
             company: &'a CompanyId,
             selection: &'a Selection,
-        ) -> Pin<Box<dyn Future<Output = Result<bool, PgTransactionError<BusinessError>>> + Send + 'a>>
-        {
+        ) -> Pin<
+            Box<dyn Future<Output = Result<bool, PgTransactionError<BusinessError>>> + Send + 'a>,
+        > {
             Box::pin(async move {
                 self.installs += 1;
                 match self
@@ -212,11 +233,33 @@ mod tests {
                 }
             })
         }
+
+        fn replace<'a>(
+            &'a mut self,
+            _connection: &'a mut (),
+            company: &'a CompanyId,
+            expected: &'a Selection,
+            selection: &'a Selection,
+        ) -> SelectionFuture<'a, bool> {
+            Box::pin(async move {
+                self.replaces += 1;
+                let key = (company.as_str().to_owned(), selection.product.clone());
+                let hit = self.values.get(&key) == Some(expected)
+                    && expected.origin == Origin::Default
+                    && selection.origin == Origin::Default
+                    && expected.product == selection.product;
+                if hit {
+                    self.values.insert(key, selection.clone());
+                }
+                Ok(hit)
+            })
+        }
     }
 
     struct RacingStore {
         installs: usize,
         reads: usize,
+        first: Option<Selection>,
         winner: Selection,
     }
 
@@ -236,7 +279,7 @@ mod tests {
             Box::pin(async move {
                 self.reads += 1;
                 Ok(if self.reads == 1 {
-                    None
+                    self.first.clone()
                 } else {
                     Some(self.winner.clone())
                 })
@@ -248,8 +291,9 @@ mod tests {
             _connection: &'a mut (),
             _company: &'a CompanyId,
             _selection: &'a Selection,
-        ) -> Pin<Box<dyn Future<Output = Result<bool, PgTransactionError<BusinessError>>> + Send + 'a>>
-        {
+        ) -> Pin<
+            Box<dyn Future<Output = Result<bool, PgTransactionError<BusinessError>>> + Send + 'a>,
+        > {
             Box::pin(async move {
                 self.installs += 1;
                 Ok(false)
@@ -263,6 +307,24 @@ mod tests {
 
     fn catalogue() -> Catalogue {
         Catalogue::new([WorkflowDefault::new("finance", "approve", 3).unwrap()]).unwrap()
+    }
+
+    fn retired() -> Selection {
+        Selection {
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 2,
+            origin: Origin::Default,
+        }
+    }
+
+    fn successor() -> Selection {
+        Selection {
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 3,
+            origin: Origin::Default,
+        }
     }
 
     #[tokio::test]
@@ -290,6 +352,132 @@ mod tests {
         .unwrap();
         assert!(matches!(second, Outcome::AlreadyDefault(_)));
         assert_eq!(store.installs, 1);
+        assert_eq!(store.replaces, 0);
+    }
+
+    #[tokio::test]
+    async fn upgrades_retired_default_version_once() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            retired(),
+        );
+        let first = initialize(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(first, Outcome::Installed(ref taken) if *taken == successor()));
+        assert_eq!(
+            store.values.get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&successor())
+        );
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 1);
+        let second = initialize(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(second, Outcome::AlreadyDefault(_)));
+        assert_eq!(store.replaces, 1);
+    }
+
+    #[tokio::test]
+    async fn upgrades_retired_default_workflow() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "legacy".to_owned(),
+                version: 3,
+                origin: Origin::Default,
+            },
+        );
+        let outcome = initialize(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Installed(ref taken) if *taken == successor()));
+        assert_eq!(
+            store.values.get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&successor())
+        );
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 1);
+    }
+
+    #[tokio::test]
+    async fn replace_never_overwrites_published_or_changed_default() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        let id = company();
+        let published = Selection {
+            product: "finance".to_owned(),
+            workflow: "custom".to_owned(),
+            version: 2,
+            origin: Origin::Published,
+        };
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            published.clone(),
+        );
+        assert!(
+            !store
+                .replace(&mut connection, &id, &published, &successor())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store.values.get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&published)
+        );
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                version: 9,
+                origin: Origin::Default,
+            },
+        );
+        assert!(
+            !store
+                .replace(&mut connection, &id, &retired(), &successor())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .values
+                .get(&("company-1".to_owned(), "finance".to_owned()))
+                .map(|taken| taken.version),
+            Some(9)
+        );
+        let mut empty = MemoryStore::default();
+        assert!(
+            !empty
+                .replace(&mut connection, &id, &retired(), &successor())
+                .await
+                .unwrap()
+        );
+        assert!(empty.values.is_empty());
     }
 
     #[tokio::test]
@@ -324,6 +512,7 @@ mod tests {
         let mut store = RacingStore {
             installs: 0,
             reads: 0,
+            first: None,
             winner: Selection {
                 product: "finance".to_owned(),
                 workflow: "custom".to_owned(),
@@ -354,6 +543,7 @@ mod tests {
         let mut store = RacingStore {
             installs: 0,
             reads: 0,
+            first: None,
             winner: Selection {
                 product: "finance".to_owned(),
                 workflow: "approve".to_owned(),
@@ -374,6 +564,95 @@ mod tests {
             matches!(outcome, Outcome::AlreadyDefault(ref taken) if taken.version == 3),
             "{outcome:?}"
         );
+        assert_eq!(store.installs, 1);
+        assert_eq!(store.reads, 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_published_choice_wins_over_retired_replace() {
+        let mut connection = ();
+        let mut store = RacingStore {
+            installs: 0,
+            reads: 0,
+            first: Some(retired()),
+            winner: Selection {
+                product: "finance".to_owned(),
+                workflow: "custom".to_owned(),
+                version: 2,
+                origin: Origin::Published,
+            },
+        };
+        let outcome = initialize(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, Outcome::Preserved(ref taken) if taken.workflow == "custom" && taken.origin == Origin::Published),
+            "{outcome:?}"
+        );
+        assert_eq!(store.installs, 1);
+        assert_eq!(store.reads, 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_successor_wins_over_retired_replace() {
+        let mut connection = ();
+        let mut store = RacingStore {
+            installs: 0,
+            reads: 0,
+            first: Some(retired()),
+            winner: successor(),
+        };
+        let outcome = initialize(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, Outcome::AlreadyDefault(ref taken) if *taken == successor()),
+            "{outcome:?}"
+        );
+        assert_eq!(store.installs, 1);
+        assert_eq!(store.reads, 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_changed_retired_default_fails_closed() {
+        let mut connection = ();
+        let mut store = RacingStore {
+            installs: 0,
+            reads: 0,
+            first: Some(retired()),
+            winner: Selection {
+                product: "finance".to_owned(),
+                workflow: "legacy".to_owned(),
+                version: 3,
+                origin: Origin::Default,
+            },
+        };
+        let error = initialize(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(store.installs, 1);
         assert_eq!(store.reads, 2);
     }
@@ -565,15 +844,10 @@ mod tests {
                 origin: Origin::Published,
             },
         );
-        let error = require_active_selection(
-            &mut connection,
-            &mut store,
-            &company(),
-            "",
-            &catalogue(),
-        )
-        .await
-        .unwrap_err();
+        let error =
+            require_active_selection(&mut connection, &mut store, &company(), "", &catalogue())
+                .await
+                .unwrap_err();
         let PgTransactionError::Business(error) = error else {
             panic!("expected business error");
         };
@@ -670,6 +944,36 @@ mod tests {
         assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_retired_default_as_stale_without_write() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            retired(),
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 0);
+        assert_eq!(
+            store.values.get(&("company-1".to_owned(), "finance".to_owned())),
+            Some(&retired())
+        );
     }
 
     #[tokio::test]

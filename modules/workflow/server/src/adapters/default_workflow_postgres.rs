@@ -13,6 +13,9 @@ const CURRENT: &str = "SELECT company_id,product,workflow,version,origin \
 const INSTALL: &str = "INSERT INTO default_workflow_selections(company_id,product,workflow,version,origin,created_at,updated_at) \
  VALUES($1,$2,$3,$4,$5,floor(extract(epoch FROM clock_timestamp())*1000)::bigint,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
  ON CONFLICT(company_id,product) DO NOTHING";
+const REPLACE: &str = "UPDATE default_workflow_selections \
+ SET workflow=$3,version=$4,origin=$5,updated_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint \
+ WHERE company_id=$1 AND product=$2 AND workflow=$6 AND version=$7 AND origin='default'";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PgDefaultWorkflowSelectionStore;
@@ -89,6 +92,16 @@ fn install_outcome(inserted: bool, winner_visible: bool) -> Result<bool, Error> 
     }
 }
 
+fn replaceable(expected: &Selection, selection: &Selection) -> Result<(), Error> {
+    if expected.origin != Origin::Default
+        || selection.origin != Origin::Default
+        || expected.product != selection.product
+    {
+        return Err(source_invalid().into());
+    }
+    Ok(())
+}
+
 async fn stored_row(
     connection: &mut PgConnection,
     company: &CompanyId,
@@ -159,6 +172,36 @@ impl SelectionStore<PgConnection> for PgDefaultWorkflowSelectionStore {
                 .bind(&selection.workflow)
                 .bind(selection.version)
                 .bind(stored_origin(selection.origin))
+                .execute(&mut *connection)
+                .await?;
+            if result.rows_affected() == 1 {
+                return install_outcome(true, false);
+            }
+            let winner = stored_row(connection, company, &selection.product).await?;
+            install_outcome(false, winner.is_some())
+        })
+    }
+
+    fn replace<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        expected: &'a Selection,
+        selection: &'a Selection,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
+        Box::pin(async move {
+            require_transaction(connection)?;
+            expected.validate()?;
+            selection.validate()?;
+            replaceable(expected, selection)?;
+            let result = sqlx::query(REPLACE)
+                .bind(company.as_str())
+                .bind(&selection.product)
+                .bind(&selection.workflow)
+                .bind(selection.version)
+                .bind(stored_origin(selection.origin))
+                .bind(&expected.workflow)
+                .bind(expected.version)
                 .execute(&mut *connection)
                 .await?;
             if result.rows_affected() == 1 {
@@ -330,10 +373,66 @@ mod tests {
     }
 
     #[test]
+    fn replace_is_cas_guarded_on_expected_retired_default() {
+        assert!(
+            REPLACE.contains("UPDATE default_workflow_selections"),
+            "{REPLACE}"
+        );
+        assert!(
+            REPLACE.contains("SET workflow=$3,version=$4,origin=$5"),
+            "{REPLACE}"
+        );
+        assert!(
+            REPLACE.contains(
+                "WHERE company_id=$1 AND product=$2 AND workflow=$6 AND version=$7 AND origin='default'"
+            ),
+            "{REPLACE}"
+        );
+        assert!(!REPLACE.contains("INSERT"), "{REPLACE}");
+        assert!(!REPLACE.contains("ON CONFLICT"), "{REPLACE}");
+    }
+
+    #[test]
+    fn replaceable_accepts_only_default_origin_same_product() {
+        let expected = Selection {
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 2,
+            origin: Origin::Default,
+        };
+        let selection = Selection {
+            version: 3,
+            ..expected.clone()
+        };
+        assert!(replaceable(&expected, &selection).is_ok());
+        let published_expected = Selection {
+            workflow: "custom".to_owned(),
+            origin: Origin::Published,
+            ..expected.clone()
+        };
+        let error = business(replaceable(&published_expected, &selection).unwrap_err());
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let published_selection = Selection {
+            origin: Origin::Published,
+            ..selection.clone()
+        };
+        let error = business(replaceable(&expected, &published_selection).unwrap_err());
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SOURCE_INVALID");
+        let other_product = Selection {
+            product: "people".to_owned(),
+            ..selection.clone()
+        };
+        let error = business(replaceable(&expected, &other_product).unwrap_err());
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
     fn store_constructs_as_default() {
         assert_eq!(
             PgDefaultWorkflowSelectionStore::new(),
-            PgDefaultWorkflowSelectionStore::default()
+            PgDefaultWorkflowSelectionStore
         );
     }
 }

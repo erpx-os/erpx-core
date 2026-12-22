@@ -36,14 +36,6 @@ fn mismatch() -> BusinessError {
     )
 }
 
-fn stale() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "DEFAULT_WORKFLOW_SELECTION_STALE",
-        "The active workflow selection is no longer supported by the catalogue.",
-    )
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkflowDefault {
     pub product: String,
@@ -167,7 +159,7 @@ pub fn plan(
                 if selection.workflow != supported.workflow
                     || selection.version != supported.version
                 {
-                    return Err(stale());
+                    return Ok(Plan::Install(supported.clone()));
                 }
                 Plan::Current(selection.clone())
             }
@@ -244,17 +236,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_default_selection() {
+    fn falls_back_to_catalogue_default_when_current_default_retired() {
         let catalogue = Catalogue::new([default("finance", "approve", 3)]).unwrap();
         for current in [
             selection("finance", "legacy", 3, Origin::Default),
             selection("finance", "approve", 2, Origin::Default),
             selection("finance", "custom", 9, Origin::Default),
         ] {
-            let error = plan("finance", &catalogue, Some(&current)).unwrap_err();
-            assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
-            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(
+                plan("finance", &catalogue, Some(&current)).unwrap(),
+                Plan::Install(default("finance", "approve", 3))
+            );
         }
+    }
+
+    #[test]
+    fn retired_default_version_falls_back_to_published_version() {
+        let catalogue = Catalogue::new([default("finance", "approve", 3)]).unwrap();
+        let current = selection("finance", "approve", 2, Origin::Default);
+        assert_eq!(
+            plan("finance", &catalogue, Some(&current)).unwrap(),
+            Plan::Install(default("finance", "approve", 3))
+        );
     }
 
     #[test]

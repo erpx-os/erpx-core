@@ -32,6 +32,19 @@ struct RacingStore {
     rival_sql: &'static str,
 }
 
+impl RacingStore {
+    async fn run_rival(&mut self) {
+        if let Some(mut rival) = self.rival.take() {
+            let mut rival_tx = rival.begin().await.expect("rival transaction");
+            sqlx::raw_sql(self.rival_sql)
+                .execute(&mut *rival_tx)
+                .await
+                .expect("rival selection");
+            rival_tx.commit().await.expect("rival commit");
+        }
+    }
+}
+
 impl SelectionStore<PgConnection> for RacingStore {
     fn current<'a>(
         &'a mut self,
@@ -51,21 +64,32 @@ impl SelectionStore<PgConnection> for RacingStore {
         selection: &'a Selection,
     ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
         Box::pin(async move {
-            if let Some(mut rival) = self.rival.take() {
-                let mut rival_tx = rival.begin().await.expect("rival transaction");
-                sqlx::raw_sql(self.rival_sql)
-                    .execute(&mut *rival_tx)
-                    .await
-                    .expect("rival selection");
-                rival_tx.commit().await.expect("rival commit");
-            }
+            self.run_rival().await;
             SelectionStore::install(&mut self.inner, connection, company, selection).await
+        })
+    }
+
+    fn replace<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company: &'a CompanyId,
+        expected: &'a Selection,
+        selection: &'a Selection,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
+        Box::pin(async move {
+            self.run_rival().await;
+            SelectionStore::replace(&mut self.inner, connection, company, expected, selection)
+                .await
         })
     }
 }
 
 fn company() -> CompanyId {
     CompanyId::new("company-1").unwrap()
+}
+
+fn company2() -> CompanyId {
+    CompanyId::new("company-2").unwrap()
 }
 
 fn catalogue() -> Catalogue {
@@ -242,6 +266,228 @@ async fn concurrent_default_choice_is_already_default_not_reported_installed() {
         );
         assert_eq!(stored_row(&pool).await, ("approve".to_owned(), 3, "default".to_owned()));
         assert_eq!(selection_count(&pool).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn initialize_replaces_retired_default_version_via_cas() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "approve", 2, "default").await;
+        let error = business(
+            require_committed(&pool, &company(), &catalogue())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 2, "default".to_owned())
+        );
+        let first = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(first, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{first:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let selection = require_committed(&pool, &company(), &catalogue())
+            .await
+            .unwrap();
+        assert_eq!(selection.workflow, "approve");
+        assert_eq!(selection.version, 3);
+        assert_eq!(selection.origin, Origin::Default);
+        for _ in 0..2 {
+            let repeated = initialize_committed(&pool, &company()).await;
+            assert!(
+                matches!(repeated, Outcome::AlreadyDefault(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+                "{repeated:?}"
+            );
+            assert_eq!(
+                stored_row(&pool).await,
+                ("approve".to_owned(), 3, "default".to_owned())
+            );
+            assert_eq!(selection_count(&pool).await, 1);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn initialize_replaces_retired_default_workflow_via_cas() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "legacy", 3, "default").await;
+        let first = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(first, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{first:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let second = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(second, Outcome::AlreadyDefault(ref taken) if taken.workflow == "approve" && taken.version == 3),
+            "{second:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_published_winner_is_preserved_during_retired_default_replacement() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "approve", 2, "default").await;
+        let outcome = initialize_racing_rival(
+            &pool,
+            "UPDATE default_workflow_selections SET workflow='custom',version=2,origin='published' \
+             WHERE company_id='company-1' AND product='finance'",
+        )
+        .await;
+        assert!(
+            matches!(outcome, Outcome::Preserved(ref taken) if taken.workflow == "custom" && taken.version == 2 && taken.origin == Origin::Published),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let after = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(after, Outcome::Preserved(ref taken) if taken.workflow == "custom" && taken.version == 2 && taken.origin == Origin::Published),
+            "{after:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_current_default_winner_is_already_default_during_replacement() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "approve", 2, "default").await;
+        let outcome = initialize_racing_rival(
+            &pool,
+            "UPDATE default_workflow_selections SET workflow='approve',version=3,origin='default' \
+             WHERE company_id='company-1' AND product='finance'",
+        )
+        .await;
+        assert!(
+            matches!(outcome, Outcome::AlreadyDefault(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn initialize_replacement_is_tenant_scoped() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "approve", 2, "default").await;
+        insert_selection(&pool, "company-2", "legacy", 3, "default").await;
+        let first = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(first, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{first:?}"
+        );
+        assert_eq!(
+            row_for(&pool, "company-1").await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("legacy".to_owned(), 3, "default".to_owned())
+        );
+        let second = initialize_committed(&pool, &company2()).await;
+        assert!(
+            matches!(second, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{second:?}"
+        );
+        assert_eq!(
+            row_for(&pool, "company-1").await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        assert_eq!(count_for(&pool, "company-2").await, 1);
+        let repeated = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(repeated, Outcome::AlreadyDefault(ref taken) if taken.workflow == "approve" && taken.version == 3),
+            "{repeated:?}"
+        );
+        assert_eq!(
+            row_for(&pool, "company-1").await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn initialize_installs_fresh_when_other_tenant_published() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-2", "custom", 2, "published").await;
+        let first = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(first, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{first:?}"
+        );
+        assert_eq!(
+            row_for(&pool, "company-1").await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        assert_eq!(count_for(&pool, "company-2").await, 1);
+        let other = initialize_committed(&pool, &company2()).await;
+        assert!(
+            matches!(other, Outcome::Preserved(ref taken) if taken.workflow == "custom" && taken.version == 2 && taken.origin == Origin::Published),
+            "{other:?}"
+        );
+        assert_eq!(
+            row_for(&pool, "company-1").await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(
+            row_for(&pool, "company-2").await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
     })
     .await;
 }
