@@ -1,4 +1,5 @@
 //! Native integration fixtures own only newly-created, leased erpx_dev_rust_* databases.
+#![allow(dead_code)]
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, PoolLimits, connect_pool,
 };
@@ -59,7 +60,8 @@ fn db_id(name: &str) -> String {
     name.strip_prefix("erpx_dev_rust_")
         .filter(|id| {
             !id.is_empty()
-                && id.bytes()
+                && id
+                    .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         })
         .map(str::to_owned)
@@ -95,8 +97,7 @@ async fn clean_owned(admin: &mut PgConnection, name: &str, lease: &str) -> Resul
         {
             Ok(_) => return Ok(()),
             Err(error)
-                if error.as_database_error().and_then(|e| e.code()).as_deref()
-                    == Some("55006")
+                if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55006")
                     && attempt < 29 =>
             {
                 attempt += 1;
@@ -277,14 +278,12 @@ fn pg_tool(name: &str) -> PathBuf {
         candidates.push(PathBuf::from(name));
     }
     for candidate in candidates {
-        if let Ok(output) = Command::new(&candidate).arg("--version").output() {
-            if output.status.success() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if is_pg18(&text, name) {
-                        return candidate;
-                    }
-                }
-            }
+        if let Ok(output) = Command::new(&candidate).arg("--version").output()
+            && output.status.success()
+            && let Ok(text) = String::from_utf8(output.stdout)
+            && is_pg18(&text, name)
+        {
+            return candidate;
         }
     }
     panic!("PostgreSQL 18 {name} required via ERPX_TEST_PG_BIN or PATH")
