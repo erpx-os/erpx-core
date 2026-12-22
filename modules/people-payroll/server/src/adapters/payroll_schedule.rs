@@ -91,6 +91,27 @@ fn require_prepare(actor: &PayrollScheduleCommandActor) -> Result<(), Error> {
     }
 }
 
+fn require_read(actor: &PayrollScheduleCommandActor) -> Result<(), Error> {
+    if actor
+        .permissions
+        .iter()
+        .any(|p| p == "payroll.read" || p == "payroll.prepare")
+    {
+        Ok(())
+    } else {
+        Err(permission_required())
+    }
+}
+
+fn identity_valid(actor: &PayrollScheduleCommandActor) -> bool {
+    actor.scope_kind == "holding"
+        && !actor.company_id.is_empty()
+        && !actor.holding_id.is_empty()
+        && !actor.user_id.is_empty()
+        && !actor.assignment_id.is_empty()
+        && !actor.role.is_empty()
+}
+
 fn conflict_idempotency() -> Error {
     BusinessError::new(
         FailureKind::Conflict,
@@ -306,13 +327,7 @@ pub async fn save_payroll_schedule(
 ) -> Result<PayrollScheduleResult, Error> {
     serializable(c).await?;
     require_prepare(actor)?;
-    if actor.scope_kind != "holding"
-        || actor.company_id.is_empty()
-        || actor.holding_id.is_empty()
-        || actor.user_id.is_empty()
-        || actor.assignment_id.is_empty()
-        || actor.role.is_empty()
-    {
+    if !identity_valid(actor) {
         return Err(refusal(holding_required()));
     }
     let input: PayrollScheduleInput =
@@ -420,7 +435,8 @@ pub async fn get_payroll_schedule(
     group_id: &str,
 ) -> Result<PayrollScheduleView, Error> {
     serializable(c).await?;
-    if actor.scope_kind != "holding" || actor.company_id.is_empty() {
+    require_read(actor)?;
+    if !identity_valid(actor) {
         return Err(refusal(holding_required()));
     }
     let row = sqlx::query(
@@ -484,6 +500,54 @@ mod tests {
     }
 
     #[test]
+    fn read_permission_gate_admits_read_and_prepare_and_rejects_others() {
+        assert!(require_read(&actor()).is_ok());
+        let mut reader = actor();
+        reader.permissions = vec!["payroll.read".to_owned()];
+        assert!(require_read(&reader).is_ok());
+        let mut empty = actor();
+        empty.permissions.clear();
+        let mut unrelated = actor();
+        unrelated.permissions = vec!["people.manage".to_owned()];
+        for outsider in [&empty, &unrelated] {
+            match require_read(outsider) {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "PERMISSION_REQUIRED");
+                    assert_eq!(error.kind, FailureKind::Forbidden);
+                }
+                other => panic!("expected PERMISSION_REQUIRED refusal, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn identity_validation_rejects_incomplete_actors() {
+        assert!(identity_valid(&actor()));
+        let mut no_user = actor();
+        no_user.user_id.clear();
+        let mut no_assignment = actor();
+        no_assignment.assignment_id.clear();
+        let mut no_role = actor();
+        no_role.role.clear();
+        let mut no_company = actor();
+        no_company.company_id.clear();
+        let mut no_holding = actor();
+        no_holding.holding_id.clear();
+        let mut scoped = actor();
+        scoped.scope_kind = "branch".to_owned();
+        for incomplete in [
+            &no_user,
+            &no_assignment,
+            &no_role,
+            &no_company,
+            &no_holding,
+            &scoped,
+        ] {
+            assert!(!identity_valid(incomplete));
+        }
+    }
+
+    #[test]
     fn fingerprint_is_stable_and_input_sensitive() {
         let actor = actor();
         let first = fingerprint(&actor, "people.payroll.schedule", "grp-1", "{}");
@@ -505,10 +569,10 @@ mod tests {
 
     #[test]
     fn receipt_binding_rejects_cross_context_replay_and_keeps_valid_replay() {
-        let actor = actor();
-        let authority = authority_json(&actor);
+        let base = actor();
+        let authority = authority_json(&base);
         assert!(receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             SCHEDULE_OPERATION,
@@ -517,7 +581,7 @@ mod tests {
             Some(&authority),
         ));
         assert!(!receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             SCHEDULE_OPERATION,
@@ -526,7 +590,7 @@ mod tests {
             Some(&authority),
         ));
         assert!(!receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             "people.payroll.post",
@@ -535,7 +599,7 @@ mod tests {
             Some(&authority),
         ));
         assert!(!receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             SCHEDULE_OPERATION,
@@ -546,7 +610,7 @@ mod tests {
         let mut other = actor();
         other.company_id = "co-2".to_owned();
         assert!(!receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             SCHEDULE_OPERATION,
@@ -557,7 +621,7 @@ mod tests {
         let mut rotated = actor();
         rotated.assignment_id = "grant-2".to_owned();
         assert!(!receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             SCHEDULE_OPERATION,
@@ -566,7 +630,7 @@ mod tests {
             Some(&authority_json(&rotated)),
         ));
         assert!(!receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             SCHEDULE_OPERATION,
@@ -575,7 +639,7 @@ mod tests {
             None,
         ));
         assert!(!receipt_bound(
-            &actor,
+            &base,
             SCHEDULE_OPERATION,
             "grp-1",
             SCHEDULE_OPERATION,

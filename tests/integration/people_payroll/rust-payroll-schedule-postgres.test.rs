@@ -9,7 +9,8 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_people_payroll_server::public::payroll_schedule::{
-    PayrollScheduleCommandActor, PayrollScheduleResult, get_payroll_schedule, save_payroll_schedule,
+    PayrollScheduleCommandActor, PayrollScheduleResult, PayrollScheduleView, get_payroll_schedule,
+    save_payroll_schedule,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -116,6 +117,30 @@ async fn save_as(
 
 fn denied(
     result: &Result<PayrollScheduleResult, PgTransactionError<BusinessError>>,
+) -> (&'static str, &'static str) {
+    match result {
+        Err(PgTransactionError::Business(error)) => (error.code, error.message),
+        _ => panic!("expected an oracle denial, got {result:?}"),
+    }
+}
+
+async fn read_as(
+    pool: &DatabasePool,
+    actor: PayrollScheduleCommandActor,
+    group_id: &str,
+) -> Result<PayrollScheduleView, PgTransactionError<BusinessError>> {
+    let group_id = group_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let group_id = group_id.clone();
+            let actor = actor.clone();
+            Box::pin(async move { get_payroll_schedule(connection, &actor, &group_id).await })
+        })
+        .await
+}
+
+fn denied_view(
+    result: &Result<PayrollScheduleView, PgTransactionError<BusinessError>>,
 ) -> (&'static str, &'static str) {
     match result {
         Err(PgTransactionError::Business(error)) => (error.code, error.message),
@@ -406,6 +431,38 @@ async fn read_of_a_missing_group_keeps_the_oracle_denial() {
             missing,
             Err(PgTransactionError::Business(ref error)) if error.code == "PAY_GROUP_NOT_FOUND"
         ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn schedule_read_denies_unprivileged_actor_before_lookup() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let mut no_permission = actor();
+        no_permission.permissions.clear();
+        let mut unrelated = actor();
+        unrelated.role = "unrelated_role".to_owned();
+        unrelated.permissions = vec!["people.manage".to_owned()];
+        for outsider in [no_permission, unrelated] {
+            let existing = denied_view(&read_as(&pool, outsider.clone(), "grp-weekly").await);
+            let missing = denied_view(&read_as(&pool, outsider, "absent").await);
+            assert_eq!(
+                existing,
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                )
+            );
+            assert_eq!(missing, existing);
+        }
+        let writes: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM command_receipts)+(SELECT count(*) FROM audit_events)+(SELECT count(*) FROM outbox_events)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(writes, 0);
     })
     .await;
 }
