@@ -4,7 +4,9 @@ use sha2::{Digest, Sha256};
 
 pub const MAX_TRIES: u32 = 6;
 
-const TAG: &str = "erpx-client-outbox/v2";
+const TAG: &str = "erpx-client-outbox/v4";
+const TAG3: &str = "erpx-client-outbox/v3";
+const TAG2: &str = "erpx-client-outbox/v2";
 const MAX_TEXT: usize = 256;
 const MAX_BODY: usize = 65_536;
 
@@ -104,8 +106,46 @@ impl Draft {
     }
 
     fn hash(&self) -> String {
-        digest(&self.body)
+        let base = self.base.to_string();
+        bind(&[
+            &self.company,
+            &self.key,
+            &self.op,
+            &self.target,
+            &base,
+            &self.body,
+        ])
     }
+}
+
+fn bind(parts: &[&str]) -> String {
+    let mut text = String::new();
+    for part in parts {
+        text.push_str(&part.len().to_string());
+        text.push(':');
+        text.push_str(part);
+        text.push(';');
+    }
+    digest(&text)
+}
+
+fn seal_of(seq: u64, draft: &Draft, state: State, tries: u32, next: i64) -> String {
+    let seq = seq.to_string();
+    let base = draft.base.to_string();
+    let tries = tries.to_string();
+    let next = next.to_string();
+    bind(&[
+        &draft.company,
+        &draft.key,
+        &draft.op,
+        &draft.target,
+        &base,
+        &draft.body,
+        &seq,
+        &state.name(),
+        &tries,
+        &next,
+    ])
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +161,24 @@ pub struct Entry {
     pub state: State,
     pub tries: u32,
     pub next: i64,
+}
+
+impl Entry {
+    fn draft(&self) -> Draft {
+        Draft {
+            company: self.company.clone(),
+            key: self.key.clone(),
+            op: self.op.clone(),
+            target: self.target.clone(),
+            base: self.base,
+            body: self.body.clone(),
+        }
+    }
+
+    fn reseal(&mut self) {
+        let hash = seal_of(self.seq, &self.draft(), self.state, self.tries, self.next);
+        self.hash = hash;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -249,16 +307,33 @@ impl Outbox {
             return Err(Error::Bad);
         }
         let hash = draft.hash();
-        if let Some(found) = self.items.iter().find(|entry| entry.key == draft.key) {
-            return if found.hash == hash {
-                Ok(Queued::Again(found.seq))
-            } else {
-                Err(Error::Clash)
-            };
+        let existing = self
+            .items
+            .iter()
+            .position(|entry| entry.key == draft.key && entry.company == draft.company);
+        if let Some(index) = existing {
+            let found = &self.items[index];
+            if !matches!(
+                found.state,
+                State::Dead | State::ServerWins | State::Manual
+            ) {
+                return if found.draft().hash() == hash
+                    && found.op == draft.op
+                    && found.target == draft.target
+                    && found.base == draft.base
+                {
+                    Ok(Queued::Again(found.seq))
+                } else {
+                    Err(Error::Clash)
+                };
+            }
         }
         let seq = self.next.max(1);
-        self.next = seq + 1;
-        self.items.push(Entry {
+        self.next = seq.checked_add(1).ok_or(Error::Bad)?;
+        if let Some(index) = existing {
+            self.items.remove(index);
+        }
+        let mut entry = Entry {
             seq,
             company: draft.company,
             key: draft.key,
@@ -266,11 +341,13 @@ impl Outbox {
             target: draft.target,
             base: draft.base,
             body: draft.body,
-            hash,
+            hash: String::new(),
             state: State::Pending,
             tries: 0,
             next: now,
-        });
+        };
+        entry.reseal();
+        self.items.push(entry);
         Ok(Queued::Added(seq))
     }
 
@@ -285,11 +362,38 @@ impl Outbox {
 
     pub fn claim(&mut self, seq: u64) -> Result<(), Error> {
         let entry = self.find(seq)?;
-        if entry.state != State::Pending {
+        if entry.state != State::Pending || entry.tries > 0 {
             return Err(Error::State);
         }
         entry.state = State::Claimed;
+        entry.reseal();
         Ok(())
+    }
+
+    pub fn reclaim(&mut self, seq: u64, fact: &Fact, lease: &Lease) -> Result<Plan, Error> {
+        let mark = crate::trusted_max(self.mark, lease.checked);
+        let effective = Lease {
+            exp: lease.exp,
+            now: lease.now,
+            checked: mark,
+            company: lease.company.clone(),
+        };
+        let plan = {
+            let entry = self.get(seq).ok_or(Error::Missing)?;
+            if entry.state != State::Pending {
+                return Err(Error::State);
+            }
+            classify_leased(entry, fact, &effective)?
+        };
+        let entry = self.find(seq)?;
+        entry.state = match plan {
+            Plan::Replay => State::Claimed,
+            Plan::Server => State::ServerWins,
+            Plan::Manual => State::Manual,
+        };
+        entry.reseal();
+        self.mark = mark;
+        Ok(plan)
     }
 
     pub fn ack(&mut self, seq: u64) -> Result<(), Error> {
@@ -299,6 +403,7 @@ impl Outbox {
             State::Acked => {}
             _ => return Err(Error::State),
         }
+        entry.reseal();
         Ok(())
     }
 
@@ -317,36 +422,49 @@ impl Outbox {
             entry.state = State::Pending;
             entry.next = now.max(entry.next).saturating_add(delay(entry.tries));
         }
+        entry.reseal();
         Ok(())
     }
 
     pub fn apply(&mut self, seq: u64, plan: Plan) -> Result<(), Error> {
+        if plan == Plan::Replay {
+            self.get(seq).ok_or(Error::Missing)?;
+            return Err(Error::State);
+        }
+        self.apply_plan(seq, plan)
+    }
+
+    fn apply_plan(&mut self, seq: u64, plan: Plan) -> Result<(), Error> {
         let entry = self.find(seq)?;
         match entry.state {
             State::Pending | State::Claimed => {}
             _ => return Err(Error::State),
         }
+        let claimed = entry.tries > 0 || entry.state == State::Claimed;
         entry.state = match plan {
+            Plan::Replay if claimed => State::Claimed,
             Plan::Replay => State::Pending,
             Plan::Server => State::ServerWins,
             Plan::Manual => State::Manual,
         };
+        entry.reseal();
         Ok(())
     }
 
     pub fn settle(&mut self, seq: u64, fact: &Fact, lease: &Lease) -> Result<Plan, Error> {
-        self.mark = crate::trusted_max(self.mark, lease.checked);
+        let mark = crate::trusted_max(self.mark, lease.checked);
         let effective = Lease {
             exp: lease.exp,
             now: lease.now,
-            checked: self.mark,
+            checked: mark,
             company: lease.company.clone(),
         };
         let plan = {
             let entry = self.get(seq).ok_or(Error::Missing)?;
             classify_leased(entry, fact, &effective)?
         };
-        self.apply(seq, plan)?;
+        self.apply_plan(seq, plan)?;
+        self.mark = mark;
         Ok(plan)
     }
 
@@ -400,13 +518,19 @@ impl Outbox {
 
     pub fn parse(text: &str) -> Result<Self, Error> {
         let root: serde_json::Value = serde_json::from_str(text).map_err(|_| Error::Bad)?;
-        if root.get("tag").and_then(serde_json::Value::as_str) != Some(TAG) {
-            return Err(Error::Bad);
-        }
+        let version = match root.get("tag").and_then(serde_json::Value::as_str) {
+            Some(TAG) => 4,
+            Some(TAG3) => 3,
+            Some(TAG2) => 2,
+            _ => return Err(Error::Bad),
+        };
         let next = root
             .get("next")
             .and_then(serde_json::Value::as_u64)
             .ok_or(Error::Bad)?;
+        if next == u64::MAX {
+            return Err(Error::Bad);
+        }
         let mark = match root.get("mark") {
             None | Some(serde_json::Value::Null) => None,
             Some(value) => Some(
@@ -422,12 +546,17 @@ impl Outbox {
             .ok_or(Error::Bad)?;
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {
-            items.push(parse_entry(row)?);
+            items.push(parse_entry(row, version)?);
         }
         for (index, entry) in items.iter().enumerate() {
+            let dup = if version == 2 {
+                items[..index].iter().any(|seen| seen.key == entry.key)
+            } else {
+                items[..index].iter().any(|seen| seen.key == entry.key && seen.company == entry.company)
+            };
             if entry.seq == 0
                 || items[..index].iter().any(|seen| seen.seq == entry.seq)
-                || items[..index].iter().any(|seen| seen.key == entry.key)
+                || dup
                 || (index > 0 && entry.seq <= items[index - 1].seq)
                 || entry.seq >= next.max(1)
             {
@@ -435,15 +564,20 @@ impl Outbox {
             }
         }
         for entry in &mut items {
-            if entry.state == State::Claimed {
+            if version < 4 {
+                if matches!(entry.state, State::Pending | State::Claimed) {
+                    entry.state = State::Manual;
+                }
+            } else if entry.state == State::Claimed {
                 entry.state = State::Pending;
             }
+            entry.reseal();
         }
         Ok(Self { items, next, mark })
     }
 }
 
-fn parse_entry(row: &serde_json::Value) -> Result<Entry, Error> {
+fn parse_entry(row: &serde_json::Value, version: u8) -> Result<Entry, Error> {
     let field = |name: &str| row.get(name).ok_or(Error::Bad);
     let text = |name: &str| -> Result<String, Error> {
         field(name)?
@@ -460,20 +594,28 @@ fn parse_entry(row: &serde_json::Value) -> Result<Entry, Error> {
         base: field("base")?.as_i64().ok_or(Error::Bad)?,
         body: body.clone(),
     };
-    if !draft.valid() || text("hash")? != draft.hash() {
-        return Err(Error::Bad);
-    }
     let tries = field("tries")?.as_u64().ok_or(Error::Bad)?;
     if tries > u64::from(MAX_TRIES) {
         return Err(Error::Bad);
     }
+    let tries = tries as u32;
     let next = field("next")?.as_i64().ok_or(Error::Bad)?;
     if next < 0 {
         return Err(Error::Bad);
     }
-    let hash = draft.hash();
+    let seq = field("seq")?.as_u64().ok_or(Error::Bad)?;
+    let state = State::from_name(&text("state")?).ok_or(Error::Bad)?;
+    let want = match version {
+        2 => digest(&body),
+        3 => draft.hash(),
+        _ => seal_of(seq, &draft, state, tries, next),
+    };
+    if !draft.valid() || text("hash")? != want {
+        return Err(Error::Bad);
+    }
+    let hash = seal_of(seq, &draft, state, tries, next);
     Ok(Entry {
-        seq: field("seq")?.as_u64().ok_or(Error::Bad)?,
+        seq,
         company: draft.company,
         key: draft.key,
         op: draft.op,
@@ -481,8 +623,8 @@ fn parse_entry(row: &serde_json::Value) -> Result<Entry, Error> {
         base: draft.base,
         body,
         hash,
-        state: State::from_name(&text("state")?).ok_or(Error::Bad)?,
-        tries: tries as u32,
+        state,
+        tries,
         next,
     })
 }
@@ -526,6 +668,15 @@ mod tests {
             now,
             checked,
             company: None,
+        }
+    }
+
+    fn grant() -> Lease {
+        Lease {
+            exp: Some(1_000_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-acme".to_owned()),
         }
     }
 
@@ -627,7 +778,10 @@ mod tests {
         let mut outbox = seeded();
         let mut now = 1_000;
         for (tries, wait) in [(1, 2_000_i64), (2, 4_000), (3, 8_000), (4, 16_000), (5, 32_000)] {
-            assert_eq!(outbox.claim(1), Ok(()));
+            assert_eq!(
+                outbox.reclaim(1, &fact(3, false, false, true), &grant()),
+                Ok(Plan::Replay)
+            );
             assert_eq!(outbox.fail(1, now), Ok(()));
             let entry = outbox.get(1).unwrap();
             assert_eq!(entry.tries, tries);
@@ -637,7 +791,10 @@ mod tests {
             assert_eq!(outbox.due(now + wait, 10), vec![1, 2]);
             now += wait;
         }
-        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(
+            outbox.reclaim(1, &fact(3, false, false, true), &grant()),
+            Ok(Plan::Replay)
+        );
         assert_eq!(outbox.fail(1, now), Ok(()));
         let entry = outbox.get(1).unwrap();
         assert_eq!(entry.tries, MAX_TRIES);
@@ -743,6 +900,58 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_grant_loss_goes_to_manual_once_without_resend() {
+        let mut outbox = seeded();
+        outbox.add(draft("k3", 3, "{}"), 100).unwrap();
+        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(outbox.fail(1, 1_000), Ok(()));
+        let before = outbox.get(1).unwrap().clone();
+        assert_eq!(before.tries, 1);
+        assert_eq!(before.state, State::Pending);
+        assert_eq!(outbox.claim(1), Err(Error::State));
+        let live = fact(3, false, false, true);
+        assert_eq!(classify(&before, &live), Ok(Plan::Replay));
+        let expired = Lease {
+            exp: Some(100),
+            now: Some(200),
+            checked: Some(200),
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(outbox.reclaim(1, &live, &expired), Ok(Plan::Manual));
+        let after = outbox.get(1).unwrap();
+        assert_eq!(after.state, State::Manual);
+        assert_eq!(after.seq, before.seq);
+        assert_eq!(after.company, before.company);
+        assert_eq!(after.key, before.key);
+        assert_eq!(after.op, before.op);
+        assert_eq!(after.target, before.target);
+        assert_eq!(after.base, before.base);
+        assert_eq!(after.body, before.body);
+        assert_eq!(after.draft().hash(), before.draft().hash());
+        assert_eq!(after.tries, before.tries);
+        assert_eq!(outbox.reclaim(1, &live, &grant()), Err(Error::State));
+        assert_eq!(outbox.claim(1), Err(Error::State));
+        assert!(!outbox.due(i64::MAX, 10).contains(&1));
+        assert_eq!(outbox.claim(2), Ok(()));
+        assert_eq!(outbox.fail(2, 1_000), Ok(()));
+        let other = Lease {
+            exp: Some(1_000_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-other".to_owned()),
+        };
+        assert_eq!(outbox.reclaim(2, &live, &other), Ok(Plan::Manual));
+        assert_eq!(outbox.get(2).unwrap().state, State::Manual);
+        assert_eq!(outbox.claim(3), Ok(()));
+        assert_eq!(outbox.fail(3, 1_000), Ok(()));
+        assert_eq!(outbox.reclaim(3, &live, &grant()), Ok(Plan::Replay));
+        assert_eq!(outbox.get(3).unwrap().state, State::Claimed);
+        assert_eq!(outbox.reclaim(3, &live, &grant()), Err(Error::State));
+        assert_eq!(outbox.ack(3), Ok(()));
+        assert_eq!(outbox.get(3).unwrap().state, State::Acked);
+    }
+
+    #[test]
     fn legacy_fact_literal_still_compiles_and_classifies() {
         let outbox = seeded();
         let entry = outbox.get(1).unwrap();
@@ -789,6 +998,105 @@ mod tests {
             Ok(Plan::Manual)
         );
         assert_eq!(outbox.get(2).unwrap().state, State::Manual);
+    }
+
+    #[test]
+    fn settle_on_retry_replays_to_claimed_without_stranding_pending() {
+        let mut outbox = seeded();
+        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(outbox.fail(1, 1_000), Ok(()));
+        assert_eq!(outbox.get(1).unwrap().tries, 1);
+        assert_eq!(
+            outbox.settle(1, &fact(3, false, false, true), &grant()),
+            Ok(Plan::Replay)
+        );
+        let entry = outbox.get(1).unwrap();
+        assert_eq!(entry.state, State::Claimed);
+        assert_eq!(entry.tries, 1);
+        assert!(!outbox.due(i64::MAX, 10).contains(&1));
+        assert_eq!(
+            outbox.settle(1, &fact(3, false, false, true), &grant()),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(outbox.get(1).unwrap().state, State::Claimed);
+        assert_eq!(outbox.ack(1), Ok(()));
+        assert_eq!(
+            outbox.settle(2, &fact(3, false, false, true), &grant()),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(outbox.get(2).unwrap().state, State::Pending);
+        assert_eq!(outbox.claim(2), Ok(()));
+    }
+
+    #[test]
+    fn public_apply_replay_needs_leased_settle_or_reclaim() {
+        let mut outbox = seeded();
+        assert_eq!(outbox.apply(1, Plan::Replay), Err(Error::State));
+        assert_eq!(outbox.get(1).unwrap().state, State::Pending);
+        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(outbox.apply(1, Plan::Replay), Err(Error::State));
+        assert_eq!(outbox.get(1).unwrap().state, State::Claimed);
+        assert_eq!(outbox.fail(1, 1_000), Ok(()));
+        assert_eq!(outbox.apply(1, Plan::Replay), Err(Error::State));
+        assert_eq!(outbox.get(1).unwrap().state, State::Pending);
+        assert_eq!(outbox.get(1).unwrap().tries, 1);
+        assert_eq!(outbox.apply(99, Plan::Replay), Err(Error::Missing));
+        assert_eq!(
+            outbox.reclaim(1, &fact(3, false, false, true), &grant()),
+            Ok(Plan::Replay)
+        );
+        assert_eq!(outbox.get(1).unwrap().state, State::Claimed);
+        assert_eq!(outbox.apply(2, Plan::Manual), Ok(()));
+        assert_eq!(outbox.get(2).unwrap().state, State::Manual);
+    }
+
+    #[test]
+    fn failed_settle_and_reclaim_do_not_advance_watermark() {
+        let mut outbox = seeded();
+        let live = fact(3, false, false, true);
+        let bogus = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(500),
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(outbox.settle(99, &live, &bogus), Err(Error::Missing));
+        assert_eq!(outbox.reclaim(99, &live, &bogus), Err(Error::Missing));
+        assert_eq!(
+            outbox.settle(1, &fact(-1, false, false, true), &bogus),
+            Err(Error::Bad)
+        );
+        assert_eq!(outbox.mark, None);
+        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(outbox.reclaim(1, &live, &bogus), Err(Error::State));
+        assert_eq!(outbox.mark, None);
+        assert_eq!(outbox.fail(1, 1_000), Ok(()));
+        let valid = Lease {
+            exp: Some(100),
+            now: Some(50),
+            checked: None,
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(outbox.settle(1, &live, &valid), Ok(Plan::Replay));
+        assert_eq!(outbox.get(1).unwrap().state, State::Claimed);
+        assert_eq!(outbox.mark, None);
+        let checked = Lease {
+            exp: Some(100),
+            now: Some(50),
+            checked: Some(60),
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(outbox.settle(1, &live, &checked), Ok(Plan::Replay));
+        assert_eq!(outbox.mark, Some(60));
+        let stale = Lease {
+            exp: Some(55),
+            now: Some(10),
+            checked: None,
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(outbox.settle(1, &live, &stale), Ok(Plan::Manual));
+        assert_eq!(outbox.get(1).unwrap().state, State::Manual);
+        assert_eq!(outbox.mark, Some(60));
     }
 
     #[test]
@@ -839,6 +1147,45 @@ mod tests {
     }
 
     #[test]
+    fn same_key_in_other_company_is_independent_after_window_switch() {
+        let store = MemStore::new();
+        let mut win_a = Outbox::new();
+        win_a.add(draft("k1", 3, "{}"), 100).unwrap();
+        win_a.save(&store).unwrap();
+        let mut win_b = Outbox::load(&store).unwrap();
+        let other = Draft::new("co-other", "k1", "sale.upsert", "sale-1", 3, "{}").unwrap();
+        assert_eq!(win_b.add(other, 100), Ok(Queued::Added(2)));
+        let other_again = Draft::new("co-other", "k1", "sale.upsert", "sale-1", 3, "{}").unwrap();
+        assert_eq!(win_b.add(other_again, 100), Ok(Queued::Again(2)));
+        let other_clash = Draft::new("co-other", "k1", "sale.upsert", "sale-1", 3, r#"{"x":9}"#).unwrap();
+        assert_eq!(win_b.add(other_clash, 100), Err(Error::Clash));
+        let wrong_target = Draft::new("co-acme", "k1", "sale.upsert", "sale-9", 3, "{}").unwrap();
+        assert_eq!(win_b.add(wrong_target, 100), Err(Error::Clash));
+        assert_eq!(win_b.len(), 2);
+        win_b.save(&store).unwrap();
+        let mut win_c = Outbox::load(&store).unwrap();
+        assert_eq!(win_c.len(), 2);
+        let live_fact = fact(3, false, false, true);
+        let acme_lease = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-acme".to_owned()),
+        };
+        let other_lease = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-other".to_owned()),
+        };
+        assert_eq!(win_c.settle(2, &live_fact, &acme_lease), Ok(Plan::Manual));
+        assert_eq!(win_c.settle(1, &live_fact, &other_lease), Ok(Plan::Manual));
+        let mut win_d = Outbox::load(&store).unwrap();
+        assert_eq!(win_d.settle(1, &live_fact, &acme_lease), Ok(Plan::Replay));
+        assert_eq!(win_d.settle(2, &live_fact, &other_lease), Ok(Plan::Replay));
+    }
+
+    #[test]
     fn apply_moves_entries_to_terminal_states() {
         let mut outbox = seeded();
         assert_eq!(outbox.apply(99, Plan::Replay), Err(Error::Missing));
@@ -858,7 +1205,10 @@ mod tests {
         let mut outbox = seeded();
         assert_eq!(outbox.claim(2), Ok(()));
         assert_eq!(outbox.fail(2, 500), Ok(()));
-        assert_eq!(outbox.claim(2), Ok(()));
+        assert_eq!(
+            outbox.reclaim(2, &fact(3, false, false, true), &grant()),
+            Ok(Plan::Replay)
+        );
         let text = outbox.text();
         let restored = Outbox::parse(&text).unwrap();
         assert_eq!(restored.len(), 2);
@@ -868,8 +1218,11 @@ mod tests {
         assert_eq!(got.state, State::Pending);
         assert_eq!(got.tries, want.tries);
         assert_eq!(got.next, want.next);
-        assert_eq!(got.hash, want.hash);
-        assert_eq!(restored.text(), text.replace("\"claimed\"", "\"pending\""));
+        assert_ne!(got.hash, want.hash);
+        let mut resealed = got.clone();
+        resealed.reseal();
+        assert_eq!(resealed.hash, got.hash);
+        assert_eq!(Outbox::parse(&restored.text()).unwrap(), restored);
         let mut again = restored;
         assert_eq!(again.add(draft("k3", 0, "{}"), 0), Ok(Queued::Added(3)));
     }
@@ -883,6 +1236,29 @@ mod tests {
         let tampered = text.replace(r#"{\"a\":1}"#, r#"{\"a\":2}"#);
         assert_ne!(tampered, text);
         assert_eq!(Outbox::parse(&tampered), Err(Error::Bad));
+        let company = text.replace("co-acme", "co-other");
+        assert_ne!(company, text);
+        assert_eq!(Outbox::parse(&company), Err(Error::Bad));
+        let base = text.replace("\"base\":3", "\"base\":999");
+        assert_ne!(base, text);
+        assert_eq!(Outbox::parse(&base), Err(Error::Bad));
+        let op = text.replace("sale.upsert", "sale.delete");
+        assert_ne!(op, text);
+        assert_eq!(Outbox::parse(&op), Err(Error::Bad));
+        let target = text.replace("sale-1", "sale-9");
+        assert_ne!(target, text);
+        assert_eq!(Outbox::parse(&target), Err(Error::Bad));
+        let state = text.replace("\"pending\"", "\"manual\"");
+        assert_ne!(state, text);
+        assert_eq!(Outbox::parse(&state), Err(Error::Bad));
+        let tries = text.replace("\"tries\":0", "\"tries\":1");
+        assert_ne!(tries, text);
+        assert_eq!(Outbox::parse(&tries), Err(Error::Bad));
+        let due_at = text.replace("\"next\":100", "\"next\":101");
+        assert_ne!(due_at, text);
+        assert_eq!(Outbox::parse(&due_at), Err(Error::Bad));
+        let old_tag = text.replace(TAG, "erpx-client-outbox/v2");
+        assert_eq!(Outbox::parse(&old_tag), Err(Error::Bad));
         let dup = text.replace("\"k2\"", "\"k1\"");
         assert_eq!(Outbox::parse(&dup), Err(Error::Bad));
         let shrunk = text.replace("\"next\":3", "\"next\":2");
@@ -892,6 +1268,256 @@ mod tests {
         let negative = text.replace("\"next\":100", "\"next\":-1");
         assert_ne!(negative, text);
         assert_eq!(Outbox::parse(&negative), Err(Error::Bad));
+    }
+
+    fn v2_fixture() -> String {
+        r##"{"tag":"erpx-client-outbox/v2","next":4,"mark":50,"items":[{"seq":1,"company":"co-acme","key":"k1","op":"sale.upsert","target":"sale-1","base":3,"body":"{\"a\":1}","hash":"015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862","state":"pending","tries":0,"next":100},{"seq":2,"company":"co-acme","key":"k2","op":"sale.upsert","target":"sale-1","base":3,"body":"{\"b\":2}","hash":"0ab1a6d394cd30195f0642b67ae1180c375ffadf5dd7f39c390668b5fdb6da93","state":"claimed","tries":1,"next":2100},{"seq":3,"company":"co-acme","key":"k3","op":"sale.upsert","target":"sale-1","base":3,"body":"{}","hash":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","state":"acked","tries":0,"next":100}]}"##.to_owned()
+    }
+
+    #[test]
+    fn v2_entries_migrate_to_manual_without_replay_or_trusted_settle() {
+        let mut migrated = Outbox::parse(&v2_fixture()).unwrap();
+        assert_eq!(migrated.mark, Some(50));
+        assert_eq!(migrated.len(), 3);
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(2).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(3).unwrap().state, State::Acked);
+        let kept = migrated.get(2).unwrap().clone();
+        assert_eq!(kept.company, "co-acme");
+        assert_eq!(kept.key, "k2");
+        assert_eq!(kept.op, "sale.upsert");
+        assert_eq!(kept.target, "sale-1");
+        assert_eq!(kept.base, 3);
+        assert_eq!(kept.body, r#"{"b":2}"#);
+        assert_eq!(kept.tries, 1);
+        assert_eq!(kept.next, 2100);
+        let entry = migrated.get(1).unwrap();
+        assert_ne!(
+            entry.hash,
+            "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+        );
+        assert_ne!(entry.hash, draft("k1", 3, r#"{"a":1}"#).hash());
+        assert_eq!(
+            entry.hash,
+            seal_of(entry.seq, &entry.draft(), entry.state, entry.tries, entry.next)
+        );
+        let text = migrated.text();
+        assert!(text.contains(TAG));
+        assert!(!text.contains(TAG2));
+        assert_eq!(Outbox::parse(&text).unwrap(), migrated);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+        assert_eq!(migrated.claim(1), Err(Error::State));
+        assert_eq!(migrated.claim(2), Err(Error::State));
+        assert_eq!(
+            classify(migrated.get(1).unwrap(), &fact(3, false, false, true)),
+            Err(Error::State)
+        );
+        let lease = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(
+            migrated.settle(1, &fact(3, false, false, true), &lease),
+            Err(Error::State)
+        );
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+        assert_eq!(
+            migrated.add(draft("k4", 3, "{}"), 100),
+            Ok(Queued::Added(4))
+        );
+        assert_eq!(migrated.due(i64::MAX, 10), vec![4]);
+    }
+
+    #[test]
+    fn v2_company_tamper_stays_quarantined_in_manual() {
+        let fixture = v2_fixture().replace("co-acme", "co-other");
+        let mut migrated = Outbox::parse(&fixture).unwrap();
+        assert_eq!(migrated.get(1).unwrap().company, "co-other");
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(2).unwrap().state, State::Manual);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+        for company in ["co-other", "co-acme"] {
+            let lease = Lease {
+                exp: Some(1_000),
+                now: Some(10),
+                checked: Some(10),
+                company: Some(company.to_owned()),
+            };
+            assert_eq!(
+                migrated.settle(1, &fact(3, false, false, true), &lease),
+                Err(Error::State)
+            );
+        }
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+    }
+
+    #[test]
+    fn v2_store_upgrade_preserves_pending_and_denied_after_resave() {
+        let denied = r##"{"seq":4,"company":"co-acme","key":"k4","op":"sale.upsert","target":"sale-1","base":3,"body":"{\"d\":4}","hash":"6c85e6eeb8afd62135daab1df50380e6b116293be22d4fdd91f1bcf11912df8e","state":"dead","tries":6,"next":100},{"seq":5,"company":"co-acme","key":"k5","op":"sale.upsert","target":"sale-1","base":3,"body":"{\"e\":5}","hash":"a7a117c48df42890649712d49619c13afed4ec25f5748a10989e1ec140d09dc5","state":"server-wins","tries":0,"next":100},{"seq":6,"company":"co-other","key":"k6","op":"sale.upsert","target":"sale-1","base":3,"body":"{\"f\":6}","hash":"918be11a4e6289a4313c36b821737808ab938c64c722cf71572e8fd1aafb8e65","state":"manual","tries":2,"next":300},{"seq":7,"company":"co-other","key":"k7","op":"sale.upsert","target":"sale-1","base":3,"body":"{\"g\":7}","hash":"814e41b156cb71e51a3ea80bc7f8da78e34ecddd03a4d81aa4f3e45aaa461b3c","state":"pending","tries":3,"next":700}"##;
+        let mut text = v2_fixture().replace("\"next\":4", "\"next\":8");
+        text.pop();
+        text.pop();
+        text.push(',');
+        text.push_str(denied);
+        text.push_str("]}");
+        let store = MemStore::new();
+        store.write(&text).unwrap();
+        let migrated = Outbox::load(&store).unwrap();
+        assert_eq!(migrated.mark, Some(50));
+        assert_eq!(migrated.len(), 7);
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(2).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(3).unwrap().state, State::Acked);
+        assert_eq!(migrated.get(4).unwrap().state, State::Dead);
+        assert_eq!(migrated.get(4).unwrap().tries, MAX_TRIES);
+        assert_eq!(migrated.get(5).unwrap().state, State::ServerWins);
+        let kept = migrated.get(6).unwrap();
+        assert_eq!(kept.company, "co-other");
+        assert_eq!(kept.body, r#"{"f":6}"#);
+        assert_eq!(kept.tries, 2);
+        assert_eq!(kept.next, 300);
+        assert_eq!(migrated.get(7).unwrap().company, "co-other");
+        assert_eq!(migrated.get(7).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(7).unwrap().tries, 3);
+        assert_eq!(migrated.get(7).unwrap().next, 700);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+        migrated.save(&store).unwrap();
+        let saved = store.read().unwrap();
+        assert!(saved.contains(TAG));
+        assert!(!saved.contains(TAG2));
+        assert_eq!(Outbox::load(&store).unwrap(), migrated);
+        let owner_lease = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-other".to_owned()),
+        };
+        let mut migrated = migrated;
+        assert_eq!(
+            migrated.settle(7, &fact(3, false, false, true), &owner_lease),
+            Err(Error::State)
+        );
+        assert_eq!(migrated.get(7).unwrap().state, State::Manual);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+        let tampered = saved.replace("co-other", "co-acme");
+        assert_ne!(tampered, saved);
+        let corrupt = MemStore::new();
+        corrupt.write(&tampered).unwrap();
+        assert_eq!(Outbox::load(&corrupt), Err(Error::Bad));
+        assert_eq!(corrupt.read(), Some(tampered));
+    }
+
+    #[test]
+    fn v2_migration_rejects_malformed_and_forged_tags() {
+        let fixture = v2_fixture();
+        let body = fixture.replace(r#"{\"a\":1}"#, r#"{\"a\":2}"#);
+        assert_ne!(body, fixture);
+        assert_eq!(Outbox::parse(&body), Err(Error::Bad));
+        let hash = fixture.replace("015abd7f", "015abd7e");
+        assert_ne!(hash, fixture);
+        assert_eq!(Outbox::parse(&hash), Err(Error::Bad));
+        assert_eq!(Outbox::parse(&fixture.replace(TAG2, TAG)), Err(Error::Bad));
+        assert_eq!(
+            Outbox::parse(&fixture.replace("\"k2\"", "\"k1\"")),
+            Err(Error::Bad)
+        );
+        assert_eq!(
+            Outbox::parse(&fixture.replace("\"company\":\"co-acme\",", "")),
+            Err(Error::Bad)
+        );
+        assert_eq!(
+            Outbox::parse(&fixture.replace("\"tries\":1", "\"tries\":7")),
+            Err(Error::Bad)
+        );
+        assert_eq!(
+            Outbox::parse(&fixture.replace("\"claimed\"", "\"?w\"")),
+            Err(Error::Bad)
+        );
+        assert_eq!(
+            Outbox::parse(&fixture.replace("\"mark\":50", "\"mark\":-1")),
+            Err(Error::Bad)
+        );
+        let downgraded = seeded().text().replace(TAG, TAG2);
+        assert_eq!(Outbox::parse(&downgraded), Err(Error::Bad));
+        let store = MemStore::new();
+        store.write(&downgraded).unwrap();
+        assert_eq!(Outbox::load(&store), Err(Error::Bad));
+        assert_eq!(store.read(), Some(downgraded));
+    }
+
+    #[test]
+    fn v3_entries_quarantine_like_v2_and_v4_state_tamper_is_rejected() {
+        let first = draft("k1", 3, r#"{"a":1}"#);
+        let second = draft("k2", 3, r#"{"b":2}"#);
+        let text = serde_json::json!({
+            "tag": TAG3,
+            "next": 3,
+            "mark": 50,
+            "items": [
+                {
+                    "seq": 1,
+                    "company": "co-acme",
+                    "key": "k1",
+                    "op": "sale.upsert",
+                    "target": "sale-1",
+                    "base": 3,
+                    "body": r#"{"a":1}"#,
+                    "hash": first.hash(),
+                    "state": "pending",
+                    "tries": 0,
+                    "next": 100,
+                },
+                {
+                    "seq": 2,
+                    "company": "co-acme",
+                    "key": "k2",
+                    "op": "sale.upsert",
+                    "target": "sale-1",
+                    "base": 3,
+                    "body": r#"{"b":2}"#,
+                    "hash": second.hash(),
+                    "state": "claimed",
+                    "tries": 1,
+                    "next": 2100,
+                },
+            ],
+        })
+        .to_string();
+        let mut migrated = Outbox::parse(&text).unwrap();
+        assert_eq!(migrated.mark, Some(50));
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        assert_eq!(migrated.get(2).unwrap().state, State::Manual);
+        assert!(migrated.due(i64::MAX, 10).is_empty());
+        assert_eq!(migrated.claim(1), Err(Error::State));
+        let lease = Lease {
+            exp: Some(1_000),
+            now: Some(10),
+            checked: Some(10),
+            company: Some("co-acme".to_owned()),
+        };
+        assert_eq!(
+            migrated.settle(1, &fact(3, false, false, true), &lease),
+            Err(Error::State)
+        );
+        assert_eq!(migrated.get(1).unwrap().state, State::Manual);
+        let saved = migrated.text();
+        assert!(saved.contains(TAG));
+        assert!(!saved.contains(TAG3));
+        assert_eq!(Outbox::parse(&saved).unwrap(), migrated);
+        let flipped = saved.replace("\"manual\"", "\"pending\"");
+        assert_ne!(flipped, saved);
+        assert_eq!(Outbox::parse(&flipped), Err(Error::Bad));
+        let tries = saved.replace("\"tries\":0", "\"tries\":1");
+        assert_ne!(tries, saved);
+        assert_eq!(Outbox::parse(&tries), Err(Error::Bad));
+        let due_at = saved.replace("\"next\":100", "\"next\":101");
+        assert_ne!(due_at, saved);
+        assert_eq!(Outbox::parse(&due_at), Err(Error::Bad));
+        assert_eq!(migrated.add(draft("k3", 0, "{}"), 0), Ok(Queued::Added(3)));
     }
 
     #[test]
@@ -909,6 +1535,72 @@ mod tests {
             loaded.add(draft("k1", 3, r#"{"a":1}"#), 300),
             Ok(Queued::Again(1))
         );
+    }
+
+    #[test]
+    fn terminal_entry_can_be_resubmitted_as_fresh_pending() {
+        let mut outbox = seeded();
+        assert_eq!(outbox.claim(1), Ok(()));
+        assert_eq!(
+            outbox.add(draft("k1", 3, r#"{"a":1}"#), 200),
+            Ok(Queued::Again(1))
+        );
+        assert_eq!(
+            outbox.add(draft("k1", 3, r#"{"a":9}"#), 200),
+            Err(Error::Clash)
+        );
+        assert_eq!(outbox.apply(1, Plan::Manual), Ok(()));
+        assert_eq!(
+            outbox.add(draft("k1", 3, r#"{"a":1}"#), 200),
+            Ok(Queued::Added(3))
+        );
+        assert_eq!(outbox.get(1), None);
+        assert_eq!(outbox.get(3).unwrap().state, State::Pending);
+        assert_eq!(outbox.get(3).unwrap().next, 200);
+        assert_eq!(outbox.apply(3, Plan::Server), Ok(()));
+        assert_eq!(
+            outbox.add(draft("k1", 4, r#"{"a":2}"#), 300),
+            Ok(Queued::Added(4))
+        );
+        assert_eq!(outbox.get(3), None);
+        assert_eq!(outbox.get(4).unwrap().body, r#"{"a":2}"#);
+        let mut now = 1_000;
+        for _ in 0..MAX_TRIES {
+            assert_eq!(
+                outbox.reclaim(4, &fact(3, false, false, true), &grant()),
+                Ok(Plan::Replay)
+            );
+            assert_eq!(outbox.fail(4, now), Ok(()));
+            now += 100_000;
+        }
+        assert_eq!(outbox.get(4).unwrap().state, State::Dead);
+        assert_eq!(
+            outbox.add(draft("k1", 4, r#"{"a":2}"#), 500),
+            Ok(Queued::Added(5))
+        );
+        assert_eq!(outbox.get(4), None);
+        assert_eq!(outbox.get(5).unwrap().state, State::Pending);
+        assert_eq!(outbox.len(), 2);
+    }
+
+    #[test]
+    fn parse_and_add_reject_seq_overflow() {
+        let empty = format!(
+            r#"{{"tag":"{TAG}","next":{},"mark":null,"items":[]}}"#,
+            u64::MAX
+        );
+        assert_eq!(Outbox::parse(&empty), Err(Error::Bad));
+        let nearly = seeded()
+            .text()
+            .replace("\"next\":3", &format!("\"next\":{}", u64::MAX - 1));
+        let mut outbox = Outbox::parse(&nearly).unwrap();
+        assert_eq!(
+            outbox.add(draft("k3", 0, "{}"), 0),
+            Ok(Queued::Added(u64::MAX - 1))
+        );
+        assert_eq!(outbox.add(draft("k4", 0, "{}"), 0), Err(Error::Bad));
+        assert_eq!(outbox.len(), 3);
+        assert!(outbox.get(u64::MAX - 1).is_some());
     }
 
     #[test]
