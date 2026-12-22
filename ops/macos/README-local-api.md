@@ -595,13 +595,15 @@ Treat a joined device as unverified until that check passes.
   (`... version unverified (python3 missing on PATH ...)` /
   `... version unverified (python3 interpreter failure ...)` /
   `... has no version 1`).
-- `--revoke-lan` refuses to stamp — the message names the exact failed
-  check (`python3` missing, symlinked or missing data home/config,
-  config mode other than `0600`, config owned by another uid,
-  `dataHome` mismatch, LAN sharing not enabled with no LAN fields, a
-  sharing-off config carrying LAN fields refused as `... is not a
-  valid owned Local document; refusing to stamp ...`, or malformed
-  config).
+- `--revoke-lan` refuses to stamp — the shell-level refusals name the
+  failed check (`python3` missing, symlinked or missing data
+  home/config, config mode other than `0600`, config owned by another
+  uid, or LAN sharing not enabled with no LAN fields). A `dataHome`
+  mismatch, malformed config (invalid, duplicate-key, or non-object
+  JSON), invalid LAN fields, orphan LAN fields on a sharing-off
+  config, and a broken `python3` interpreter all share `... is not a
+  valid owned Local document; refusing to stamp ...` and must be
+  inspected manually in the config.
   Fix that item and preview with `--revoke-lan --dry-run` before
   re-running; a sharing-off config needs LAN enabled at install time
   (a new data home when the preserved `private.json` has no LAN
