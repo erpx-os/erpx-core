@@ -25158,6 +25158,33 @@ mod tests {
         assert_eq!(pos_record(&rows[11], "other"), None);
     }
 
+    #[derive(Clone, PartialEq, Props)]
+    struct PosDayRootProps {
+        port: PosPort,
+        slug: String,
+    }
+
+    fn pos_day_root(props: PosDayRootProps) -> Element {
+        rsx! { PosPanel { port: props.port, slug: props.slug, record: None } }
+    }
+
+    #[test]
+    fn pos_panel_day_close_opens_the_report_form() {
+        let port = erpx_pos_product_ui::HttpPosPort::new(
+            "https://localhost:57325", "local", Vec::new(), FailTransport,
+        );
+        let mut live = PanelLive::start(
+            pos_day_root,
+            PosDayRootProps {
+                port: PosPort(Arc::new(port)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(!live.text().contains("Load day report"));
+        live.click("Open day close");
+        assert!(live.text().contains("Load day report"), "{}", live.text());
+    }
+
     #[test]
     fn pos_panel_mounts_front_desk_record_for_typed_selection() {
         let source = include_str!("foundation.rs");

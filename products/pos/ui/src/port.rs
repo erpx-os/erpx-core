@@ -124,6 +124,7 @@ pub struct Ticket {
     pub shifts: Vec<Shift>,
     pub version: i64,
     pub can_sell: bool,
+    pub can_read: bool,
     pub can_approve: bool,
     pub room_charge_enabled: bool,
     pub refunds: Vec<Refund>,
@@ -466,6 +467,116 @@ pub struct StartupPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductEntryChoice {
+    pub product_id: String,
+    pub href: String,
+    pub holding_slug: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductEntryHolding {
+    pub holding_slug: String,
+    pub origin: String,
+}
+
+fn entry_slug_ok(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+}
+
+fn entry_origin(value: &str) -> Option<String> {
+    let rest = value.get(8..).filter(|_| {
+        value
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    })?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let pathname = rest.get(authority.len()..).unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || rest.contains('?')
+        || rest.contains('#')
+        || !matches!(pathname, "" | "/")
+    {
+        return None;
+    }
+    Some(format!("https://{authority}"))
+}
+
+pub fn direct_product_entry_href(
+    host: &str,
+    choices: &[ProductEntryChoice],
+    holding: Option<&ProductEntryHolding>,
+) -> Option<String> {
+    if host.is_empty()
+        || matches!(
+            host,
+            "apps" | "admin" | "account" | "booking" | "portal" | "legal-portal" | "forms"
+        )
+    {
+        return None;
+    }
+    let [choice] = choices else {
+        return None;
+    };
+    if choice.product_id != host || !entry_slug_ok(&choice.holding_slug) {
+        return None;
+    }
+    let expected_origin = match holding {
+        Some(holding) => {
+            if !entry_slug_ok(&holding.holding_slug)
+                || holding.holding_slug != choice.holding_slug
+            {
+                return None;
+            }
+            Some(entry_origin(&holding.origin)?)
+        }
+        None => None,
+    };
+    let href = &choice.href;
+    if href.is_empty()
+        || href.chars().count() > 4096
+        || href.starts_with("//")
+        || href
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '\\' || ch.is_control() || ch == '\u{7f}')
+    {
+        return None;
+    }
+    if let Some(path) = href.strip_prefix('/') {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        if path.is_empty() {
+            return None;
+        }
+        return Some(href.clone());
+    }
+    if let Some(rest) = href.get(8..).filter(|_| {
+        href.get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    }) {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty() || authority.contains('@') {
+            return None;
+        }
+        if let Some(expected) = &expected_origin {
+            if !format!("https://{authority}").eq_ignore_ascii_case(expected) {
+                return None;
+            }
+        }
+        return Some(href.clone());
+    }
+    let head = href.split(['/', '?', '#']).next().unwrap_or_default();
+    if head.contains(':') || expected_origin.is_some() || head.is_empty() {
+        return None;
+    }
+    Some(href.clone())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InitialWarehouse {
     pub id: String,
     pub name: String,
@@ -533,6 +644,289 @@ pub struct InitialPage {
     pub branches: Vec<(String, String)>,
     pub products: Vec<InitialProduct>,
     pub record: Option<InitialRecord>,
+}
+
+pub const CASHIER_RECORD_KINDS: [&str; 5] = [
+    "pos_sale",
+    "pos_shift",
+    "pos_receipt",
+    "pos_day_report",
+    "pos_initial_stock",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CashierRecordTarget {
+    Sale,
+    Shift,
+    Receipt,
+    DayReport,
+    InitialStock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CashierRecord {
+    Sale(Ticket),
+    Shift(Shift),
+    Receipt(ReceiptSnapshot),
+    DayReport(DayClose, Option<DayReport>),
+    InitialStock(InitialPage),
+}
+
+pub fn cashier_record_target(
+    app: &str,
+    kind: &str,
+    section: &str,
+) -> Result<CashierRecordTarget, PosError> {
+    if app != "pos" || !(section.is_empty() || section == "overview") {
+        return Err(PosError::NotFound);
+    }
+    match kind {
+        "pos_sale" => Ok(CashierRecordTarget::Sale),
+        "pos_shift" => Ok(CashierRecordTarget::Shift),
+        "pos_receipt" => Ok(CashierRecordTarget::Receipt),
+        "pos_day_report" => Ok(CashierRecordTarget::DayReport),
+        "pos_initial_stock" => Ok(CashierRecordTarget::InitialStock),
+        _ => Err(PosError::NotFound),
+    }
+}
+
+pub fn can_cashier_record(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| permission == "pos.sell" || permission == "pos.read")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HousekeepingRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HousekeepingRecord {}
+
+pub fn housekeeping_record_target(
+    app: &str,
+    branch: &str,
+    department: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<HousekeepingRecordTarget, PosError> {
+    if app != "pos" || branch.is_empty() || department.is_empty() || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+pub const FRONT_DESK_RECORD_KINDS: [&str; 5] = [
+    "pos_sale",
+    "pos_shift",
+    "pos_receipt",
+    "pos_day_report",
+    "pos_initial_stock",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontDeskRecordTarget {
+    Sale,
+    Shift,
+    Receipt,
+    DayReport,
+    InitialStock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrontDeskRecord {
+    Sale(Ticket),
+    Shift(Shift),
+    Receipt(ReceiptSnapshot),
+    DayReport(DayClose, Option<DayReport>),
+    InitialStock(InitialPage),
+}
+
+pub fn front_desk_record_target(
+    app: &str,
+    kind: &str,
+    section: &str,
+) -> Result<FrontDeskRecordTarget, PosError> {
+    if app != "pos" || !(section.is_empty() || section == "overview") {
+        return Err(PosError::NotFound);
+    }
+    match kind {
+        "pos_sale" => Ok(FrontDeskRecordTarget::Sale),
+        "pos_shift" => Ok(FrontDeskRecordTarget::Shift),
+        "pos_receipt" => Ok(FrontDeskRecordTarget::Receipt),
+        "pos_day_report" => Ok(FrontDeskRecordTarget::DayReport),
+        "pos_initial_stock" => Ok(FrontDeskRecordTarget::InitialStock),
+        _ => Err(PosError::NotFound),
+    }
+}
+
+pub fn can_front_desk_record(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| permission == "pos.sell" || permission == "pos.read")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomsRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomsRecord {}
+
+pub fn rooms_record_target(
+    app: &str,
+    branch: &str,
+    department: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<RoomsRecordTarget, PosError> {
+    if app != "pos" || branch.is_empty() || department.is_empty() || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchRoomsRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchRoomsRecord {}
+
+pub fn branch_rooms_record_target(
+    app: &str,
+    branch: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<BranchRoomsRecordTarget, PosError> {
+    if app != "pos" || branch.is_empty() || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+pub fn can_branch_rooms_record(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| permission == "pos.sell" || permission == "pos.read")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NightAuditRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NightAuditRecord {}
+
+pub fn night_audit_record_target(
+    app: &str,
+    branch: &str,
+    department: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<NightAuditRecordTarget, PosError> {
+    if app != "pos" || branch.is_empty() || department.is_empty() || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodayRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TodayRecord {}
+
+pub fn today_record_target(
+    app: &str,
+    branch: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<TodayRecordTarget, PosError> {
+    if app != "pos" || branch.is_empty() || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+pub fn can_today_record(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| permission == "pos.sell" || permission == "pos.read")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldingsRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldingsRecord {}
+
+pub fn holdings_record_target(
+    app: &str,
+    holding: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<HoldingsRecordTarget, PosError> {
+    if app != "pos" || !entry_slug_ok(holding) || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+pub fn can_holdings_record(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| permission == "pos.sell" || permission == "pos.read")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldingReservationsRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldingReservationsRecord {}
+
+pub fn holding_reservations_record_target(
+    app: &str,
+    holding: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<HoldingReservationsRecordTarget, PosError> {
+    if app != "pos" || !entry_slug_ok(holding) || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldingNightAuditRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldingNightAuditRecord {}
+
+pub fn holding_night_audit_record_target(
+    app: &str,
+    holding: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<HoldingNightAuditRecordTarget, PosError> {
+    if app != "pos" || !entry_slug_ok(holding) || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldingTodayRecordTarget {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldingTodayRecord {}
+
+pub fn holding_today_record_target(
+    app: &str,
+    holding: &str,
+    _kind: &str,
+    section: &str,
+) -> Result<HoldingTodayRecordTarget, PosError> {
+    if app != "pos" || !entry_slug_ok(holding) || section != "overview" {
+        return Err(PosError::NotFound);
+    }
+    Err(PosError::NotFound)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -991,6 +1385,87 @@ impl fmt::Display for PosError {
 }
 
 impl std::error::Error for PosError {}
+
+fn encoded_path_bad(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index + 2 < bytes.len() {
+        if bytes[index] == b'%' {
+            if let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3]) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    if byte == 0x2f || byte == 0x5c || byte <= 0x1f {
+                        return true;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn dot_kind(segment: &str) -> u8 {
+    let lowered = segment.replace("%2e", ".").replace("%2E", ".");
+    match lowered.as_str() {
+        "." => 1,
+        ".." => 2,
+        _ => 0,
+    }
+}
+
+pub fn safe_return_path(value: &str) -> Option<String> {
+    if value.encode_utf16().count() > 2000 || value.chars().any(|character| character <= ' ') {
+        return None;
+    }
+    let (before_hash, hash) = match value.split_once('#') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    let (path, query) = match before_hash.split_once('?') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (before_hash, None),
+    };
+    if !path.starts_with('/') || path.contains('\\') || encoded_path_bad(path) {
+        return None;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in parts.iter().skip(1) {
+        match dot_kind(segment) {
+            1 => {}
+            2 => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    if parts.len() > 1 && dot_kind(parts[parts.len() - 1]) != 0 {
+        segments.push("");
+    }
+    if !matches!(segments.first(), Some(&"holdings") | Some(&"platform")) {
+        return None;
+    }
+    if segments.get(1).is_none_or(|slug| slug.is_empty()) {
+        return None;
+    }
+    let mut out = format!("/{}", segments.join("/"));
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = hash {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    Some(out)
+}
+
+pub fn login_href(current: &str) -> String {
+    match safe_return_path(current) {
+        Some(next) => format!("/login?next={}", escape(&next)),
+        None => "/login".to_owned(),
+    }
+}
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, PosError>> + Send + 'a>>;
 
@@ -1546,6 +2021,13 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
+    fn product_entry_choices<'a>(&'a self) -> Fut<'a, Vec<ProductEntryChoice>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "POS product entry is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
     fn create_startup<'a>(&'a self, _kind: &'a str, _body: &'a Value) -> Fut<'a, String> {
         Box::pin(async move {
             Err(PosError::Unavailable(
@@ -1681,6 +2163,161 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Receipt is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_cashier_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<CashierRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Cashier record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_housekeeping_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _branch: &'a str,
+        _department: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HousekeepingRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Housekeeping record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_front_desk_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<FrontDeskRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Front-desk record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_rooms_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _branch: &'a str,
+        _department: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RoomsRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Rooms record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_branch_rooms_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _branch: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<BranchRoomsRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Branch rooms record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_night_audit_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _branch: &'a str,
+        _department: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<NightAuditRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Night-audit record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_today_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _branch: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<TodayRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Today record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_holdings_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _holding: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingsRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Holdings record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_holding_reservations_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _holding: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingReservationsRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Holding reservations record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_holding_night_audit_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _holding: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingNightAuditRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Holding night-audit record is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_holding_today_record<'a>(
+        &'a self,
+        _app: &'a str,
+        _holding: &'a str,
+        _kind: &'a str,
+        _section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingTodayRecord>> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Holding today record is unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -2390,6 +3027,18 @@ impl<T: Transport> HttpPosPort<T> {
         Err(map_status(reply.status, &reply.body))
     }
 
+    fn get_product_entry(&self) -> Result<TransportResponse, PosError> {
+        let url = format!("{}/api/v1/account/switcher-context", self.base);
+        let reply = self
+            .transport
+            .get(&url, &self.send_headers())
+            .map_err(PosError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
     fn post_startup(
         &self,
         kind: &str,
@@ -2494,12 +3143,37 @@ impl<T: Transport> HttpPosPort<T> {
     fn refunds_of(&self, sale: &str) -> Result<Vec<Refund>, PosError> {
         let suffix = format!("?sale={}", escape(sale));
         let reply = self.get_front(&suffix)?;
-        let data = data_of(&reply.body)?;
+        let (data, context) = envelope_of(&reply.body)?;
         let company = self
             .context
             .as_ref()
             .map(|context| context.company().to_owned());
+        if company.is_some()
+            && data.get("companyId").and_then(Value::as_str).is_none()
+        {
+            return Err(PosError::Unavailable(
+                "workspace company mismatch".to_owned(),
+            ));
+        }
         scope_ok(&data, company.as_deref())?;
+        let branch = self
+            .context
+            .as_ref()
+            .and_then(|context| context.branch())
+            .map(|branch| branch.to_owned());
+        branch_slug_scope_ok(&context, branch.as_deref())?;
+        let department = self
+            .context
+            .as_ref()
+            .and_then(|context| context.department())
+            .map(|department| department.to_owned());
+        department_slug_scope_ok(&context, department.as_deref())?;
+        identity_scope_ok(
+            &data,
+            &context,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        )?;
         let mut out = Vec::new();
         for row in rows_of(data.get("refunds"), "refunds")? {
             let refund = refund_of(row)
@@ -2522,6 +3196,15 @@ fn map_status(status: u16, body: &str) -> PosError {
         400 | 422 => PosError::Invalid(message),
         409 => PosError::Conflict(message),
         _ => PosError::Unavailable(message),
+    }
+}
+
+fn transfer_unknown(action: &str, error: PosError) -> PosError {
+    match error {
+        PosError::Unavailable(message) => PosError::Unavailable(format!(
+            "{message}; {action} outcome unknown; retry with the same idempotency key"
+        )),
+        other => other,
     }
 }
 
@@ -3178,6 +3861,67 @@ fn scope_ok(data: &Value, company: Option<&str>) -> Result<(), PosError> {
     Ok(())
 }
 
+fn branch_slug_scope_ok(context: &Value, branch: Option<&str>) -> Result<(), PosError> {
+    if branch.is_some_and(|want| context.get("branchSlug").and_then(Value::as_str) != Some(want)) {
+        return Err(PosError::Unavailable("workspace branch mismatch".to_owned()));
+    }
+    Ok(())
+}
+
+fn department_slug_scope_ok(
+    context: &Value,
+    department: Option<&str>,
+) -> Result<(), PosError> {
+    if department
+        .is_some_and(|want| context.get("departmentSlug").and_then(Value::as_str) != Some(want))
+    {
+        return Err(PosError::Unavailable(
+            "workspace department mismatch".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn identity_scope_ok(
+    data: &Value,
+    context: &Value,
+    held: Option<&Context>,
+    user: Option<&str>,
+) -> Result<(), PosError> {
+    let mismatch = || PosError::Unavailable("workspace context mismatch".to_owned());
+    if held.is_none() && user.is_none() {
+        return Ok(());
+    }
+    if !context.is_object() {
+        return Err(mismatch());
+    }
+    if let Some(user) = user {
+        if data.get("userId").and_then(Value::as_str) != Some(user)
+            || context.get("userId").and_then(Value::as_str) != Some(user)
+        {
+            return Err(mismatch());
+        }
+    }
+    if let Some(held) = held {
+        if context.get("companyId").and_then(Value::as_str) != Some(held.company())
+            || context.get("assignmentId").and_then(Value::as_str) != Some(held.assignment())
+            || context.get("revision").and_then(Value::as_u64) != Some(held.revision())
+            || context.get("assignmentVersion").and_then(Value::as_u64)
+                != Some(held.assignment_version())
+        {
+            return Err(mismatch());
+        }
+    }
+    if !context
+        .get("holdingId")
+        .and_then(Value::as_str)
+        .is_some_and(|holding| !holding.is_empty())
+    {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 fn push_bad() -> PosError {
     PosError::Unavailable("invalid notification settings".into())
 }
@@ -3521,18 +4265,44 @@ fn payment_receipt(
     version: i64,
     company: Option<&str>,
 ) -> Result<(), PosError> {
+    let mismatch = || PosError::Unavailable("payment receipt mismatch".to_owned());
     let (data, context) = envelope_of(body)?;
-    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
-    let sale_id = data.get("saleId").and_then(Value::as_str).unwrap_or_default();
-    let found = data.get("version").and_then(Value::as_i64);
-    if !id.is_empty()
-        && sale_id == sale
-        && found == version.checked_add(1)
-        && receipt_company_ok(&data, &context, company)
+    let Some(obj) = data.as_object() else {
+        return Err(mismatch());
+    };
+    if obj.len() != 3
+        || !obj
+            .keys()
+            .all(|key| matches!(key.as_str(), "id" | "version" | "saleId"))
+    {
+        return Err(mismatch());
+    }
+    let Some(expected) = version
+        .checked_add(1)
+        .filter(|value| (1..=9_007_199_254_740_991).contains(value))
+    else {
+        return Err(mismatch());
+    };
+    let id_ok = data
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| valid_uuid(id));
+    let version_ok = data.get("version").is_some_and(|value| {
+        (value.is_i64() || value.is_u64()) && value.as_i64() == Some(expected)
+    });
+    let company_ok = match company {
+        None => true,
+        Some(want) => context.get("companyId").and_then(Value::as_str) == Some(want),
+    };
+    if !sale.is_empty()
+        && id_ok
+        && version_ok
+        && data.get("saleId").and_then(Value::as_str) == Some(sale)
+        && company_ok
     {
         return Ok(());
     }
-    Err(PosError::Unavailable("payment receipt mismatch".to_owned()))
+    Err(mismatch())
 }
 
 fn stripe_payment_receipt(
@@ -3825,7 +4595,7 @@ fn day_report_of(
     })
 }
 
-fn day_close_of(row: &Value, company: Option<&str>) -> Option<DayClose> {
+fn day_close_of(row: &Value, company: Option<&str>, branch: Option<&str>) -> Option<DayClose> {
     if !row.is_object() {
         return None;
     }
@@ -3839,6 +4609,9 @@ fn day_close_of(row: &Value, company: Option<&str>) -> Option<DayClose> {
     }
     let branch_id = text_of(row, &["branch_id", "branchId"]);
     if !valid_branch_ref(&branch_id) {
+        return None;
+    }
+    if branch.is_some_and(|want| branch_id != want) {
         return None;
     }
     let business_date = text_of(row, &["business_date", "businessDate"]);
@@ -3879,13 +4652,17 @@ fn day_close_of(row: &Value, company: Option<&str>) -> Option<DayClose> {
     })
 }
 
-fn closes_page_of(body: &str, company: Option<&str>) -> Result<DayClosePage, PosError> {
+fn closes_page_of(
+    body: &str,
+    company: Option<&str>,
+    branch: Option<&str>,
+) -> Result<DayClosePage, PosError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| PosError::Unavailable(error.to_string()))?;
     let mut items = Vec::new();
     for row in rows_of(root.get("rows"), "day closes")? {
         items.push(
-            day_close_of(row, company)
+            day_close_of(row, company, branch)
                 .ok_or_else(|| PosError::Unavailable("malformed day close row".to_owned()))?,
         );
     }
@@ -3893,6 +4670,20 @@ fn closes_page_of(body: &str, company: Option<&str>) -> Result<DayClosePage, Pos
         items,
         next_cursor: None,
     })
+}
+
+fn validate_receipt_scope(body: &str, expected: &[(&str, Option<&str>)]) -> Result<(), PosError> {
+    let (data, context) = envelope_of(body)?;
+    for (field, value) in expected {
+        if let Some(want) = value {
+            for row in [&data, &context] {
+                if row.get(*field).is_some_and(|actual| actual.as_str() != Some(*want)) {
+                    return Err(PosError::Unavailable("receipt scope mismatch".to_owned()));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn prepare_receipt(body: &str) -> Result<String, PosError> {
@@ -4685,6 +5476,23 @@ fn req_bool(row: &Value, key: &str) -> Option<bool> {
     row.get(key).and_then(Value::as_bool)
 }
 
+fn product_entry_choices_of(data: &Value) -> Option<Vec<ProductEntryChoice>> {
+    let rows = data.get("workspaces")?.as_array()?;
+    let mut choices = Vec::new();
+    for row in rows {
+        let product_id = req_text(row, "productId")?;
+        if product_id != "pos" {
+            continue;
+        }
+        choices.push(ProductEntryChoice {
+            product_id,
+            href: req_text(row, "key")?,
+            holding_slug: row.get("scope")?.get("holdingSlug")?.as_str()?.to_owned(),
+        });
+    }
+    Some(choices)
+}
+
 fn startup_charts_of(data: &Value) -> Result<Vec<StartupChart>, PosError> {
     let mut out = Vec::new();
     for row in rows_of(data.get("charts"), "charts")? {
@@ -5080,6 +5888,9 @@ fn initial_page_of(body: &str) -> Result<InitialPage, PosError> {
     let record = match data.get("record") {
         None | Some(Value::Null) => None,
         Some(raw) => {
+            if raw.get("sourceKind").and_then(Value::as_str) != Some("pos-initial-physical-stock-count") {
+                return Err(bad());
+            }
             let mut lots = Vec::new();
             for row in rows_of(raw.get("lots"), "lots")? {
                 lots.push(InitialLot {
@@ -5150,12 +5961,19 @@ fn initial_page_of(body: &str) -> Result<InitialPage, PosError> {
     })
 }
 
-fn room_rows_of(body: &str) -> Result<Vec<RoomChargeReview>, PosError> {
+fn room_rows_of(
+    body: &str,
+    company: Option<&str>,
+    property: Option<&str>,
+) -> Result<Vec<RoomChargeReview>, PosError> {
     let data = data_of(body)?;
     let rows = data.as_array().ok_or_else(|| PosError::Unavailable("malformed room-charge queue".to_owned()))?;
     let bad = || PosError::Unavailable("malformed room-charge review".to_owned());
     let mut out = Vec::new();
     for row in rows {
+        if company.is_some_and(|want| req_text(row, "company_id").as_deref() != Some(want)) {
+            return Err(PosError::Unavailable("workspace company mismatch".to_owned()));
+        }
         let state = req_text(row, "state").ok_or_else(bad)?;
         let stage = req_text(row, "stage").ok_or_else(bad)?;
         if !(state == "requested" && stage == "pos" || state == "pos_approved" && stage == "pms") {
@@ -5172,7 +5990,15 @@ fn room_rows_of(body: &str) -> Result<Vec<RoomChargeReview>, PosError> {
             stage,
             version,
             sale_id: req_text(row, "sale_id").ok_or_else(bad)?,
-            property_id: req_text(row, "property_id").ok_or_else(bad)?,
+            property_id: {
+                let found = req_text(row, "property_id").ok_or_else(bad)?;
+                if property.is_some_and(|want| found != want) {
+                    return Err(PosError::Unavailable(
+                        "room-charge property mismatch".to_owned(),
+                    ));
+                }
+                found
+            },
             branch_id: req_text(row, "branch_id").unwrap_or_default(),
             amount_minor: row.get("amount_minor").and_then(Value::as_i64).ok_or_else(bad)?,
             reason: req_text(row, "reason").unwrap_or_default(),
@@ -5531,7 +6357,7 @@ fn receipt_snapshot_of(raw: &Value) -> Result<ReceiptSnapshot, PosError> {
         subtotal_minor: raw.get("subtotalMinor").and_then(Value::as_i64).ok_or_else(bad)?,
         tax_minor: raw.get("taxMinor").and_then(Value::as_i64).ok_or_else(bad)?,
         total_minor: raw.get("totalMinor").and_then(Value::as_i64).ok_or_else(bad)?,
-        room_charge: !matches!(raw.get("roomCharge"), None | Some(Value::Null)),
+        room_charge: raw.get("roomCharge").is_some_and(Value::is_object),
     })
 }
 
@@ -5703,14 +6529,67 @@ fn package_of(data: &Value) -> Option<PackageNotice> {
     })
 }
 
-fn sales_page_of(body: &str) -> Result<SalePage, PosError> {
-    let data = data_of(body)?;
+fn sales_page_of(
+    body: &str,
+    company: Option<&str>,
+    branch: Option<&str>,
+    held: Option<&Context>,
+    user: Option<&str>,
+) -> Result<SalePage, PosError> {
+    let (data, context) = envelope_of(body)?;
+    identity_scope_ok(&data, &context, held, user)?;
+    if company.is_some() && data.get("companyId").and_then(Value::as_str).is_none() {
+        return Err(PosError::Unavailable(
+            "workspace company mismatch".to_owned(),
+        ));
+    }
+    scope_ok(&data, company)?;
+    branch_slug_scope_ok(&context, branch)?;
     let page = data.get("salesPage");
+    if let Some(page) = page {
+        let cursor_ok = |key: &str| {
+            matches!(
+                page.get(key),
+                None | Some(Value::Null) | Some(Value::String(_))
+            )
+        };
+        let next_is_string = page.get("nextCursor").is_some_and(Value::is_string);
+        let has_more_ok = page
+            .get("hasMore")
+            .is_none_or(|value| value.as_bool() == Some(next_is_string));
+        if !cursor_ok("previousCursor") || !cursor_ok("nextCursor") || !has_more_ok {
+            return Err(PosError::Unavailable("malformed sales page".to_owned()));
+        }
+    }
     let rows = match page {
         Some(page) => rows_of(page.get("items"), "sales")?,
         None => rows_of(data.get("sales"), "sales")?,
     };
+    for row in rows {
+        let row_bad = |keys: &[&str], want: Option<&str>| {
+            want.is_some_and(|want| {
+                keys.iter().any(|key| {
+                    row.get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|found| found != want)
+                })
+            })
+        };
+        if row_bad(&["company_id", "companyId"], company) {
+            return Err(PosError::Unavailable(
+                "workspace company mismatch".to_owned(),
+            ));
+        }
+    }
     let items = sales_of(rows)?;
+    let mut ids: Vec<&str> = items.iter().map(|sale| sale.id.as_str()).collect();
+    if ids.iter().any(|id| id.is_empty()) {
+        return Err(PosError::Unavailable("malformed sale row".to_owned()));
+    }
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(PosError::Unavailable("malformed sale row".to_owned()));
+    }
     Ok(SalePage {
         items,
         next_cursor: page
@@ -5726,6 +6605,59 @@ fn sales_of(rows: &[Value]) -> Result<Vec<Sale>, PosError> {
             sale_of(row).ok_or_else(|| PosError::Unavailable("malformed sale row".to_owned()))
         })
         .collect()
+}
+
+fn branch_id_scope_ok(
+    data: &Value,
+    context: &Value,
+    branch: Option<&str>,
+    rows: &[Value],
+) -> Result<(), PosError> {
+    if branch.is_none() {
+        return Ok(());
+    }
+    let bad = || PosError::Unavailable("workspace branch mismatch".to_owned());
+    let want = context
+        .get("branchId")
+        .and_then(Value::as_str)
+        .filter(|found| !found.is_empty())
+        .ok_or_else(bad)?;
+    if data
+        .get("branchId")
+        .and_then(Value::as_str)
+        .is_some_and(|found| found != want)
+    {
+        return Err(bad());
+    }
+    for row in rows {
+        let foreign = ["branch_id", "branchId"].iter().any(|key| {
+            row.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|found| found != want)
+        });
+        if foreign {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+fn shift_scope_ok(rows: &[Value], company: Option<&str>) -> Result<(), PosError> {
+    for row in rows {
+        let bad = company.is_some_and(|want| {
+            ["company_id", "companyId"].iter().any(|key| {
+                row.get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|found| found != want)
+            })
+        });
+        if bad {
+            return Err(PosError::Unavailable(
+                "workspace company mismatch".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn shifts_of(rows: &[Value]) -> Result<Vec<Shift>, PosError> {
@@ -5759,7 +6691,22 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 _ => "?tab=history".to_owned(),
             };
             let reply = self.get(&suffix)?;
-            sales_page_of(&reply.body)
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            sales_page_of(
+                &reply.body,
+                company.as_deref(),
+                branch.as_deref(),
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )
         })
     }
 
@@ -5776,7 +6723,22 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let suffix = format!("?tab=history&q={}", escape(query));
             let reply = self.get(&suffix)?;
-            sales_page_of(&reply.body)
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            sales_page_of(
+                &reply.body,
+                company.as_deref(),
+                branch.as_deref(),
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )
         })
     }
 
@@ -5789,7 +6751,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let Some(reply) = self.get_opt(&suffix)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
+            let (data, context) = envelope_of(&reply.body)?;
             let raw = data
                 .get("sale")
                 .ok_or_else(|| PosError::Unavailable("missing sale".to_owned()))?;
@@ -5802,7 +6764,32 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 .context
                 .as_ref()
                 .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
             scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let department = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department())
+                .map(|department| department.to_owned());
+            department_slug_scope_ok(&context, department.as_deref())?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
             Ok(Some(sale))
         })
     }
@@ -5810,8 +6797,40 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
     fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
         Box::pin(async move {
             let reply = self.get("?tab=shifts")?;
-            let data = data_of(&reply.body)?;
-            let items = shifts_of(rows_of(data.get("shifts"), "shifts")?)?;
+            let (data, context) = envelope_of(&reply.body)?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
+            scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let rows = rows_of(data.get("shifts"), "shifts")?;
+            shift_scope_ok(rows, company.as_deref())?;
+            branch_id_scope_ok(&data, &context, branch.as_deref(), rows)?;
+            let registers: &[Value] = match data.get("registers").and_then(Value::as_array) {
+                Some(rows) => rows.as_slice(),
+                None => &[],
+            };
+            branch_id_scope_ok(&data, &context, branch.as_deref(), registers)?;
+            let items = shifts_of(rows)?;
             Ok(ShiftPage {
                 items,
                 next_cursor: None,
@@ -5832,13 +6851,35 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let Some(reply) = self.get_opt(&suffix)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
-            let items = shifts_of(rows_of(data.get("shifts"), "shifts")?)?;
+            let (data, context) = envelope_of(&reply.body)?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
+            let rows = rows_of(data.get("shifts"), "shifts")?;
             let company = self
                 .context
                 .as_ref()
                 .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
             scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            shift_scope_ok(rows, company.as_deref())?;
+            branch_id_scope_ok(&data, &context, branch.as_deref(), rows)?;
+            let items = shifts_of(rows)?;
             match items.as_slice() {
                 [shift] if shift.id == id => Ok(Some(shift.clone())),
                 [] => Err(PosError::Unavailable("missing shift".to_owned())),
@@ -5851,7 +6892,37 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
     fn list_tables<'a>(&'a self) -> Fut<'a, Vec<SeatTable>> {
         Box::pin(async move {
             let reply = self.get_front("")?;
-            let data = data_of(&reply.body)?;
+            let (data, context) = envelope_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
+            scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let department = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department())
+                .map(|department| department.to_owned());
+            department_slug_scope_ok(&context, department.as_deref())?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
             let mut register_names: Vec<(String, String)> = Vec::new();
             if let Some(rows) = data.get("registers").and_then(Value::as_array) {
                 for row in rows {
@@ -5916,7 +6987,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let Some(reply) = self.get_opt(&suffix)? else {
                 return Ok(None);
             };
-            let data = data_of(&reply.body)?;
+            let (data, context) = envelope_of(&reply.body)?;
             let raw = data
                 .get("sale")
                 .ok_or_else(|| PosError::Unavailable("missing sale".to_owned()))?;
@@ -5929,7 +7000,32 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 .context
                 .as_ref()
                 .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
             scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let department = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department())
+                .map(|department| department.to_owned());
+            department_slug_scope_ok(&context, department.as_deref())?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
             let version = minor_of(raw, &["version"]);
             let mut lines = Vec::new();
             for row in rows_of(data.get("lines"), "lines")? {
@@ -5953,6 +7049,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 );
             }
             let can_sell = perm_of(&data, "pos.sell");
+            let can_read = perm_of(&data, "pos.read");
             let can_approve = perm_of(&data, "pos.approve");
             let room_charge_enabled = room_charge_enabled_of(&data);
             let (refunds, refunds_known) = match self.refunds_of(id) {
@@ -5966,6 +7063,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 shifts,
                 version,
                 can_sell,
+                can_read,
                 can_approve,
                 room_charge_enabled,
                 refunds,
@@ -6916,7 +8014,37 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
     fn list_kitchen<'a>(&'a self) -> Fut<'a, KitchenPage> {
         Box::pin(async move {
             let reply = self.get_front("?tab=kitchen")?;
-            let data = data_of(&reply.body)?;
+            let (data, context) = envelope_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
+            scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let department = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department())
+                .map(|department| department.to_owned());
+            department_slug_scope_ok(&context, department.as_deref())?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
             let mut items = Vec::new();
             for row in rows_of(data.get("kitchen"), "kitchen")? {
                 items.push(
@@ -6968,6 +8096,10 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let namespace = format!("pos.{operation}");
             let key = command_key(&namespace, &[id, &version_text]);
             let reply = self.post_cmd(operation, &body, &key)?;
+            validate_receipt_scope(&reply.body, &[
+                ("companyId", self.context.as_ref().map(Context::company)),
+                ("userId", self.context_user.as_deref()),
+            ])?;
             kitchen_receipt(&reply.body, id, version, target)?;
             Ok(())
         })
@@ -7170,7 +8302,12 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 .context
                 .as_ref()
                 .map(|context| context.company().to_owned());
-            closes_page_of(&reply.body, company.as_deref())
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            closes_page_of(&reply.body, company.as_deref(), branch.as_deref())
         })
     }
 
@@ -7183,6 +8320,12 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             });
             let key = command_key("pos.day.prepare", &[branch, date]);
             let reply = self.post_day("prepare", &body, &key)?;
+            validate_receipt_scope(&reply.body, &[
+                ("companyId", self.context.as_ref().map(Context::company)),
+                ("userId", self.context_user.as_deref()),
+                ("branchId", Some(branch)),
+                ("businessDate", Some(date)),
+            ])?;
             prepare_receipt(&reply.body)
         })
     }
@@ -7504,7 +8647,25 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
     fn get_startup<'a>(&'a self) -> Fut<'a, StartupPage> {
         Box::pin(async move {
             let reply = self.get_startup_reply()?;
-            startup_page_of(&reply.body)
+            let page = startup_page_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some_and(|want| page.prerequisites.company_id != want) {
+                return Err(PosError::Unavailable("startup company mismatch".to_owned()));
+            }
+            Ok(page)
+        })
+    }
+
+    fn product_entry_choices<'a>(&'a self) -> Fut<'a, Vec<ProductEntryChoice>> {
+        Box::pin(async move {
+            let reply = self.get_product_entry()?;
+            let data = data_of(&reply.body)?;
+            product_entry_choices_of(&data).ok_or_else(|| {
+                PosError::Unavailable("malformed product entry choices".to_owned())
+            })
         })
     }
 
@@ -7629,7 +8790,15 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 format!("?{}", parts.join("&"))
             };
             let reply = self.get_initial_reply(&suffix)?;
-            initial_page_of(&reply.body)
+            let page = initial_page_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some_and(|want| page.company_id != want) {
+                return Err(PosError::Unavailable("workspace company mismatch".to_owned()));
+            }
+            Ok(page)
         })
     }
 
@@ -7776,7 +8945,12 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 _ => String::new(),
             };
             let reply = self.get_room_reply(&suffix)?;
-            room_rows_of(&reply.body)
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            let wanted = property.filter(|value| !value.is_empty());
+            room_rows_of(&reply.body, company.as_deref(), wanted)
         })
     }
 
@@ -7842,12 +9016,40 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 return Err(PosError::Invalid("sale id is required".into()));
             }
             let reply = self.get_front(&format!("?sale={}", escape(sale)))?;
-            let data = data_of(&reply.body)?;
+            let (data, context) = envelope_of(&reply.body)?;
             let company = self
                 .context
                 .as_ref()
                 .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
             scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let department = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department())
+                .map(|department| department.to_owned());
+            department_slug_scope_ok(&context, department.as_deref())?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
+            if !perm_of(&data, "pos.sell") && !perm_of(&data, "pos.read") {
+                return Ok(None);
+            }
             match data.get("receipt") {
                 None | Some(Value::Null) => Ok(None),
                 Some(raw) => {
@@ -7861,10 +9063,264 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         })
     }
 
+    fn get_cashier_record<'a>(
+        &'a self,
+        app: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<CashierRecord>> {
+        Box::pin(async move {
+            let target = cashier_record_target(app, kind, section)?;
+            if id.is_empty() {
+                return Err(PosError::Invalid("cashier record id is required".into()));
+            }
+            match target {
+                CashierRecordTarget::Sale => {
+                    let Some(ticket) = self.get_ticket(id).await? else {
+                        return Ok(None);
+                    };
+                    if !ticket.can_sell && !ticket.can_read {
+                        return Ok(None);
+                    }
+                    Ok(Some(CashierRecord::Sale(ticket)))
+                }
+                CashierRecordTarget::Shift => {
+                    Ok(self.get_shift(id).await?.map(CashierRecord::Shift))
+                }
+                CashierRecordTarget::Receipt => {
+                    Ok(self.get_receipt(id).await?.map(CashierRecord::Receipt))
+                }
+                CashierRecordTarget::DayReport => {
+                    let closes = self.list_day_closes().await?;
+                    let Some(close) =
+                        closes.items.iter().find(|row| row.id == id).cloned()
+                    else {
+                        if closes.items.len() >= 90 {
+                            return Err(PosError::Unavailable(
+                                "day close beyond the newest 90 closes".to_owned(),
+                            ));
+                        }
+                        return Ok(None);
+                    };
+                    let report = self
+                        .get_day_report(&close.branch_id, &close.business_date)
+                        .await?;
+                    if report.as_ref().is_some_and(|found| {
+                        !(close.company_id == found.company_id
+                            && close.branch_id == found.branch_id
+                            && close.business_date == found.business_date)
+                    }) {
+                        return Ok(None);
+                    }
+                    Ok(Some(CashierRecord::DayReport(close, report)))
+                }
+                CashierRecordTarget::InitialStock => Ok(Some(CashierRecord::InitialStock(
+                    self.get_initial_record(id).await?,
+                ))),
+            }
+        })
+    }
+
+    fn get_housekeeping_record<'a>(
+        &'a self,
+        app: &'a str,
+        branch: &'a str,
+        department: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HousekeepingRecord>> {
+        Box::pin(async move {
+            let target = housekeeping_record_target(app, branch, department, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_front_desk_record<'a>(
+        &'a self,
+        app: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, Option<FrontDeskRecord>> {
+        Box::pin(async move {
+            let target = front_desk_record_target(app, kind, section)?;
+            if id.is_empty() {
+                return Err(PosError::Invalid("front-desk record id is required".into()));
+            }
+            let record = self.get_cashier_record(app, kind, section, id).await?;
+            Ok(match (target, record) {
+                (_, None) => None,
+                (FrontDeskRecordTarget::Sale, Some(CashierRecord::Sale(ticket))) => {
+                    Some(FrontDeskRecord::Sale(ticket))
+                }
+                (FrontDeskRecordTarget::Shift, Some(CashierRecord::Shift(shift))) => {
+                    Some(FrontDeskRecord::Shift(shift))
+                }
+                (FrontDeskRecordTarget::Receipt, Some(CashierRecord::Receipt(snapshot))) => {
+                    Some(FrontDeskRecord::Receipt(snapshot))
+                }
+                (
+                    FrontDeskRecordTarget::DayReport,
+                    Some(CashierRecord::DayReport(close, report)),
+                ) => Some(FrontDeskRecord::DayReport(close, report)),
+                (
+                    FrontDeskRecordTarget::InitialStock,
+                    Some(CashierRecord::InitialStock(page)),
+                ) => Some(FrontDeskRecord::InitialStock(page)),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_rooms_record<'a>(
+        &'a self,
+        app: &'a str,
+        branch: &'a str,
+        department: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RoomsRecord>> {
+        Box::pin(async move {
+            let target = rooms_record_target(app, branch, department, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_branch_rooms_record<'a>(
+        &'a self,
+        app: &'a str,
+        branch: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<BranchRoomsRecord>> {
+        Box::pin(async move {
+            let target = branch_rooms_record_target(app, branch, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_night_audit_record<'a>(
+        &'a self,
+        app: &'a str,
+        branch: &'a str,
+        department: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<NightAuditRecord>> {
+        Box::pin(async move {
+            let target = night_audit_record_target(app, branch, department, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_today_record<'a>(
+        &'a self,
+        app: &'a str,
+        branch: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<TodayRecord>> {
+        Box::pin(async move {
+            let target = today_record_target(app, branch, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_holdings_record<'a>(
+        &'a self,
+        app: &'a str,
+        holding: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingsRecord>> {
+        Box::pin(async move {
+            let target = holdings_record_target(app, holding, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_holding_reservations_record<'a>(
+        &'a self,
+        app: &'a str,
+        holding: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingReservationsRecord>> {
+        Box::pin(async move {
+            let target = holding_reservations_record_target(app, holding, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_holding_night_audit_record<'a>(
+        &'a self,
+        app: &'a str,
+        holding: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingNightAuditRecord>> {
+        Box::pin(async move {
+            let target = holding_night_audit_record_target(app, holding, kind, section)?;
+            match target {}
+        })
+    }
+
+    fn get_holding_today_record<'a>(
+        &'a self,
+        app: &'a str,
+        holding: &'a str,
+        kind: &'a str,
+        section: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<HoldingTodayRecord>> {
+        Box::pin(async move {
+            let target = holding_today_record_target(app, holding, kind, section)?;
+            match target {}
+        })
+    }
     fn list_pending_transfers<'a>(&'a self) -> Fut<'a, PendingPage> {
         Box::pin(async move {
             let reply = self.get_front("")?;
-            let data = data_of(&reply.body)?;
+            let (data, context) = envelope_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
+            scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let department = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department())
+                .map(|department| department.to_owned());
+            department_slug_scope_ok(&context, department.as_deref())?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
             pending_page_of(&data)
         })
     }
@@ -7882,15 +9338,21 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let body = serde_json::json!({"id": payment, "expectedVersion": version, "bankTransactionId": bank, "bankVersion": bank_version});
             let key = command_key("pos.payment.verify_transfer", &[payment, &version.to_string(), bank, &bank_version.to_string()]);
-            let reply = self.post_cmd("payment.verify_transfer", &body, &key)?;
-            let data = data_of(&reply.body)?;
+            let reply = self
+                .post_cmd("payment.verify_transfer", &body, &key)
+                .map_err(|error| transfer_unknown("transfer verification", error))?;
+            let data = data_of(&reply.body)
+                .map_err(|error| transfer_unknown("transfer verification", error))?;
             if data.get("id").and_then(Value::as_str) == Some(payment)
                 && data.get("state").and_then(Value::as_str) == Some("succeeded")
                 && data.get("bankTransactionId").and_then(Value::as_str) == Some(bank)
             {
                 Ok(())
             } else {
-                Err(PosError::Unavailable("transfer verification receipt mismatch".to_owned()))
+                Err(transfer_unknown(
+                    "transfer verification",
+                    PosError::Unavailable("transfer verification receipt mismatch".to_owned()),
+                ))
             }
         })
     }
@@ -7902,12 +9364,18 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let body = serde_json::json!({"id": payment, "expectedVersion": version});
             let key = command_key("pos.payment.cancel_transfer", &[payment, &version.to_string()]);
-            let reply = self.post_cmd("payment.cancel_transfer", &body, &key)?;
-            let data = data_of(&reply.body)?;
+            let reply = self
+                .post_cmd("payment.cancel_transfer", &body, &key)
+                .map_err(|error| transfer_unknown("transfer cancellation", error))?;
+            let data = data_of(&reply.body)
+                .map_err(|error| transfer_unknown("transfer cancellation", error))?;
             if data.get("id").and_then(Value::as_str) == Some(payment) {
                 Ok(())
             } else {
-                Err(PosError::Unavailable("transfer cancellation receipt mismatch".to_owned()))
+                Err(transfer_unknown(
+                    "transfer cancellation",
+                    PosError::Unavailable("transfer cancellation receipt mismatch".to_owned()),
+                ))
             }
         })
     }
@@ -7915,7 +9383,37 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
     fn get_package<'a>(&'a self) -> Fut<'a, Option<PackageNotice>> {
         Box::pin(async move {
             let reply = self.get_front("")?;
-            let data = data_of(&reply.body)?;
+            let (data, context) = envelope_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some()
+                && data.get("companyId").and_then(Value::as_str).is_none()
+            {
+                return Err(PosError::Unavailable(
+                    "workspace company mismatch".to_owned(),
+                ));
+            }
+            scope_ok(&data, company.as_deref())?;
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|branch| branch.to_owned());
+            branch_slug_scope_ok(&context, branch.as_deref())?;
+            let department = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department())
+                .map(|department| department.to_owned());
+            department_slug_scope_ok(&context, department.as_deref())?;
+            identity_scope_ok(
+                &data,
+                &context,
+                self.context.as_ref(),
+                self.context_user.as_deref(),
+            )?;
             Ok(package_of(&data))
         })
     }
@@ -8631,6 +10129,31 @@ mod tests {
         assert!(refund_approve_receipt(ok, "r-1", 1).is_ok());
         let no_version = r#"{"data":{"id":"r-1"},"context":{}}"#;
         assert!(refund_approve_receipt(no_version, "r-1", 1).is_err());
+    }
+
+    #[test]
+    fn payment_receipt_rejects_wrong_record_and_incomplete_success() {
+        let ok = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":4,"saleId":"sale-1"},"context":{"companyId":"company-1"}}"#;
+        assert!(payment_receipt(ok, "sale-1", 3, Some("company-1")).is_ok());
+        assert!(payment_receipt(ok, "sale-1", 3, None).is_ok());
+        let mismatch = Err(PosError::Unavailable("payment receipt mismatch".to_owned()));
+        let wrong_sale = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":4,"saleId":"sale-2"},"context":{"companyId":"company-1"}}"#;
+        assert_eq!(
+            payment_receipt(wrong_sale, "sale-1", 3, Some("company-1")),
+            mismatch
+        );
+        let wrong_record = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":4,"saleId":"sale-1","state":"succeeded","bankTransactionId":"bank-1"},"context":{"companyId":"company-1"}}"#;
+        assert!(payment_receipt(wrong_record, "sale-1", 3, Some("company-1")).is_err());
+        let plain_id = r#"{"data":{"id":"pay-1","version":4,"saleId":"sale-1"},"context":{"companyId":"company-1"}}"#;
+        assert!(payment_receipt(plain_id, "sale-1", 3, Some("company-1")).is_err());
+        let no_version = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","saleId":"sale-1"},"context":{"companyId":"company-1"}}"#;
+        assert!(payment_receipt(no_version, "sale-1", 3, Some("company-1")).is_err());
+        let stale_version = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":3,"saleId":"sale-1"},"context":{"companyId":"company-1"}}"#;
+        assert!(payment_receipt(stale_version, "sale-1", 3, Some("company-1")).is_err());
+        let no_company = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":4,"saleId":"sale-1"},"context":{}}"#;
+        assert!(payment_receipt(no_company, "sale-1", 3, Some("company-1")).is_err());
+        let wrong_company = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":4,"saleId":"sale-1"},"context":{"companyId":"company-9"}}"#;
+        assert!(payment_receipt(wrong_company, "sale-1", 3, Some("company-1")).is_err());
     }
 
     use erpx_client::{Transport, TransportResponse};
@@ -9514,6 +11037,46 @@ mod tests {
     }
 
     #[test]
+    fn transfer_lost_and_unverified_outcomes_stay_unknown_with_same_key() {
+        let mut lost_rec = PairRec::new(200, "", 200, "");
+        lost_rec.fail_post = true;
+        let lost = pair_port(lost_rec);
+        let failed = run(lost.verify_transfer("pay-1", 2, "bank-1", 1));
+        assert!(matches!(&failed, Err(PosError::Unavailable(message)) if message.contains("outcome unknown") && message.contains("same idempotency key")));
+        let posts = lost.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            head(&posts[0].2, "idempotency-key"),
+            Some(command_key("pos.payment.verify_transfer", &["pay-1", "2", "bank-1", "1"]).as_str())
+        );
+        let unverified = pair_port(PairRec::new(
+            200,
+            "",
+            200,
+            r#"{"data":{"id":"pay-1","state":"pending","bankTransactionId":"bank-1"}}"#,
+        ));
+        let failed = run(unverified.verify_transfer("pay-1", 2, "bank-1", 1));
+        assert!(matches!(&failed, Err(PosError::Unavailable(message)) if message.contains("receipt mismatch") && message.contains("outcome unknown")));
+        assert_eq!(unverified.transport.posts().len(), 1);
+        let denied = pair_port(PairRec::new(
+            200,
+            "",
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ));
+        assert_eq!(
+            run(denied.verify_transfer("pay-1", 2, "bank-1", 1)),
+            Err(PosError::Forbidden)
+        );
+        let mut cancel_rec = PairRec::new(200, "", 200, "");
+        cancel_rec.fail_post = true;
+        let cancel = pair_port(cancel_rec);
+        let failed = run(cancel.cancel_transfer("pay-1", 2));
+        assert!(matches!(&failed, Err(PosError::Unavailable(message)) if message.contains("outcome unknown") && message.contains("same idempotency key")));
+        assert_eq!(cancel.transport.posts().len(), 1);
+    }
+
+    #[test]
     fn submit_error_statuses_post_once() {
         let down = pair_port(PairRec::new(
             200,
@@ -9994,7 +11557,7 @@ mod tests {
 
     #[test]
     fn http_workspace_detail_company_scope() {
-        let wrong = r#"{"data":{"companyId":"company-9","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[]},"context":{}}"#;
+        let wrong = r#"{"data":{"companyId":"company-9","userId":"user-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
         let port = pair_port(PairRec::new(200, wrong, 200, ""));
         assert_eq!(
             run(port.get_sale("sale-1")),
@@ -10006,8 +11569,36 @@ mod tests {
             Err(PosError::Unavailable("workspace company mismatch".to_owned()))
         );
         assert_eq!(port.transport.gets().len(), 1);
-        let shift_wrong = r#"{"data":{"companyId":"company-9","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#;
+        let unscoped = r#"{"data":{"userId":"user-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, unscoped, 200, ""));
+        assert_eq!(
+            run(port.get_sale("sale-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(200, unscoped, 200, ""));
+        assert_eq!(
+            run(port.get_ticket("sale-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let no_context = r#"{"data":{"companyId":"company-1","userId":"user-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[]},"context":{"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, no_context, 200, ""));
+        assert_eq!(
+            run(port.get_sale("sale-1")),
+            Err(PosError::Unavailable("workspace context mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(200, no_context, 200, ""));
+        assert_eq!(
+            run(port.get_ticket("sale-1")),
+            Err(PosError::Unavailable("workspace context mismatch".to_owned()))
+        );
+        let shift_wrong = r#"{"data":{"companyId":"company-9","userId":"user-1","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
         let port = pair_port(PairRec::new(200, shift_wrong, 200, ""));
+        assert_eq!(
+            run(port.get_shift("sh-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let shift_unscoped = r#"{"data":{"userId":"user-1","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, shift_unscoped, 200, ""));
         assert_eq!(
             run(port.get_shift("sh-1")),
             Err(PosError::Unavailable("workspace company mismatch".to_owned()))
@@ -10023,6 +11614,400 @@ mod tests {
     }
 
     #[test]
+    fn http_history_list_company_scope() {
+        let wrong = r#"{"data":{"companyId":"company-9","userId":"user-1","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":500,"currency":"THB","business_date":"2026-12-16"}],"nextCursor":"cur2"}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, wrong, 200, ""));
+        assert_eq!(
+            run(port.list_sales(Some("cur/1"))),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        assert_eq!(port.transport.gets().len(), 1);
+        assert!(port.transport.gets()[0]
+            .1
+            .contains("tab=history&cursor=cur%2F1"));
+        let port = pair_port(PairRec::new(200, wrong, 200, ""));
+        assert_eq!(
+            run(port.search_sales("S-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        assert!(port.transport.gets()[0].1.contains("tab=history&q=S-1"));
+        let right = wrong.replace("company-9", "company-1");
+        let port = pair_port(PairRec::new(200, &right, 200, ""));
+        let page = run(port.list_sales(Some("cur/1"))).expect("matching scope history");
+        assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "s1");
+        let port = pair_port(PairRec::new(200, &right, 200, ""));
+        let found = run(port.search_sales("S-1")).expect("matching scope search");
+        assert_eq!(found.items.len(), 1);
+        assert_eq!(found.items[0].number, "S-1");
+        let unscoped = r#"{"data":{"userId":"user-1","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":500,"currency":"THB","business_date":"2026-12-16"}],"nextCursor":"cur2"}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, unscoped, 200, ""));
+        assert_eq!(
+            run(port.list_sales(None)),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(200, unscoped, 200, ""));
+        assert_eq!(
+            run(port.search_sales("S-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let row_wrong = right.replace(
+            r#""id":"s1""#,
+            r#""id":"s1","company_id":"company-9""#,
+        );
+        let port = pair_port(PairRec::new(200, &row_wrong, 200, ""));
+        assert_eq!(
+            run(port.list_sales(None)),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let bad_more = right.replace(r#""nextCursor":"cur2""#, r#""nextCursor":"cur2","hasMore":false"#);
+        let port = pair_port(PairRec::new(200, &bad_more, 200, ""));
+        assert_eq!(
+            run(port.list_sales(None)),
+            Err(PosError::Unavailable("malformed sales page".to_owned()))
+        );
+        let bad_cursor = right.replace(r#""nextCursor":"cur2""#, r#""nextCursor":7"#);
+        let port = pair_port(PairRec::new(200, &bad_cursor, 200, ""));
+        assert_eq!(
+            run(port.list_sales(None)),
+            Err(PosError::Unavailable("malformed sales page".to_owned()))
+        );
+        let dup = r#"{"data":{"companyId":"company-1","userId":"user-1","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":500,"currency":"THB","business_date":"2026-12-16"},{"id":"s1","number":"S-2","state":"completed","total_minor":700,"currency":"THB","business_date":"2026-12-16"}],"nextCursor":null}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, dup, 200, ""));
+        assert_eq!(
+            run(port.list_sales(None)),
+            Err(PosError::Unavailable("malformed sale row".to_owned()))
+        );
+        let empty_id = right.replace(r#""id":"s1""#, r#""id":"""#);
+        let port = pair_port(PairRec::new(200, &empty_id, 200, ""));
+        assert_eq!(
+            run(port.list_sales(None)),
+            Err(PosError::Unavailable("malformed sale row".to_owned()))
+        );
+        let port = pair_port(PairRec::new(403, wrong, 200, ""));
+        assert_eq!(run(port.list_sales(None)), Err(PosError::Forbidden));
+    }
+
+    #[test]
+    fn http_cashier_list_branch_scope() {
+        let sales_wrong = r#"{"data":{"companyId":"company-1","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":500,"currency":"THB","business_date":"2026-12-16"}],"nextCursor":"cur2"}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"other"}}"#;
+        let port = pair_port(PairRec::new(200, sales_wrong, 200, ""));
+        assert_eq!(
+            run(port.list_sales(None)),
+            Err(PosError::Unavailable("workspace branch mismatch".to_owned()))
+        );
+        assert!(port.transport.gets()[0].1.contains("tab=history"));
+        let sales_right = sales_wrong.replace(r#""branchSlug":"other""#, r#""branchSlug":"main""#);
+        let port = pair_port(PairRec::new(200, &sales_right, 200, ""));
+        let page = run(port.list_sales(None)).expect("matching branch history");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "s1");
+        let branch_mismatch = PosError::Unavailable("workspace branch mismatch".to_owned());
+        let shifts_wrong = r#"{"data":{"companyId":"company-1","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"other","branchId":"11111111-2222-3333-4444-555555555555"}}"#;
+        let port = pair_port(PairRec::new(200, shifts_wrong, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(branch_mismatch.clone()));
+        assert!(port.transport.gets()[0].1.contains("tab=shifts"));
+        let shifts_right = shifts_wrong.replace(r#""branchSlug":"other""#, r#""branchSlug":"main""#);
+        let port = pair_port(PairRec::new(200, &shifts_right, 200, ""));
+        let shifts = run(port.list_shifts()).expect("matching branch shifts");
+        assert_eq!(shifts.items.len(), 1);
+        assert_eq!(shifts.items[0].id, "sh-1");
+        let top_branch_wrong = shifts_right.replace(
+            r#""userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555""#,
+            r#""userId":"user-1","branchId":"22222222-3333-4444-5555-666666666666""#,
+        );
+        let port = pair_port(PairRec::new(200, &top_branch_wrong, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(branch_mismatch.clone()));
+        let port = pair_port(PairRec::new(200, &top_branch_wrong, 200, ""));
+        assert_eq!(run(port.get_shift("sh-1")), Err(branch_mismatch.clone()));
+        let no_context_branch = shifts_right.replace(
+            r#""branchSlug":"main","branchId":"11111111-2222-3333-4444-555555555555""#,
+            r#""branchSlug":"main""#,
+        );
+        let port = pair_port(PairRec::new(200, &no_context_branch, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(branch_mismatch.clone()));
+        let row_branch_wrong = r#"{"data":{"companyId":"company-1","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","shifts":[{"id":"sh-1","company_id":"company-1","branch_id":"22222222-3333-4444-5555-666666666666","register_name":"Counter","business_date":"2026-12-16","state":"closed","opening_minor":10000}]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","branchId":"11111111-2222-3333-4444-555555555555"}}"#;
+        let port = pair_port(PairRec::new(200, row_branch_wrong, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(branch_mismatch.clone()));
+        let port = pair_port(PairRec::new(200, row_branch_wrong, 200, ""));
+        assert_eq!(run(port.get_shift("sh-1")), Err(branch_mismatch.clone()));
+        let row_branch_camel_wrong = row_branch_wrong.replace(
+            r#""branch_id":"22222222-3333-4444-5555-666666666666""#,
+            r#""branchId":"22222222-3333-4444-5555-666666666666""#,
+        );
+        let port = pair_port(PairRec::new(200, &row_branch_camel_wrong, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(branch_mismatch));
+        let row_right = row_branch_wrong.replace(
+            r#""branch_id":"22222222-3333-4444-5555-666666666666""#,
+            r#""branch_id":"11111111-2222-3333-4444-555555555555""#,
+        );
+        let row_company_wrong =
+            row_right.replace(r#""company_id":"company-1""#, r#""company_id":"company-9""#);
+        let port = pair_port(PairRec::new(200, &row_company_wrong, 200, ""));
+        assert_eq!(
+            run(port.list_shifts()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(200, &row_right, 200, ""));
+        let got = run(port.get_shift("sh-1"))
+            .expect("matching row scope shift")
+            .expect("some shift");
+        assert_eq!(got.id, "sh-1");
+        let register_branch_wrong = shifts_right.replace(
+            r#""permissions":"#,
+            r#""registers":[{"id":"reg-1","company_id":"company-1","branch_id":"22222222-3333-4444-5555-666666666666","warehouse_id":"wh-1","name":"Counter","mode":"retail","active":true,"version":1,"warehouse_name":"Main"}],"permissions":"#,
+        );
+        let port = pair_port(PairRec::new(200, &register_branch_wrong, 200, ""));
+        assert_eq!(
+            run(port.list_shifts()),
+            Err(PosError::Unavailable("workspace branch mismatch".to_owned()))
+        );
+        let register_right = shifts_right.replace(
+            r#""permissions":"#,
+            r#""registers":[{"id":"reg-1","company_id":"company-1","branch_id":"11111111-2222-3333-4444-555555555555","warehouse_id":"wh-1","name":"Counter","mode":"retail","active":true,"version":1,"warehouse_name":"Main"}],"permissions":"#,
+        );
+        let port = pair_port(PairRec::new(200, &register_right, 200, ""));
+        let shifts = run(port.list_shifts()).expect("matching register branch shifts");
+        assert_eq!(shifts.registers.len(), 1);
+        assert_eq!(shifts.registers[0].id, "reg-1");
+        let port = pair_port(PairRec::new(403, sales_wrong, 200, ""));
+        assert_eq!(run(port.list_sales(None)), Err(PosError::Forbidden));
+        let context = erpx_client::Context::new(
+            "company-1",
+            "assign-1",
+            1,
+            1,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("test context");
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &sales_right, 200, ""),
+        )
+        .with_context(context)
+        .with_context_user("user-1");
+        assert!(run(port.list_sales(None)).is_ok());
+        let headers = port.transport.gets()[0].2.clone();
+        assert_eq!(head(&headers, "x-erpx-workspace-branch"), Some("main"));
+        assert_eq!(head(&headers, "x-erpx-workspace-department"), Some("ops"));
+    }
+
+    #[test]
+    fn http_home_destination_company_scope() {
+        let shifts_wrong = r#"{"data":{"companyId":"company-9","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","branchId":"11111111-2222-3333-4444-555555555555"}}"#;
+        let port = pair_port(PairRec::new(200, shifts_wrong, 200, ""));
+        assert_eq!(
+            run(port.list_shifts()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        assert!(port.transport.gets()[0].1.contains("tab=shifts"));
+        let shifts_right = shifts_wrong.replace("company-9", "company-1");
+        let port = pair_port(PairRec::new(200, &shifts_right, 200, ""));
+        let shifts = run(port.list_shifts()).expect("matching scope shifts");
+        assert_eq!(shifts.items.len(), 1);
+        assert_eq!(shifts.items[0].id, "sh-1");
+        assert!(shifts.can_sell);
+        assert!(!shifts.can_approve);
+        let unscoped = r#"{"data":{"userId":"user-1","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, unscoped, 200, ""));
+        assert_eq!(
+            run(port.list_shifts()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(403, shifts_wrong, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(PosError::Forbidden));
+        let kitchen_wrong = r#"{"data":{"companyId":"company-9","userId":"user-1","kitchen":[{"id":"k-1","state":"queued","product_name":"Pad Thai","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":false,"pos.kitchen":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, kitchen_wrong, 200, ""));
+        assert_eq!(
+            run(port.list_kitchen()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        assert!(port.transport.gets()[0]
+            .1
+            .contains("front-workspace?tab=kitchen"));
+        let kitchen_right = kitchen_wrong.replace("company-9", "company-1");
+        let port = pair_port(PairRec::new(200, &kitchen_right, 200, ""));
+        let kitchen = run(port.list_kitchen()).expect("matching scope kitchen");
+        assert_eq!(kitchen.items.len(), 1);
+        assert_eq!(kitchen.items[0].id, "k-1");
+        assert!(kitchen.can_kitchen);
+        assert!(!kitchen.can_sell);
+        let kitchen_unscoped = r#"{"data":{"userId":"user-1","kitchen":[{"id":"k-1","state":"queued","product_name":"Pad Thai","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":false,"pos.kitchen":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, kitchen_unscoped, 200, ""));
+        assert_eq!(
+            run(port.list_kitchen()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(403, kitchen_wrong, 200, ""));
+        assert_eq!(run(port.list_kitchen()), Err(PosError::Forbidden));
+    }
+
+    #[test]
+    fn http_front_home_context_identity_scope() {
+        let mismatch = PosError::Unavailable(
+            "workspace context mismatch".to_owned(),
+        );
+        let sales_ok = r#"{"data":{"companyId":"company-1","userId":"user-1","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":500,"currency":"THB","business_date":"2026-12-16"}],"nextCursor":null}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, sales_ok, 200, ""));
+        let page = run(port.list_sales(None)).expect("matching identity sales");
+        assert_eq!(page.items.len(), 1);
+        assert!(port.transport.gets()[0].1.contains("tab=history"));
+        for wrong in [
+            sales_ok.replace(r#""userId":"user-1","salesPage""#, r#""userId":"user-9","salesPage""#),
+            sales_ok.replace(
+                r#""context":{"userId":"user-1""#,
+                r#""context":{"userId":"user-9""#,
+            ),
+            sales_ok.replace(
+                r#""companyId":"company-1","assignmentId""#,
+                r#""companyId":"company-9","assignmentId""#,
+            ),
+            sales_ok.replace(r#""revision":1"#, r#""revision":2"#),
+            sales_ok.replace(r#""assignmentVersion":1"#, r#""assignmentVersion":2"#),
+            sales_ok.replace(
+                r#""context":{"userId":"user-1","holdingId":"holding-1""#,
+                r#""context":{"holdingId":"holding-1""#,
+            ),
+            sales_ok.replace(r#""revision":1"#, r#""revision":"1""#),
+            sales_ok.replace(r#""revision":1"#, r#""revision":null"#),
+            sales_ok.replace(r#""assignmentVersion":1"#, r#""assignmentVersion":"1""#),
+            sales_ok.replace(
+                r#""context":{"userId":"user-1""#,
+                r#""context":{"userId":9"#,
+            ),
+            sales_ok.replace(r#""userId":"user-1","salesPage""#, r#""salesPage""#),
+            sales_ok.replace(r#""holdingId":"holding-1","companyId""#, r#""companyId""#),
+            sales_ok.replace(r#""holdingId":"holding-1""#, r#""holdingId":9"#),
+            sales_ok.replace(
+                r#","context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}"#,
+                "",
+            ),
+        ] {
+            let port = pair_port(PairRec::new(200, &wrong, 200, ""));
+            assert_eq!(run(port.list_sales(None)), Err(mismatch.clone()));
+            let port = pair_port(PairRec::new(200, &wrong, 200, ""));
+            assert_eq!(run(port.search_sales("S-1")), Err(mismatch.clone()));
+        }
+        let wrong_assignment = sales_ok.replace(r#""assignmentId":"assign-1""#, r#""assignmentId":"assign-9""#);
+        let port = pair_port(PairRec::new(200, &wrong_assignment, 200, ""));
+        assert_eq!(run(port.list_sales(None)), Err(mismatch.clone()));
+        let port = pair_port(PairRec::new(403, sales_ok, 200, ""));
+        assert_eq!(run(port.list_sales(None)), Err(PosError::Forbidden));
+        let shifts_ok = r#"{"data":{"companyId":"company-1","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","branchId":"11111111-2222-3333-4444-555555555555"}}"#;
+        let port = pair_port(PairRec::new(200, shifts_ok, 200, ""));
+        let shifts = run(port.list_shifts()).expect("matching identity shifts");
+        assert_eq!(shifts.items.len(), 1);
+        assert!(port.transport.gets()[0].1.contains("tab=shifts"));
+        let shifts_wrong = shifts_ok.replace(r#""assignmentId":"assign-1""#, r#""assignmentId":"assign-9""#);
+        let port = pair_port(PairRec::new(200, &shifts_wrong, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(mismatch.clone()));
+        let port = pair_port(PairRec::new(403, shifts_ok, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(PosError::Forbidden));
+        let port = pair_port(PairRec::new(200, shifts_ok, 200, ""));
+        let got = run(port.get_shift("sh-1"))
+            .expect("matching identity shift")
+            .expect("some shift");
+        assert_eq!(got.id, "sh-1");
+        assert!(port.transport.gets()[0].1.contains("tab=shifts&shift=sh-1"));
+        let port = pair_port(PairRec::new(200, &shifts_wrong, 200, ""));
+        assert_eq!(run(port.get_shift("sh-1")), Err(mismatch.clone()));
+        let port = pair_port(PairRec::new(403, shifts_ok, 200, ""));
+        assert_eq!(run(port.get_shift("sh-1")), Err(PosError::Forbidden));
+        let kitchen_ok = r#"{"data":{"companyId":"company-1","userId":"user-1","kitchen":[{"id":"k-1","state":"queued","product_name":"Pad Thai","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":false,"pos.kitchen":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, kitchen_ok, 200, ""));
+        let kitchen = run(port.list_kitchen()).expect("matching identity kitchen");
+        assert_eq!(kitchen.items.len(), 1);
+        assert!(port.transport.gets()[0]
+            .1
+            .contains("front-workspace?tab=kitchen"));
+        let kitchen_wrong = kitchen_ok.replace(r#""context":{"userId":"user-1""#, r#""context":{"userId":"user-9""#);
+        let port = pair_port(PairRec::new(200, &kitchen_wrong, 200, ""));
+        assert_eq!(run(port.list_kitchen()), Err(mismatch.clone()));
+        let kitchen_bad_revision = kitchen_ok.replace(r#""revision":1"#, r#""revision":"1""#);
+        let port = pair_port(PairRec::new(200, &kitchen_bad_revision, 200, ""));
+        assert_eq!(run(port.list_kitchen()), Err(mismatch.clone()));
+        let shifts_bad_revision = shifts_ok.replace(r#""revision":1"#, r#""revision":"1""#);
+        let port = pair_port(PairRec::new(200, &shifts_bad_revision, 200, ""));
+        assert_eq!(run(port.list_shifts()), Err(mismatch.clone()));
+        let port = pair_port(PairRec::new(403, kitchen_ok, 200, ""));
+        assert_eq!(run(port.list_kitchen()), Err(PosError::Forbidden));
+    }
+
+    #[test]
+    fn http_today_kitchen_list_branch_and_department_scope() {
+        let base = r#"{"data":{"companyId":"company-1","userId":"user-1","kitchen":[{"id":"k-1","state":"queued","product_name":"Pad Thai","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":false,"pos.kitchen":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","branchId":"11111111-2222-3333-4444-555555555555","departmentSlug":null}}"#;
+        let data_branch_id_shaped = base.replace(
+            r#""companyId":"company-1""#,
+            r#""companyId":"company-1","branchId":"branch-1""#,
+        );
+        let port = pair_port(PairRec::new(200, &data_branch_id_shaped, 200, ""));
+        let kitchen = run(port.list_kitchen()).expect("id-shaped data branch kitchen");
+        assert_eq!(kitchen.items.len(), 1);
+        assert_eq!(kitchen.items[0].id, "k-1");
+        let context_branch_wrong =
+            base.replace(r#""branchSlug":"main""#, r#""branchSlug":"other""#);
+        let port = pair_port(PairRec::new(200, &context_branch_wrong, 200, ""));
+        assert_eq!(
+            run(port.list_kitchen()),
+            Err(PosError::Unavailable("workspace branch mismatch".to_owned()))
+        );
+        assert!(port.transport.gets()[0]
+            .1
+            .contains("front-workspace?tab=kitchen"));
+        let context = erpx_client::Context::new(
+            "company-1",
+            "assign-1",
+            1,
+            1,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("test context");
+        let department_wrong =
+            base.replace(r#""departmentSlug":null"#, r#""departmentSlug":"sales""#);
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &department_wrong, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.list_kitchen()),
+            Err(PosError::Unavailable(
+                "workspace department mismatch".to_owned()
+            ))
+        );
+        let matching = base
+            .replace(
+                r#""companyId":"company-1""#,
+                r#""companyId":"company-1","branchId":"11111111-2222-3333-4444-555555555555""#,
+            )
+            .replace(r#""departmentSlug":null"#, r#""departmentSlug":"ops""#);
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &matching, 200, ""),
+        )
+        .with_context(context)
+        .with_context_user("user-1");
+        let kitchen = run(port.list_kitchen()).expect("matching branch and department kitchen");
+        assert_eq!(kitchen.items.len(), 1);
+        assert_eq!(kitchen.items[0].id, "k-1");
+        assert!(kitchen.can_kitchen);
+        let headers = port.transport.gets()[0].2.clone();
+        assert_eq!(head(&headers, "x-erpx-workspace-department"), Some("ops"));
+        let port = pair_port(PairRec::new(403, &matching, 200, ""));
+        assert_eq!(run(port.list_kitchen()), Err(PosError::Forbidden));
+    }
+
+    #[test]
     fn http_front_desk_record_company_scope() {
         let receipt = r#"{"schema":1,"saleId":"sale-1","number":"S-1","currency":"THB","lines":[],"payments":[],"discountMinor":0,"subtotalMinor":500,"taxMinor":0,"totalMinor":500}"#;
         let wrong_receipt =
@@ -10032,8 +12017,9 @@ mod tests {
             run(port.get_receipt("sale-1")),
             Err(PosError::Unavailable("workspace company mismatch".to_owned()))
         );
-        let right_receipt =
-            format!(r#"{{"data":{{"companyId":"company-1","receipt":{receipt}}}}}"#);
+        let right_receipt = format!(
+            r#"{{"data":{{"companyId":"company-1","userId":"user-1","permissions":{{"pos.sell":true,"pos.read":true}},"receipt":{receipt}}},"context":{{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}}}"#
+        );
         let port = pair_port(PairRec::new(200, &right_receipt, 200, ""));
         let snapshot = run(port.get_receipt("sale-1"))
             .expect("matching scope receipt")
@@ -10045,7 +12031,7 @@ mod tests {
             port.refunds_of("sale-1"),
             Err(PosError::Unavailable("workspace company mismatch".to_owned()))
         );
-        let refunds = refunds.replace("company-9", "company-1");
+        let refunds = r#"{"data":{"companyId":"company-1","userId":"user-1","refunds":[{"id":"r-1","sale_id":"sale-1","state":"requested","amount_minor":100,"version":1}]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
         let port = pair_port(PairRec::new(200, &refunds, 200, ""));
         assert_eq!(
             port.refunds_of("sale-1")
@@ -10054,7 +12040,7 @@ mod tests {
             1
         );
         let key = "b".repeat(64);
-        let initial = r#"{"data":{"companyId":"company-9","available":true,"currency":"THB","documentCurrency":"THB","contextKey":"KEY","unavailableReason":null,"canPrepare":true,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"postingConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true},"warehouses":[],"branches":[],"products":[],"record":{"id":"cnt-1","number":"CNT-1","status":"draft","version":1,"countDate":"2026-12-18","journalId":null,"lots":[],"decisions":[]}}}"#
+        let initial = r#"{"data":{"companyId":"company-9","available":true,"currency":"THB","documentCurrency":"THB","contextKey":"KEY","unavailableReason":null,"canPrepare":true,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"postingConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true},"warehouses":[],"branches":[],"products":[],"record":{"sourceKind":"pos-initial-physical-stock-count","id":"cnt-1","number":"CNT-1","status":"draft","version":1,"countDate":"2026-12-18","journalId":null,"lots":[],"decisions":[]}}}"#
             .replace("KEY", &key);
         let context =
             erpx_client::Context::new("company-1", "assign-1", 1, 1, None, None)
@@ -10071,26 +12057,1015 @@ mod tests {
     }
 
     #[test]
+    fn http_front_desk_record_branch_department_scope() {
+        let receipt = r#"{"schema":1,"saleId":"sale-1","number":"S-1","currency":"THB","lines":[],"payments":[],"discountMinor":0,"subtotalMinor":500,"taxMinor":0,"totalMinor":500}"#;
+        let base = format!(r#"{{"data":{{"companyId":"company-1","userId":"user-1","permissions":{{"pos.sell":true,"pos.read":true}},"receipt":{receipt}}},"context":{{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","departmentSlug":"ops"}}}}"#);
+        let context = erpx_client::Context::new(
+            "company-1",
+            "assign-1",
+            1,
+            1,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("test context");
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &base, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        let snapshot = run(port.get_receipt("sale-1"))
+            .expect("matching scope receipt")
+            .expect("some receipt");
+        assert_eq!(snapshot.sale_id, "sale-1");
+        assert!(port
+            .transport
+            .gets()[0]
+            .1
+            .contains("front-workspace?sale=sale-1"));
+        let wrong_department =
+            base.replace(r#""departmentSlug":"ops""#, r#""departmentSlug":"sales""#);
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &wrong_department, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.get_receipt("sale-1")),
+            Err(PosError::Unavailable(
+                "workspace department mismatch".to_owned()
+            ))
+        );
+        let wrong_branch =
+            base.replace(r#""branchSlug":"main""#, r#""branchSlug":"other""#);
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &wrong_branch, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.get_receipt("sale-1")),
+            Err(PosError::Unavailable(
+                "workspace branch mismatch".to_owned()
+            ))
+        );
+        let wrong_company =
+            base.replace(r#""companyId":"company-1""#, r#""companyId":"company-9""#);
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &wrong_company, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.get_receipt("sale-1")),
+            Err(PosError::Unavailable(
+                "workspace company mismatch".to_owned()
+            ))
+        );
+        let missing_company = base.replace(
+            r#""companyId":"company-1","userId":"user-1","permissions""#,
+            r#""userId":"user-1","permissions""#,
+        );
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &missing_company, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.get_receipt("sale-1")),
+            Err(PosError::Unavailable(
+                "workspace company mismatch".to_owned()
+            ))
+        );
+        let wrong_record =
+            base.replace(r#""saleId":"sale-1""#, r#""saleId":"sale-2""#);
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &wrong_record, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.get_receipt("sale-1")),
+            Err(PosError::Unavailable("receipt sale mismatch".to_owned()))
+        );
+        let wrong_user = base.replace(
+            r#""context":{"userId":"user-1""#,
+            r#""context":{"userId":"user-9""#,
+        );
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &wrong_user, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.get_receipt("sale-1")),
+            Err(PosError::Unavailable(
+                "workspace context mismatch".to_owned()
+            ))
+        );
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, &base, 200, ""),
+        )
+        .with_context(context.clone())
+        .with_context_user("user-1");
+        assert_eq!(
+            run(port.get_receipt("")),
+            Err(PosError::Invalid("sale id is required".into()))
+        );
+        let refunds = r#"{"data":{"companyId":"company-1","userId":"user-1","refunds":[{"id":"r-1","sale_id":"sale-1","state":"requested","amount_minor":100,"version":1}]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","departmentSlug":"sales"}}"#;
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, refunds, 200, ""),
+        )
+        .with_context(context)
+        .with_context_user("user-1");
+        assert_eq!(
+            port.refunds_of("sale-1"),
+            Err(PosError::Unavailable(
+                "workspace department mismatch".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn http_ticket_room_charge_entitlement_fail_closed() {
-        let base = r#"{"data":{"companyId":"company-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[],"permissions":{}"#;
-        let enabled = format!(r#"{base},"entitlements":{{"packageEnforced":true,"roomChargeEnabled":true}}}},"context":{{}}}}"#);
+        let base = r#"{"data":{"companyId":"company-1","userId":"user-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[],"permissions":{}"#;
+        let enabled = format!(r#"{base},"entitlements":{{"packageEnforced":true,"roomChargeEnabled":true}}}},"context":{{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}}}"#);
         let port = pair_port(PairRec::new(200, &enabled, 200, ""));
         let ticket = run(port.get_ticket("sale-1"))
             .expect("enabled ticket")
             .expect("some ticket");
         assert!(ticket.room_charge_enabled);
-        let absent = format!(r#"{base}}},"context":{{}}}}"#);
+        let absent = format!(r#"{base}}},"context":{{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}}}"#);
         let port = pair_port(PairRec::new(200, &absent, 200, ""));
         let ticket = run(port.get_ticket("sale-1"))
             .expect("absent ticket")
             .expect("some ticket");
         assert!(!ticket.room_charge_enabled);
-        let malformed = format!(r#"{base},"entitlements":{{"packageEnforced":true,"roomChargeEnabled":"yes"}}}},"context":{{}}}}"#);
+        let malformed = format!(r#"{base},"entitlements":{{"packageEnforced":true,"roomChargeEnabled":"yes"}}}},"context":{{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}}}"#);
         let port = pair_port(PairRec::new(200, &malformed, 200, ""));
         let ticket = run(port.get_ticket("sale-1"))
             .expect("malformed ticket")
             .expect("some ticket");
         assert!(!ticket.room_charge_enabled);
+    }
+
+    #[test]
+    fn cashier_record_target_maps_only_pos_overview_kinds() {
+        assert_eq!(
+            cashier_record_target("pos", "pos_sale", "overview"),
+            Ok(CashierRecordTarget::Sale)
+        );
+        assert_eq!(
+            cashier_record_target("pos", "pos_sale", ""),
+            Ok(CashierRecordTarget::Sale)
+        );
+        assert_eq!(
+            cashier_record_target("pos", "pos_shift", "overview"),
+            Ok(CashierRecordTarget::Shift)
+        );
+        assert_eq!(
+            cashier_record_target("pos", "pos_receipt", "overview"),
+            Ok(CashierRecordTarget::Receipt)
+        );
+        assert_eq!(
+            cashier_record_target("pos", "pos_day_report", "overview"),
+            Ok(CashierRecordTarget::DayReport)
+        );
+        assert_eq!(
+            cashier_record_target("pos", "pos_initial_stock", "overview"),
+            Ok(CashierRecordTarget::InitialStock)
+        );
+        for (app, kind, section) in [
+            ("pms", "pos_sale", "overview"),
+            ("pms", "pms_record", "overview"),
+            ("pos", "pms_record", "overview"),
+            ("pos", "pms_entry", "overview"),
+            ("pos", "pos_sale", "details"),
+            ("pos", "pos_sale", "Overview"),
+            ("pos", "POS_SALE", "overview"),
+            ("pos", " pos_sale", "overview"),
+            ("pos", "", "overview"),
+            ("", "pos_sale", "overview"),
+        ] {
+            assert_eq!(
+                cashier_record_target(app, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_cashier_record(&["pos.sell".to_owned()]));
+        assert!(can_cashier_record(&["pos.read".to_owned()]));
+        assert!(!can_cashier_record(&["pos.kitchen".to_owned()]));
+        assert!(!can_cashier_record(&["pms.cashier".to_owned()]));
+        assert!(!can_cashier_record(&[]));
+    }
+
+    #[test]
+    fn http_get_cashier_record_pins_pos_kinds_and_gates_sale() {
+        let sale_body = r#"{"data":{"companyId":"company-1","userId":"user-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[],"permissions":{"pos.sell":true,"pos.read":false,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, sale_body, 200, ""));
+        let record = run(port.get_cashier_record("pos", "pos_sale", "overview", "sale-1"))
+            .expect("cashier sale")
+            .expect("pinned sale");
+        match record {
+            CashierRecord::Sale(ticket) => {
+                assert_eq!(ticket.sale.id, "sale-1");
+                assert!(ticket.can_sell);
+                assert!(!ticket.can_read);
+            }
+            other => panic!("expected sale, got {other:?}"),
+        }
+        let port = pair_port(PairRec::new(200, sale_body, 200, ""));
+        let record = run(port.get_cashier_record("pos", "pos_sale", "", "sale-1"))
+            .expect("empty-section cashier sale")
+            .expect("pinned sale");
+        match record {
+            CashierRecord::Sale(ticket) => assert_eq!(ticket.sale.id, "sale-1"),
+            other => panic!("expected sale, got {other:?}"),
+        }
+        let denied_body = sale_body.replace(r#""pos.sell":true"#, r#""pos.sell":false"#);
+        let port = pair_port(PairRec::new(200, &denied_body, 200, ""));
+        assert_eq!(
+            run(port.get_cashier_record("pos", "pos_sale", "overview", "sale-1"))
+                .expect("denied sale"),
+            None
+        );
+        let read_body = denied_body.replace(r#""pos.read":false"#, r#""pos.read":true"#);
+        let port = pair_port(PairRec::new(200, &read_body, 200, ""));
+        let record = run(port.get_cashier_record("pos", "pos_sale", "overview", "sale-1"))
+            .expect("read-only sale")
+            .expect("pinned read-only sale");
+        match record {
+            CashierRecord::Sale(ticket) => {
+                assert!(!ticket.can_sell);
+                assert!(ticket.can_read);
+            }
+            other => panic!("expected sale, got {other:?}"),
+        }
+        let approve_body =
+            denied_body.replace(r#""pos.approve":false"#, r#""pos.approve":true"#);
+        let port = pair_port(PairRec::new(200, &approve_body, 200, ""));
+        assert_eq!(
+            run(port.get_cashier_record("pos", "pos_sale", "overview", "sale-1"))
+                .expect("approve-only sale"),
+            None
+        );
+        let shifts_ok = r#"{"data":{"companyId":"company-1","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","branchId":"11111111-2222-3333-4444-555555555555"}}"#;
+        let port = pair_port(PairRec::new(200, shifts_ok, 200, ""));
+        let record = run(port.get_cashier_record("pos", "pos_shift", "overview", "sh-1"))
+            .expect("cashier shift")
+            .expect("pinned shift");
+        match record {
+            CashierRecord::Shift(shift) => assert_eq!(shift.id, "sh-1"),
+            other => panic!("expected shift, got {other:?}"),
+        }
+        let receipt_ok = r#"{"data":{"companyId":"company-1","userId":"user-1","permissions":{"pos.sell":true,"pos.read":true},"receipt":{"schema":1,"saleId":"sale-1","number":"S-1","currency":"THB","businessDate":"2026-12-16","issuer":{"companyName":"Acme Co","registerName":"Front"},"customer":{"name":"Nida"},"lines":[],"payments":[],"discountMinor":0,"subtotalMinor":0,"taxMinor":0,"totalMinor":0,"roomCharge":null}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","departmentSlug":null}}"#;
+        let port = pair_port(PairRec::new(200, receipt_ok, 200, ""));
+        let record = run(port.get_cashier_record("pos", "pos_receipt", "overview", "sale-1"))
+            .expect("cashier receipt")
+            .expect("pinned receipt");
+        match record {
+            CashierRecord::Receipt(snapshot) => assert_eq!(snapshot.sale_id, "sale-1"),
+            other => panic!("expected receipt, got {other:?}"),
+        }
+        let close_row = |id: &str| {
+            format!(
+                r#"{{"id":"{id}","company_id":"company-1","branch_id":"main","business_date":"2026-12-16","currency":"THB","state":"prepared","prepared_by":"user-1","confirmed_by":null,"version":1}}"#
+            )
+        };
+        let short_closes = format!(r#"{{"rows":[{}]}}"#, close_row("dc-1"));
+        let port = pair_port(PairRec::new(200, "", 200, &short_closes));
+        assert_eq!(
+            run(port.get_cashier_record("pos", "pos_day_report", "overview", "dc-missing"))
+                .expect("short closes miss"),
+            None
+        );
+        let saturated_closes = format!(
+            r#"{{"rows":[{}]}}"#,
+            (0..90)
+                .map(|index| close_row(&format!("dc-{index}")))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &saturated_closes));
+        assert!(matches!(
+            run(port.get_cashier_record("pos", "pos_day_report", "overview", "dc-missing")),
+            Err(PosError::Unavailable(_))
+        ));
+        let port = pair_port(PairRec::new(200, shifts_ok, 200, ""));
+        for (app, kind, section) in [
+            ("pms", "pms_record", "overview"),
+            ("pos", "pms_record", "overview"),
+            ("pos", "pos_sale", "details"),
+        ] {
+            assert_eq!(
+                run(port.get_cashier_record(app, kind, section, "sale-1")),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(matches!(
+            run(port.get_cashier_record("pos", "pos_shift", "overview", "")),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn http_get_cashier_record_shift_branch_scope() {
+        let wrong_branch = r#"{"data":{"companyId":"company-1","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"other","branchId":"11111111-2222-3333-4444-555555555555"}}"#;
+        let port = pair_port(PairRec::new(200, wrong_branch, 200, ""));
+        assert_eq!(
+            run(port.get_cashier_record("pos", "pos_shift", "overview", "sh-1")),
+            Err(PosError::Unavailable(
+                "workspace branch mismatch".to_owned()
+            ))
+        );
+        let right_branch =
+            wrong_branch.replace(r#""branchSlug":"other""#, r#""branchSlug":"main""#);
+        let port = pair_port(PairRec::new(200, &right_branch, 200, ""));
+        let record = run(port.get_cashier_record("pos", "pos_shift", "overview", "sh-1"))
+            .expect("matching branch cashier shift")
+            .expect("pinned shift");
+        match record {
+            CashierRecord::Shift(shift) => assert_eq!(shift.id, "sh-1"),
+            other => panic!("expected shift, got {other:?}"),
+        }
+        let top_branch_wrong = right_branch.replace(
+            r#""userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555""#,
+            r#""userId":"user-1","branchId":"22222222-3333-4444-5555-666666666666""#,
+        );
+        let port = pair_port(PairRec::new(200, &top_branch_wrong, 200, ""));
+        assert_eq!(
+            run(port.get_cashier_record("pos", "pos_shift", "overview", "sh-1")),
+            Err(PosError::Unavailable(
+                "workspace branch mismatch".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn http_get_receipt_gates_on_sell_or_read() {
+        let receipt_ok = r#"{"data":{"companyId":"company-1","userId":"user-1","permissions":{"pos.sell":false,"pos.read":true,"pos.approve":false},"receipt":{"schema":1,"saleId":"sale-1","number":"S-1","currency":"THB","businessDate":"2026-12-16","issuer":{"companyName":"Acme Co","registerName":"Front"},"customer":{"name":"Nida"},"lines":[],"payments":[],"discountMinor":0,"subtotalMinor":0,"taxMinor":0,"totalMinor":0,"roomCharge":null}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","departmentSlug":null}}"#;
+        let port = pair_port(PairRec::new(200, receipt_ok, 200, ""));
+        let snapshot = run(port.get_receipt("sale-1"))
+            .expect("read receipt")
+            .expect("pinned receipt");
+        assert_eq!(snapshot.sale_id, "sale-1");
+        assert!(!snapshot.room_charge);
+        let sell_ok = receipt_ok.replace(
+            r#""pos.sell":false,"pos.read":true"#,
+            r#""pos.sell":true,"pos.read":false"#,
+        );
+        let port = pair_port(PairRec::new(200, &sell_ok, 200, ""));
+        assert!(
+            run(port.get_receipt("sale-1"))
+                .expect("sell receipt")
+                .is_some()
+        );
+        let denied = receipt_ok.replace(r#""pos.read":true"#, r#""pos.read":false"#);
+        let port = pair_port(PairRec::new(200, &denied, 200, ""));
+        assert_eq!(
+            run(port.get_receipt("sale-1")).expect("denied receipt"),
+            None
+        );
+        let port = pair_port(PairRec::new(200, &denied, 200, ""));
+        assert_eq!(
+            run(port.get_cashier_record("pos", "pos_receipt", "overview", "sale-1"))
+                .expect("denied cashier receipt"),
+            None
+        );
+        let room_charge = receipt_ok.replace(
+            r#""roomCharge":null"#,
+            r#""roomCharge":{"guest_account_entry_id":"gae-1"}"#,
+        );
+        let port = pair_port(PairRec::new(200, &room_charge, 200, ""));
+        assert!(
+            run(port.get_receipt("sale-1"))
+                .expect("room-charge receipt")
+                .expect("pinned receipt")
+                .room_charge
+        );
+        let false_room_charge =
+            receipt_ok.replace(r#""roomCharge":null"#, r#""roomCharge":false"#);
+        let port = pair_port(PairRec::new(200, &false_room_charge, 200, ""));
+        assert!(
+            !run(port.get_receipt("sale-1"))
+                .expect("false room-charge receipt")
+                .expect("pinned receipt")
+                .room_charge
+        );
+    }
+
+    #[test]
+    fn housekeeping_record_target_denies_pos_context_without_kinds() {
+        for (app, branch, department, kind, section) in [
+            ("pos", "main", "front", "pms_record", "overview"),
+            ("pos", "main", "front", "pms_entry", "overview"),
+            ("pos", "main", "front", "pms_hotel_sources", "overview"),
+            ("pos", "main", "front", "pms_hotel_record", "overview"),
+            ("pos", "main", "front", "pos_sale", "overview"),
+            ("pos", "main", "front", "pos_shift", "overview"),
+            ("pos", "main", "front", "pms_record", "details"),
+            ("pos", "main", "front", "pms_record", ""),
+            ("pos", "main", "front", "", "overview"),
+            ("pos", "", "front", "pms_record", "overview"),
+            ("pos", "main", "", "pms_record", "overview"),
+            ("pms", "main", "front", "pms_record", "overview"),
+            ("", "main", "front", "pms_record", "overview"),
+        ] {
+            assert_eq!(
+                housekeeping_record_target(app, branch, department, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {branch:?} {department:?} {kind:?} {section:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_get_housekeeping_record_denies_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, branch, department, kind, section, id) in [
+            ("pos", "main", "front", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "front", "pms_entry", "overview", "rec-1"),
+            ("pos", "main", "front", "pms_hotel_sources", "overview", "rec-1"),
+            ("pos", "main", "front", "pms_hotel_record", "overview", "rec-1"),
+            ("pos", "main", "front", "pos_sale", "overview", "sale-1"),
+            ("pos", "main", "front", "pms_record", "details", "rec-1"),
+            ("pos", "", "front", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "front", "pms_record", "overview", ""),
+            ("pms", "main", "front", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_housekeeping_record(
+                    app, branch, department, kind, section, id,
+                )),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {branch:?} {department:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn front_desk_record_target_maps_only_pos_overview_kinds() {
+        assert_eq!(
+            front_desk_record_target("pos", "pos_sale", "overview"),
+            Ok(FrontDeskRecordTarget::Sale)
+        );
+        assert_eq!(
+            front_desk_record_target("pos", "pos_sale", ""),
+            Ok(FrontDeskRecordTarget::Sale)
+        );
+        assert_eq!(
+            front_desk_record_target("pos", "pos_shift", "overview"),
+            Ok(FrontDeskRecordTarget::Shift)
+        );
+        assert_eq!(
+            front_desk_record_target("pos", "pos_receipt", "overview"),
+            Ok(FrontDeskRecordTarget::Receipt)
+        );
+        assert_eq!(
+            front_desk_record_target("pos", "pos_day_report", "overview"),
+            Ok(FrontDeskRecordTarget::DayReport)
+        );
+        assert_eq!(
+            front_desk_record_target("pos", "pos_initial_stock", "overview"),
+            Ok(FrontDeskRecordTarget::InitialStock)
+        );
+        for (app, kind, section) in [
+            ("pms", "pos_sale", "overview"),
+            ("pms", "pms_record", "overview"),
+            ("pos", "pms_record", "overview"),
+            ("pos", "pms_entry", "overview"),
+            ("pos", "pos_sale", "details"),
+            ("pos", "pos_sale", "Overview"),
+            ("pos", "POS_SALE", "overview"),
+            ("pos", "", "overview"),
+            ("", "pos_sale", "overview"),
+        ] {
+            assert_eq!(
+                front_desk_record_target(app, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_front_desk_record(&["pos.sell".to_owned()]));
+        assert!(can_front_desk_record(&["pos.read".to_owned()]));
+        assert!(!can_front_desk_record(&["pos.kitchen".to_owned()]));
+        assert!(!can_front_desk_record(&["pms.cashier".to_owned()]));
+        assert!(!can_front_desk_record(&[]));
+    }
+
+    #[test]
+    fn http_get_front_desk_record_pins_pos_kinds_and_gates_sale() {
+        let sale_body = r#"{"data":{"companyId":"company-1","userId":"user-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[],"permissions":{"pos.sell":true,"pos.read":false,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, sale_body, 200, ""));
+        let record = run(port.get_front_desk_record("pos", "pos_sale", "overview", "sale-1"))
+            .expect("front-desk sale")
+            .expect("pinned sale");
+        match record {
+            FrontDeskRecord::Sale(ticket) => {
+                assert_eq!(ticket.sale.id, "sale-1");
+                assert!(ticket.can_sell);
+                assert!(!ticket.can_read);
+            }
+            other => panic!("expected sale, got {other:?}"),
+        }
+        let port = pair_port(PairRec::new(200, sale_body, 200, ""));
+        let record = run(port.get_front_desk_record("pos", "pos_sale", "", "sale-1"))
+            .expect("empty-section front-desk sale")
+            .expect("pinned sale");
+        match record {
+            FrontDeskRecord::Sale(ticket) => assert_eq!(ticket.sale.id, "sale-1"),
+            other => panic!("expected sale, got {other:?}"),
+        }
+        let denied_body = sale_body.replace(r#""pos.sell":true"#, r#""pos.sell":false"#);
+        let port = pair_port(PairRec::new(200, &denied_body, 200, ""));
+        assert_eq!(
+            run(port.get_front_desk_record("pos", "pos_sale", "overview", "sale-1"))
+                .expect("denied sale"),
+            None
+        );
+        let shifts_ok = r#"{"data":{"companyId":"company-1","userId":"user-1","branchId":"11111111-2222-3333-4444-555555555555","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main","branchId":"11111111-2222-3333-4444-555555555555"}}"#;
+        let port = pair_port(PairRec::new(200, shifts_ok, 200, ""));
+        let record = run(port.get_front_desk_record("pos", "pos_shift", "overview", "sh-1"))
+            .expect("front-desk shift")
+            .expect("pinned shift");
+        match record {
+            FrontDeskRecord::Shift(shift) => assert_eq!(shift.id, "sh-1"),
+            other => panic!("expected shift, got {other:?}"),
+        }
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, kind, section) in [
+            ("pms", "pms_record", "overview"),
+            ("pos", "pms_record", "overview"),
+            ("pos", "pos_sale", "details"),
+        ] {
+            assert_eq!(
+                run(port.get_front_desk_record(app, kind, section, "sale-1")),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(matches!(
+            run(port.get_front_desk_record("pos", "pos_shift", "overview", "")),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn rooms_and_night_audit_record_targets_deny_pos_context_without_kinds() {
+        for (app, branch, department, kind, section) in [
+            ("pos", "main", "front", "pms_record", "overview"),
+            ("pos", "main", "front", "pms_entry", "overview"),
+            ("pos", "main", "front", "pms_hotel_sources", "overview"),
+            ("pos", "main", "front", "pms_hotel_record", "overview"),
+            ("pos", "main", "front", "pos_sale", "overview"),
+            ("pos", "main", "front", "pos_shift", "overview"),
+            ("pos", "main", "front", "pms_record", "details"),
+            ("pos", "main", "front", "pms_record", ""),
+            ("pos", "main", "front", "", "overview"),
+            ("pos", "", "front", "pms_record", "overview"),
+            ("pos", "main", "", "pms_record", "overview"),
+            ("pms", "main", "front", "pms_record", "overview"),
+            ("", "main", "front", "pms_record", "overview"),
+        ] {
+            assert_eq!(
+                rooms_record_target(app, branch, department, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {branch:?} {department:?} {kind:?} {section:?}"
+            );
+            assert_eq!(
+                night_audit_record_target(app, branch, department, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {branch:?} {department:?} {kind:?} {section:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_get_rooms_and_night_audit_records_deny_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, branch, department, kind, section, id) in [
+            ("pos", "main", "front", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "front", "pms_entry", "overview", "rec-1"),
+            ("pos", "main", "front", "pos_sale", "overview", "sale-1"),
+            ("pos", "main", "front", "pms_record", "details", "rec-1"),
+            ("pos", "", "front", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "front", "pms_record", "overview", ""),
+            ("pms", "main", "front", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_rooms_record(app, branch, department, kind, section, id)),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {branch:?} {department:?} {kind:?} {section:?} {id:?}"
+            );
+            assert_eq!(
+                run(port.get_night_audit_record(
+                    app, branch, department, kind, section, id,
+                )),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {branch:?} {department:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn branch_rooms_record_target_denies_pos_context_without_kinds() {
+        for (app, branch, kind, section) in [
+            ("pos", "main", "pms_record", "overview"),
+            ("pos", "main", "pms_entry", "overview"),
+            ("pos", "main", "pms_hotel_sources", "overview"),
+            ("pos", "main", "pms_hotel_record", "overview"),
+            ("pos", "main", "pos_sale", "overview"),
+            ("pos", "main", "pos_shift", "overview"),
+            ("pos", "main", "pms_record", "details"),
+            ("pos", "main", "pms_record", ""),
+            ("pos", "main", "", "overview"),
+            ("pos", "", "pms_record", "overview"),
+            ("pos", "", "pos_sale", "overview"),
+            ("pms", "main", "pms_record", "overview"),
+            ("", "main", "pms_record", "overview"),
+        ] {
+            assert_eq!(
+                branch_rooms_record_target(app, branch, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {branch:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_branch_rooms_record(&["pos.sell".to_owned()]));
+        assert!(can_branch_rooms_record(&["pos.read".to_owned()]));
+        assert!(!can_branch_rooms_record(&["pos.kitchen".to_owned()]));
+        assert!(!can_branch_rooms_record(&["pms.frontdesk".to_owned()]));
+        assert!(!can_branch_rooms_record(&[]));
+    }
+
+    #[test]
+    fn http_get_branch_rooms_record_denies_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, branch, kind, section, id) in [
+            ("pos", "main", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "pms_entry", "overview", "rec-1"),
+            ("pos", "main", "pms_hotel_record", "overview", "rec-1"),
+            ("pos", "main", "pos_sale", "overview", "sale-1"),
+            ("pos", "main", "pms_record", "details", "rec-1"),
+            ("pos", "main", "pms_record", "", "rec-1"),
+            ("pos", "", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "pms_record", "overview", ""),
+            ("pms", "main", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_branch_rooms_record(app, branch, kind, section, id)),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {branch:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn today_record_target_denies_pos_context_without_kinds() {
+        for (app, branch, kind, section) in [
+            ("pos", "main", "pms_record", "overview"),
+            ("pos", "main", "pms_entry", "overview"),
+            ("pos", "main", "pms_hotel_sources", "overview"),
+            ("pos", "main", "pms_hotel_record", "overview"),
+            ("pos", "main", "pos_sale", "overview"),
+            ("pos", "main", "pos_shift", "overview"),
+            ("pos", "main", "pms_record", "details"),
+            ("pos", "main", "pms_record", ""),
+            ("pos", "main", "", "overview"),
+            ("pos", "", "pms_record", "overview"),
+            ("pos", "", "pos_sale", "overview"),
+            ("pms", "main", "pms_record", "overview"),
+            ("", "main", "pms_record", "overview"),
+        ] {
+            assert_eq!(
+                today_record_target(app, branch, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {branch:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_today_record(&["pos.sell".to_owned()]));
+        assert!(can_today_record(&["pos.read".to_owned()]));
+        assert!(!can_today_record(&["pos.kitchen".to_owned()]));
+        assert!(!can_today_record(&["pms.frontdesk".to_owned()]));
+        assert!(!can_today_record(&[]));
+    }
+
+    #[test]
+    fn http_get_today_record_denies_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, branch, kind, section, id) in [
+            ("pos", "main", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "pms_entry", "overview", "rec-1"),
+            ("pos", "main", "pms_hotel_record", "overview", "rec-1"),
+            ("pos", "main", "pos_sale", "overview", "sale-1"),
+            ("pos", "main", "pms_record", "details", "rec-1"),
+            ("pos", "main", "pms_record", "", "rec-1"),
+            ("pos", "", "pms_record", "overview", "rec-1"),
+            ("pos", "main", "pms_record", "overview", ""),
+            ("pms", "main", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_today_record(app, branch, kind, section, id)),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {branch:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn holdings_record_target_denies_pos_context_without_kinds() {
+        for (app, holding, kind, section) in [
+            ("pos", "acme", "pms_record", "overview"),
+            ("pos", "acme", "pms_entry", "overview"),
+            ("pos", "acme", "pos_sale", "overview"),
+            ("pos", "acme", "pos_shift", "overview"),
+            ("pos", "acme", "pos_report", "overview"),
+            ("pos", "acme", "pos_report", "details"),
+            ("pos", "acme", "pms_record", "details"),
+            ("pos", "acme", "pms_record", ""),
+            ("pos", "acme", "", "overview"),
+            ("pos", "", "pos_sale", "overview"),
+            ("pos", "Acme", "pos_sale", "overview"),
+            ("pos", "acme/pos", "pos_sale", "overview"),
+            ("pos", "acme pos", "pos_sale", "overview"),
+            ("pos", "-acme", "pos_sale", "overview"),
+            ("pms", "acme", "pms_record", "overview"),
+            ("", "acme", "pos_sale", "overview"),
+        ] {
+            assert_eq!(
+                holdings_record_target(app, holding, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {holding:?} {kind:?} {section:?}"
+            );
+        }
+        assert!(can_holdings_record(&["pos.sell".to_owned()]));
+        assert!(can_holdings_record(&["pos.read".to_owned()]));
+        assert!(!can_holdings_record(&["pos.kitchen".to_owned()]));
+        assert!(!can_holdings_record(&["pms.cashier".to_owned()]));
+        assert!(!can_holdings_record(&[]));
+    }
+
+    #[test]
+    fn http_get_holdings_record_denies_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, holding, kind, section, id) in [
+            ("pos", "acme", "pms_record", "overview", "rec-1"),
+            ("pos", "acme", "pms_entry", "overview", "rec-1"),
+            ("pos", "acme", "pos_sale", "overview", "sale-1"),
+            ("pos", "acme", "pos_report", "overview", "dc-1"),
+            ("pos", "acme", "pms_record", "details", "rec-1"),
+            ("pos", "acme", "pms_record", "", "rec-1"),
+            ("pos", "", "pos_sale", "overview", "sale-1"),
+            ("pos", "Acme", "pos_sale", "overview", "sale-1"),
+            ("pos", "acme", "pos_sale", "overview", ""),
+            ("pms", "acme", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_holdings_record(app, holding, kind, section, id)),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {holding:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn holding_reservations_record_target_denies_pos_context_without_kinds() {
+        for (app, holding, kind, section) in [
+            ("pos", "acme", "pms_record", "overview"),
+            ("pos", "acme", "pms_entry", "overview"),
+            ("pos", "acme", "pms_hotel_sources", "overview"),
+            ("pos", "acme", "pms_hotel_record", "overview"),
+            ("pos", "acme", "pos_sale", "overview"),
+            ("pos", "acme", "pms_record", "details"),
+            ("pos", "acme", "pms_record", ""),
+            ("pos", "acme", "", "overview"),
+            ("pos", "", "pms_record", "overview"),
+            ("pos", "Acme", "pms_record", "overview"),
+            ("pos", "acme/pos", "pms_record", "overview"),
+            ("pms", "acme", "pms_record", "overview"),
+            ("", "acme", "pms_record", "overview"),
+        ] {
+            assert_eq!(
+                holding_reservations_record_target(app, holding, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {holding:?} {kind:?} {section:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_get_holding_reservations_record_denies_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, holding, kind, section, id) in [
+            ("pos", "acme", "pms_record", "overview", "rec-1"),
+            ("pos", "acme", "pms_entry", "overview", "rec-1"),
+            ("pos", "acme", "pos_sale", "overview", "sale-1"),
+            ("pos", "acme", "pms_record", "details", "rec-1"),
+            ("pos", "acme", "pms_record", "", "rec-1"),
+            ("pos", "", "pms_record", "overview", "rec-1"),
+            ("pos", "acme", "pms_record", "overview", ""),
+            ("pms", "acme", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_holding_reservations_record(app, holding, kind, section, id)),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {holding:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn holding_night_audit_record_target_denies_pos_context_without_kinds() {
+        for (app, holding, kind, section) in [
+            ("pos", "acme", "pms_record", "overview"),
+            ("pos", "acme", "pms_entry", "overview"),
+            ("pos", "acme", "pms_hotel_sources", "overview"),
+            ("pos", "acme", "pms_hotel_record", "overview"),
+            ("pos", "acme", "pos_sale", "overview"),
+            ("pos", "acme", "pms_record", "details"),
+            ("pos", "acme", "pms_record", ""),
+            ("pos", "acme", "", "overview"),
+            ("pos", "", "pms_record", "overview"),
+            ("pos", "Acme", "pms_record", "overview"),
+            ("pos", "acme/pos", "pms_record", "overview"),
+            ("pms", "acme", "pms_record", "overview"),
+            ("", "acme", "pms_record", "overview"),
+        ] {
+            assert_eq!(
+                holding_night_audit_record_target(app, holding, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {holding:?} {kind:?} {section:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_get_holding_night_audit_record_denies_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, holding, kind, section, id) in [
+            ("pos", "acme", "pms_record", "overview", "rec-1"),
+            ("pos", "acme", "pms_entry", "overview", "rec-1"),
+            ("pos", "acme", "pos_sale", "overview", "sale-1"),
+            ("pos", "acme", "pms_record", "details", "rec-1"),
+            ("pos", "acme", "pms_record", "", "rec-1"),
+            ("pos", "", "pms_record", "overview", "rec-1"),
+            ("pos", "acme", "pms_record", "overview", ""),
+            ("pms", "acme", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_holding_night_audit_record(app, holding, kind, section, id)),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {holding:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
+    }
+
+    #[test]
+    fn holding_today_record_target_denies_pos_context_without_kinds() {
+        for (app, holding, kind, section) in [
+            ("pos", "acme", "pms_record", "overview"),
+            ("pos", "acme", "pms_entry", "overview"),
+            ("pos", "acme", "pms_hotel_sources", "overview"),
+            ("pos", "acme", "pms_hotel_record", "overview"),
+            ("pos", "acme", "pos_sale", "overview"),
+            ("pos", "acme", "pms_record", "details"),
+            ("pos", "acme", "pms_record", ""),
+            ("pos", "acme", "", "overview"),
+            ("pos", "", "pms_record", "overview"),
+            ("pos", "Acme", "pms_record", "overview"),
+            ("pos", "acme/pos", "pms_record", "overview"),
+            ("pms", "acme", "pms_record", "overview"),
+            ("", "acme", "pms_record", "overview"),
+        ] {
+            assert_eq!(
+                holding_today_record_target(app, holding, kind, section),
+                Err(PosError::NotFound),
+                "must be not found: {app:?} {holding:?} {kind:?} {section:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_get_holding_today_record_denies_before_transport() {
+        let port = pair_port(PairRec::new(200, "{}", 200, ""));
+        for (app, holding, kind, section, id) in [
+            ("pos", "acme", "pms_record", "overview", "rec-1"),
+            ("pos", "acme", "pms_entry", "overview", "rec-1"),
+            ("pos", "acme", "pos_sale", "overview", "sale-1"),
+            ("pos", "acme", "pms_record", "details", "rec-1"),
+            ("pos", "acme", "pms_record", "", "rec-1"),
+            ("pos", "", "pms_record", "overview", "rec-1"),
+            ("pos", "acme", "pms_record", "overview", ""),
+            ("pms", "acme", "pms_record", "overview", "rec-1"),
+        ] {
+            assert_eq!(
+                run(port.get_holding_today_record(app, holding, kind, section, id)),
+                Err(PosError::NotFound),
+                "must be not found without fetch: {app:?} {holding:?} {kind:?} {section:?} {id:?}"
+            );
+        }
+        assert!(
+            port.transport.gets().is_empty(),
+            "rejected route must not reach transport"
+        );
+        assert!(
+            port.transport.posts().is_empty(),
+            "rejected route must not reach transport"
+        );
     }
 
     #[test]
@@ -10495,7 +13470,7 @@ mod tests {
             Err(PosError::Invalid(_))
         ));
         assert!(refused.transport.posts().is_empty());
-        let port = seat_port("", r#"{"data":{"id":"pay-1","saleId":"sale-1","version":4}}"#);
+        let port = seat_port("", r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","saleId":"sale-1","version":4}}"#);
         assert_eq!(
             run(port.record_payment("sale-1", 3, "transfer", 10000, "REF-1", "")),
             Ok(())
@@ -10642,6 +13617,32 @@ mod tests {
             run(malformed.list_tables()),
             Err(PosError::Unavailable(_))
         ));
+        let wrong_scope = r#"{"data":{"companyId":"company-9","userId":"user-1","registers":[],"tables":[{"id":"t-1","name":"T01","register_id":"reg-1","seats":4}],"sales":[]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let refused = pair_port(PairRec::new(200, wrong_scope, 200, ""));
+        assert_eq!(
+            run(refused.list_tables()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let matching_scope = wrong_scope.replace("company-9", "company-1");
+        let port = pair_port(PairRec::new(200, &matching_scope, 200, ""));
+        let tables = run(port.list_tables()).expect("matching scope tables");
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].id, "t-1");
+        let unscoped = r#"{"data":{"userId":"user-1","registers":[],"tables":[{"id":"t-1","name":"T01","register_id":"reg-1","seats":4}],"sales":[]},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, unscoped, 200, ""));
+        assert_eq!(
+            run(port.list_tables()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let no_context = matching_scope.replace(
+            r#""context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}"#,
+            r#""context":{"branchSlug":"main"}"#,
+        );
+        let port = pair_port(PairRec::new(200, &no_context, 200, ""));
+        assert_eq!(
+            run(port.list_tables()),
+            Err(PosError::Unavailable("workspace context mismatch".to_owned()))
+        );
     }
 
     #[test]
@@ -11464,6 +14465,10 @@ mod tests {
         assert!(bad_reason.transport.posts().is_empty());
         let wrong_id = seat_port(&body, "{}");
         assert!(matches!(run(wrong_id.get_initial_record("cnt-9")), Err(PosError::Unavailable(_))));
+        let foreign_kind = seat_port(&body.replace("pos-initial-physical-stock-count", "initial-physical-stock-count"), "{}");
+        assert!(matches!(run(foreign_kind.get_initial_record("cnt-1")), Err(PosError::Unavailable(_))));
+        let foreign_kind = seat_port(&body.replace("pos-initial-physical-stock-count", "initial-physical-stock-count"), "{}");
+        assert!(matches!(run(foreign_kind.get_initial_stock(None, None, None)), Err(PosError::Unavailable(_))));
         let numeric_key = body.replace(&format!("\"contextKey\":\"{key}\""), "\"contextKey\":7");
         let refused_key = seat_port(&numeric_key, "{}");
         assert!(matches!(run(refused_key.get_initial_record("cnt-1")), Err(PosError::Unavailable(_))));
@@ -11482,6 +14487,27 @@ mod tests {
     }
 
     #[test]
+    fn http_startup_and_initial_stock_bind_context_company() {
+        let context =
+            erpx_client::Context::new("co-1", "asg-1", 1, 1, None, None).expect("test context");
+        let absent_startup = r#"{"data":{"prerequisites":{"companyId":"co-1","available":false,"configured":null,"contextKey":null,"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"unsupportedExistingMapping":false,"unavailableReason":"purchase-required","charts":[],"accounts":[],"periods":[],"rates":[]},"mapping":{"companyId":"co-1","available":false,"configured":null,"version":null,"canConfigure":false,"contextKey":null,"configuration":null,"charts":[],"accounts":[],"expectedSalesDefaults":null,"requiresApprovedDefaults":false,"unsupportedExistingMapping":false,"unavailableReason":"authority-required"},"workspace":{"companyId":"co-1","available":false,"contextKey":null,"documentCurrency":null,"canCreateWarehouse":false,"canCreateProduct":false,"canPrepareInitialStock":false,"canBootstrap":false,"canConfigureCatalogue":false,"canApproveAccounting":false,"configured":null,"settingsVersion":null,"accountingPrepared":false,"accountingApproved":false,"unavailableReason":"posting-setup-required","bankAccounts":[],"branches":[],"warehouses":[],"products":[],"registers":[]}}}"#;
+        let foreign_startup = absent_startup.replace("co-1", "co-9");
+        let port = seat_port(&foreign_startup, "{}").with_context(context.clone());
+        assert!(matches!(run(port.get_startup()), Err(PosError::Unavailable(_))));
+        let port = seat_port(absent_startup, "{}").with_context(context.clone());
+        assert!(run(port.get_startup()).is_ok());
+        let absent_initial = r#"{"data":{"companyId":"co-1","available":false,"currency":null,"documentCurrency":null,"contextKey":null,"unavailableReason":"purchase-required","canPrepare":false,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"schemaAvailable":false,"postingConfigured":false,"accountingApproved":false,"varianceAccountAvailable":false,"postingPeriodAvailable":false},"warehouses":[],"branches":[],"products":[],"record":null}}"#;
+        let foreign_initial = absent_initial.replace("co-1", "co-9");
+        let port = seat_port(&foreign_initial, "{}").with_context(context.clone());
+        assert!(matches!(
+            run(port.get_initial_stock(None, None, None)),
+            Err(PosError::Unavailable(_))
+        ));
+        let port = seat_port(absent_initial, "{}").with_context(context);
+        assert!(run(port.get_initial_stock(None, None, None)).is_ok());
+    }
+
+    #[test]
     fn http_room_reviews_parse_and_receipt_binds_stage() {
         let body = r#"{"data":[{"id":"rr-1","company_id":"co-1","branch_id":"br-1","sale_id":"sale-1","property_id":"prop-1","sale_version":3,"property_version":1,"restock_line_ids_json":"[]","number":"POS_1","state":"requested","version":1,"reason":"Wrong charge","amount_minor":5000,"requested_by":"user-1","pos_approved_by":null,"created_by":"user-2","charged_by":null,"updated_at":1,"source_current":true,"stage":"pos","canAct":true,"canApprove":true,"reasonDisabled":null}]}"#;
         let port = seat_port(body, r#"{"data":{"id":"rr-1","state":"pos_approved","version":2,"saleId":"sale-1"}}"#);
@@ -11496,6 +14522,34 @@ mod tests {
         let short_reason = seat_port("", "{}");
         assert!(matches!(run(short_reason.review_room_charge("room_charge_reversal.approve_pos", "rr-1", 1, "x")), Err(PosError::Invalid(_))));
         assert!(short_reason.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn http_room_reviews_bind_company_and_property() {
+        let body = r#"{"data":[{"id":"rr-1","company_id":"co-1","branch_id":"br-1","sale_id":"sale-1","property_id":"prop-1","number":"POS_1","state":"requested","version":1,"reason":"Wrong charge","amount_minor":5000,"requested_by":"user-1","source_current":true,"stage":"pos","canAct":true,"canApprove":true,"reasonDisabled":null}]}"#;
+        let context =
+            erpx_client::Context::new("co-1", "asg-1", 1, 1, None, None).expect("test context");
+        let foreign = seat_port(&body.replace("\"company_id\":\"co-1\"", "\"company_id\":\"co-9\""), "{}")
+            .with_context(context.clone());
+        assert_eq!(
+            run(foreign.list_room_charge_reviews(None)),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let missing = seat_port(&body.replace("\"company_id\":\"co-1\",", ""), "{}")
+            .with_context(context.clone());
+        assert_eq!(
+            run(missing.list_room_charge_reviews(None)),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let wrong_property = seat_port(body, "{}").with_context(context.clone());
+        assert_eq!(
+            run(wrong_property.list_room_charge_reviews(Some("prop-2"))),
+            Err(PosError::Unavailable("room-charge property mismatch".to_owned()))
+        );
+        let right = seat_port(body, "{}").with_context(context);
+        let rows = run(right.list_room_charge_reviews(Some("prop-1"))).expect("room rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].property_id, "prop-1");
     }
 
     #[test]
@@ -11519,6 +14573,69 @@ mod tests {
         assert_eq!(receipt.customer_address, "12 Rama Rd Bangkok 10110 TH");
         assert_eq!(receipt.lines[0].note, "Less oil");
         assert!(receipt.lines[0].modifiers_json.contains("Extra spicy"));
+    }
+
+    #[test]
+    fn http_holding_package_company_scope() {
+        let wrong = r#"{"data":{"companyId":"company-9","userId":"user-1","purchases":{"pos.sales":{"newWork":false,"settleExisting":true}}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, wrong, 200, ""));
+        assert_eq!(
+            run(port.get_package()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        assert!(port.transport.gets()[0]
+            .1
+            .ends_with("/pos/front-workspace"));
+        let right = wrong.replace("company-9", "company-1");
+        let port = pair_port(PairRec::new(200, &right, 200, ""));
+        assert_eq!(
+            run(port.get_package()),
+            Ok(Some(PackageNotice {
+                new_work: false,
+                settle_existing: true
+            }))
+        );
+        let unscoped = r#"{"data":{"userId":"user-1","purchases":{"pos.sales":{"newWork":false,"settleExisting":true}}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, unscoped, 200, ""));
+        assert_eq!(
+            run(port.get_package()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let no_context = right.replace(
+            r#""context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}"#,
+            r#""context":{"branchSlug":"main"}"#,
+        );
+        let port = pair_port(PairRec::new(200, &no_context, 200, ""));
+        assert_eq!(
+            run(port.get_package()),
+            Err(PosError::Unavailable("workspace context mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(403, &right, 200, ""));
+        assert_eq!(run(port.get_package()), Err(PosError::Forbidden));
+    }
+
+    #[test]
+    fn http_pending_transfers_bind_front_company_branch_identity() {
+        let right = r#"{"data":{"companyId":"company-1","userId":"user-1","payments":[{"id":"pay-1","method":"transfer","state":"pending","amount_minor":7000,"reference":"REF-1","sale_id":"sale-1","version":2}],"transferEvidence":[{"id":"bank-1","transaction_date":"2026-12-18","external_id":"EXT-1","amount_minor":7000,"version":1}],"permissions":{"finance.approve":true,"pos.sell":true}},"context":{"userId":"user-1","holdingId":"holding-1","companyId":"company-1","assignmentId":"assign-1","revision":1,"assignmentVersion":1,"branchSlug":"main"}}"#;
+        let port = pair_port(PairRec::new(200, right, 200, ""));
+        let page = run(port.list_pending_transfers()).expect("pending parses");
+        assert_eq!(page.items.len(), 1);
+        assert!(page.can_verify && page.can_cancel);
+        let foreign = pair_port(PairRec::new(200, &right.replace("company-1", "company-9"), 200, ""));
+        assert_eq!(
+            run(foreign.list_pending_transfers()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let unscoped = pair_port(PairRec::new(200, &right.replace("\"companyId\":\"company-1\",", ""), 200, ""));
+        assert_eq!(
+            run(unscoped.list_pending_transfers()),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let wrong_branch = pair_port(PairRec::new(200, &right.replace("\"branchSlug\":\"main\"", "\"branchSlug\":\"other\""), 200, ""));
+        assert_eq!(
+            run(wrong_branch.list_pending_transfers()),
+            Err(PosError::Unavailable("workspace branch mismatch".to_owned()))
+        );
     }
 
     #[test]
@@ -11836,4 +14953,219 @@ mod tests {
             Err(PosError::Unavailable(_))
         ));
     }
+
+    #[test]
+    fn safe_return_path_mirrors_login_next_contract() {
+        assert_eq!(
+            safe_return_path("/holdings/acme/pos?tab=sales#top").as_deref(),
+            Some("/holdings/acme/pos?tab=sales#top")
+        );
+        assert_eq!(
+            safe_return_path("/platform/admin/users").as_deref(),
+            Some("/platform/admin/users")
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/pos/../sales").as_deref(),
+            Some("/holdings/acme/sales")
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/%2e%2e/login").as_deref(),
+            Some("/holdings/login")
+        );
+        let scoped =
+            "/holdings/acme/branches/bangkok/departments/operations/home?tag=delivery&filter=a%2Fb#current%2Fitem";
+        assert_eq!(safe_return_path(scoped).as_deref(), Some(scoped));
+        for rejected in [
+            "",
+            "https://evil.example",
+            "https://evil.test/holdings/acme/pos",
+            "//evil.example",
+            "//evil.test/holdings/acme/pos",
+            "/\\evil.example",
+            "/api/v1/delete",
+            "/api/auth/session",
+            "/login",
+            "/login?next=%2Fholdings%2Facme%2Fpos",
+            "/access?reason=expired",
+            "/holdings",
+            "/holdings/",
+            "/holdings/%2f%2fevil.example",
+            "/holdings/%2e%2e/access",
+            "/holdings/acme/%2Fetc",
+            "/holdings/acme/pos tab",
+            "/holdings/acme\rhome",
+            "/holdings/acme\\pos",
+            "/holdings/acme/%5cfoo",
+            "/holdings/acme/%00home",
+            "/holdings/acme/..",
+            "/holdings/../../api/auth/sign-out",
+            "/holdings//pos",
+        ] {
+            assert_eq!(safe_return_path(rejected), None, "{rejected}");
+        }
+        assert_eq!(
+            safe_return_path(&format!("/holdings/acme/{}", "a".repeat(2000))),
+            None
+        );
+        assert_eq!(safe_return_path(&"x".repeat(2001)), None);
+    }
+
+    #[test]
+    fn login_href_escapes_safe_next_and_drops_unsafe() {
+        assert_eq!(
+            login_href("/holdings/acme/pos?tab=sales"),
+            "/login?next=%2Fholdings%2Facme%2Fpos%3Ftab%3Dsales"
+        );
+        assert_eq!(login_href("https://evil.test/holdings/acme/pos"), "/login");
+        assert_eq!(login_href("/login"), "/login");
+        assert_eq!(
+            login_href("/holdings/acme/%2e%2e/login"),
+            "/login?next=%2Fholdings%2Flogin"
+        );
+    }
+
+    #[test]
+    fn day_closes_require_exact_branch_context() {
+        let body = r#"{"rows":[{"id":"dc1","company_id":"co1","branch_id":"bkk","business_date":"2026-12-17","currency":"THB","state":"prepared","prepared_by":"u1","confirmed_by":null,"version":"1","snapshot_json":"{}"}]}"#;
+        let page = closes_page_of(body, Some("co1"), Some("bkk")).expect("matching branch parses");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].branch_id, "bkk");
+        assert_eq!(
+            closes_page_of(body, Some("co1"), Some("other")),
+            Err(PosError::Unavailable("malformed day close row".to_owned()))
+        );
+        assert_eq!(
+            closes_page_of(body, Some("co9"), Some("bkk")),
+            Err(PosError::Unavailable("malformed day close row".to_owned()))
+        );
+        let wide = closes_page_of(body, Some("co1"), None).expect("unscoped branch parses");
+        assert_eq!(wide.items.len(), 1);
+    }
+
+    #[test]
+    fn product_entry_reads_switcher_choices_and_directs_sole_pos_workspace() {
+        let href = "https://acme.example.test/launch?companyId=c1&app=pos";
+        let body = r#"{"data":{"user":{"id":"u1","name":"User","email":"u@example.test"},"workspaces":[{"key":"https://finance.example.test/launch","kind":"work","productId":"finance","companyId":"c9","target":"/holdings/acme/finance","scope":{"kind":"holding","holdingSlug":"acme"}},{"key":"__HREF__","kind":"work","productId":"pos","companyId":"c1","target":"/holdings/acme/pos","scope":{"kind":"holding","holdingSlug":"acme"}},{"key":"https://admin.example.test/launch","kind":"admin","productId":"admin","companyId":"c1","target":"/admin","scope":{"kind":"holding","holdingSlug":"acme"}}],"workspace":null,"roles":[],"revision":0,"provider":null}}"#
+            .replace("__HREF__", href);
+        let entry_port = seat_port(&body, "{}");
+        let choices = run(entry_port.product_entry_choices()).expect("entry choices");
+        assert_eq!(
+            choices,
+            vec![ProductEntryChoice {
+                product_id: "pos".to_owned(),
+                href: href.to_owned(),
+                holding_slug: "acme".to_owned(),
+            }]
+        );
+        let calls = entry_port.transport.calls.lock().expect("calls lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/api/v1/account/switcher-context"));
+        let holding = ProductEntryHolding {
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+        };
+        assert_eq!(
+            direct_product_entry_href("pos", &choices, Some(&holding)),
+            Some(href.to_owned())
+        );
+        assert_eq!(
+            direct_product_entry_href("pos", &choices, None),
+            Some(href.to_owned())
+        );
+        let cross = ProductEntryHolding {
+            holding_slug: "northstar".to_owned(),
+            origin: "https://northstar.example.test".to_owned(),
+        };
+        assert_eq!(direct_product_entry_href("pos", &choices, Some(&cross)), None);
+        assert_eq!(direct_product_entry_href("apps", &choices, None), None);
+        assert_eq!(direct_product_entry_href("account", &choices, None), None);
+        let mut two = choices.clone();
+        two.push(choices[0].clone());
+        assert_eq!(direct_product_entry_href("pos", &two, None), None);
+        assert_eq!(direct_product_entry_href("pos", &[], None), None);
+    }
+
+    #[test]
+    fn product_entry_direct_rejects_unsafe_hrefs_and_maps_session_errors() {
+        let base = ProductEntryChoice {
+            product_id: "pos".to_owned(),
+            href: "/holdings/acme/pos".to_owned(),
+            holding_slug: "acme".to_owned(),
+        };
+        assert_eq!(
+            direct_product_entry_href("pos", std::slice::from_ref(&base), None),
+            Some(base.href.clone())
+        );
+        for href in [
+            "javascript:alert(1)",
+            "http://pos.example/sso",
+            "//evil.example/sso",
+            "https://user:secret@pos.example/sso",
+            "/",
+            "",
+            "/holdings/acme/pos\nset-cookie: forged",
+        ] {
+            let choice = ProductEntryChoice {
+                href: href.to_owned(),
+                ..base.clone()
+            };
+            assert_eq!(
+                direct_product_entry_href("pos", std::slice::from_ref(&choice), None),
+                None,
+                "{href:?}"
+            );
+        }
+        let wrong_product = ProductEntryChoice {
+            product_id: "sales".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            direct_product_entry_href("pos", std::slice::from_ref(&wrong_product), None),
+            None
+        );
+        let bad_slug = ProductEntryChoice {
+            holding_slug: "Acme".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(
+            direct_product_entry_href("pos", std::slice::from_ref(&bad_slug), None),
+            None
+        );
+        let signed_out = pair_port(PairRec::new(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+            200,
+            "{}",
+        ));
+        assert_eq!(
+            run(signed_out.product_entry_choices()),
+            Err(PosError::Unauthorized)
+        );
+        let forbidden = pair_port(PairRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+            200,
+            "{}",
+        ));
+        assert_eq!(
+            run(forbidden.product_entry_choices()),
+            Err(PosError::Forbidden)
+        );
+        let malformed = seat_port(
+            r#"{"data":{"workspaces":[{"kind":"work","productId":"pos","scope":{"kind":"holding","holdingSlug":"acme"}}]}}"#,
+            "{}",
+        );
+        assert!(matches!(
+            run(malformed.product_entry_choices()).expect_err("malformed row"),
+            PosError::Unavailable(_)
+        ));
+        let empty = seat_port(r#"{"data":{"workspaces":[]}}"#, "{}");
+        assert_eq!(run(empty.product_entry_choices()).expect("empty"), Vec::new());
+        let bare = BarePort;
+        assert!(matches!(
+            run(bare.product_entry_choices()),
+            Err(PosError::Unavailable(_))
+        ));
+    }
+
 }

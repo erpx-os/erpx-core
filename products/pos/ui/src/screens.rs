@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -7,9 +8,9 @@ use serde_json::Value as JsonValue;
 use crate::port::{
     BankTxn, BootstrapSetup, CashMovement, CatalogEdit, CatalogItem, CustomerHit, DayClose, DayClosePage, DayReport, FlowPerson,
     FlowView, InitialPage, InitialRecord, KitchenItem, KitchenPage, Line, OpsPage, PackageNotice,
-    PairCommandStatus, PairReceiptOutcome, PairStatus, PairStatusReceipt, Pay, PendingPage, PendingTransfer,
+    PairCommandStatus, PairReceiptOutcome, PairStatus, Pay, PendingPage, PendingTransfer,
     PosError, PosPort,
-    ProviderConnectionPage, ProviderJob, ReceiptPay, Refund, RoomChargeReview, RoomChargeSubmit,
+    ProviderConnectionPage, ProviderJob, PushSettings, ReceiptPay, ReceiptSnapshot, Refund, RoomChargeReview, RoomChargeSubmit,
     RoomChargeSubmitReply, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
     SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, StartupPage, Ticket,
     SETTINGS_ACCOUNT_KEYS,
@@ -633,8 +634,8 @@ pub fn refresh_only(error: &PosError) -> bool {
     revoked(error) || conflict(error)
 }
 
-pub fn ticket_shown(shift_error: Option<&PosError>) -> bool {
-    !shift_error.is_some_and(revoked)
+pub fn ticket_shown(shift_error: Option<&PosError>, list_error: Option<&PosError>) -> bool {
+    !shift_error.is_some_and(revoked) && !list_error.is_some_and(revoked)
 }
 
 pub type QtyAct = (String, i64, i64, i64);
@@ -710,6 +711,22 @@ pub fn tender_ready(
             "stripe_promptpay" => tender_email_ok(payer_email),
             _ => true,
         }
+}
+
+pub type TenderAct = (i64, String, i64, i64, String, String);
+
+pub fn tender_landed(ticket: &Ticket, held: &TenderAct) -> bool {
+    ticket.version > held.0
+        && held.2 > 0
+        && due_minor(ticket) == Some(0)
+        && ticket.payments.iter().any(|pay| {
+            pay.method == held.1
+                && pay.amount_minor == held.2
+                && matches!(
+                    pay.state.as_str(),
+                    "requested" | "pending" | "succeeded"
+                )
+        })
 }
 
 pub type PayRetryAct = (String, i64, Option<String>, String, i64, String, i64);
@@ -1963,7 +1980,7 @@ pub fn blockers(ticket: &Ticket, dirty: bool) -> Vec<&'static str> {
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
-        View::Fail(error) => ("!".to_owned(), error_line(error)),
+        View::Fail(_) => ("!".to_owned(), String::new()),
         View::Ready(page) => {
             let (count, more) = of(page);
             let caption = if more {
@@ -2166,10 +2183,58 @@ pub fn home_first_page(
         .map(|(_, title)| *title)
 }
 
+fn home_failure<T>(value: Option<&Result<T, PosError>>) -> Option<PosError> {
+    match view(value) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    }
+}
+
+pub fn home_failures<T, U, V>(
+    sales: Option<&Result<T, PosError>>,
+    shifts: Option<&Result<U, PosError>>,
+    kitchen: Option<&Result<V, PosError>>,
+) -> (Option<PosError>, Option<PosError>, Option<PosError>) {
+    (
+        home_failure(sales),
+        home_failure(shifts),
+        home_failure(kitchen),
+    )
+}
+
+fn shown_home_failures(
+    sales: &Option<PosError>,
+    shifts: &Option<PosError>,
+    kitchen: &Option<PosError>,
+) -> (Option<PosError>, Option<PosError>, Option<PosError>) {
+    (
+        sales.clone(),
+        shifts.clone().filter(|error| sales.as_ref() != Some(error)),
+        kitchen.clone().filter(|error| {
+            sales.as_ref() != Some(error) && shifts.as_ref() != Some(error)
+        }),
+    )
+}
+
+pub fn home_denied(
+    sales: &Option<PosError>,
+    shifts: &Option<PosError>,
+    kitchen: &Option<PosError>,
+) -> bool {
+    [sales, shifts, kitchen]
+        .into_iter()
+        .flatten()
+        .any(|error| matches!(error, PosError::Unauthorized))
+}
+
 #[allow(non_snake_case)]
 pub fn PosHome(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let scope = port_scope(&holding_slug, &port, "");
-    rsx! { PosHomeBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+    rsx! {
+        for (port, holding_slug) in [(port, holding_slug)] {
+            PosHomeBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug }
+        }
+    }
 }
 
 #[component]
@@ -2195,15 +2260,28 @@ fn PosHomeBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         async move { p.list_kitchen().await }
     });
     let got_sales = sales.read();
-    let (sal_value, sal_caption) = tile(view((*got_sales).as_ref()), |page: &SalePage| {
-        (page.items.len(), page.next_cursor.is_some())
-    });
     let got_shifts = shifts.read();
-    let (shi_value, shi_caption) =
+    let got_kitchen = kitchen.read();
+    let (sales_error, shifts_error, kitchen_error) = home_failures(
+        (*got_sales).as_ref(),
+        (*got_shifts).as_ref(),
+        (*got_kitchen).as_ref(),
+    );
+    let denied = home_denied(&sales_error, &shifts_error, &kitchen_error);
+    let (sal_value, sal_caption) = if denied {
+        ("!".to_owned(), String::new())
+    } else {
+        tile(view((*got_sales).as_ref()), |page: &SalePage| {
+            (page.items.len(), page.next_cursor.is_some())
+        })
+    };
+    let (shi_value, shi_caption) = if denied {
+        ("!".to_owned(), String::new())
+    } else {
         tile(view((*got_shifts).as_ref()), |page: &ShiftPage| {
             (page.items.len(), page.next_cursor.is_some())
-        });
-    let got_kitchen = kitchen.read();
+        })
+    };
     let sales_page = match view((*got_sales).as_ref()) {
         View::Ready(page) => Some(page.clone()),
         _ => None,
@@ -2216,19 +2294,69 @@ fn PosHomeBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         View::Ready(page) => Some(page.clone()),
         _ => None,
     };
-    let pages = home_pages(
-        sales_page.as_ref(),
-        shifts_page.as_ref(),
-        kitchen_page.as_ref(),
-    );
-    let first_page = home_first_page(
-        sales_page.as_ref(),
-        shifts_page.as_ref(),
-        kitchen_page.as_ref(),
-    )
-    .unwrap_or_default();
+    let pages = if denied {
+        Vec::new()
+    } else {
+        home_pages(
+            sales_page.as_ref(),
+            shifts_page.as_ref(),
+            kitchen_page.as_ref(),
+        )
+    };
+    let first_page = if denied {
+        String::new()
+    } else {
+        home_first_page(
+            sales_page.as_ref(),
+            shifts_page.as_ref(),
+            kitchen_page.as_ref(),
+        )
+        .unwrap_or_default()
+        .to_owned()
+    };
     let waiting = (*got_sales).is_none() || (*got_shifts).is_none() || (*got_kitchen).is_none();
     let all_ready = sales_page.is_some() && shifts_page.is_some() && kitchen_page.is_some();
+    let retry_sales = Callback::new(move |_: ()| {
+        let mut r = sales;
+        r.restart();
+    });
+    let retry_shifts = Callback::new(move |_: ()| {
+        let mut r = shifts;
+        r.restart();
+    });
+    let retry_kitchen = Callback::new(move |_: ()| {
+        let mut r = kitchen;
+        r.restart();
+    });
+    let group_sales = {
+        let retry_sales = retry_sales.clone();
+        let retry_shifts = retry_shifts.clone();
+        let retry_kitchen = retry_kitchen.clone();
+        let same_shifts = sales_error.is_some() && sales_error == shifts_error;
+        let same_kitchen = sales_error.is_some() && sales_error == kitchen_error;
+        Callback::new(move |_: ()| {
+            retry_sales.call(());
+            if same_shifts {
+                retry_shifts.call(());
+            }
+            if same_kitchen {
+                retry_kitchen.call(());
+            }
+        })
+    };
+    let group_shifts = {
+        let retry_shifts = retry_shifts.clone();
+        let retry_kitchen = retry_kitchen.clone();
+        let same_kitchen = shifts_error.is_some() && shifts_error == kitchen_error;
+        Callback::new(move |_: ()| {
+            retry_shifts.call(());
+            if same_kitchen {
+                retry_kitchen.call(());
+            }
+        })
+    };
+    let (_, shown_shifts, shown_kitchen) =
+        shown_home_failures(&sales_error, &shifts_error, &kitchen_error);
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
@@ -2248,6 +2376,15 @@ fn PosHomeBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             section { class: "pos-card", aria_label: "Work pages",
                 h2 { class: "pos-h2", "Work pages" }
                 p { class: "pos-muted", "Choose work available to your current role." }
+                if let Some(error) = &sales_error {
+                    {fail_block(error, group_sales)}
+                }
+                if let Some(error) = &shown_shifts {
+                    {fail_block(error, group_shifts)}
+                }
+                if let Some(error) = &shown_kitchen {
+                    {fail_block(error, retry_kitchen)}
+                }
                 if waiting {
                     p { class: "pos-muted", role: "status", "Loading…" }
                 }
@@ -2288,18 +2425,22 @@ impl PartialEq for TicketPort {
 }
 
 #[component]
-fn CashTicketView(port: TicketPort, id: String) -> Element {
-    CashTicketBody(port.0, id)
+fn CashTicketView(port: TicketPort, id: String, front: Option<bool>) -> Element {
+    CashTicketBody(port.0, id, front.unwrap_or_default())
 }
 
 #[allow(non_snake_case)]
 pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let scope = port_scope("", &port, &id);
-    rsx! { CashTicketView { key: "{scope}", port: TicketPort(port), id: id } }
+    rsx! {
+        for (port, id) in [(port, id)] {
+            CashTicketView { key: "{scope}", port: TicketPort(port), id: id }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
-fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
+fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
     let first = port.clone();
     let want = id.clone();
     let ticket = use_resource(move || {
@@ -2724,7 +2865,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
         _ => None,
     };
     let ready = match view((*got).as_ref()) {
-        View::Ready(Some(found)) => Some(found.clone()),
+        View::Ready(Some(found)) if front_desk_ticket_ok(found, &id) => Some(found.clone()),
         _ => None,
     };
     let waiting = (*got).is_none();
@@ -3366,7 +3507,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
     let busy = (qty_act.read().is_some() && (*got_save).is_none())
         || (done_act.read().is_some() && (*got_done).is_none())
         || (pay_act.read().is_some() && (*got_pay).is_none())
-        || (tender_act.read().is_some() && (*got_tender_pay).is_none())
+        || (tender_act.read().is_some() && tender_pay.pending())
         || (rm_act.read().is_some() && (*got_rm).is_none())
         || (hold_act.read().is_some() && (*got_hold).is_none())
         || (rev_act.read().is_some() && (*got_rev).is_none())
@@ -3651,8 +3792,8 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
             }
         }
         let tender_held = tender_act.read().clone();
-        if let Some((held_version, _, held_amount, held_paid, _, _)) = tender_held {
-            if pay_landed(&fresh, &(held_version, held_amount, held_paid)) {
+        if let Some(held) = tender_held {
+            if tender_landed(&fresh, &held) {
                 tender_act.set(None);
                 recovered.set(Some("Payment recorded."));
             }
@@ -3801,8 +3942,10 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
         }
     });
     rsx! {
-        section { class: "pos-card", aria_label: "Cashier ticket",
-            h2 { class: "pos-h2", "Cashier ticket" }
+        section { class: "pos-card", aria_label: if !front || ready.is_some() { "Cashier ticket" } else { "Sale" },
+            if !front || ready.is_some() {
+                h2 { class: "pos-h2", "Cashier ticket" }
+            }
             if waiting {
                 p { class: "pos-muted", "Loading…" }
             }
@@ -3835,7 +3978,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
                         type: "button",
                         disabled: waiting,
                         onclick: move |_| refresh_ticket.call(()),
-                        "Refresh status"
+                        "Refresh receipt timeline"
                     }
                 }
                 h3 { class: "pos-h3", "Sale lines" }
@@ -4736,6 +4879,9 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
                                     type: "button",
                                     disabled: busy || !tender_ready(found, &tender_now, due, &reference_now, &email_now),
                                     onclick: move |_| {
+                                        if busy || tender_pay.pending() || (tender_act.peek().is_some() && tender_error.is_none()) {
+                                            return;
+                                        }
                                         recovered.set(None);
                                         tender_act.set(Some((version, tender_now.clone(), due, paid, reference_now.clone(), email_now.clone())));
                                     },
@@ -5286,7 +5432,11 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
 #[allow(non_snake_case)]
 pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let scope = port_scope(&holding_slug, &port, "");
-    rsx! { SaleListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+    rsx! {
+        for (port, holding_slug) in [(port, holding_slug)] {
+            SaleListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug }
+        }
+    }
 }
 
 #[component]
@@ -5415,7 +5565,7 @@ fn SaleListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let shifts_waiting = (*got_shifts).is_none();
-    let ticket_shown_now = ticket_shown(shifts_error.as_ref());
+    let ticket_shown_now = ticket_shown(shifts_error.as_ref(), list_error.as_ref());
     let open = shifts_page.as_ref().map(open_shifts).unwrap_or_default();
     let create_shift_value = create_shift.read().clone();
     let create_guests_value = create_guests.read().clone();
@@ -5512,6 +5662,11 @@ fn SaleListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         reload_sales.clone()
     } else {
         retry_shifts
+    };
+    let retry_list_safe = if list_error.as_ref().is_some_and(revoked) {
+        reload_sales.clone()
+    } else {
+        retry_list
     };
     let retry_created_safe = match &create_error {
         Some(error) => retry_or_refresh(error, retry_created, reload_sales.clone()),
@@ -5819,7 +5974,7 @@ fn SaleListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     p { class: "pos-muted", "Loading…" }
                 }
                 if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                    {fail_block(error, retry_list_safe)}
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "pos-empty",
@@ -5859,13 +6014,17 @@ fn SaleListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SaleRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
+    sale_record(port, holding_slug, id, false)
+}
+
+fn sale_record(port: Arc<dyn PosPort>, holding_slug: String, id: String, front: bool) -> Element {
     let scope = port_scope(&holding_slug, &port, &id);
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
             {head("Sale", &holding_slug)}
-            div { key: "{scope}",
-                CashTicketView { port: TicketPort(port), id: id.clone() }
+            for (port, id) in [(port, id)] {
+                CashTicketView { key: "{scope}", port: TicketPort(port), id: id, front: Some(front) }
             }
         }
     }
@@ -6515,7 +6674,11 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 #[allow(non_snake_case)]
 pub fn ShiftRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
     let scope = port_scope(&holding_slug, &port, &id);
-    rsx! { ShiftRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, id: id } }
+    rsx! {
+        for (port, holding_slug, id) in [(port, holding_slug, id)] {
+            ShiftRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
 }
 
 #[component]
@@ -6545,7 +6708,8 @@ fn ShiftRecordBody(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> 
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "pos-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(shift)) => shift_detail(shift),
+                    View::Ready(Some(shift)) if front_desk_shift_ok(shift, &id) => shift_detail(shift),
+                    View::Ready(Some(_)) => not_found("Shift not found"),
                     View::Ready(None) => not_found("Shift not found"),
                 }
             }
@@ -6933,7 +7097,11 @@ fn KitchenListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 #[allow(non_snake_case)]
 pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let scope = port_scope(&holding_slug, &port, "");
-    rsx! { HistoryListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+    rsx! {
+        for (port, holding_slug) in [(port, holding_slug)] {
+            HistoryListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug }
+        }
+    }
 }
 
 #[component]
@@ -6998,6 +7166,7 @@ fn HistoryListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         lookup_live && matches!(view((*got_lookup).as_ref()), View::Ready(None));
     let want = picked.read().clone().or(lookup_found);
     let ticket_scope = port_scope("", &port, want.as_deref().unwrap_or(""));
+    let ticket_shown_now = ticket_shown(None, list_error.as_ref());
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -7082,9 +7251,11 @@ fn HistoryListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            if let Some(id) = &want {
-                div { key: "{ticket_scope}",
-                    CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
+            if ticket_shown_now {
+                if let Some(id) = &want {
+                    div { key: "{ticket_scope}",
+                        CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
+                    }
                 }
             }
         }
@@ -10379,7 +10550,11 @@ pub fn flow_done_text() -> &'static str {
 #[allow(non_snake_case)]
 pub fn InitialStockRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
     let scope = port_scope(&holding_slug, &port, &id);
-    rsx! { InitialStockRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, id: id } }
+    rsx! {
+        for (port, holding_slug, id) in [(port, holding_slug, id)] {
+            InitialStockRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
 }
 
 #[component]
@@ -10442,7 +10617,13 @@ fn InitialStockRecordBody(port: Arc<dyn PosPort>, holding_slug: String, id: Stri
     });
     let got = page_resource.read();
     let (page_ready, page_error, page_waiting) = match view((*got).as_ref()) {
-        View::Ready(page) => (Some(page.clone()), None, false),
+        View::Ready(page) => {
+            let mut page = page.clone();
+            if page.record.is_some() && !front_desk_initial_ok(&page, &id) {
+                page.record = None;
+            }
+            (Some(page), None, false)
+        }
         View::Fail(error) => (None, Some(error.clone()), false),
         View::Wait => (None, None, true),
     };
@@ -10693,6 +10874,28 @@ pub fn room_operation(row: &RoomChargeReview, approve: bool) -> Option<&'static 
     })
 }
 
+pub fn room_rows_state(
+    value: Option<&Result<Vec<RoomChargeReview>, PosError>>,
+) -> (Option<Vec<RoomChargeReview>>, Option<PosError>, bool) {
+    match view(value) {
+        View::Ready(rows) => (Some(rows.clone()), None, false),
+        View::Fail(error) => (None, Some(error.clone()), false),
+        View::Wait => (None, None, true),
+    }
+}
+
+pub fn room_reason_text(reasons: &HashMap<String, String>, id: &str) -> String {
+    reasons.get(id).cloned().unwrap_or_default()
+}
+
+pub fn room_input_ready(row: &RoomChargeReview) -> bool {
+    room_operation(row, true).is_some() || room_operation(row, false).is_some()
+}
+
+pub fn room_decision_ready(row: &RoomChargeReview, approve: bool, reason: &str, locked: bool) -> bool {
+    !locked && room_operation(row, approve).is_some() && room_reason_ok(reason)
+}
+
 pub fn room_done_text(operation: &str) -> &'static str {
     match operation {
         "room_charge_reversal.approve_pos" => "POS review approved. Reload the queue for the PMS stage.",
@@ -10719,7 +10922,7 @@ fn RoomChargeReviewsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Elemen
         let p = first.clone();
         async move { p.list_room_charge_reviews(None).await }
     });
-    let mut reason_text = use_signal(String::new);
+    let mut reasons = use_signal(HashMap::<String, String>::new);
     let mut local_error = use_signal(|| None::<String>);
     let mut act = use_signal(|| None::<(String, String, i64, String)>);
     let second = port.clone();
@@ -10735,11 +10938,7 @@ fn RoomChargeReviewsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Elemen
         }
     });
     let got = rows_resource.read();
-    let (rows_ready, rows_error, rows_waiting) = match view((*got).as_ref()) {
-        View::Ready(rows) => (Some(rows.clone()), None, false),
-        View::Fail(error) => (None, Some(error.clone()), false),
-        View::Wait => (None, None, true),
-    };
+    let (rows_ready, rows_error, rows_waiting) = room_rows_state((*got).as_ref());
     let got_reviewed = reviewed.read();
     let reviewed_error = match view((*got_reviewed).as_ref()) {
         View::Fail(error) => Some(error.clone()),
@@ -10760,7 +10959,7 @@ fn RoomChargeReviewsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Elemen
     let reload = Callback::new(move |_: ()| {
         if !uncertain_now {
             act.set(None);
-            reason_text.set(String::new());
+            reasons.set(HashMap::new());
             local_error.set(None);
         }
         let mut r = rows_resource;
@@ -10785,36 +10984,59 @@ fn RoomChargeReviewsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Elemen
                     section { class: "pos-card", aria_label: "Room-charge reversal",
                         h3 { class: "pos-h3", "{row.number} · {row.stage} · {money(row.amount_minor, \"\")}" }
                         p { class: "pos-line", "{row.state} · {row.reason}" }
+                        if !row.sale_id.is_empty() {
+                            p { class: "pos-muted", "Linked sale {row.sale_id}" }
+                        }
+                        if !row.requested_by.is_empty() {
+                            p { class: "pos-muted", "Requested by {row.requested_by}" }
+                        }
+                        if !row.source_current {
+                            p { class: "pos-muted", "The source sale changed since this request. Reload the queue before deciding." }
+                        }
                         if !row.reason_disabled.is_empty() {
                             p { class: "pos-muted", "{row.reason_disabled}" }
-                        }
-                        div { class: "pos-field",
-                            span { "Review reason" }
-                            input {
-                                class: "pos-input",
-                                type: "text",
-                                aria_label: "Review reason",
-                                value: "{reason_text.read().clone()}",
-                                disabled: busy || uncertain_now,
-                                oninput: move |evt| reason_text.set(evt.value()),
-                            }
+                        } else {
+                            p { class: "pos-muted", "Ready for review" }
                         }
                         {
+                            let row_id_in = row.id.clone();
                             let row_id_a = row.id.clone();
                             let row_id_r = row.id.clone();
                             let row_version = row.version;
+                            let reason_now = room_reason_text(&reasons.read(), &row.id);
+                            let reason_a = reason_now.clone();
+                            let reason_r = reason_now.clone();
+                            let locked = busy || uncertain_now;
+                            let input_ready = room_input_ready(&row);
+                            let approve_ready = room_decision_ready(&row, true, &reason_a, locked);
+                            let reject_ready = room_decision_ready(&row, false, &reason_r, locked);
                             let approve_op = room_operation(&row, true).map(str::to_owned);
                             let reject_op = room_operation(&row, false).map(str::to_owned);
                             rsx! {
+                                div { class: "pos-field",
+                                    span { "Review reason" }
+                                    input {
+                                        class: "pos-input",
+                                        type: "text",
+                                        aria_label: "Review reason",
+                                        value: "{reason_now}",
+                                        disabled: locked || !input_ready,
+                                        oninput: move |evt| {
+                                            let mut next = reasons.read().clone();
+                                            next.insert(row_id_in.clone(), evt.value());
+                                            reasons.set(next);
+                                        },
+                                    }
+                                }
                                 button {
                                     class: "pos-btn",
                                     type: "button",
-                                    disabled: busy || uncertain_now || approve_op.is_none() || !room_reason_ok(&reason_text.read().clone()),
+                                    disabled: !approve_ready,
                                     onclick: move |_| {
                                         match &approve_op {
                                             Some(operation) => {
                                                 local_error.set(None);
-                                                act.set(Some((operation.clone(), row_id_a.clone(), row_version, reason_text.read().clone())));
+                                                act.set(Some((operation.clone(), row_id_a.clone(), row_version, reason_a.clone())));
                                             }
                                             None => local_error.set(Some("This review is not available for your role or stage.".to_owned())),
                                         }
@@ -10824,12 +11046,12 @@ fn RoomChargeReviewsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Elemen
                                 button {
                                     class: "pos-btn pos-btn-ghost",
                                     type: "button",
-                                    disabled: busy || uncertain_now || reject_op.is_none() || !room_reason_ok(&reason_text.read().clone()),
+                                    disabled: !reject_ready,
                                     onclick: move |_| {
                                         match &reject_op {
                                             Some(operation) => {
                                                 local_error.set(None);
-                                                act.set(Some((operation.clone(), row_id_r.clone(), row_version, reason_text.read().clone())));
+                                                act.set(Some((operation.clone(), row_id_r.clone(), row_version, reason_r.clone())));
                                             }
                                             None => local_error.set(Some("This review is not available for your role or stage.".to_owned())),
                                         }
@@ -10845,6 +11067,9 @@ fn RoomChargeReviewsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Elemen
                 }
                 if let Some(error) = &reviewed_error {
                     {fail_block(error, retry_reviewed)}
+                }
+                if uncertain_now {
+                    p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same decision once — it will not record the review twice. Reviews stay locked until the outcome is known." }
                 }
                 if reviewed_done {
                     p { class: "pos-done", role: "status", "{room_done_text(&act_now.0)}" }
@@ -11801,6 +12026,10 @@ pub fn provider_done_text(operation: &str) -> &'static str {
     }
 }
 
+pub fn provider_write_uncertain(held: bool, error: Option<&PosError>) -> bool {
+    held && error.is_some_and(uncertain)
+}
+
 #[allow(non_snake_case)]
 pub fn ProviderPayments(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let scope = port_scope(&holding_slug, &port, "");
@@ -11955,13 +12184,24 @@ fn ProviderPaymentsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element
         || refresh_act.read().is_some() && refreshed.read().is_none()
         || map_act.read().is_some() && mapped.read().is_none()
         || match_act.read().is_some() && matched.read().is_none();
-    let uncertain_now = connect_act.read().is_some()
-        && connected_error.as_ref().is_some_and(uncertain)
-        || attach_act.read().is_some() && attached_error.as_ref().is_some_and(uncertain)
-        || retry_act.read().is_some() && retried_error.as_ref().is_some_and(uncertain)
-        || refresh_act.read().is_some() && refreshed_error.as_ref().is_some_and(uncertain)
-        || map_act.read().is_some() && mapped_error.as_ref().is_some_and(uncertain)
-        || match_act.read().is_some() && matched_error.as_ref().is_some_and(uncertain);
+    let connect_uncertain_now =
+        provider_write_uncertain(connect_act.read().is_some(), connected_error.as_ref());
+    let attach_uncertain_now =
+        provider_write_uncertain(attach_act.read().is_some(), attached_error.as_ref());
+    let retry_uncertain_now =
+        provider_write_uncertain(retry_act.read().is_some(), retried_error.as_ref());
+    let refresh_uncertain_now =
+        provider_write_uncertain(refresh_act.read().is_some(), refreshed_error.as_ref());
+    let map_uncertain_now =
+        provider_write_uncertain(map_act.read().is_some(), mapped_error.as_ref());
+    let match_uncertain_now =
+        provider_write_uncertain(match_act.read().is_some(), matched_error.as_ref());
+    let uncertain_now = connect_uncertain_now
+        || attach_uncertain_now
+        || retry_uncertain_now
+        || refresh_uncertain_now
+        || map_uncertain_now
+        || match_uncertain_now;
     let connect_done =
         matches!(view((*connected.read()).as_ref()), View::Ready(Some(_)));
     let attach_done = matches!(view((*attached.read()).as_ref()), View::Ready(Some(())));
@@ -11978,13 +12218,47 @@ fn ProviderPaymentsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element
         let mut r = settle_resource;
         r.restart();
     });
+    let retry_connected = Callback::new(move |_: ()| {
+        let mut r = connected;
+        r.restart();
+    });
+    let retry_attached = Callback::new(move |_: ()| {
+        let mut r = attached;
+        r.restart();
+    });
+    let retry_retried = Callback::new(move |_: ()| {
+        let mut r = retried;
+        r.restart();
+    });
+    let retry_refreshed = Callback::new(move |_: ()| {
+        let mut r = refreshed;
+        r.restart();
+    });
+    let retry_mapped = Callback::new(move |_: ()| {
+        let mut r = mapped;
+        r.restart();
+    });
+    let retry_matched = Callback::new(move |_: ()| {
+        let mut r = matched;
+        r.restart();
+    });
     let reload = Callback::new(move |_: ()| {
-        if !uncertain_now {
+        if !connect_uncertain_now {
             connect_act.set(None);
+        }
+        if !attach_uncertain_now {
             attach_act.set(None);
+        }
+        if !retry_uncertain_now {
             retry_act.set(None);
+        }
+        if !refresh_uncertain_now {
             refresh_act.set(None);
+        }
+        if !map_uncertain_now {
             map_act.set(None);
+        }
+        if !match_uncertain_now {
             match_act.set(None);
         }
         let mut r = conn_resource;
@@ -12285,22 +12559,40 @@ fn ProviderPaymentsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element
                 }
             }
             if let Some(error) = &connected_error {
-                p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                {fail_block(error, retry_or_refresh(error, retry_connected, reload.clone()))}
+            }
+            if connect_uncertain_now {
+                p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same provider connection request once — it will not connect twice." }
             }
             if let Some(error) = &attached_error {
-                p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                {fail_block(error, retry_or_refresh(error, retry_attached, reload.clone()))}
+            }
+            if attach_uncertain_now {
+                p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same provider reference once — it will not attach twice." }
             }
             if let Some(error) = &retried_error {
-                p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                {fail_block(error, retry_or_refresh(error, retry_retried, reload.clone()))}
+            }
+            if retry_uncertain_now {
+                p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same job retry once — it will not queue the job twice." }
             }
             if let Some(error) = &refreshed_error {
-                p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                {fail_block(error, retry_or_refresh(error, retry_refreshed, reload.clone()))}
+            }
+            if refresh_uncertain_now {
+                p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same settlement refresh once — it will not refresh twice." }
             }
             if let Some(error) = &mapped_error {
-                p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                {fail_block(error, retry_or_refresh(error, retry_mapped, reload.clone()))}
+            }
+            if map_uncertain_now {
+                p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same settlement mapping once — it will not map twice." }
             }
             if let Some(error) = &matched_error {
-                p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                {fail_block(error, retry_or_refresh(error, retry_matched, reload.clone()))}
+            }
+            if match_uncertain_now {
+                p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same bank match once — it will not match twice." }
             }
             if connect_done {
                 p { class: "pos-done", role: "status", "{provider_done_text(\"connection.create\")}" }
@@ -12323,7 +12615,7 @@ fn ProviderPaymentsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element
             button {
                 class: "pos-btn pos-btn-ghost",
                 type: "button",
-                disabled: busy || uncertain_now,
+                disabled: busy,
                 onclick: move |_| reload.call(()),
                 "Reload provider data"
             }
@@ -12350,33 +12642,93 @@ pub fn receipt_change(pay: &ReceiptPay) -> Option<i64> {
     pay.tendered_minor.and_then(|tendered| tendered.checked_sub(pay.amount_minor))
 }
 
+pub fn pos_receipt_denied(error: &PosError) -> bool {
+    revoked(error)
+}
+
+async fn load_pos_receipt(
+    port: &dyn PosPort,
+    sale_id: &str,
+    section: &str,
+) -> Result<Option<ReceiptSnapshot>, PosError> {
+    if sale_id.is_empty() || !pos_report_section_ok(section) {
+        return Ok(None);
+    }
+    let found = port.get_receipt(sale_id).await?;
+    Ok(found.filter(|snapshot| snapshot.sale_id == sale_id))
+}
+
 #[allow(non_snake_case)]
 pub fn ReceiptRecord(port: Arc<dyn PosPort>, holding_slug: String, sale_id: String) -> Element {
-    let scope = port_scope(&holding_slug, &port, &sale_id);
-    rsx! { ReceiptRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, sale_id: sale_id } }
+    receipt_record(port, holding_slug, sale_id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+fn receipt_record(
+    port: Arc<dyn PosPort>,
+    holding_slug: String,
+    sale_id: String,
+    section: String,
+) -> Element {
+    let scope_id = format!("{sale_id}\u{1f}{section}");
+    let scope = port_scope(&holding_slug, &port, &scope_id);
+    rsx! { ReceiptRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, sale_id: sale_id, section: section } }
 }
 
 #[component]
-fn ReceiptRecordBodyView(port: TicketPort, holding_slug: String, sale_id: String) -> Element {
-    ReceiptRecordBody(port.0, holding_slug, sale_id)
+fn ReceiptRecordBodyView(
+    port: TicketPort,
+    holding_slug: String,
+    sale_id: String,
+    section: String,
+) -> Element {
+    ReceiptRecordBody(port.0, holding_slug, sale_id, section)
 }
 
 #[allow(non_snake_case)]
-fn ReceiptRecordBody(port: Arc<dyn PosPort>, holding_slug: String, sale_id: String) -> Element {
-    let first = port.clone();
+fn ReceiptRecordBody(
+    port: Arc<dyn PosPort>,
+    holding_slug: String,
+    sale_id: String,
+    section: String,
+) -> Element {
+    if !pos_report_section_ok(&section) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Receipt", &holding_slug)}
+                {not_found("Receipt section")}
+            }
+        };
+    }
+    let scope_now = port_scope(&holding_slug, &port, &format!("{sale_id}\u{1f}{section}"));
+    let mut held = use_signal(|| (port.clone(), scope_now.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != scope_now || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), scope_now.clone()));
+    }
     let want = sale_id.clone();
+    let sec = section.clone();
     let receipt = use_resource(move || {
-        let p = first.clone();
         let want = want.clone();
-        async move { p.get_receipt(&want).await }
+        let sec = sec.clone();
+        async move {
+            let (p, tag) = held.read().clone();
+            let out = load_pos_receipt(&*p, &want, &sec).await;
+            (tag, out)
+        }
     });
     let got = receipt.read();
-    let (ready, error, waiting) = match view((*got).as_ref()) {
+    let (ready, error, waiting) = match scoped_view((*got).as_ref(), &scope_now) {
         View::Ready(found) => ((*found).clone(), None, false),
         View::Fail(error) => (None, Some(error.clone()), false),
         View::Wait => (None, None, true),
     };
     let retry = Callback::new(move |_: ()| {
+        let mut r = receipt;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
         let mut r = receipt;
         r.restart();
     });
@@ -12386,12 +12738,10 @@ fn ReceiptRecordBody(port: Arc<dyn PosPort>, holding_slug: String, sale_id: Stri
             {head("Receipt", &holding_slug)}
             if waiting {
                 p { class: "pos-muted", "Loading receipt…" }
-            }
-            if let Some(error) = &error {
-                {fail_block(error, retry)}
-            }
-            if ready.is_none() && !waiting && error.is_none() {
-                p { class: "pos-muted", "No printable receipt exists for this sale yet." }
+            } else if let Some(error) = &error {
+                {fail_block(error, retry_or_refresh(error, retry, refresh))}
+            } else if ready.is_none() {
+                {not_found("Receipt")}
             }
             if let Some(snapshot) = &ready {
                 article { class: "pos-card", aria_label: "Receipt",
@@ -12413,7 +12763,7 @@ fn ReceiptRecordBody(port: Arc<dyn PosPort>, holding_slug: String, sale_id: Stri
                             p { class: "pos-line", "{snapshot.customer_address}" }
                         }
                         for line in snapshot.lines.clone() {
-                            p { class: "pos-line", "{line.name} × {qty_text(line.quantity_milli)} · {money(line.subtotal_minor + line.tax_minor, &snapshot.currency)}" }
+                            p { class: "pos-line", "{line.name} × {qty_text(line.quantity_milli)} · {money(line.subtotal_minor.saturating_add(line.tax_minor), &snapshot.currency)}" }
                             if !receipt_line_summary(&line).is_empty() {
                                 p { class: "pos-line", "{receipt_line_summary(&line)}" }
                             }
@@ -12850,7 +13200,7 @@ async fn load_pos_report(
     id: &str,
     section: &str,
 ) -> Result<Option<(DayClose, Option<DayReport>)>, PosError> {
-    if !pos_report_section_ok(section) {
+    if !pos_report_section_ok(section) || id.is_empty() {
         return Ok(None);
     }
     let closes = port.list_day_closes().await?;
@@ -12861,10 +13211,19 @@ async fn load_pos_report(
                 Some(report) if pos_report_matches(&close, &report) => {
                     Ok(Some((close, Some(report))))
                 }
-                _ => Ok(None),
+                Some(_) => Ok(None),
+                None => Ok(Some((close, None))),
             }
         }
-        None => Ok(None),
+        None => {
+            if closes.items.len() >= 90 {
+                Err(PosError::Unavailable(
+                    "day close beyond the newest 90 closes".to_owned(),
+                ))
+            } else {
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -12942,6 +13301,22 @@ fn DayReportRecordBody(port: Arc<dyn PosPort>, holding_slug: String, id: String,
     }
 }
 
+pub fn front_desk_ticket_ok(ticket: &Ticket, id: &str) -> bool {
+    !id.is_empty() && ticket.sale.id == id && (ticket.can_sell || ticket.can_read)
+}
+
+pub fn front_desk_shift_ok(shift: &Shift, id: &str) -> bool {
+    !id.is_empty() && shift.id == id
+}
+
+pub fn front_desk_initial_ok(page: &InitialPage, id: &str) -> bool {
+    !id.is_empty()
+        && page
+            .record
+            .as_ref()
+            .is_some_and(|record| record.id == id)
+}
+
 pub fn front_desk_kind_ok(kind: &str) -> bool {
     matches!(
         kind,
@@ -12977,17 +13352,633 @@ pub fn FrontDeskRecord(
         };
     }
     match record_kind.as_str() {
-        "pos_sale" => SaleRecord(port, holding_slug, id),
+        "pos_sale" => sale_record(port, holding_slug, id, true),
         "pos_shift" => ShiftRecord(port, holding_slug, id),
-        "pos_receipt" => ReceiptRecord(port, holding_slug, id),
+        "pos_receipt" => receipt_record(port, holding_slug, id, record_section),
         "pos_day_report" => DayReportRecord(port, holding_slug, id, record_section),
         _ => InitialStockRecord(port, holding_slug, id),
+    }
+}
+
+pub fn front_desk_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn pos_front_desk_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn FrontDesk(_port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Front desk", &holding_slug)}
+            section { class: "pos-card", aria_label: "Front desk",
+                {not_found("Front desk")}
+            }
+        }
+    }
+}
+
+pub fn reservation_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn pos_reservation_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn Reservations(_port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Reservations", &holding_slug)}
+            section { class: "pos-card", aria_label: "Reservations",
+                {not_found("Reservations")}
+            }
+        }
+    }
+}
+
+pub fn reservation_record_ok(app: &str, kind: &str, section: &str) -> bool {
+    reservation_app_ok(app)
+        && matches!(
+            kind,
+            "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+        )
+        && section == "overview"
+}
+
+#[allow(non_snake_case)]
+pub fn ReservationRecord(
+    _port: Arc<dyn PosPort>,
+    holding_slug: String,
+    _record_kind: String,
+    _id: String,
+    _record_section: String,
+) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Reservation", &holding_slug)}
+            section { class: "pos-card", aria_label: "Reservation record",
+                {not_found("Reservation")}
+            }
+        }
+    }
+}
+
+pub fn guest_account_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn pos_guest_account_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn GuestAccounts(_port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Guest accounts", &holding_slug)}
+            section { class: "pos-card", aria_label: "Guest accounts",
+                {not_found("Guest accounts")}
+            }
+        }
+    }
+}
+
+pub fn guest_account_record_ok(app: &str, kind: &str, section: &str) -> bool {
+    guest_account_app_ok(app)
+        && matches!(
+            kind,
+            "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+        )
+        && section == "overview"
+}
+
+#[allow(non_snake_case)]
+pub fn GuestAccountRecord(
+    _port: Arc<dyn PosPort>,
+    holding_slug: String,
+    _record_kind: String,
+    _id: String,
+    _record_section: String,
+) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Guest account", &holding_slug)}
+            section { class: "pos-card", aria_label: "Guest account record",
+                {not_found("Guest account")}
+            }
+        }
+    }
+}
+
+pub fn housekeeping_record_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn housekeeping_record_ok(app: &str, kind: &str, section: &str) -> bool {
+    housekeeping_record_app_ok(app)
+        && matches!(
+            kind,
+            "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+        )
+        && section == "overview"
+}
+
+pub fn pos_housekeeping_record_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn HousekeepingRecord(
+    _port: Arc<dyn PosPort>,
+    holding_slug: String,
+    _record_kind: String,
+    _id: String,
+    _record_section: String,
+) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Housekeeping", &holding_slug)}
+            section { class: "pos-card", aria_label: "Housekeeping record",
+                {not_found("Housekeeping record")}
+            }
+        }
+    }
+}
+
+pub fn rooms_record_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn rooms_record_ok(app: &str, kind: &str, section: &str) -> bool {
+    rooms_record_app_ok(app)
+        && matches!(
+            kind,
+            "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+        )
+        && section == "overview"
+}
+
+pub fn pos_rooms_record_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn Rooms(_port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Rooms", &holding_slug)}
+            section { class: "pos-card", aria_label: "Rooms",
+                {not_found("Rooms")}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RoomsRecord(
+    _port: Arc<dyn PosPort>,
+    holding_slug: String,
+    _record_kind: String,
+    _id: String,
+    _record_section: String,
+) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Room", &holding_slug)}
+            section { class: "pos-card", aria_label: "Room record",
+                {not_found("Room")}
+            }
+        }
+    }
+}
+
+pub fn night_audit_record_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn night_audit_record_ok(app: &str, kind: &str, section: &str) -> bool {
+    night_audit_record_app_ok(app)
+        && matches!(
+            kind,
+            "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+        )
+        && section == "overview"
+}
+
+pub fn pos_night_audit_record_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn NightAuditRecord(
+    _port: Arc<dyn PosPort>,
+    holding_slug: String,
+    _record_kind: String,
+    _id: String,
+    _record_section: String,
+) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Night audit record", &holding_slug)}
+            section { class: "pos-card", aria_label: "Night audit record",
+                {not_found("Night audit record")}
+            }
+        }
+    }
+}
+
+pub fn notification_app_ok(app: &str) -> bool {
+    matches!(app, "pos" | "pms")
+}
+
+pub fn pos_notification_denied(app: &str) -> bool {
+    !notification_app_ok(app)
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+fn quiet_text(minute: i64) -> String {
+    let minute = minute.rem_euclid(1440);
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+pub fn notification_lines(settings: &PushSettings) -> Vec<String> {
+    if !settings.available {
+        return vec!["Push is not configured for this workspace".to_owned()];
+    }
+    let mut lines = vec![format!("Devices: {}", settings.device_count)];
+    match &settings.preferences {
+        None => lines.push("Preferences are unavailable".to_owned()),
+        Some(preferences) => {
+            lines.push(format!(
+                "Push notifications: {}",
+                on_off(preferences.enabled)
+            ));
+            lines.push(format!("Work messages: {}", on_off(preferences.work_enabled)));
+            lines.push(format!("Mentions: {}", on_off(preferences.mention_enabled)));
+            lines.push(format!("System: {}", on_off(preferences.system_enabled)));
+            lines.push(format!("Calendar: {}", on_off(preferences.calendar_enabled)));
+            lines.push(format!("Notices: {}", on_off(preferences.notice_enabled)));
+            match (
+                preferences.quiet_start_minute,
+                preferences.quiet_end_minute,
+            ) {
+                (Some(start), Some(end)) => lines
+                    .push(format!("Quiet hours: {}-{}", quiet_text(start), quiet_text(end))),
+                (Some(start), None) => {
+                    lines.push(format!("Quiet hours start: {}", quiet_text(start)))
+                }
+                (None, Some(end)) => {
+                    lines.push(format!("Quiet hours end: {}", quiet_text(end)))
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    lines
+}
+
+#[allow(non_snake_case)]
+pub fn Notifications(port: Arc<dyn PosPort>, holding_slug: String, app: String) -> Element {
+    if pos_notification_denied(&app) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Notifications", &holding_slug)}
+                section { class: "pos-card", aria_label: "Notifications",
+                    {not_found("Notifications")}
+                }
+            }
+        };
+    }
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Notifications", &holding_slug)}
+            div { key: "{scope}",
+                NotificationsBodyView { port: TicketPort(port) }
+            }
+        }
+    }
+}
+
+#[component]
+fn NotificationsBodyView(port: TicketPort) -> Element {
+    NotificationsBody(port.0)
+}
+
+#[allow(non_snake_case)]
+fn NotificationsBody(port: Arc<dyn PosPort>) -> Element {
+    let first = port.clone();
+    let settings = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_push_settings().await }
+    });
+    let got = settings.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = settings;
+        r.restart();
+    });
+    let retry2 = retry.clone();
+    rsx! {
+        section { class: "pos-card", aria_label: "Notifications",
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "pos-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(settings) => rsx! {
+                    for line in notification_lines(settings) {
+                        p { class: "pos-muted", "{line}" }
+                    }
+                    if settings.available && settings.preferences.is_none() {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            onclick: move |_| retry2.call(()),
+                            "Try again"
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+pub fn today_record_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn today_record_ok(app: &str, kind: &str, section: &str) -> bool {
+    today_record_app_ok(app)
+        && matches!(
+            kind,
+            "pms_record" | "pms_entry" | "pms_hotel_sources" | "pms_hotel_record"
+        )
+        && section == "overview"
+}
+
+pub fn pos_today_record_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn TodayRecord(
+    _port: Arc<dyn PosPort>,
+    holding_slug: String,
+    _record_kind: String,
+    _id: String,
+    _record_section: String,
+) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Today record", &holding_slug)}
+            section { class: "pos-card", aria_label: "Today record",
+                {not_found("Today record")}
+            }
+        }
+    }
+}
+
+pub fn cashier_app_ok(app: &str) -> bool {
+    app == "pms"
+}
+
+pub fn pos_cashier_denied(_app: &str) -> bool {
+    true
+}
+
+#[allow(non_snake_case)]
+pub fn Cashier(_port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Cashier", &holding_slug)}
+            section { class: "pos-card", aria_label: "Cashier",
+                {not_found("Cashier")}
+            }
+        }
+    }
+}
+
+pub fn front_login_app_ok(app: &str) -> bool {
+    app == "pos"
+}
+
+pub fn pos_front_login_denied(app: &str) -> bool {
+    !front_login_app_ok(app)
+}
+
+pub fn front_login_next(value: Option<&str>) -> String {
+    let Some(value) = value else {
+        return "/".to_owned();
+    };
+    if value.is_empty()
+        || !value.starts_with('/')
+        || value.starts_with("//")
+        || value.contains('\\')
+        || value.contains(['\r', '\n'])
+    {
+        return "/".to_owned();
+    }
+    let no_hash = value.split('#').next().unwrap_or(value);
+    let (path, query) = match no_hash.split_once('?') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (no_hash, None),
+    };
+    let join = |base: &str| match query {
+        Some(tail) if !tail.is_empty() => format!("{base}?{tail}"),
+        _ => base.to_owned(),
+    };
+    if matches!(
+        path,
+        "/" | "/login" | "/forgot-password" | "/verify-email" | "/reset-password"
+    ) {
+        return join(path);
+    }
+    let mut segs: Vec<String> = Vec::new();
+    for seg in path.split('/').filter(|seg| !seg.is_empty()) {
+        let low = seg.replace("%2e", ".").replace("%2E", ".");
+        match low.as_str() {
+            "." => {}
+            ".." => {
+                segs.pop();
+            }
+            _ => segs.push(seg.to_owned()),
+        }
+    }
+    if segs.len() < 2
+        || matches!(
+            segs[0].as_str(),
+            "holdings" | "platform" | "api" | "front" | "front-access"
+        )
+        || segs.iter().any(|seg| {
+            seg.is_empty()
+                || !seg
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+    {
+        return "/".to_owned();
+    }
+    let mut out = format!("/{}", segs.join("/"));
+    if path.ends_with('/') {
+        out.push('/');
+    }
+    join(&out)
+}
+
+pub fn front_login_expired(reason: Option<&str>) -> bool {
+    reason.is_some_and(|value| !value.is_empty())
+}
+
+#[allow(non_snake_case)]
+pub fn FrontAccessLogin(
+    _port: Arc<dyn PosPort>,
+    app: String,
+    next: Option<String>,
+    reason: Option<String>,
+) -> Element {
+    if pos_front_login_denied(&app) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Staff sign in", &app)}
+                section { class: "pos-card", aria_label: "Staff sign in",
+                    {not_found("Staff sign in")}
+                }
+            }
+        };
+    }
+    let safe_next = front_login_next(next.as_deref());
+    let expired = front_login_expired(reason.as_deref());
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Staff sign in", &app)}
+            section { class: "pos-card", aria_label: "Staff sign in",
+                p { class: "pos-eyebrow", "POINT OF SALE" }
+                p { class: "pos-muted", "Ready for the next sale today? Sign in with your staff account to pick up work at a location you are authorized to use." }
+                if expired {
+                    p { class: "pos-muted", role: "status", "Your session has expired. Please sign in again." }
+                }
+                p { class: "pos-muted", "Staff sign-in is handled by the shared front-access handler." }
+                div { class: "pos-actions",
+                    a { class: "pos-btn pos-btn-primary", href: "{safe_next}", "Continue" }
+                    a { class: "pos-btn pos-btn-ghost", href: "/forgot-password", "Forgot password?" }
+                }
+            }
+        }
+    }
+}
+
+pub fn front_reset_link_ok(token: Option<&str>, error: Option<&str>) -> bool {
+    token.is_some_and(|value| !value.trim().is_empty())
+        && error.is_none_or(|value| value.is_empty())
+}
+
+#[allow(non_snake_case)]
+pub fn FrontAccessResetPassword(
+    _port: Arc<dyn PosPort>,
+    app: String,
+    token: Option<String>,
+    error: Option<String>,
+) -> Element {
+    if pos_front_login_denied(&app) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Set a new password", &app)}
+                section { class: "pos-card", aria_label: "Set a new password",
+                    {not_found("Set a new password")}
+                }
+            }
+        };
+    }
+    if !front_reset_link_ok(token.as_deref(), error.as_deref()) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Set a new password", &app)}
+                section { class: "pos-card", aria_label: "Set a new password",
+                    p { class: "pos-eyebrow", "POINT OF SALE" }
+                    p { class: "pos-muted", role: "alert",
+                        "Reset link unavailable. This link is invalid, expired, or has been replaced by a newer request."
+                    }
+                    div { class: "pos-actions",
+                        a { class: "pos-btn pos-btn-ghost", href: "/forgot-password", "Request a new reset link" }
+                        a { class: "pos-btn pos-btn-ghost", href: "/login", "Sign in" }
+                    }
+                }
+            }
+        };
+    }
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Set a new password", &app)}
+            section { class: "pos-card", aria_label: "Set a new password",
+                p { class: "pos-eyebrow", "POINT OF SALE" }
+                p { class: "pos-muted", "Set a new password for your staff account, then sign in." }
+                p { class: "pos-muted", "Staff password reset is handled by the shared front-access handler." }
+                div { class: "pos-actions",
+                    a { class: "pos-btn pos-btn-primary", href: "/login", "Sign in" }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FrontAccessVerifyEmail(
+    _port: Arc<dyn PosPort>,
+    app: String,
+) -> Element {
+    if pos_front_login_denied(&app) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Verify your email", &app)}
+                section { class: "pos-card", aria_label: "Verify your email",
+                    {not_found("Verify your email")}
+                }
+            }
+        };
+    }
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Verify your email", &app)}
+            section { class: "pos-card", aria_label: "Verify your email",
+                p { class: "pos-eyebrow", "POINT OF SALE" }
+                p { class: "pos-muted", "Verify your email for your staff account, then sign in." }
+                p { class: "pos-muted", "Email verification is handled by the shared front-access handler." }
+                div { class: "pos-actions",
+                    a { class: "pos-btn pos-btn-primary", href: "/login", "Sign in" }
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::PairStatusReceipt;
 
     #[test]
     fn ctx_scope_changes_on_switch() {
@@ -13042,6 +14033,7 @@ mod tests {
             shifts: Vec::new(),
             version: 5,
             can_sell: true,
+            can_read: true,
             can_approve: true,
             refunds,
             refunds_known,
@@ -13089,11 +14081,23 @@ mod tests {
         assert!(refresh_only(&PosError::Conflict("Reload this ticket.".to_owned())));
         assert!(!refresh_only(&PosError::Unavailable("connection lost".to_owned())));
         assert!(!refresh_only(&PosError::Invalid("bad request".to_owned())));
-        assert!(!ticket_shown(Some(&PosError::Forbidden)));
-        assert!(!ticket_shown(Some(&PosError::Unauthorized)));
-        assert!(ticket_shown(Some(&PosError::Unavailable("connection lost".to_owned()))));
-        assert!(ticket_shown(Some(&PosError::Conflict("Reload this ticket.".to_owned()))));
-        assert!(ticket_shown(None));
+        assert!(!ticket_shown(Some(&PosError::Forbidden), None));
+        assert!(!ticket_shown(Some(&PosError::Unauthorized), None));
+        assert!(ticket_shown(Some(&PosError::Unavailable("connection lost".to_owned())), None));
+        assert!(ticket_shown(Some(&PosError::Conflict("Reload this ticket.".to_owned())), None));
+        assert!(ticket_shown(None, None));
+        assert!(!ticket_shown(None, Some(&PosError::Forbidden)));
+        assert!(!ticket_shown(None, Some(&PosError::Unauthorized)));
+        assert!(ticket_shown(None, Some(&PosError::Unavailable("connection lost".to_owned()))));
+        assert!(ticket_shown(None, Some(&PosError::Conflict("Reload this ticket.".to_owned()))));
+        assert!(!ticket_shown(
+            Some(&PosError::Unavailable("connection lost".to_owned())),
+            Some(&PosError::Forbidden)
+        ));
+        assert!(ticket_shown(
+            Some(&PosError::Unavailable("connection lost".to_owned())),
+            Some(&PosError::Unavailable("connection lost".to_owned()))
+        ));
     }
 
     #[test]
@@ -13241,6 +14245,39 @@ mod tests {
             refunded_minor: 0,
         }];
         assert!(!tender_ready(&pending, "transfer", 10000, "REF-1", ""));
+    }
+
+    #[test]
+    fn tender_landed_clears_pending_and_requested_on_refresh() {
+        fn tender_pay(method: &str, state: &str, amount_minor: i64) -> Pay {
+            Pay {
+                state: state.to_owned(),
+                method: method.to_owned(),
+                amount_minor,
+                refunded_minor: 0,
+            }
+        }
+        let held: TenderAct = (3, "transfer".to_owned(), 10000, 0, "REF-1".to_owned(), String::new());
+        let pending = ticket(10000, vec![tender_pay("transfer", "pending", 10000)], Vec::new(), true);
+        assert!(tender_landed(&pending, &held));
+        let requested = ticket(10000, vec![tender_pay("stripe_promptpay", "requested", 10000)], Vec::new(), true);
+        let promptpay_held: TenderAct = (3, "stripe_promptpay".to_owned(), 10000, 0, String::new(), "payer@example.com".to_owned());
+        assert!(tender_landed(&requested, &promptpay_held));
+        let succeeded = ticket(10000, vec![tender_pay("edc", "succeeded", 10000)], Vec::new(), true);
+        let edc_held: TenderAct = (3, "edc".to_owned(), 10000, 0, "REF-1".to_owned(), String::new());
+        assert!(tender_landed(&succeeded, &edc_held));
+        let mut same_version = pending.clone();
+        same_version.version = 3;
+        assert!(!tender_landed(&same_version, &held));
+        let cash_only = ticket(10000, vec![pay(10000, 0)], Vec::new(), true);
+        assert!(!tender_landed(&cash_only, &held));
+        let partial = ticket(10000, vec![tender_pay("transfer", "pending", 4000)], Vec::new(), true);
+        assert!(!tender_landed(&partial, &held));
+        let cancelled = ticket(10000, vec![tender_pay("transfer", "cancelled", 10000)], Vec::new(), true);
+        assert!(!tender_landed(&cancelled, &held));
+        let exception = ticket(10000, vec![tender_pay("transfer", "exception", 10000)], Vec::new(), true);
+        assert!(!tender_landed(&exception, &held));
+        assert!(!tender_landed(&ticket(10000, Vec::new(), Vec::new(), true), &held));
     }
 
     #[test]
@@ -14168,6 +15205,94 @@ mod tests {
         assert!(!pending_verify_ready(&pending, "bank-9"));
     }
 
+    #[test]
+    fn room_rows_denied_load_shows_no_rows() {
+        let denied: Option<Result<Vec<RoomChargeReview>, PosError>> =
+            Some(Err(PosError::Forbidden));
+        let (rows, error, waiting) = room_rows_state(denied.as_ref());
+        assert!(rows.is_none());
+        assert_eq!(error, Some(PosError::Forbidden));
+        assert!(!waiting);
+        let signed_out: Option<Result<Vec<RoomChargeReview>, PosError>> =
+            Some(Err(PosError::Unauthorized));
+        let (rows, error, waiting) = room_rows_state(signed_out.as_ref());
+        assert!(rows.is_none());
+        assert_eq!(error, Some(PosError::Unauthorized));
+        assert!(!waiting);
+        let lost: Option<Result<Vec<RoomChargeReview>, PosError>> =
+            Some(Err(PosError::Unavailable("connection lost".to_owned())));
+        let (rows, error, waiting) = room_rows_state(lost.as_ref());
+        assert!(rows.is_none());
+        assert_eq!(
+            error,
+            Some(PosError::Unavailable("connection lost".to_owned()))
+        );
+        assert!(!waiting);
+        let ready: Option<Result<Vec<RoomChargeReview>, PosError>> = Some(Ok(vec![
+            RoomChargeReview {
+                id: "rr-1".to_owned(),
+                number: "POS_1".to_owned(),
+                state: "requested".to_owned(),
+                stage: "pos".to_owned(),
+                version: 1,
+                sale_id: "sale-1".to_owned(),
+                property_id: "prop-1".to_owned(),
+                branch_id: "br-1".to_owned(),
+                amount_minor: 5000,
+                reason: "Wrong charge".to_owned(),
+                requested_by: "user-1".to_owned(),
+                can_act: true,
+                can_approve: true,
+                source_current: true,
+                reason_disabled: String::new(),
+            },
+        ]));
+        let (rows, error, waiting) = room_rows_state(ready.as_ref());
+        assert_eq!(rows.as_ref().map(Vec::len), Some(1));
+        assert!(error.is_none());
+        assert!(!waiting);
+        let (rows, error, waiting) = room_rows_state(None);
+        assert!(rows.is_none() && error.is_none() && waiting);
+    }
+
+    #[test]
+    fn room_reasons_are_per_row_and_gate_decisions() {
+        let row = RoomChargeReview {
+            id: "rr-1".to_owned(),
+            number: "POS_1".to_owned(),
+            state: "requested".to_owned(),
+            stage: "pos".to_owned(),
+            version: 1,
+            sale_id: "sale-1".to_owned(),
+            property_id: "prop-1".to_owned(),
+            branch_id: "br-1".to_owned(),
+            amount_minor: 5000,
+            reason: "Wrong charge".to_owned(),
+            requested_by: "user-1".to_owned(),
+            can_act: true,
+            can_approve: true,
+            source_current: true,
+            reason_disabled: String::new(),
+        };
+        let other = RoomChargeReview { id: "rr-2".to_owned(), ..row.clone() };
+        let mut reasons = HashMap::new();
+        reasons.insert("rr-1".to_owned(), "Checked the folio".to_owned());
+        assert_eq!(room_reason_text(&reasons, "rr-1"), "Checked the folio");
+        assert_eq!(room_reason_text(&reasons, "rr-2"), "");
+        assert!(room_decision_ready(&row, true, &room_reason_text(&reasons, "rr-1"), false));
+        assert!(!room_decision_ready(&other, true, &room_reason_text(&reasons, "rr-2"), false));
+        assert!(!room_decision_ready(&row, true, "Checked the folio", true));
+        assert!(!room_decision_ready(&row, true, "x", false));
+        let denied = RoomChargeReview { can_act: false, can_approve: false, ..row.clone() };
+        assert!(!room_input_ready(&denied));
+        assert!(!room_decision_ready(&denied, true, "Checked the folio", false));
+        assert!(!room_decision_ready(&denied, false, "Checked the folio", false));
+        let reject_only = RoomChargeReview { can_approve: false, ..row.clone() };
+        assert!(room_input_ready(&reject_only));
+        assert!(!room_decision_ready(&reject_only, true, "Checked the folio", false));
+        assert!(room_decision_ready(&reject_only, false, "Checked the folio", false));
+    }
+
     fn run<T>(future: impl std::future::Future<Output = T>) -> T {
         let mut future = Box::pin(future);
         let waker = std::task::Waker::noop();
@@ -14183,6 +15308,9 @@ mod tests {
     struct ReportFake {
         calls: std::sync::Arc<std::sync::Mutex<i64>>,
         closes: Vec<DayClose>,
+        report: Option<DayReport>,
+        receipt_denied: bool,
+        receipt_sale: Option<String>,
     }
 
     impl PosPort for ReportFake {
@@ -14222,7 +15350,38 @@ mod tests {
             _date: &'a str,
         ) -> crate::port::Fut<'a, Option<DayReport>> {
             *self.calls.lock().expect("calls lock") += 1;
-            Box::pin(async move { Ok(None) })
+            let report = self.report.clone();
+            Box::pin(async move { Ok(report) })
+        }
+        fn get_receipt<'a>(&'a self, sale: &'a str) -> crate::port::Fut<'a, Option<ReceiptSnapshot>> {
+            *self.calls.lock().expect("calls lock") += 1;
+            let denied = self.receipt_denied;
+            let echoed = self.receipt_sale.clone();
+            let sale = sale.to_owned();
+            Box::pin(async move {
+                if denied {
+                    return Err(PosError::Forbidden);
+                }
+                Ok(Some(ReceiptSnapshot {
+                    sale_id: echoed.unwrap_or_else(|| sale.clone()),
+                    number: "R-1".to_owned(),
+                    currency: "THB".to_owned(),
+                    business_date: "2026-12-17".to_owned(),
+                    company_name: String::new(),
+                    register_name: String::new(),
+                    customer_name: String::new(),
+                    customer_phone: String::new(),
+                    customer_email: String::new(),
+                    customer_address: String::new(),
+                    lines: Vec::new(),
+                    payments: Vec::new(),
+                    discount_minor: 0,
+                    subtotal_minor: 0,
+                    tax_minor: 0,
+                    total_minor: 0,
+                    room_charge: false,
+                }))
+            })
         }
     }
 
@@ -14300,6 +15459,9 @@ mod tests {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(0i64));
         let port = ReportFake {
             calls: calls.clone(),
+            receipt_denied: false,
+            receipt_sale: None,
+            report: None,
             closes: vec![DayClose {
                 id: "dc1".to_owned(),
                 company_id: "co1".to_owned(),
@@ -14317,6 +15479,166 @@ mod tests {
         assert_eq!(*calls.lock().expect("calls lock"), 0);
         let _ = run(load_pos_report(&port, "dc1", "overview")).expect("overview load");
         assert_eq!(*calls.lock().expect("calls lock"), 2);
+    }
+
+    #[test]
+    fn pos_report_load_shows_close_without_report_and_rejects_mismatch() {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(0i64));
+        let close = DayClose {
+            id: "dc1".to_owned(),
+            company_id: "co1".to_owned(),
+            branch_id: "bkk".to_owned(),
+            business_date: "2026-12-17".to_owned(),
+            currency: "THB".to_owned(),
+            state: "prepared".to_owned(),
+            prepared_by: "preparer".to_owned(),
+            confirmed_by: None,
+            version: 1,
+        };
+        let report = DayReport {
+            company_id: "co1".to_owned(),
+            branch_id: "bkk".to_owned(),
+            business_date: "2026-12-17".to_owned(),
+            currency: "THB".to_owned(),
+            totals: crate::port::DayTotals {
+                bills: 1,
+                gross_minor: 100,
+                discount_minor: 0,
+                sales_minor: 100,
+                tax_minor: 0,
+                refund_minor: 0,
+                refund_tax_minor: 0,
+                net_minor: 100,
+                net_tax_minor: 0,
+                cost_minor: 0,
+                waste_minor: 0,
+                cash_variance_minor: 0,
+                room_charge_minor: 0,
+                received: Vec::new(),
+                returned: Vec::new(),
+            },
+            blockers: Vec::new(),
+            digest: "digest".to_owned(),
+            can_prepare: false,
+            can_confirm: false,
+        };
+        let missing = ReportFake {
+            calls: calls.clone(),
+            closes: vec![close.clone()],
+            report: None,
+            receipt_denied: false,
+            receipt_sale: None,
+        };
+        let got = run(load_pos_report(&missing, "dc1", "overview")).expect("close-only load");
+        assert_eq!(got.as_ref().map(|(row, _)| row.id.as_str()), Some("dc1"));
+        assert!(got.is_some_and(|(_, found)| found.is_none()));
+        let matched = ReportFake {
+            calls: calls.clone(),
+            closes: vec![close.clone()],
+            report: Some(report.clone()),
+            receipt_denied: false,
+            receipt_sale: None,
+        };
+        let got = run(load_pos_report(&matched, "dc1", "overview")).expect("matched load");
+        assert_eq!(
+            got.as_ref().and_then(|(_, found)| found.as_ref()).map(|found| found.digest.as_str()),
+            Some("digest")
+        );
+        let foreign = ReportFake {
+            calls,
+            closes: vec![close],
+            report: Some(DayReport { company_id: "co2".to_owned(), ..report }),
+            receipt_denied: false,
+            receipt_sale: None,
+        };
+        let got = run(load_pos_report(&foreign, "dc1", "overview")).expect("foreign load");
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn pos_report_saturated_miss_is_unavailable_not_not_found() {
+        let row = |n: i64| DayClose {
+            id: format!("dc{n}"),
+            company_id: "co1".to_owned(),
+            branch_id: "bkk".to_owned(),
+            business_date: "2026-12-17".to_owned(),
+            currency: "THB".to_owned(),
+            state: "prepared".to_owned(),
+            prepared_by: "preparer".to_owned(),
+            confirmed_by: None,
+            version: 1,
+        };
+        let short = ReportFake {
+            calls: std::sync::Arc::new(std::sync::Mutex::new(0i64)),
+            closes: (0..89).map(row).collect(),
+            report: None,
+            receipt_denied: false,
+            receipt_sale: None,
+        };
+        let got = run(load_pos_report(&short, "dc999", "overview")).expect("short miss load");
+        assert!(got.is_none());
+        let saturated = ReportFake {
+            calls: std::sync::Arc::new(std::sync::Mutex::new(0i64)),
+            closes: (0..90).map(row).collect(),
+            report: None,
+            receipt_denied: false,
+            receipt_sale: None,
+        };
+        let failed = run(load_pos_report(&saturated, "dc999", "overview"))
+            .expect_err("saturated miss must not render not-found");
+        assert!(matches!(failed, PosError::Unavailable(_)));
+        let calls_before = *saturated.calls.lock().expect("calls lock");
+        let empty = run(load_pos_report(&saturated, "", "overview")).expect("empty id load");
+        assert!(empty.is_none());
+        assert_eq!(*saturated.calls.lock().expect("calls lock"), calls_before);
+    }
+
+    #[test]
+    fn pos_receipt_invalid_section_and_denial_never_load() {
+        assert!(pos_receipt_denied(&PosError::Forbidden));
+        assert!(pos_receipt_denied(&PosError::Unauthorized));
+        assert!(!pos_receipt_denied(&PosError::NotFound));
+        assert!(!pos_receipt_denied(&PosError::Unavailable("connection lost".to_owned())));
+        assert!(!pos_receipt_denied(&PosError::Conflict("Reload this receipt.".to_owned())));
+        assert!(!pos_receipt_denied(&PosError::Invalid("bad request".to_owned())));
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(0i64));
+        let port = ReportFake {
+            calls: calls.clone(),
+            closes: Vec::new(),
+            report: None,
+            receipt_denied: false,
+            receipt_sale: None,
+        };
+        let bad = run(load_pos_receipt(&port, "sale-1", "details")).expect("invalid section load");
+        assert!(bad.is_none());
+        assert_eq!(*calls.lock().expect("calls lock"), 0);
+        let missing = run(load_pos_receipt(&port, "", "overview")).expect("empty id load");
+        assert!(missing.is_none());
+        assert_eq!(*calls.lock().expect("calls lock"), 0);
+        let got = run(load_pos_receipt(&port, "sale-1", "overview")).expect("overview load");
+        assert_eq!(got.map(|snapshot| snapshot.sale_id), Some("sale-1".to_owned()));
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+        let alias = run(load_pos_receipt(&port, "sale-1", "")).expect("alias empty-section load");
+        assert_eq!(alias.map(|snapshot| snapshot.sale_id), Some("sale-1".to_owned()));
+        assert_eq!(*calls.lock().expect("calls lock"), 2);
+        let denied_port = ReportFake {
+            calls: calls.clone(),
+            closes: Vec::new(),
+            report: None,
+            receipt_denied: true,
+            receipt_sale: None,
+        };
+        let denied = run(load_pos_receipt(&denied_port, "sale-1", "overview"));
+        assert_eq!(denied, Err(PosError::Forbidden));
+        let foreign_port = ReportFake {
+            calls: calls.clone(),
+            closes: Vec::new(),
+            report: None,
+            receipt_denied: false,
+            receipt_sale: Some("sale-2".to_owned()),
+        };
+        let foreign = run(load_pos_receipt(&foreign_port, "sale-1", "overview")).expect("foreign load");
+        assert!(foreign.is_none());
     }
 
     #[test]
@@ -14968,7 +16290,16 @@ mod tests {
             assert!(front_desk_record_ok(kind, "overview"));
             assert!(front_desk_record_ok(kind, ""));
         }
-        for kind in ["", "sale", "pms_record", "pms_entry", "pos_sales", "POS_SALE"] {
+        for kind in [
+            "",
+            "sale",
+            "pms_record",
+            "pms_entry",
+            "pms_hotel_sources",
+            "pms_hotel_record",
+            "pos_sales",
+            "POS_SALE",
+        ] {
             assert!(!front_desk_kind_ok(kind));
             assert!(!front_desk_record_ok(kind, "overview"));
         }
@@ -14977,6 +16308,384 @@ mod tests {
         assert!(!front_desk_section_ok("details"));
         assert!(!front_desk_record_ok("pos_sale", "details"));
         assert!(!front_desk_record_ok("pos_sale", "Overview"));
+    }
+
+    #[test]
+    fn front_desk_records_reject_foreign_identities() {
+        let ticket = Ticket {
+            sale: Sale {
+                id: "sale-1".to_owned(),
+                number: "S-1".to_owned(),
+                state: "open".to_owned(),
+                total_minor: 1000,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-18".to_owned(),
+            },
+            lines: Vec::new(),
+            payments: Vec::new(),
+            shifts: Vec::new(),
+            version: 1,
+            can_sell: true,
+            can_read: true,
+            can_approve: false,
+            room_charge_enabled: false,
+            refunds: Vec::new(),
+            refunds_known: true,
+        };
+        assert!(front_desk_ticket_ok(&ticket, "sale-1"));
+        assert!(!front_desk_ticket_ok(&ticket, "sale-2"));
+        assert!(!front_desk_ticket_ok(&ticket, ""));
+        let read_only = Ticket { can_sell: false, ..ticket.clone() };
+        assert!(front_desk_ticket_ok(&read_only, "sale-1"));
+        let neither = Ticket { can_read: false, ..read_only.clone() };
+        assert!(!front_desk_ticket_ok(&neither, "sale-1"));
+        let shift = Shift {
+            id: "sh-1".to_owned(),
+            register_id: "reg-1".to_owned(),
+            register_name: "Front".to_owned(),
+            business_date: "2026-12-18".to_owned(),
+            state: "open".to_owned(),
+            opening_minor: 0,
+            counted_minor: None,
+            expected_minor: None,
+            variance_minor: None,
+            version: 1,
+        };
+        assert!(front_desk_shift_ok(&shift, "sh-1"));
+        assert!(!front_desk_shift_ok(&shift, "sh-2"));
+        assert!(!front_desk_shift_ok(&shift, ""));
+        let record = InitialRecord {
+            id: "cnt-1".to_owned(),
+            number: "CNT-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            count_date: "2026-12-18".to_owned(),
+            reason: "Opening".to_owned(),
+            warehouse_name: "Store".to_owned(),
+            sku: "SKU-1".to_owned(),
+            product_name: "Rice".to_owned(),
+            unit: "kg".to_owned(),
+            tracking_mode: "none".to_owned(),
+            counted_quantity: "10".to_owned(),
+            counted_value: "500".to_owned(),
+            unit_cost: "50".to_owned(),
+            journal_id: String::new(),
+            can_submit: true,
+            can_approve: false,
+            can_post: false,
+            can_reject: false,
+            can_cancel: true,
+            lots: Vec::new(),
+            decisions: Vec::new(),
+        };
+        let page = InitialPage {
+            company_id: "co-1".to_owned(),
+            available: true,
+            currency: "THB".to_owned(),
+            context_key: None,
+            unavailable_reason: String::new(),
+            can_prepare: true,
+            sel_warehouse: "wh-1".to_owned(),
+            sel_product: "pr-1".to_owned(),
+            sel_date: "2026-12-18".to_owned(),
+            readiness_posting: true,
+            readiness_variance: true,
+            readiness_period: true,
+            warehouses: Vec::new(),
+            branches: Vec::new(),
+            products: Vec::new(),
+            record: Some(record),
+        };
+        assert!(front_desk_initial_ok(&page, "cnt-1"));
+        assert!(!front_desk_initial_ok(&page, "cnt-2"));
+        assert!(!front_desk_initial_ok(&page, ""));
+        let empty = InitialPage { record: None, ..page };
+        assert!(!front_desk_initial_ok(&empty, "cnt-1"));
+    }
+
+    #[test]
+    fn pos_reservations_stay_denied_and_pms_owned() {
+        assert!(reservation_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "reservations"] {
+            assert!(!reservation_app_ok(app));
+            assert!(pos_reservation_denied(app));
+        }
+        assert!(pos_reservation_denied("pms"));
+    }
+
+    #[test]
+    fn pos_reservation_record_stays_denied_and_pms_owned() {
+        for kind in [
+            "pms_record",
+            "pms_entry",
+            "pms_hotel_sources",
+            "pms_hotel_record",
+        ] {
+            assert!(reservation_record_ok("pms", kind, "overview"));
+            assert!(!reservation_record_ok("pms", kind, ""));
+            assert!(!reservation_record_ok("pms", kind, "history"));
+            assert!(!front_desk_record_ok(kind, "overview"));
+            for app in ["pos", "", "PMS", "pms ", "erp", "reservations"] {
+                assert!(!reservation_record_ok(app, kind, "overview"));
+            }
+        }
+        for kind in ["", "pos_sale", "reservation", "PMS_RECORD", " pms_record"] {
+            assert!(!reservation_record_ok("pms", kind, "overview"));
+        }
+        assert!(!reservation_record_ok("pms", "pms_record", "Overview"));
+        assert!(!reservation_record_ok("pms", "pms_record", " overview"));
+        assert!(!reservation_record_ok("pms", "pms_record", "overview "));
+        assert!(pos_reservation_denied("pms"));
+    }
+
+    #[test]
+    fn pos_housekeeping_record_stays_denied_and_pms_owned() {
+        assert!(housekeeping_record_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "housekeeping"] {
+            assert!(!housekeeping_record_app_ok(app));
+            assert!(pos_housekeeping_record_denied(app));
+        }
+        assert!(pos_housekeeping_record_denied("pms"));
+        for kind in [
+            "pms_record",
+            "pms_entry",
+            "pms_hotel_sources",
+            "pms_hotel_record",
+        ] {
+            assert!(housekeeping_record_ok("pms", kind, "overview"));
+            assert!(!housekeeping_record_ok("pms", kind, ""));
+            assert!(!housekeeping_record_ok("pms", kind, "history"));
+            assert!(!front_desk_record_ok(kind, "overview"));
+            for app in ["pos", "", "PMS", "pms ", "erp", "housekeeping"] {
+                assert!(!housekeeping_record_ok(app, kind, "overview"));
+                assert!(!housekeeping_record_ok(app, kind, ""));
+            }
+        }
+        for kind in ["", "pos_sale", "housekeeping", "PMS_RECORD", " pms_record"] {
+            assert!(!housekeeping_record_ok("pms", kind, "overview"));
+        }
+        assert!(!housekeeping_record_ok("pms", "pms_record", "Overview"));
+        assert!(!housekeeping_record_ok("pms", "pms_record", " overview"));
+        assert!(!housekeeping_record_ok("pms", "pms_record", "overview "));
+    }
+
+    #[test]
+    fn pos_front_desk_stays_denied_and_pms_owned() {
+        assert!(front_desk_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "front-desk"] {
+            assert!(!front_desk_app_ok(app));
+            assert!(pos_front_desk_denied(app));
+        }
+        assert!(pos_front_desk_denied("pms"));
+    }
+
+    #[test]
+    fn pos_guest_account_record_stays_denied_and_pms_owned() {
+        assert!(guest_account_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "guest-accounts"] {
+            assert!(!guest_account_app_ok(app));
+            assert!(pos_guest_account_denied(app));
+        }
+        assert!(pos_guest_account_denied("pms"));
+        for kind in [
+            "pms_record",
+            "pms_entry",
+            "pms_hotel_sources",
+            "pms_hotel_record",
+        ] {
+            assert!(guest_account_record_ok("pms", kind, "overview"));
+            assert!(!guest_account_record_ok("pms", kind, ""));
+            assert!(!guest_account_record_ok("pms", kind, "history"));
+            assert!(!guest_account_record_ok("pms", kind, "entries"));
+            assert!(!front_desk_record_ok(kind, "overview"));
+            for app in ["pos", "", "PMS", "pms ", "erp", "guest-accounts"] {
+                assert!(!guest_account_record_ok(app, kind, "overview"));
+                assert!(!guest_account_record_ok(app, kind, ""));
+            }
+        }
+        for kind in ["", "pos_sale", "invoice", "PMS_RECORD", " pms_record"] {
+            assert!(!guest_account_record_ok("pms", kind, "overview"));
+            assert!(!guest_account_record_ok("pms", kind, ""));
+        }
+        assert!(!guest_account_record_ok("pms", "pms_record", "Overview"));
+        assert!(!guest_account_record_ok("pms", "pms_record", " overview"));
+        assert!(!guest_account_record_ok("pms", "pms_record", "overview "));
+    }
+
+    #[test]
+    fn pos_rooms_record_stays_denied_and_pms_owned() {
+        assert!(rooms_record_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "rooms"] {
+            assert!(!rooms_record_app_ok(app));
+            assert!(pos_rooms_record_denied(app));
+        }
+        assert!(pos_rooms_record_denied("pms"));
+        for kind in [
+            "pms_record",
+            "pms_entry",
+            "pms_hotel_sources",
+            "pms_hotel_record",
+        ] {
+            assert!(rooms_record_ok("pms", kind, "overview"));
+            assert!(!rooms_record_ok("pms", kind, ""));
+            assert!(!rooms_record_ok("pms", kind, "history"));
+            assert!(!front_desk_record_ok(kind, "overview"));
+            for app in ["pos", "", "PMS", "pms ", "erp", "rooms"] {
+                assert!(!rooms_record_ok(app, kind, "overview"));
+                assert!(!rooms_record_ok(app, kind, ""));
+            }
+        }
+        for kind in ["", "pos_sale", "invoice", "PMS_RECORD", " pms_record"] {
+            assert!(!rooms_record_ok("pms", kind, "overview"));
+            assert!(!rooms_record_ok("pms", kind, ""));
+        }
+        assert!(!rooms_record_ok("pms", "pms_record", "Overview"));
+        assert!(!rooms_record_ok("pms", "pms_record", " overview"));
+        assert!(!rooms_record_ok("pms", "pms_record", "overview "));
+    }
+
+    #[test]
+    fn pos_night_audit_record_stays_denied_and_pms_owned() {
+        assert!(night_audit_record_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "night-audit"] {
+            assert!(!night_audit_record_app_ok(app));
+            assert!(pos_night_audit_record_denied(app));
+        }
+        assert!(pos_night_audit_record_denied("pms"));
+        for kind in [
+            "pms_record",
+            "pms_entry",
+            "pms_hotel_sources",
+            "pms_hotel_record",
+        ] {
+            assert!(night_audit_record_ok("pms", kind, "overview"));
+            assert!(!night_audit_record_ok("pms", kind, ""));
+            assert!(!night_audit_record_ok("pms", kind, "history"));
+            assert!(!front_desk_record_ok(kind, "overview"));
+            for app in ["pos", "", "PMS", "pms ", "erp", "night-audit"] {
+                assert!(!night_audit_record_ok(app, kind, "overview"));
+                assert!(!night_audit_record_ok(app, kind, ""));
+            }
+        }
+        for kind in ["", "pos_sale", "invoice", "PMS_RECORD", " pms_record"] {
+            assert!(!night_audit_record_ok("pms", kind, "overview"));
+            assert!(!night_audit_record_ok("pms", kind, ""));
+        }
+        assert!(!night_audit_record_ok("pms", "pms_record", "Overview"));
+        assert!(!night_audit_record_ok("pms", "pms_record", " overview"));
+        assert!(!night_audit_record_ok("pms", "pms_record", "overview "));
+    }
+
+    #[test]
+    fn pos_today_record_stays_denied_and_pms_owned() {
+        assert!(today_record_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "today"] {
+            assert!(!today_record_app_ok(app));
+            assert!(pos_today_record_denied(app));
+        }
+        assert!(pos_today_record_denied("pms"));
+        for kind in [
+            "pms_record",
+            "pms_entry",
+            "pms_hotel_sources",
+            "pms_hotel_record",
+        ] {
+            assert!(today_record_ok("pms", kind, "overview"));
+            assert!(!today_record_ok("pms", kind, ""));
+            assert!(!today_record_ok("pms", kind, "history"));
+            assert!(!front_desk_record_ok(kind, "overview"));
+            for app in ["pos", "", "PMS", "pms ", "erp", "today"] {
+                assert!(!today_record_ok(app, kind, "overview"));
+                assert!(!today_record_ok(app, kind, ""));
+            }
+        }
+        for kind in ["", "pos_sale", "invoice", "PMS_RECORD", " pms_record"] {
+            assert!(!today_record_ok("pms", kind, "overview"));
+            assert!(!today_record_ok("pms", kind, ""));
+        }
+        assert!(!today_record_ok("pms", "pms_record", "Overview"));
+        assert!(!today_record_ok("pms", "pms_record", " overview"));
+        assert!(!today_record_ok("pms", "pms_record", "overview "));
+    }
+
+    #[test]
+    fn pos_cashier_stays_denied_and_pms_owned() {
+        assert!(cashier_app_ok("pms"));
+        for app in ["pos", "", "PMS", "pms ", "erp", "cashier"] {
+            assert!(!cashier_app_ok(app));
+            assert!(pos_cashier_denied(app));
+        }
+        assert!(pos_cashier_denied("pms"));
+    }
+
+    #[test]
+    fn front_login_allows_pos_host_and_safe_front_return() {
+        assert!(front_login_app_ok("pos"));
+        assert!(!pos_front_login_denied("pos"));
+        for (given, want) in [
+            (Some("/"), "/"),
+            (Some("/login"), "/login"),
+            (Some("/forgot-password"), "/forgot-password"),
+            (Some("/verify-email"), "/verify-email"),
+            (Some("/reset-password"), "/reset-password"),
+            (Some("/acme/north"), "/acme/north"),
+            (
+                Some("/acme/north/branches/main/"),
+                "/acme/north/branches/main/",
+            ),
+            (Some("/acme/north/../pos"), "/acme/pos"),
+            (Some("/acme/north?tab=sales"), "/acme/north?tab=sales"),
+            (Some("/acme/north?tab=sales#top"), "/acme/north?tab=sales"),
+        ] {
+            assert_eq!(front_login_next(given), want, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn front_login_denies_other_hosts_and_unsafe_return() {
+        for app in ["pms", "", "POS", "pos ", "erp"] {
+            assert!(!front_login_app_ok(app));
+            assert!(pos_front_login_denied(app));
+        }
+        for given in [
+            None,
+            Some(""),
+            Some("https://evil.example/acme/north"),
+            Some("//evil.example/acme/north"),
+            Some("/holdings/acme/pos"),
+            Some("/platform/admin/users"),
+            Some("/api/v1/front-access/quick-access"),
+            Some("/front/acme/north/pos"),
+            Some("/front-access/login"),
+            Some("/acme"),
+            Some("/acme/%2e%2e/north"),
+            Some("/acme/north\\pos"),
+            Some("/acme/north\rpos"),
+            Some("/acme/north pos"),
+            Some("/acme/north%20pos"),
+        ] {
+            assert_eq!(front_login_next(given), "/", "{given:?}");
+        }
+        assert_eq!(front_login_next(Some("/acme/../north")), "/");
+    }
+
+    #[test]
+    fn front_login_recovers_expired_reason_without_blocking() {
+        assert!(front_login_expired(Some("expired")));
+        assert!(!front_login_expired(Some("")));
+        assert!(!front_login_expired(None));
+        assert_eq!(front_login_next(Some("//evil.example")), "/");
+    }
+
+    #[test]
+    fn front_reset_link_ok_needs_token_without_error() {
+        assert!(front_reset_link_ok(Some("tok"), None));
+        assert!(front_reset_link_ok(Some("tok"), Some("")));
+        assert!(!front_reset_link_ok(None, None));
+        assert!(!front_reset_link_ok(Some(""), None));
+        assert!(!front_reset_link_ok(Some("  "), None));
+        assert!(!front_reset_link_ok(Some("tok"), Some("expired")));
+        assert!(!front_reset_link_ok(None, Some("expired")));
     }
 
     #[test]
@@ -15029,4 +16738,187 @@ mod tests {
         assert_eq!(home_first_page(None, Some(&denied), Some(&no_kitchen)), None);
         assert!(home_pages(None, None, None).is_empty());
     }
+
+    #[test]
+    fn home_failures_surface_each_failed_read_without_hiding_pending() {
+        let pending: Option<Result<SalePage, PosError>> = None;
+        let shifts: Option<Result<ShiftPage, PosError>> = Some(Ok(ShiftPage {
+            items: Vec::new(),
+            next_cursor: None,
+            registers: Vec::new(),
+            movements: Vec::new(),
+            can_sell: true,
+            can_approve: false,
+        }));
+        let kitchen: Option<Result<KitchenPage, PosError>> = Some(Err(PosError::Forbidden));
+        let (sales_error, shifts_error, kitchen_error) =
+            home_failures(pending.as_ref(), shifts.as_ref(), kitchen.as_ref());
+        assert_eq!(sales_error, None);
+        assert_eq!(shifts_error, None);
+        assert_eq!(kitchen_error, Some(PosError::Forbidden));
+        let sales: Option<Result<SalePage, PosError>> = Some(Err(PosError::Unauthorized));
+        let shifts: Option<Result<ShiftPage, PosError>> =
+            Some(Err(PosError::Unauthorized));
+        let kitchen: Option<Result<KitchenPage, PosError>> =
+            Some(Err(PosError::Unavailable("connection lost".to_owned())));
+        let (sales_error, shifts_error, kitchen_error) =
+            home_failures(sales.as_ref(), shifts.as_ref(), kitchen.as_ref());
+        assert_eq!(sales_error, Some(PosError::Unauthorized));
+        assert_eq!(shifts_error, Some(PosError::Unauthorized));
+        assert_eq!(
+            kitchen_error,
+            Some(PosError::Unavailable("connection lost".to_owned()))
+        );
+    }
+
+    #[test]
+    fn home_tile_caption_stays_blank_on_failure() {
+        let error = PosError::Forbidden;
+        let (value, caption) = tile(View::Fail(&error), |page: &SalePage| {
+            (page.items.len(), page.next_cursor.is_some())
+        });
+        assert_eq!(value, "!");
+        assert_eq!(caption, "");
+        let (value, caption) = tile(View::Wait, |page: &SalePage| {
+            (page.items.len(), page.next_cursor.is_some())
+        });
+        assert_eq!(value, "…");
+        assert_eq!(caption, "Loading");
+    }
+
+    #[test]
+    fn shown_home_failures_collapses_identical_errors_only() {
+        let forbidden = Some(PosError::Forbidden);
+        let (sales, shifts, kitchen) = shown_home_failures(&forbidden, &forbidden, &forbidden);
+        assert_eq!(sales, Some(PosError::Forbidden));
+        assert_eq!(shifts, None);
+        assert_eq!(kitchen, None);
+        let lost = Some(PosError::Unavailable("connection lost".to_owned()));
+        let (sales, shifts, kitchen) = shown_home_failures(&forbidden, &lost, &forbidden);
+        assert_eq!(sales, Some(PosError::Forbidden));
+        assert_eq!(shifts, Some(PosError::Unavailable("connection lost".to_owned())));
+        assert_eq!(kitchen, None);
+        let (sales, shifts, kitchen) = shown_home_failures(&None, &lost, &lost);
+        assert_eq!(sales, None);
+        assert_eq!(shifts, Some(PosError::Unavailable("connection lost".to_owned())));
+        assert_eq!(kitchen, None);
+    }
+
+    #[test]
+    fn home_unauthorized_revokes_but_tab_forbidden_keeps_ready_pages() {
+        let unauthorized = Some(PosError::Unauthorized);
+        let forbidden = Some(PosError::Forbidden);
+        let lost = Some(PosError::Unavailable("connection lost".to_owned()));
+        assert!(home_denied(&unauthorized, &None, &None));
+        assert!(home_denied(&None, &unauthorized, &None));
+        assert!(home_denied(&None, &None, &unauthorized));
+        assert!(home_denied(&lost, &unauthorized, &None));
+        assert!(!home_denied(&None, &forbidden, &None));
+        assert!(!home_denied(&forbidden, &forbidden, &forbidden));
+        assert!(!home_denied(&lost, &forbidden, &None));
+        assert!(!home_denied(&None, &None, &None));
+        assert!(!home_denied(&lost, &None, &None));
+        assert!(!home_denied(&Some(PosError::NotFound), &None, &None));
+        assert!(!home_denied(
+            &Some(PosError::Conflict("Reload this sale.".to_owned())),
+            &None,
+            &None
+        ));
+        assert!(!home_denied(
+            &Some(PosError::Invalid("bad request".to_owned())),
+            &None,
+            &None
+        ));
+    }
+
+    #[test]
+    fn pos_notifications_allow_pos_and_pms_only() {
+        for app in ["pos", "pms"] {
+            assert!(notification_app_ok(app));
+            assert!(!pos_notification_denied(app));
+        }
+        for app in ["", "POS", "PMS", "pos ", " pms", "erp", "notifications"] {
+            assert!(!notification_app_ok(app));
+            assert!(pos_notification_denied(app));
+        }
+    }
+
+    #[test]
+    fn notification_lines_report_devices_preferences_and_quiet_hours() {
+        let bare = PushSettings {
+            available: false,
+            public_key: None,
+            preferences: None,
+            device_count: 0,
+        };
+        assert_eq!(
+            notification_lines(&bare),
+            ["Push is not configured for this workspace"]
+        );
+        let settings = PushSettings {
+            available: true,
+            public_key: Some("key".to_owned()),
+            preferences: Some(crate::port::PushPreferences {
+                enabled: true,
+                work_enabled: false,
+                mention_enabled: true,
+                system_enabled: false,
+                calendar_enabled: true,
+                notice_enabled: false,
+                quiet_start_minute: Some(1320),
+                quiet_end_minute: Some(420),
+            }),
+            device_count: 2,
+        };
+        assert_eq!(
+            notification_lines(&settings),
+            [
+                "Devices: 2",
+                "Push notifications: on",
+                "Work messages: off",
+                "Mentions: on",
+                "System: off",
+                "Calendar: on",
+                "Notices: off",
+                "Quiet hours: 22:00-07:00",
+            ]
+        );
+        let mut pending = settings.clone();
+        pending.preferences = None;
+        assert_eq!(
+            notification_lines(&pending),
+            ["Devices: 2", "Preferences are unavailable"]
+        );
+        let mut inconsistent = settings;
+        inconsistent.available = false;
+        assert_eq!(
+            notification_lines(&inconsistent),
+            ["Push is not configured for this workspace"]
+        );
+        assert_eq!(quiet_text(0), "00:00");
+        assert_eq!(quiet_text(1439), "23:59");
+    }
+
+    #[test]
+    fn provider_write_uncertain_keeps_held_act_only_for_ambiguous_outcome() {
+        let lost =
+            PosError::Unavailable("outcome unknown; retry with the same idempotency key".to_owned());
+        assert!(provider_write_uncertain(true, Some(&lost)));
+        assert!(!provider_write_uncertain(false, Some(&lost)));
+        assert!(!provider_write_uncertain(true, None));
+        assert!(!refresh_only(&lost));
+        for definitive in [
+            PosError::Conflict("version moved".to_owned()),
+            PosError::Invalid("bad reference".to_owned()),
+            PosError::NotFound,
+            PosError::Forbidden,
+            PosError::Unauthorized,
+        ] {
+            assert!(!provider_write_uncertain(true, Some(&definitive)));
+        }
+        assert!(refresh_only(&PosError::Conflict("version moved".to_owned())));
+        assert!(refresh_only(&PosError::Forbidden));
+        assert!(refresh_only(&PosError::Unauthorized));
+    }
+
 }

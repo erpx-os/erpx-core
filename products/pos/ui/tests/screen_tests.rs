@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
@@ -6,6 +7,7 @@ use erpx_client::wire::command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pos_product_ui::port::{
     CashMovement, CatalogEdit, CatalogItem, DayBlocker, DayClose, DayClosePage, DayReport,
+    FlowView, InitialPage, InitialRecord,
     DayTotals, Fut, HttpPosPort, KitchenItem, KitchenPage, Line, OpsPage, PairCommandStatus,
     PairInboxSync, PairReceiptOutcome, PairStatus, PairStatusReceipt, Pay, PosError, PosPort,
     Refund, Register, RoomChargeSubmitReply,
@@ -13,12 +15,12 @@ use erpx_pos_product_ui::port::{
     Ticket, SETTINGS_ACCOUNT_KEYS,
 };
 use erpx_pos_product_ui::screens::{
-    DayReportRecord, FrontDeskRecord, add_landed, add_line_ready, add_product_ok, blockers,
+    DayReportRecord, FrontDeskRecord, InitialStockRecord, ReservationRecord, add_landed, add_line_ready, add_product_ok, blockers, reservation_record_ok,
     cash_amount_ok, cash_count_ok,
     create_locked, create_sale_ready, ctx_scope, front_desk_record_ok, day_branch_ok, day_can_confirm, day_can_prepare,
     day_close_for, day_conf_landed, day_date_ok, day_done_text, day_load_ready, day_prep_landed,
     catalog_landed, catalog_ready, day_recent_closes, day_state_label, due_minor, error_line,
-    guests_from_text, history_rows, register_landed, seats_from_text, settings_done_text,
+    guests_from_text, history_rows, home_first_page, register_landed, seats_from_text, settings_done_text,
     settings_landed, settings_setup_ready, settings_view_texts, setup_form_shown,
     setup_save_ready, RegAct,
     settings_item_pick, settings_mode_ok, settings_register_ready, settings_register_pick,
@@ -28,9 +30,9 @@ use erpx_pos_product_ui::screens::{
     kitchen_done_text, kitchen_items, kitchen_reason_ok, kitchen_state_label, kitchen_stations,
     line_editable, lookup_ready, lookup_sale_id, minor_from_text, money, movement_approved,
     movement_can_approve, movement_landed, movement_recorded, open_landed, open_recorded,
-    open_shifts, option_summary, port_scope, refund_review_done_text, refund_review_landed, refund_reviewable,
-    refresh_only, retryable, return_reason_ok, revoked, sale_currency_ok, sale_mode_label,
-    sale_mode_ok, sale_rows, ticket_shown,
+    open_shifts, option_summary, port_scope, PosHome, refund_review_done_text, refund_review_landed, refund_reviewable,
+    refresh_only, retryable, ret_uncertain, return_reason_ok, returnable_milli, revoked, same_ret_intent, valid_return_lines, RetAct, sale_currency_ok, sale_mode_label,
+    sale_mode_ok, sale_rows, ShiftList, ticket_shown,
     same_create_intent, shift_act_landed, shift_can_close, shift_can_move, shift_can_open,
     shift_can_review, shift_done_text, shift_movements, shift_reason_ok, shift_rows,
     bps_from_text, ops_landed, ops_ready, policy_landed, policy_ready, same_profiles,
@@ -529,7 +531,7 @@ fn header_count(headers: &[(String, String)], name: &str) -> usize {
 fn http_list_sales_request_shape() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"sales":[],"salesPage":{"items":[],"previousCursor":null,"nextCursor":null,"hasMore":false}},"context":{}}"#,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"previousCursor":null,"nextCursor":null,"hasMore":false},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_sales(Some("cur/1"))).expect("page");
@@ -561,7 +563,7 @@ fn http_list_sales_request_shape() {
 fn http_list_sales_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"sales":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":"cur2","hasMore":true}},"context":{}}"#,
+        r#"{"data":{"sales":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":"cur2","hasMore":true},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec);
     let page = run(port.list_sales(None)).expect("page");
@@ -580,7 +582,7 @@ fn http_list_sales_parse_page() {
 fn http_get_sale_parse_workspace() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[]},"context":{}}"#,
+        r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_sale("s1")).expect("sale");
@@ -598,7 +600,7 @@ fn http_get_sale_parse_workspace() {
 fn http_list_shifts_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"expected_minor":null,"variance_minor":null,"cash_expected_minor":10000}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"expected_minor":null,"variance_minor":null,"cash_expected_minor":10000}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_shifts()).expect("page");
@@ -620,7 +622,7 @@ fn http_list_shifts_parse_page() {
 fn http_get_shift_by_id_request_shape() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"closed","opening_minor":10000,"expected_minor":null,"variance_minor":null}],"cashMovements":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"closed","opening_minor":10000,"expected_minor":null,"variance_minor":null}],"cashMovements":[],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_shift("sh1")).expect("shift");
@@ -637,7 +639,7 @@ fn http_get_shift_by_id_request_shape() {
     );
     let rec = Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh/1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh/1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     run(port.get_shift("sh/1")).expect("shift");
@@ -660,33 +662,33 @@ fn http_get_shift_by_id_request_shape() {
 fn http_get_shift_malformed_success_is_unavailable() {
     let port = http(Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("mismatched shift must fail"),
         PosError::Unavailable("missing shift".to_owned())
     );
-    let port = http(Rec::new(200, r#"{"data":{"shifts":[]},"context":{}}"#));
+    let port = http(Rec::new(200, r#"{"data":{"companyId":"co1","shifts":[],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("empty by-id rows must fail"),
         PosError::Unavailable("missing shift".to_owned())
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("duplicate shifts must fail"),
         PosError::Unavailable("duplicate shift".to_owned())
     );
-    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let port = http(Rec::new(200, r#"{"data":{"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("missing shifts must fail"),
         PosError::Unavailable("missing shifts list".to_owned())
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"shifts":[{"register_name":"Counter 1"}]},"context":{}}"#,
+        r#"{"data":{"shifts":[{"register_name":"Counter 1"}],"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("id-less shift must fail"),
@@ -770,7 +772,7 @@ fn http_validation_errors_stay_local() {
 fn http_port_emits_only_explicit_context_stamp_values() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let context = ctx()
         .with_module("pos-2")
@@ -819,7 +821,7 @@ fn http_port_emits_only_explicit_context_stamp_values() {
 fn http_port_omits_stamp_when_context_has_none() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     run(port.list_sales(None)).expect("page");
@@ -833,7 +835,7 @@ fn http_port_omits_stamp_when_context_has_none() {
     assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
     let rec = Rec::new(
         200,
-        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = HttpPosPort::new(
         "http://127.0.0.1:4100",
@@ -874,7 +876,7 @@ fn http_port_never_derives_proof_from_cookie_header() {
     ] {
         let rec = Rec::new(
             200,
-            r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+            r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
         );
         let port = HttpPosPort::new(
             "http://127.0.0.1:4100",
@@ -896,7 +898,7 @@ fn http_port_never_derives_proof_from_cookie_header() {
     }
     let rec = Rec::new(
         200,
-        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = HttpPosPort::new(
         "http://127.0.0.1:4100",
@@ -927,7 +929,7 @@ fn http_port_never_derives_proof_from_cookie_header() {
 fn http_window_switch_scopes_request_and_rejects_other_company() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"companyId":"co1","sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let first = HttpPosPort::new(
         "http://127.0.0.1:4100",
@@ -1028,7 +1030,7 @@ fn http_window_switch_scopes_request_and_rejects_other_company() {
 #[test]
 fn stale_payment_completion_after_company_switch_is_rejected() {
     let stale_cash =
-        r#"{"data":{"id":"pay1","saleId":"s1","version":4,"companyId":"co1"},"context":{"companyId":"co1"}}"#;
+        r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","saleId":"s1","version":4},"context":{"companyId":"co1"}}"#;
     let first_rec = CmdRec::new(200, stale_cash);
     let first = HttpPosPort::new(
         "http://127.0.0.1:4100",
@@ -1116,7 +1118,7 @@ fn stale_payment_completion_after_company_switch_is_rejected() {
     );
     let cash_rec = CmdRec::new(
         200,
-        r#"{"data":{"id":"pay1","saleId":"s1","version":4,"companyId":"co2"},"context":{"companyId":"co2"}}"#,
+        r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","saleId":"s1","version":4},"context":{"companyId":"co2"}}"#,
     );
     let cash_port = HttpPosPort::new(
         "http://127.0.0.1:4100",
@@ -1169,20 +1171,20 @@ fn http_get_sale_malformed_success_is_unavailable() {
 
 #[test]
 fn http_lists_missing_rows_are_unavailable() {
-    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let port = http(Rec::new(200, r#"{"data":{"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#));
     assert_eq!(
         run(port.list_sales(None)).expect_err("missing sales must fail"),
         PosError::Unavailable("missing sales list".to_owned())
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"sales":[],"salesPage":{"nextCursor":null}},"context":{}}"#,
+        r#"{"data":{"sales":[],"salesPage":{"nextCursor":null},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.list_sales(None)).expect_err("missing page items must fail"),
         PosError::Unavailable("missing sales list".to_owned())
     );
-    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let port = http(Rec::new(200, r#"{"data":{"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#));
     assert_eq!(
         run(port.list_shifts()).expect_err("missing shifts must fail"),
         PosError::Unavailable("missing shifts list".to_owned())
@@ -1193,7 +1195,7 @@ fn http_lists_missing_rows_are_unavailable() {
 fn http_lists_malformed_row_is_unavailable() {
     let port = http(Rec::new(
         200,
-        r#"{"data":{"sales":[{"number":"S-1"}],"salesPage":{"items":[{"number":"S-1"}],"nextCursor":null}},"context":{}}"#,
+        r#"{"data":{"sales":[{"number":"S-1"}],"salesPage":{"items":[{"number":"S-1"}],"nextCursor":null},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.list_sales(None)).expect_err("id-less sale must fail"),
@@ -1201,7 +1203,7 @@ fn http_lists_malformed_row_is_unavailable() {
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"shifts":[{"register_name":"Counter 1"}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"register_name":"Counter 1"}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.list_shifts()).expect_err("id-less shift must fail"),
@@ -1290,9 +1292,9 @@ fn lookup_sale_id_requires_exact_match() {
     assert_eq!(lookup_sale_id(&subset, "S-1"), None);
 }
 
-const TICKET_WORKSPACE: &str = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16","version":3},"lines":[{"id":"l1","fulfillment_state":"delivered","name":"Rice","quantity_milli":2000,"returned_milli":0,"price_minor":5000,"discount_minor":0,"subtotal_minor":10000}],"payments":[{"state":"succeeded","method":"cash","amount_minor":12345,"refunded_minor":0}],"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":true}},"context":{}}"#;
+const TICKET_WORKSPACE: &str = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16","version":3},"lines":[{"id":"l1","fulfillment_state":"delivered","name":"Rice","quantity_milli":2000,"returned_milli":0,"price_minor":5000,"discount_minor":0,"subtotal_minor":10000}],"payments":[{"state":"succeeded","method":"cash","amount_minor":12345,"refunded_minor":0}],"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":true},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#;
 
-const TICKET_REFUNDS: &str = r#"{"data":{"refunds":[{"id":"r1","sale_id":"s1","state":"requested","amount_minor":1000,"currency":"THB","reason":"Cold food","created_at":1766000000000,"version":1,"lines_json":"[{\"lineId\":\"l1\",\"quantityMilli\":1000,\"restock\":true}]"}]},"context":{}}"#;
+const TICKET_REFUNDS: &str = r#"{"data":{"refunds":[{"id":"r1","sale_id":"s1","state":"requested","amount_minor":1000,"currency":"THB","reason":"Cold food","created_at":1766000000000,"version":1,"lines_json":"[{\"lineId\":\"l1\",\"quantityMilli\":1000,\"restock\":true}]"}],"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#;
 
 #[test]
 fn http_get_ticket_by_id_and_refunds() {
@@ -1307,6 +1309,7 @@ fn http_get_ticket_by_id_and_refunds() {
     assert_eq!(ticket.sale.number, "S-1");
     assert_eq!(ticket.version, 3);
     assert!(ticket.can_sell);
+    assert!(!ticket.can_read);
     assert!(ticket.can_approve);
     assert_eq!(ticket.lines.len(), 1);
     assert_eq!(ticket.lines[0].name, "Rice");
@@ -1334,18 +1337,19 @@ fn http_get_ticket_by_id_and_refunds() {
             "/pos/workspace?sale=s%2F1",
             Ok((
                 200,
-                r#"{"data":{"sale":{"id":"s/1","number":"S-1","state":"open","total_minor":100,"currency":"THB","business_date":"2026-12-16","version":1},"lines":[],"payments":[],"shifts":[],"permissions":{}},"context":{}}"#,
+                r#"{"data":{"sale":{"id":"s/1","number":"S-1","state":"open","total_minor":100,"currency":"THB","business_date":"2026-12-16","version":1},"lines":[],"payments":[],"shifts":[],"permissions":{},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
             )),
         ),
         (
             "/pos/front-workspace?sale=s%2F1",
-            Ok((200, r#"{"data":{"refunds":[]},"context":{}}"#)),
+            Ok((200, r#"{"data":{"refunds":[],"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#)),
         ),
     ]);
     let ticket = run(port.get_ticket("s/1"))
         .expect("ticket")
         .expect("some ticket");
     assert_eq!(ticket.sale.id, "s/1");
+    assert!(!ticket.can_read);
     assert!(!ticket.can_approve);
     let calls = routed.calls();
     assert_eq!(calls.len(), 2);
@@ -1432,7 +1436,7 @@ fn http_get_ticket_not_found_denied_transport_and_empty() {
 fn http_get_shift_list_response_is_not_a_detail() {
     let port = http(Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("list response must fail"),
@@ -1440,7 +1444,7 @@ fn http_get_shift_list_response_is_not_a_detail() {
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh3","register_name":"Counter 3","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh3","register_name":"Counter 3","business_date":"2026-12-16","state":"open","opening_minor":10000}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.get_shift("sh1")).expect_err("list response must fail"),
@@ -1452,7 +1456,7 @@ fn http_get_shift_list_response_is_not_a_detail() {
 fn http_search_sales_server_query_shape() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"sales":[],"salesPage":{"items":[{"id":"s1","number":"S-1","state":"open","total_minor":100,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":null,"hasMore":false}},"context":{}}"#,
+        r#"{"data":{"sales":[],"salesPage":{"items":[{"id":"s1","number":"S-1","state":"open","total_minor":100,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":null,"hasMore":false},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.search_sales("S/1 x")).expect("page");
@@ -1506,6 +1510,7 @@ fn make_ticket(state: &str, fulfillment: &str, can_sell: bool, version: i64) -> 
         shifts: Vec::new(),
         version,
         can_sell,
+        can_read: can_sell,
         can_approve: false,
         room_charge_enabled: false,
         refunds: Vec::new(),
@@ -1611,10 +1616,10 @@ fn http_get_ticket_parses_refunded_minor() {
             "/pos/workspace?sale=s1",
             Ok((
                 200,
-                r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"payment_pending","total_minor":10000,"currency":"THB","business_date":"2026-12-16","version":4},"lines":[],"payments":[{"state":"succeeded","method":"cash","amount_minor":10000,"refunded_minor":2500}],"shifts":[],"permissions":{"pos.sell":true}},"context":{}}"#,
+                r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"payment_pending","total_minor":10000,"currency":"THB","business_date":"2026-12-16","version":4},"lines":[],"payments":[{"state":"succeeded","method":"cash","amount_minor":10000,"refunded_minor":2500}],"shifts":[],"permissions":{"pos.sell":true},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
             )),
         ),
-        ("/pos/front-workspace?sale=s1", Ok((200, r#"{"data":{"refunds":[]},"context":{}}"#))),
+        ("/pos/front-workspace?sale=s1", Ok((200, r#"{"data":{"refunds":[],"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#))),
     ]);
     let ticket = run(port.get_ticket("s1"))
         .expect("ticket")
@@ -1718,7 +1723,7 @@ fn make_kitchen_page(item: KitchenItem) -> KitchenPage {
 fn http_list_kitchen_request_and_parse() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"kitchen":[{"id":"k1","state":"queued","station":"Grill","product_name":"Rice","sale_numbers":"S-1, S-2","note":"Less spicy","modifiers_json":"[]","quantity_milli":2000,"business_date":"2026-12-16","version":2},{"id":"k2","state":"draft","product_id":"p9","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":true,"pos.kitchen":true,"pos.approve":false}},"context":{}}"#,
+        r#"{"data":{"kitchen":[{"id":"k1","state":"queued","station":"Grill","product_name":"Rice","sale_numbers":"S-1, S-2","note":"Less spicy","modifiers_json":"[]","quantity_milli":2000,"business_date":"2026-12-16","version":2},{"id":"k2","state":"draft","product_id":"p9","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":true,"pos.kitchen":true,"pos.approve":false},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_kitchen()).expect("kitchen page");
@@ -1747,14 +1752,14 @@ fn http_list_kitchen_request_and_parse() {
 
 #[test]
 fn http_list_kitchen_missing_or_malformed_fails_closed() {
-    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let port = http(Rec::new(200, r#"{"data":{"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#));
     assert_eq!(
         run(port.list_kitchen()).expect_err("missing kitchen must fail"),
         PosError::Unavailable("missing kitchen list".to_owned())
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"kitchen":{}},"context":{}}"#,
+        r#"{"data":{"kitchen":{},"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.list_kitchen()).expect_err("non-list kitchen must fail"),
@@ -1762,7 +1767,7 @@ fn http_list_kitchen_missing_or_malformed_fails_closed() {
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"kitchen":[{"state":"queued"}]},"context":{}}"#,
+        r#"{"data":{"kitchen":[{"state":"queued"}],"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.list_kitchen()).expect_err("id-less kitchen row must fail"),
@@ -1770,7 +1775,7 @@ fn http_list_kitchen_missing_or_malformed_fails_closed() {
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"kitchen":[{"id":"k1"}]},"context":{}}"#,
+        r#"{"data":{"kitchen":[{"id":"k1"}],"companyId":"co1","userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#,
     ));
     assert_eq!(
         run(port.list_kitchen()).expect_err("state-less kitchen row must fail"),
@@ -1995,6 +2000,97 @@ fn history_helpers_filter_completed() {
     assert_eq!(history_sale_id(&page, "S-"), None);
     assert_eq!(history_sale_id(&page, ""), None);
     assert_eq!(history_sale_id(&page, "gone"), None);
+}
+
+#[test]
+fn history_data_path_allows_own_tenant_and_rejects_foreign() {
+    let allowed = r#"{"data":{"companyId":"co1","branchId":"bkk","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},{"id":"s2","number":"S-2","state":"open","total_minor":5000,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":null,"hasMore":false},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let rec = Rec::new(200, allowed);
+    let port = http(rec.clone());
+    let page = run(port.list_sales(None)).expect("own tenant history");
+    let rows = history_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "S-1");
+    assert_eq!(rows[0].amount, "123.45 THB");
+    assert_eq!(history_sale_id(&page, "S-1"), Some("s1".to_owned()));
+    assert_eq!(history_sale_id(&page, "S-2"), None);
+    assert_eq!(history_sale_id(&page, "gone"), None);
+    let rec = Rec::new(200, allowed);
+    let port = http(rec.clone());
+    let found = run(port.search_sales("S-1")).expect("own tenant search");
+    assert_eq!(history_sale_id(&found, "s-1"), Some("s1".to_owned()));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.contains("tab=history&q=S-1"));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"companyId":"co1","sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
+    );
+    let port = http(rec);
+    let sale = run(port.get_sale("s1"))
+        .expect("own tenant sale")
+        .expect("some sale");
+    assert_eq!(sale.id, "s1");
+    assert_eq!(sale.state, "completed");
+    let foreign = allowed.replacen(r#""co1""#, r#""co9""#, 1);
+    let rec = Rec::new(200, &foreign);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("foreign company history must fail"),
+        PosError::Unavailable("workspace company mismatch".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(200, &foreign));
+    assert_eq!(
+        run(port.search_sales("S-1")).expect_err("foreign company search must fail"),
+        PosError::Unavailable("workspace company mismatch".to_owned())
+    );
+    let wrong_branch = allowed.replace(r#""bkk""#, r#""chi""#);
+    let port = http(Rec::new(200, &wrong_branch));
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("foreign branch history must fail"),
+        PosError::Unavailable("workspace branch mismatch".to_owned())
+    );
+    let port = http(Rec::new(200, &wrong_branch));
+    assert_eq!(
+        run(port.search_sales("S-1")).expect_err("foreign branch search must fail"),
+        PosError::Unavailable("workspace branch mismatch".to_owned())
+    );
+}
+
+#[test]
+fn initial_stock_record_allows_own_tenant_and_rejects_foreign_and_wrong_id() {
+    let key = "b".repeat(64);
+    let allowed = format!(
+        r#"{{"data":{{"companyId":"co1","available":true,"currency":"THB","documentCurrency":"THB","contextKey":"{key}","unavailableReason":null,"canPrepare":true,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{{"warehouseId":"wh-1","productId":"pr-1","countDate":"2026-12-18"}},"readiness":{{"schemaAvailable":true,"postingConfigured":true,"accountingApproved":false,"varianceAccountAvailable":true,"postingPeriodAvailable":true}},"warehouses":[{{"id":"wh-1","name":"Store","branchId":"br-1"}}],"branches":[],"products":[{{"id":"pr-1","sku":"SKU-1","name":"Rice","unit":"kg","trackingMode":"none"}}],"record":{{"sourceKind":"pos-initial-physical-stock-count","id":"cnt-1","number":"CNT-1","status":"draft","version":2,"countDate":"2026-12-18","reason":"Opening count","warehouseId":"wh-1","warehouseName":"Store","productId":"pr-1","sku":"SKU-1","productName":"Rice","unit":"kg","trackingMode":"none","countedQuantity":"10","countedValue":"500","unitCost":"50","lots":[],"journalId":null,"canSubmit":true,"canApprove":false,"canPost":false,"canReject":false,"canCancel":true,"decisions":[]}}}}}}"#
+    );
+    let rec = Rec::new(200, &allowed);
+    let port = http(rec.clone());
+    let page = run(port.get_initial_record("cnt-1")).expect("own tenant initial count");
+    assert_eq!(page.company_id, "co1");
+    assert_eq!(page.sel_warehouse, "wh-1");
+    let record = page.record.expect("some record");
+    assert_eq!(record.id, "cnt-1");
+    assert_eq!(record.number, "CNT-1");
+    assert_eq!(record.status, "draft");
+    assert!(record.can_submit);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0]
+        .1
+        .contains("/api/v1/holdings/acme/pos/initial-physical-stock/cnt-1"));
+    let foreign = allowed.replace(r#""co1""#, r#""co9""#);
+    assert_ne!(foreign, allowed);
+    let port = http(Rec::new(200, &foreign));
+    assert_eq!(
+        run(port.get_initial_record("cnt-1")).expect_err("foreign company initial count must fail"),
+        PosError::Unavailable("workspace company mismatch".to_owned())
+    );
+    let port = http(Rec::new(200, &allowed));
+    assert_eq!(
+        run(port.get_initial_record("cnt-9")).expect_err("wrong count id must fail"),
+        PosError::Unavailable("initial count mismatch".to_owned())
+    );
 }
 
 #[test]
@@ -2228,6 +2324,119 @@ fn http_reject_refund_sends_idempotent_command() {
 }
 
 #[test]
+fn return_retry_after_uncertain_failure_keeps_selection_and_nonce() {
+    let (completed, _) = make_ticket("completed", "delivered", true, 4);
+    let picked = vec![("l1".to_owned(), 1500, true)];
+    let held: RetAct = (
+        4,
+        "Damaged packaging".to_owned(),
+        picked.clone(),
+        Some("sh1".to_owned()),
+        "nonce-ret-123".to_owned(),
+    );
+    assert_eq!(returnable_milli(&completed.lines[0]), 2000);
+    assert_eq!(valid_return_lines(&completed, &picked), picked);
+    assert!(valid_return_lines(&completed, &[("l1".to_owned(), 2001, true)]).is_empty());
+    assert!(ret_uncertain(&PosError::Unavailable(
+        "connection lost".to_owned()
+    )));
+    assert!(same_ret_intent(
+        &held,
+        4,
+        "Damaged packaging",
+        &picked,
+        &held.3
+    ));
+    assert!(!ret_uncertain(&PosError::Forbidden));
+    assert!(revoked(&PosError::Forbidden));
+    let mut denied = completed.clone();
+    denied.can_sell = false;
+    assert_eq!(valid_return_lines(&denied, &picked), picked);
+    assert!(!same_ret_intent(
+        &held,
+        4,
+        "Damaged packaging",
+        &[("l1".to_owned(), 1000, true)],
+        &held.3
+    ));
+    assert!(!same_ret_intent(
+        &held,
+        4,
+        "Wrong item",
+        &picked,
+        &held.3
+    ));
+    assert!(!same_ret_intent(
+        &held,
+        5,
+        "Damaged packaging",
+        &picked,
+        &held.3
+    ));
+    assert!(!same_ret_intent(
+        &held,
+        4,
+        "Damaged packaging",
+        &picked,
+        &None::<String>
+    ));
+    let body = r#"{"data":{"id":"rf1","saleId":"s1","state":"requested"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.request_return(
+        "s1",
+        held.0,
+        "  Damaged packaging  ",
+        &held.2,
+        held.3.as_deref(),
+        &held.4,
+    ))
+    .expect("return request");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/refund.request"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""reason":"Damaged packaging""#));
+    assert!(calls[0].0.contains(r#""lineId":"l1""#));
+    assert!(calls[0].0.contains(r#""quantityMilli":1500"#));
+    assert!(calls[0].0.contains(r#""restock":true"#));
+    assert!(calls[0].0.contains(r#""payoutShiftId":"sh1""#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("nonce-ret-123"));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.request_return(
+        "s1",
+        held.0,
+        "Damaged packaging",
+        &held.2,
+        held.3.as_deref(),
+        &held.4,
+    ))
+    .expect("retry return request");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some("nonce-ret-123")
+    );
+    let local_rec = CmdRec::new(200, body);
+    let local_port = cmd_http(local_rec.clone());
+    assert_eq!(
+        run(local_port.request_return(
+            "s1",
+            held.0,
+            "Damaged packaging",
+            &held.2,
+            held.3.as_deref(),
+            "",
+        )),
+        Err(PosError::Invalid("Review the return reference.".to_owned()))
+    );
+    assert!(local_rec.calls().is_empty());
+}
+
+#[test]
 fn http_refund_review_receipt_and_validation_fail_closed() {
     for body in [
         r#"{"data":{"id":"r1","version":9},"context":{}}"#,
@@ -2452,7 +2661,7 @@ fn make_shift_page() -> ShiftPage {
 fn http_list_shifts_parses_registers_movements_permissions() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh1","register_id":"r1","register_name":"Counter 1","business_date":"2026-12-16","state":"closed","opening_minor":10000,"counted_minor":9900,"expected_minor":10000,"variance_minor":-100,"version":3}],"registers":[{"id":"r1","name":"Counter 1","active":true},{"id":"r2","name":"Lantern","active":false},{"id":"r3"}],"cashMovements":[{"id":"m1","shift_id":"sh1","amount_minor":-2500,"reason":"Supplier refund","approved_by":null,"created_at":1700000000000},{"id":"m2","shiftId":"sh1","amountMinor":5000,"reason":"Float top-up","approvedBy":"mgr1","createdAt":1700000060000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh1","register_id":"r1","register_name":"Counter 1","business_date":"2026-12-16","state":"closed","opening_minor":10000,"counted_minor":9900,"expected_minor":10000,"variance_minor":-100,"version":3}],"registers":[{"id":"r1","name":"Counter 1","active":true},{"id":"r2","name":"Lantern","active":false},{"id":"r3"}],"cashMovements":[{"id":"m1","shift_id":"sh1","amount_minor":-2500,"reason":"Supplier refund","approved_by":null,"created_at":1700000000000},{"id":"m2","shiftId":"sh1","amountMinor":5000,"reason":"Float top-up","approvedBy":"mgr1","createdAt":1700000060000}],"permissions":{"pos.sell":true,"pos.approve":false},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_shifts()).expect("shift page");
@@ -2483,7 +2692,7 @@ fn http_list_shifts_parses_registers_movements_permissions() {
 fn http_list_shifts_malformed_register_and_missing_lists() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"shifts":[],"registers":[{"name":"No id"}],"cashMovements":[]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[],"registers":[{"name":"No id"}],"cashMovements":[],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     assert_eq!(
@@ -2492,7 +2701,7 @@ fn http_list_shifts_malformed_register_and_missing_lists() {
     );
     let rec = Rec::new(
         200,
-        r#"{"data":{"shifts":[{"id":"sh1","state":"open","opening_minor":1,"version":1}]},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","shifts":[{"id":"sh1","state":"open","opening_minor":1,"version":1}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_shifts()).expect("missing optional lists stay empty");
@@ -2500,6 +2709,43 @@ fn http_list_shifts_malformed_register_and_missing_lists() {
     assert!(page.movements.is_empty());
     assert!(!page.can_sell);
     assert!(!page.can_approve);
+}
+
+#[test]
+fn http_list_tables_scoped_request_and_company_denial() {
+    let matching = r#"{"data":{"companyId":"co1","registers":[{"id":"r1","name":"Counter 1"}],"tables":[{"id":"t1","name":"T01","register_id":"r1","seats":4}],"sales":[{"id":"s9","number":"S-9","table_id":"t1","state":"open"}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchSlug":"bkk","userId":"user-1"}}"#;
+    let rec = Rec::new(200, matching);
+    let port = http(rec.clone());
+    let tables = run(port.list_tables()).expect("matching tables");
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].id, "t1");
+    assert_eq!(tables[0].register_name, "Counter 1");
+    assert_eq!(tables[0].seats, 4);
+    assert_eq!(tables[0].occupied_sale.as_deref(), Some("s9"));
+    assert_eq!(tables[0].occupied_number, "S-9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/front-workspace"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(200, &matching.replace("\"co1\"", "\"co9\""));
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_tables()).expect_err("other company must fail"),
+        PosError::Unavailable("workspace company mismatch".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_tables()).expect_err("denied must fail"),
+        PosError::Forbidden
+    );
 }
 
 #[test]
@@ -3490,6 +3736,21 @@ fn http_prepare_day_sends_keyed_command_and_replays() {
         header(&other_rec.calls()[0].2, "idempotency-key"),
         Some(key.as_str())
     );
+}
+
+#[test]
+fn http_prepare_day_rejects_foreign_receipt_scope() {
+    for (key, value) in [("companyId", "co2"), ("branchId", "chi"), ("businessDate", "2026-12-18")] {
+        for source in ["context", "data"] {
+            let mut body = serde_json::json!({"data":{"id":"dc9","state":"prepared"},"context":{}});
+            body[source][key] = serde_json::json!(value);
+            let port = cmd_http(CmdRec::new(200, &body.to_string()));
+            assert_eq!(
+                run(port.prepare_day("bkk", "2026-12-17")).unwrap_err(),
+                PosError::Unavailable("receipt scope mismatch".to_owned())
+            );
+        }
+    }
 }
 
 #[test]
@@ -5685,8 +5946,8 @@ fn http_stale_context_user_never_transmitted_with_missing_or_invalid_replacement
     const STALE: &str = "stale-actor-1";
     const MIXED: &str = "X-ERpx-Context-USER";
     let page =
-        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#;
-    let receipt = r#"{"data":{"id":"k1","version":3,"state":"preparing"},"context":{}}"#;
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null},"companyId":"co1","userId":"fresh-actor"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"fresh-actor"}}"#;
+    let receipt = r#"{"data":{"id":"k1","version":3,"state":"preparing","companyId":"co1","userId":"fresh-actor"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"fresh-actor"}}"#;
     let invalid: [Option<String>; 5] = [
         None,
         Some(String::new()),
@@ -5780,8 +6041,8 @@ fn http_sequential_user_switch_clears_actor_a_on_invalid_b() {
     const A: &str = "actor-a";
     const C: &str = "actor-c";
     let page =
-        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#;
-    let receipt = r#"{"data":{"id":"k1","version":3,"state":"preparing"},"context":{}}"#;
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null},"companyId":"co1","userId":"actor-a"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"actor-a"}}"#;
+    let receipt = r#"{"data":{"id":"k1","version":3,"state":"preparing","companyId":"co1","userId":"actor-a"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"actor-a"}}"#;
     let invalid = [
         String::new(),
         "bad\nuser".to_owned(),
@@ -5802,7 +6063,10 @@ fn http_sequential_user_switch_clears_actor_a_on_invalid_b() {
         let port = port.with_context_user(bad.clone());
         run(port.list_sales(None)).expect("page");
         let port = port.with_context_user(C);
-        run(port.list_sales(None)).expect("page");
+        assert_eq!(
+            run(port.list_sales(None)).unwrap_err(),
+            PosError::Unavailable("workspace context mismatch".to_owned())
+        );
         let calls = rec.calls();
         assert_eq!(calls.len(), 3);
         assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some(A));
@@ -5836,7 +6100,10 @@ fn http_sequential_user_switch_clears_actor_a_on_invalid_b() {
         let port = port.with_context_user(bad.clone());
         run(port.transition_kitchen("k1", 2, "queued")).expect("transition");
         let port = port.with_context_user(C);
-        run(port.transition_kitchen("k1", 2, "queued")).expect("transition");
+        assert_eq!(
+            run(port.transition_kitchen("k1", 2, "queued")).unwrap_err(),
+            PosError::Unavailable("receipt scope mismatch".to_owned())
+        );
         let calls = cmd.calls();
         assert_eq!(calls.len(), 3);
         assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some(A));
@@ -5887,22 +6154,37 @@ fn denied_shift_error_hides_linked_ticket_and_forces_refresh() {
     for error in [PosError::Forbidden, PosError::Unauthorized] {
         assert!(revoked(&error));
         assert!(refresh_only(&error));
-        assert!(!ticket_shown(Some(&error)));
+        assert!(!ticket_shown(Some(&error), None));
+        assert!(!ticket_shown(None, Some(&error)));
+        assert!(!ticket_shown(Some(&error), Some(&error)));
     }
     for error in [
         PosError::Conflict("Reload this ticket.".to_owned()),
         PosError::Unavailable("connection lost".to_owned()),
     ] {
         assert!(!revoked(&error));
-        assert!(ticket_shown(Some(&error)));
+        assert!(ticket_shown(Some(&error), None));
+        assert!(ticket_shown(None, Some(&error)));
     }
+    assert!(!ticket_shown(
+        Some(&PosError::Unavailable("connection lost".to_owned())),
+        Some(&PosError::Forbidden)
+    ));
+    assert!(!ticket_shown(
+        Some(&PosError::Forbidden),
+        Some(&PosError::Unavailable("connection lost".to_owned()))
+    ));
+    assert!(ticket_shown(
+        Some(&PosError::Unavailable("connection lost".to_owned())),
+        Some(&PosError::Unavailable("connection lost".to_owned()))
+    ));
     assert!(refresh_only(&PosError::Conflict(
         "Reload this ticket.".to_owned()
     )));
     assert!(!refresh_only(&PosError::Unavailable(
         "connection lost".to_owned()
     )));
-    assert!(ticket_shown(None));
+    assert!(ticket_shown(None, None));
 }
 
 #[test]
@@ -6043,6 +6325,30 @@ fn report_overview_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
     DayReportRecord(port, "acme".to_owned(), "dc1".to_owned(), "overview".to_owned())
 }
 
+fn report_missing_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    DayReportRecord(port, "acme".to_owned(), "dc9".to_owned(), "overview".to_owned())
+}
+
+fn front_desk_report_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    FrontDeskRecord(
+        port,
+        "acme".to_owned(),
+        "pos_day_report".to_owned(),
+        "dc1".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn front_desk_report_missing_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    FrontDeskRecord(
+        port,
+        "acme".to_owned(),
+        "pos_day_report".to_owned(),
+        "dc9".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
 fn front_desk_denied_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
     FrontDeskRecord(
         port,
@@ -6079,4 +6385,1018 @@ fn day_report_denied_section_makes_zero_port_calls() {
     drive_report(probe.port(), report_overview_root);
     assert!(*probe.lists.lock().expect("lists lock") >= 1);
     assert!(*probe.reports.lock().expect("reports lock") >= 1);
+}
+
+#[test]
+fn front_desk_day_report_wrong_id_never_fetches_report() {
+    let probe = ReportProbe::new();
+    drive_report(probe.port(), front_desk_report_root);
+    assert!(*probe.lists.lock().expect("lists lock") >= 1);
+    assert!(*probe.reports.lock().expect("reports lock") >= 1);
+    let probe = ReportProbe::new();
+    drive_report(probe.port(), report_missing_root);
+    assert!(*probe.lists.lock().expect("lists lock") >= 1);
+    assert_eq!(*probe.reports.lock().expect("reports lock"), 0);
+    let probe = ReportProbe::new();
+    drive_report(probe.port(), front_desk_report_missing_root);
+    assert!(*probe.lists.lock().expect("lists lock") >= 1);
+    assert_eq!(*probe.reports.lock().expect("reports lock"), 0);
+}
+
+fn front_desk_sale_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    FrontDeskRecord(
+        port,
+        "acme".to_owned(),
+        "pos_sale".to_owned(),
+        "s1".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+#[test]
+fn front_desk_sale_record_company_scope() {
+    let allowed = TICKET_WORKSPACE.replace(
+        r#"{"data":{"sale""#,
+        r#"{"data":{"companyId":"co1","sale""#,
+    );
+    let foreign = allowed.replace(r#""co1""#, r#""co9""#);
+    let (port, routed) = routed_port(vec![
+        ("/pos/workspace?sale=s1", Ok((200, allowed.as_str()))),
+        ("/pos/front-workspace?sale=s1", Ok((200, TICKET_REFUNDS))),
+    ]);
+    let ticket = run(port.get_ticket("s1"))
+        .expect("ticket")
+        .expect("some ticket");
+    assert_eq!(ticket.sale.id, "s1");
+    let calls = routed.calls();
+    assert!(calls
+        .iter()
+        .any(|call| call.1.contains("/pos/workspace?sale=s1")));
+    assert!(calls
+        .iter()
+        .any(|call| call.1.contains("/pos/front-workspace?sale=s1")));
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?sale=s1", Ok((200, foreign.as_str())))]);
+    assert_eq!(
+        run(port.get_ticket("s1")).expect_err("foreign company must fail"),
+        PosError::Unavailable("workspace company mismatch".to_owned())
+    );
+    let calls = routed.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.contains("/pos/workspace?sale=s1"));
+    let (port, routed) = routed_port(vec![
+        ("/pos/workspace?sale=s1", Ok((200, allowed.as_str()))),
+        ("/pos/front-workspace?sale=s1", Ok((200, TICKET_REFUNDS))),
+    ]);
+    let boxed: Arc<dyn PosPort> = Arc::new(port);
+    drive_report(boxed, front_desk_sale_root);
+    let calls = routed.calls();
+    assert!(calls
+        .iter()
+        .any(|call| call.1.contains("/pos/workspace?sale=s1")));
+    assert!(calls
+        .iter()
+        .any(|call| call.1.contains("/pos/front-workspace?sale=s1")));
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?sale=s1", Ok((200, foreign.as_str())))]);
+    let boxed: Arc<dyn PosPort> = Arc::new(port);
+    drive_report(boxed, front_desk_sale_root);
+    let calls = routed.calls();
+    assert!(calls
+        .iter()
+        .any(|call| call.1.contains("/pos/workspace?sale=s1")));
+    assert!(!calls
+        .iter()
+        .any(|call| call.1.contains("/pos/front-workspace?sale=s1")));
+}
+
+#[test]
+fn front_desk_sale_record_wrong_id_rejected() {
+    let wrong = TICKET_WORKSPACE.replace(
+        r#"{"id":"s1","number""#,
+        r#"{"id":"s9","number""#,
+    );
+    assert_ne!(wrong, TICKET_WORKSPACE);
+    let (port, routed) = routed_port(vec![
+        ("/pos/workspace?sale=s1", Ok((200, wrong.as_str()))),
+        ("/pos/front-workspace?sale=s1", Ok((200, TICKET_REFUNDS))),
+    ]);
+    let boxed: Arc<dyn PosPort> = Arc::new(port);
+    drive_report(boxed, front_desk_sale_root);
+    let calls = routed.calls();
+    assert!(calls
+        .iter()
+        .any(|call| call.1.contains("/pos/workspace?sale=s1")));
+    assert!(!calls
+        .iter()
+        .any(|call| call.1.contains("/pos/front-workspace?sale=s1")));
+}
+
+fn pos_home_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    PosHome(port, "acme".to_owned())
+}
+
+#[test]
+fn pos_home_loads_own_tenant_and_rejects_foreign_tenant() {
+    let sales = r#"{"data":{"companyId":"co1","branchId":"bkk","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":null,"hasMore":false},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let shifts = r#"{"data":{"companyId":"co1","branchId":"bkk","shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let kitchen = r#"{"data":{"companyId":"co1","branchId":"bkk","kitchen":[{"id":"k1","state":"queued","product_name":"Rice","quantity_milli":2000,"version":2}],"permissions":{"pos.kitchen":true},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let (port, routed) = routed_port(vec![
+        ("/pos/workspace?tab=history", Ok((200, sales))),
+        ("/pos/workspace?tab=shifts", Ok((200, shifts))),
+        ("/pos/front-workspace?tab=kitchen", Ok((200, kitchen))),
+    ]);
+    let sales_page = run(port.list_sales(None)).expect("own tenant sales");
+    assert_eq!(sales_page.items.len(), 1);
+    assert_eq!(sales_page.items[0].id, "s1");
+    let shifts_page = run(port.list_shifts()).expect("own tenant shifts");
+    assert_eq!(shifts_page.items.len(), 1);
+    assert!(shifts_page.can_sell);
+    let kitchen_page = run(port.list_kitchen()).expect("own tenant kitchen");
+    assert_eq!(kitchen_page.items.len(), 1);
+    assert!(kitchen_page.can_kitchen);
+    assert_eq!(
+        home_first_page(
+            Some(&sales_page),
+            Some(&shifts_page),
+            Some(&kitchen_page),
+        ),
+        Some("Sale")
+    );
+    let boxed: Arc<dyn PosPort> = Arc::new(port);
+    drive_report(boxed, pos_home_root);
+    let calls = routed.calls();
+    for needle in [
+        "/holdings/acme/pos/workspace?tab=history",
+        "/holdings/acme/pos/workspace?tab=shifts",
+        "/holdings/acme/pos/front-workspace?tab=kitchen",
+    ] {
+        assert!(calls.iter().any(|call| call.1.contains(needle)), "{needle}");
+    }
+    let foreign_sales = sales.replacen(r#""co1""#, r#""co9""#, 1);
+    let foreign_shifts = shifts.replacen(r#""co1""#, r#""co9""#, 1);
+    let foreign_kitchen = kitchen.replacen(r#""co1""#, r#""co9""#, 1);
+    let (port, routed) = routed_port(vec![
+        (
+            "/pos/workspace?tab=history",
+            Ok((200, foreign_sales.as_str())),
+        ),
+        (
+            "/pos/workspace?tab=shifts",
+            Ok((200, foreign_shifts.as_str())),
+        ),
+        (
+            "/pos/front-workspace?tab=kitchen",
+            Ok((200, foreign_kitchen.as_str())),
+        ),
+    ]);
+    let mismatch = PosError::Unavailable("workspace company mismatch".to_owned());
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("foreign sales must fail"),
+        mismatch.clone()
+    );
+    assert_eq!(
+        run(port.list_shifts()).expect_err("foreign shifts must fail"),
+        mismatch.clone()
+    );
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("foreign kitchen must fail"),
+        mismatch
+    );
+    assert_eq!(routed.calls().len(), 3);
+}
+
+fn shift_list_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    ShiftList(port, "acme".to_owned())
+}
+
+#[test]
+fn shift_approval_queue_own_tenant_and_wrong_tenant_rejected() {
+    let allowed = r#"{"data":{"companyId":"co1","branchId":"bkk","shifts":[{"id":"sh1","register_id":"r1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"version":2}],"cashMovements":[{"id":"m1","shift_id":"sh1","amount_minor":-2500,"reason":"Supplier refund","approved_by":null,"created_at":1700000000000}],"permissions":{"pos.sell":true,"pos.approve":true},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let (port, routed) = routed_port(vec![("/pos/workspace?tab=shifts", Ok((200, allowed)))]);
+    let page = run(port.list_shifts()).expect("own tenant shifts");
+    assert!(page.can_approve);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "sh1");
+    let movements = shift_movements(&page, "sh1");
+    assert_eq!(movements.len(), 1);
+    assert_eq!(movements[0].id, "m1");
+    assert!(!movements[0].approved);
+    assert!(movement_can_approve(&page, &page.items[0], &movements[0]));
+    let calls = routed.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    let (port, routed) = routed_port(vec![("/pos/workspace?tab=shifts", Ok((200, allowed)))]);
+    drive_report(Arc::new(port), shift_list_root);
+    let calls = routed.calls();
+    assert!(!calls.is_empty());
+    assert!(calls
+        .iter()
+        .all(|call| call.0 == "GET" && call.1.contains("/pos/workspace?tab=shifts")));
+    let wrong_branch = allowed.replace(r#""bkk""#, r#""chi""#);
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?tab=shifts", Ok((200, wrong_branch.as_str())))]);
+    assert_eq!(
+        run(port.list_shifts()).expect_err("foreign branch must fail"),
+        PosError::Unavailable("workspace branch mismatch".to_owned())
+    );
+    assert_eq!(routed.calls().len(), 1);
+    let foreign = allowed.replacen(r#""co1""#, r#""co9""#, 1);
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?tab=shifts", Ok((200, foreign.as_str())))]);
+    assert_eq!(
+        run(port.list_shifts()).expect_err("foreign company must fail"),
+        PosError::Unavailable("workspace company mismatch".to_owned())
+    );
+    assert_eq!(routed.calls().len(), 1);
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?tab=shifts", Ok((200, foreign.as_str())))]);
+    drive_report(Arc::new(port), shift_list_root);
+    let calls = routed.calls();
+    assert!(!calls.is_empty());
+    assert!(calls
+        .iter()
+        .all(|call| call.0 == "GET" && call.1.contains("/pos/workspace?tab=shifts")));
+}
+
+#[test]
+fn http_get_shift_detail_own_tenant_and_wrong_tenant_rejected() {
+    let allowed = r#"{"data":{"companyId":"co1","branchId":"bkk","shifts":[{"id":"sh1","company_id":"co1","branch_id":"bkk","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"version":2}],"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?tab=shifts&shift=sh1", Ok((200, allowed)))]);
+    let shift = run(port.get_shift("sh1"))
+        .expect("own tenant shift")
+        .expect("some shift");
+    assert_eq!(shift.id, "sh1");
+    assert_eq!(shift.register_name, "Counter 1");
+    assert_eq!(shift.state, "open");
+    let calls = routed.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts&shift=sh1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    let company = PosError::Unavailable("workspace company mismatch".to_owned());
+    let foreign = allowed.replacen(r#""companyId":"co1""#, r#""companyId":"co9""#, 1);
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?tab=shifts&shift=sh1", Ok((200, foreign.as_str())))]);
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("foreign company must fail"),
+        company.clone()
+    );
+    assert_eq!(routed.calls().len(), 1);
+    let row_foreign = allowed.replace(r#""company_id":"co1""#, r#""company_id":"co9""#);
+    let (port, routed) = routed_port(vec![(
+        "/pos/workspace?tab=shifts&shift=sh1",
+        Ok((200, row_foreign.as_str())),
+    )]);
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("foreign shift row must fail"),
+        company
+    );
+    assert_eq!(routed.calls().len(), 1);
+    let branch = PosError::Unavailable("workspace branch mismatch".to_owned());
+    let wrong_branch = allowed.replace(r#""branchId":"bkk""#, r#""branchId":"chi""#);
+    let (port, routed) = routed_port(vec![(
+        "/pos/workspace?tab=shifts&shift=sh1",
+        Ok((200, wrong_branch.as_str())),
+    )]);
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("foreign branch must fail"),
+        branch.clone()
+    );
+    assert_eq!(routed.calls().len(), 1);
+    let row_branch = allowed.replace(r#""branch_id":"bkk""#, r#""branch_id":"chi""#);
+    let (port, routed) = routed_port(vec![(
+        "/pos/workspace?tab=shifts&shift=sh1",
+        Ok((200, row_branch.as_str())),
+    )]);
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("foreign shift branch must fail"),
+        branch
+    );
+    assert_eq!(routed.calls().len(), 1);
+}
+
+fn home_texts(port: Arc<dyn PosPort>) -> Vec<String> {
+    fn collect(
+        texts: &mut Vec<String>,
+        mutations: dioxus::dioxus_vdom::Mutations,
+    ) {
+        for edit in mutations.edits {
+            match edit {
+                dioxus::dioxus_vdom::Mutation::CreateText { value }
+                | dioxus::dioxus_vdom::Mutation::SetText { value } => texts.push(value),
+                dioxus::dioxus_vdom::Mutation::SetAttribute {
+                    value: dioxus::dioxus_vdom::AttributeValue::Text(value),
+                    ..
+                } => texts.push(value),
+                _ => {}
+            }
+        }
+    }
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(pos_home_root, port);
+    let mut texts = Vec::new();
+    collect(&mut texts, dom.rebuild_to_vec());
+    for _ in 0..64 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut texts, mutations);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+#[test]
+fn pos_home_wrong_tenant_screen_fails_closed() {
+    let sales = r#"{"data":{"companyId":"co1","branchId":"bkk","salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":null,"hasMore":false},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let shifts = r#"{"data":{"companyId":"co1","branchId":"bkk","shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let kitchen = r#"{"data":{"companyId":"co1","branchId":"bkk","kitchen":[{"id":"k1","state":"queued","product_name":"Rice","quantity_milli":2000,"version":2}],"permissions":{"pos.kitchen":true},"userId":"user-1"},"context":{"holdingId":"h1","companyId":"co1","assignmentId":"asg1","revision":7,"assignmentVersion":3,"branchId":"bkk","branchSlug":"bkk","userId":"user-1"}}"#;
+    let (port, _routed) = routed_port(vec![
+        ("/pos/workspace?tab=history", Ok((200, sales))),
+        ("/pos/workspace?tab=shifts", Ok((200, shifts))),
+        ("/pos/front-workspace?tab=kitchen", Ok((200, kitchen))),
+    ]);
+    let texts = home_texts(Arc::new(port));
+    assert!(texts.iter().any(|text| text == "Sale"));
+    assert!(texts.iter().any(|text| text == "Cash shifts"));
+    assert!(texts.concat().contains("Starts on Sale."));
+    let foreign_sales = sales.replacen(r#""co1""#, r#""co9""#, 1);
+    let foreign_shifts = shifts.replacen(r#""co1""#, r#""co9""#, 1);
+    let foreign_kitchen = kitchen.replacen(r#""co1""#, r#""co9""#, 1);
+    let (port, routed) = routed_port(vec![
+        (
+            "/pos/workspace?tab=history",
+            Ok((200, foreign_sales.as_str())),
+        ),
+        (
+            "/pos/workspace?tab=shifts",
+            Ok((200, foreign_shifts.as_str())),
+        ),
+        (
+            "/pos/front-workspace?tab=kitchen",
+            Ok((200, foreign_kitchen.as_str())),
+        ),
+    ]);
+    let texts = home_texts(Arc::new(port));
+    assert!(texts.iter().any(|text| text == "workspace company mismatch"));
+    assert!(texts.iter().any(|text| text == "!"));
+    for title in ["Sale", "Kitchen", "Cash shifts", "History"] {
+        assert!(!texts.iter().any(|text| text == title), "{title}");
+    }
+    assert!(!texts.concat().contains("Starts on"));
+    let calls = routed.calls();
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET"
+            && [
+                "/pos/workspace?tab=history",
+                "/pos/workspace?tab=shifts",
+                "/pos/front-workspace?tab=kitchen",
+            ]
+            .iter()
+            .any(|needle| call.1.contains(needle))
+            && header(&call.2, "x-erpx-context-company") == Some("co1")
+    }));
+    let branch = PosError::Unavailable("workspace branch mismatch".to_owned());
+    let wrong_sales = sales.replace(r#""bkk""#, r#""chi""#);
+    let (port, routed) =
+        routed_port(vec![("/pos/workspace?tab=history", Ok((200, wrong_sales.as_str())))]);
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("foreign branch sales must fail"),
+        branch.clone()
+    );
+    assert_eq!(routed.calls().len(), 1);
+    let wrong_shifts = shifts.replace(r#""bkk""#, r#""chi""#);
+    let (port, routed) = routed_port(vec![(
+        "/pos/workspace?tab=shifts",
+        Ok((200, wrong_shifts.as_str())),
+    )]);
+    assert_eq!(
+        run(port.list_shifts()).expect_err("foreign branch shifts must fail"),
+        branch.clone()
+    );
+    assert_eq!(routed.calls().len(), 1);
+    let wrong_kitchen = kitchen.replace(r#""bkk""#, r#""chi""#);
+    let (port, routed) = routed_port(vec![(
+        "/pos/front-workspace?tab=kitchen",
+        Ok((200, wrong_kitchen.as_str())),
+    )]);
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("foreign branch kitchen must fail"),
+        branch
+    );
+    assert_eq!(routed.calls().len(), 1);
+}
+
+struct ReservationProbe {
+    calls: Arc<Mutex<i64>>,
+}
+
+impl ReservationProbe {
+    fn port(&self) -> Arc<dyn PosPort> {
+        Arc::new(Self {
+            calls: self.calls.clone(),
+        })
+    }
+}
+
+impl PosPort for ReservationProbe {
+    fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
+        *self.calls.lock().expect("calls lock") += 1;
+        Box::pin(async move {
+            Ok(SalePage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_sale<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Sale>> {
+        *self.calls.lock().expect("calls lock") += 1;
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
+        *self.calls.lock().expect("calls lock") += 1;
+        Box::pin(async move {
+            Ok(ShiftPage {
+                items: Vec::new(),
+                next_cursor: None,
+                registers: Vec::new(),
+                movements: Vec::new(),
+                can_sell: false,
+                can_approve: false,
+            })
+        })
+    }
+
+    fn get_shift<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Shift>> {
+        *self.calls.lock().expect("calls lock") += 1;
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn reservation_record_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    ReservationRecord(
+        port,
+        "acme".to_owned(),
+        "pms_record".to_owned(),
+        "r1".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn reservation_record_foreign_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    ReservationRecord(
+        port,
+        "northstar".to_owned(),
+        "pms_record".to_owned(),
+        "r1".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn reservation_record_wrong_id_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    ReservationRecord(
+        port,
+        "acme".to_owned(),
+        "pms_record".to_owned(),
+        "r9".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn reservation_record_pos_kind_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    ReservationRecord(
+        port,
+        "acme".to_owned(),
+        "pos_sale".to_owned(),
+        "r1".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+#[test]
+fn reservation_record_denied_without_port_calls() {
+    assert!(reservation_record_ok("pms", "pms_record", "overview"));
+    for root in [
+        reservation_record_root,
+        reservation_record_foreign_root,
+        reservation_record_wrong_id_root,
+        reservation_record_pos_kind_root,
+    ] {
+        let probe = ReservationProbe {
+            calls: Arc::new(Mutex::new(0)),
+        };
+        drive_report(probe.port(), root);
+        assert_eq!(*probe.calls.lock().expect("calls lock"), 0);
+    }
+}
+
+const PERMISSION_LINE: &str =
+    "You don't have permission to do this in this workspace. Ask an administrator if you need access.";
+const MISSING_LINE: &str = "It may belong to another workspace, or it may no longer exist.";
+
+fn shown(texts: &[String], needle: &str) -> bool {
+    texts.iter().any(|text| text == needle)
+}
+
+fn shown_part(texts: &[String], needle: &str) -> bool {
+    texts.concat().contains(needle)
+}
+
+fn settle_texts(dom: &mut dioxus::dioxus_vdom::VirtualDom) -> Vec<String> {
+    fn collect(texts: &mut Vec<String>, mutations: dioxus::dioxus_vdom::Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                dioxus::dioxus_vdom::Mutation::CreateText { value }
+                | dioxus::dioxus_vdom::Mutation::SetText { value } => texts.push(value),
+                dioxus::dioxus_vdom::Mutation::SetAttribute {
+                    value: dioxus::dioxus_vdom::AttributeValue::Text(value),
+                    ..
+                } => texts.push(value),
+                dioxus::dioxus_vdom::Mutation::SetAttribute {
+                    value: dioxus::dioxus_vdom::AttributeValue::Int(value),
+                    ..
+                } => texts.push(value.to_string()),
+                _ => {}
+            }
+        }
+    }
+    let mut texts = Vec::new();
+    collect(&mut texts, dom.rebuild_to_vec());
+    texts.extend(pump_texts(dom));
+    texts
+}
+
+fn pump_texts(dom: &mut dioxus::dioxus_vdom::VirtualDom) -> Vec<String> {
+    let mut texts = Vec::new();
+    for _ in 0..64 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        for edit in mutations.edits {
+            match edit {
+                dioxus::dioxus_vdom::Mutation::CreateText { value }
+                | dioxus::dioxus_vdom::Mutation::SetText { value } => texts.push(value),
+                dioxus::dioxus_vdom::Mutation::SetAttribute {
+                    value: dioxus::dioxus_vdom::AttributeValue::Text(value),
+                    ..
+                } => texts.push(value),
+                dioxus::dioxus_vdom::Mutation::SetAttribute {
+                    value: dioxus::dioxus_vdom::AttributeValue::Int(value),
+                    ..
+                } => texts.push(value.to_string()),
+                _ => {}
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+fn drive_texts(
+    port: Arc<dyn PosPort>,
+    root: fn(Arc<dyn PosPort>) -> dioxus::prelude::Element,
+) -> Vec<String> {
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, port);
+    settle_texts(&mut dom)
+}
+
+#[derive(Clone)]
+struct RecordNavPort(Arc<dyn PosPort>);
+
+impl PartialEq for RecordNavPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct RecordNavProps {
+    port: RecordNavPort,
+    stage: Arc<AtomicUsize>,
+}
+
+impl PartialEq for RecordNavProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port && Arc::ptr_eq(&self.stage, &other.stage)
+    }
+}
+
+fn nav_props(port: Arc<dyn PosPort>, stage: Arc<AtomicUsize>) -> RecordNavProps {
+    RecordNavProps {
+        port: RecordNavPort(port),
+        stage,
+    }
+}
+
+fn report_nav_root(props: RecordNavProps) -> dioxus::prelude::Element {
+    let id = match props.stage.load(Ordering::Relaxed) {
+        1 => "dc2",
+        2 => "dc9",
+        _ => "dc1",
+    };
+    DayReportRecord(
+        props.port.0.clone(),
+        "acme".to_owned(),
+        id.to_owned(),
+        String::new(),
+    )
+}
+
+fn initial_nav_root(props: RecordNavProps) -> dioxus::prelude::Element {
+    let id = match props.stage.load(Ordering::Relaxed) {
+        1 => "cnt-2",
+        2 => "cnt-9",
+        _ => "cnt-1",
+    };
+    InitialStockRecord(props.port.0.clone(), "acme".to_owned(), id.to_owned())
+}
+
+struct ReportNavProbe {
+    closes: Vec<DayClose>,
+    reports: Vec<DayReport>,
+    fail: Arc<Mutex<Option<PosError>>>,
+    lists: Arc<Mutex<i64>>,
+    made: Arc<Mutex<i64>>,
+}
+
+impl ReportNavProbe {
+    fn new() -> Self {
+        Self {
+            closes: vec![
+                make_day_close("dc1", "bkk", "2026-12-17", "prepared", 1),
+                make_day_close("dc2", "cnx", "2026-12-18", "prepared", 1),
+            ],
+            reports: vec![
+                make_day_report(false, false, false),
+                DayReport {
+                    branch_id: "cnx".to_owned(),
+                    business_date: "2026-12-18".to_owned(),
+                    digest: "e".repeat(64),
+                    ..make_day_report(false, false, false)
+                },
+            ],
+            fail: Arc::new(Mutex::new(None)),
+            lists: Arc::new(Mutex::new(0)),
+            made: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    fn denied() -> Self {
+        let probe = Self::new();
+        *probe.fail.lock().expect("fail lock") = Some(PosError::Forbidden);
+        probe
+    }
+
+    fn port(&self) -> Arc<dyn PosPort> {
+        Arc::new(Self {
+            closes: self.closes.clone(),
+            reports: self.reports.clone(),
+            fail: self.fail.clone(),
+            lists: self.lists.clone(),
+            made: self.made.clone(),
+        })
+    }
+}
+
+impl PosPort for ReportNavProbe {
+    fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
+        Box::pin(async move {
+            Ok(SalePage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_sale<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Sale>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
+        Box::pin(async move {
+            Ok(ShiftPage {
+                items: Vec::new(),
+                next_cursor: None,
+                registers: Vec::new(),
+                movements: Vec::new(),
+                can_sell: false,
+                can_approve: false,
+            })
+        })
+    }
+
+    fn get_shift<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Shift>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_day_closes<'a>(&'a self) -> Fut<'a, DayClosePage> {
+        *self.lists.lock().expect("lists lock") += 1;
+        let fail = self.fail.lock().expect("fail lock").clone();
+        let items = self.closes.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(DayClosePage {
+                    items,
+                    next_cursor: None,
+                }),
+            }
+        })
+    }
+
+    fn get_day_report<'a>(
+        &'a self,
+        branch: &'a str,
+        date: &'a str,
+    ) -> Fut<'a, Option<DayReport>> {
+        *self.made.lock().expect("made lock") += 1;
+        let found = self
+            .reports
+            .iter()
+            .find(|report| report.branch_id == branch && report.business_date == date)
+            .cloned();
+        Box::pin(async move { Ok(found) })
+    }
+}
+
+fn front_desk_day_report_empty_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    FrontDeskRecord(
+        port,
+        "acme".to_owned(),
+        "pos_day_report".to_owned(),
+        "dc1".to_owned(),
+        String::new(),
+    )
+}
+
+fn day_report_empty_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    DayReportRecord(port, "acme".to_owned(), "dc1".to_owned(), String::new())
+}
+
+#[test]
+fn front_desk_day_report_empty_section_shows_close_and_report() {
+    let probe = ReportNavProbe::new();
+    let lists = probe.lists.clone();
+    let made = probe.made.clone();
+    let texts = drive_texts(probe.port(), front_desk_day_report_empty_root);
+    assert!(shown(&texts, "POS report"));
+    assert!(shown(&texts, "bkk"));
+    assert!(shown(&texts, "u1"));
+    assert!(shown_part(&texts, &"d".repeat(64)));
+    assert!(shown(&texts, "1,060.00 THB"));
+    assert!(!shown(&texts, MISSING_LINE));
+    assert!(*lists.lock().expect("lists lock") >= 1);
+    assert!(*made.lock().expect("made lock") >= 1);
+}
+
+#[test]
+fn day_report_forbidden_list_shows_no_permission_without_totals() {
+    let probe = ReportNavProbe::denied();
+    let made = probe.made.clone();
+    let texts = drive_texts(probe.port(), day_report_empty_root);
+    assert!(shown(&texts, "POS report"));
+    assert!(shown(&texts, "No permission"));
+    assert!(shown(&texts, PERMISSION_LINE));
+    assert!(!shown(&texts, "Report digest"));
+    assert!(!shown_part(&texts, &"d".repeat(64)));
+    assert!(!shown_part(&texts, "1,060.00 THB"));
+    assert_eq!(*made.lock().expect("made lock"), 0);
+}
+
+#[test]
+fn day_report_navigation_drops_stale_close() {
+    let probe = ReportNavProbe::new();
+    let made = probe.made.clone();
+    let stage = Arc::new(AtomicUsize::new(0));
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+        report_nav_root,
+        nav_props(probe.port(), stage.clone()),
+    );
+    let first = settle_texts(&mut dom);
+    assert!(shown(&first, "POS report"));
+    assert!(shown(&first, "bkk"));
+    assert!(shown_part(&first, &"d".repeat(64)));
+    stage.store(1, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let second = pump_texts(&mut dom);
+    assert!(shown(&second, "cnx"));
+    assert!(shown_part(&second, &"e".repeat(64)));
+    assert!(!shown(&second, "bkk"));
+    assert!(!shown_part(&second, &"d".repeat(64)));
+    let made_before = *made.lock().expect("made lock");
+    stage.store(2, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let third = pump_texts(&mut dom);
+    assert!(shown(&third, "POS report"));
+    assert!(shown(&third, MISSING_LINE));
+    assert!(!shown(&third, "cnx"));
+    assert!(!shown_part(&third, &"e".repeat(64)));
+    assert_eq!(*made.lock().expect("made lock"), made_before);
+}
+
+struct InitialProbe {
+    fail: Arc<Mutex<Option<PosError>>>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl InitialProbe {
+    fn new() -> Self {
+        Self {
+            fail: Arc::new(Mutex::new(None)),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn denied() -> Self {
+        let probe = Self::new();
+        *probe.fail.lock().expect("fail lock") = Some(PosError::Forbidden);
+        probe
+    }
+
+    fn port(&self) -> Arc<dyn PosPort> {
+        Arc::new(Self {
+            fail: self.fail.clone(),
+            calls: self.calls.clone(),
+        })
+    }
+
+    fn page_for(id: &str) -> InitialPage {
+        let record_id = if id == "cnt-1" || id == "cnt-2" {
+            id
+        } else {
+            "cnt-1"
+        };
+        InitialPage {
+            company_id: "co1".to_owned(),
+            available: true,
+            currency: "THB".to_owned(),
+            context_key: None,
+            unavailable_reason: String::new(),
+            can_prepare: true,
+            sel_warehouse: "wh-1".to_owned(),
+            sel_product: "pr-1".to_owned(),
+            sel_date: "2026-12-18".to_owned(),
+            readiness_posting: true,
+            readiness_variance: true,
+            readiness_period: true,
+            warehouses: Vec::new(),
+            branches: Vec::new(),
+            products: Vec::new(),
+            record: Some(InitialRecord {
+                id: record_id.to_owned(),
+                number: format!("CNT-{}", record_id.trim_start_matches("cnt-")),
+                status: "draft".to_owned(),
+                version: 2,
+                count_date: "2026-12-18".to_owned(),
+                reason: "Opening count".to_owned(),
+                warehouse_name: "Store".to_owned(),
+                sku: "SKU-1".to_owned(),
+                product_name: "Rice".to_owned(),
+                unit: "kg".to_owned(),
+                tracking_mode: "none".to_owned(),
+                counted_quantity: "10".to_owned(),
+                counted_value: "500".to_owned(),
+                unit_cost: "50".to_owned(),
+                journal_id: String::new(),
+                can_submit: true,
+                can_approve: false,
+                can_post: false,
+                can_reject: false,
+                can_cancel: true,
+                lots: Vec::new(),
+                decisions: Vec::new(),
+            }),
+        }
+    }
+}
+
+impl PosPort for InitialProbe {
+    fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
+        Box::pin(async move {
+            Ok(SalePage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_sale<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Sale>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
+        Box::pin(async move {
+            Ok(ShiftPage {
+                items: Vec::new(),
+                next_cursor: None,
+                registers: Vec::new(),
+                movements: Vec::new(),
+                can_sell: false,
+                can_approve: false,
+            })
+        })
+    }
+
+    fn get_shift<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Shift>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_initial_record<'a>(&'a self, id: &'a str) -> Fut<'a, InitialPage> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(id.to_owned());
+        let fail = self.fail.lock().expect("fail lock").clone();
+        let page = Self::page_for(id);
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_initial_flow<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<FlowView>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn initial_record_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    InitialStockRecord(port, "acme".to_owned(), "cnt-1".to_owned())
+}
+
+#[test]
+fn initial_stock_record_shows_requested_count_and_decision() {
+    let probe = InitialProbe::new();
+    let calls = probe.calls.clone();
+    let texts = drive_texts(probe.port(), initial_record_root);
+    assert!(shown(&texts, "Initial stock count"));
+    assert!(shown_part(&texts, "CNT-1 · draft"));
+    assert!(shown(&texts, "Store · SKU-1 · Rice"));
+    assert!(shown(&texts, "Submit, review or post this count"));
+    assert!(!shown_part(&texts, "not available in the current workspace"));
+    let seen = calls.lock().expect("calls lock").clone();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|id| id == "cnt-1"));
+}
+
+#[test]
+fn initial_stock_record_forbidden_shows_no_permission_without_card() {
+    let probe = InitialProbe::denied();
+    let calls = probe.calls.clone();
+    let texts = drive_texts(probe.port(), initial_record_root);
+    assert!(shown(&texts, "Initial stock count"));
+    assert!(shown(&texts, "No permission"));
+    assert!(shown(&texts, PERMISSION_LINE));
+    assert!(!shown_part(&texts, "CNT-1"));
+    let seen = calls.lock().expect("calls lock").clone();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|id| id == "cnt-1"));
+}
+
+#[test]
+fn initial_stock_record_navigation_drops_stale_count() {
+    let probe = InitialProbe::new();
+    let calls = probe.calls.clone();
+    let stage = Arc::new(AtomicUsize::new(0));
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+        initial_nav_root,
+        nav_props(probe.port(), stage.clone()),
+    );
+    let first = settle_texts(&mut dom);
+    assert!(shown_part(&first, "CNT-1 · draft"));
+    stage.store(1, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let second = pump_texts(&mut dom);
+    assert!(shown_part(&second, "CNT-2 · draft"));
+    assert!(!shown_part(&second, "CNT-1"));
+    stage.store(2, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let third = pump_texts(&mut dom);
+    assert!(shown(
+        &third,
+        "This count is not available in the current workspace."
+    ));
+    assert!(!shown_part(&third, "CNT-2"));
+    let seen = calls.lock().expect("calls lock").clone();
+    assert!(seen.iter().any(|id| id == "cnt-2"));
+    assert!(seen.iter().any(|id| id == "cnt-9"));
 }

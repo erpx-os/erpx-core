@@ -438,6 +438,42 @@ fn entry_path_host() -> (String, Option<String>) {
     (String::new(), None)
 }
 
+fn foreign_pos_front(path: &str, host: Option<&str>) -> bool {
+    let Some(slug) = host.and_then(erpx_client::slug_for_host) else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(""), Some("front"), Some(holding), Some(_), Some("pos")) if holding != slug
+    )
+}
+
+#[component]
+fn PosSignInRoot() -> Element {
+    let Some(port) = erpx_ui::live_front_access(select::ACCOUNT_ORIGIN) else {
+        return rsx! { DeniedRoot {} };
+    };
+    rsx! {
+        div { class: "fx-root",
+            style { "{CSS}" }
+            erpx_ui::Login {
+                port,
+                scope: None,
+                session_expired: None,
+            }
+        }
+    }
+}
+
+#[test]
+fn pos_front_rejects_a_foreign_holding_before_workspace_bootstrap() {
+    let path = "/front/acme/co-acme/pos/branches/main/departments/ops/front-desk";
+    assert!(foreign_pos_front(path, Some("northstar.jesadakorn.com")));
+    assert!(!foreign_pos_front(path, Some("acme.jesadakorn.com")));
+    assert!(!foreign_pos_front("/front/acme/co-acme/pms/holding", Some("localhost")));
+}
+
 fn start() -> Option<fn() -> dioxus::prelude::Element> {
     if let Some(page) = select::recovery_page() {
         if !scrub_link() {
@@ -454,6 +490,9 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
         return Some(example::ExampleRoot);
     }
     let (path, host) = entry_path_host();
+    if foreign_pos_front(&path, host.as_deref()) {
+        return Some(PosSignInRoot);
+    }
     let selection = select::selection();
     match entry(&path, host.as_deref(), selection) {
         Entry::Denied => {
