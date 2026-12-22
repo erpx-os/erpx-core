@@ -233,6 +233,50 @@ async fn lock_money(connection: &mut PgConnection) -> Result<()> {
         .map_err(money_error)
 }
 
+fn expense_active(row: Option<Option<i64>>) -> bool {
+    matches!(row, Some(None))
+}
+
+async fn require_expense_active(
+    connection: &mut PgConnection,
+    company_id: &str,
+    expense_id: &str,
+    code: &'static str,
+) -> Result<()> {
+    let row = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT cancelled_at FROM finance_expenses WHERE id=$1 AND company_id=$2",
+    )
+    .bind(expense_id)
+    .bind(company_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    if expense_active(row) {
+        Ok(())
+    } else {
+        Err(conflict(
+            code,
+            "This expense changed. Reload to review the current version.",
+        ))
+    }
+}
+
+fn posting_facts(
+    row: Option<(Option<i64>, String, Option<String>)>,
+) -> Result<(String, Option<String>)> {
+    match row {
+        Some((cancelled_at, request_kind, payee_party_id))
+            if expense_active(Some(cancelled_at)) =>
+        {
+            Ok((request_kind, payee_party_id))
+        }
+        _ => Err(conflict(
+            "EXPENSE_CHANGED",
+            "This expense changed. Reload to review the current version.",
+        )),
+    }
+}
+
 struct SnapshotArgs<'a> {
     company: &'a CompanyId,
     now: i64,
@@ -519,7 +563,7 @@ pub async fn post_expense_payable(
     // request carries the employee person but not the retained
     // request kind / supplier party split.
     let expense = sqlx::query(
-        "SELECT request_kind,CAST(payee_party_id AS text) payee_party_id \
+        "SELECT cancelled_at,request_kind,CAST(payee_party_id AS text) payee_party_id \
          FROM finance_expenses WHERE id=$1 AND company_id=$2",
     )
     .bind(request.expense_id)
@@ -527,14 +571,17 @@ pub async fn post_expense_payable(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|_| unavailable())?;
-    let (request_kind, supplier_payee): (String, Option<String>) = match expense {
-        Some(row) => (
+    let facts = match expense {
+        Some(row) => Some((
+            row.try_get::<Option<i64>, _>("cancelled_at")
+                .map_err(|_| unavailable())?,
             row.try_get::<String, _>("request_kind").unwrap_or_default(),
             row.try_get::<Option<String>, _>("payee_party_id")
                 .map_err(|_| unavailable())?,
-        ),
-        None => (String::new(), None),
+        )),
+        None => None,
     };
+    let (request_kind, supplier_payee) = posting_facts(facts)?;
     let payee = if request_kind == "payment" {
         match supplier_payee {
             Some(party) if !party.is_empty() => party,
@@ -827,6 +874,13 @@ pub async fn confirm_expense_payment(
     .await
     .map_err(|_| unavailable())?
     .ok_or_else(|| invalid("PERIOD_NOT_FOUND", "Accounting period not found."))?;
+    require_expense_active(
+        connection,
+        request.company_id,
+        request.expense_id,
+        "EXPENSE_PAYMENT_CHANGED",
+    )
+    .await?;
     let payment_id = format!("payment-{}", request.command_id);
     lock_money(connection).await?;
     snapshot(
@@ -1126,6 +1180,13 @@ pub async fn reverse_expense_posting(
             "The expense posting changed. Reload to review the current version.",
         ));
     }
+    require_expense_active(
+        connection,
+        request.company_id,
+        request.expense_id,
+        "EXPENSE_CHANGED",
+    )
+    .await?;
     let reversal_id = reversal_journal_id(request.command_id);
     exec_kind(
         connection,
@@ -1204,6 +1265,35 @@ mod tests {
         assert_eq!(taxed.len(), 3);
         assert_eq!(taxed[2].account_id, "tax");
         assert_eq!(taxed[2].debit, "7.00");
+    }
+
+    #[test]
+    fn expense_active_requires_present_uncancelled_row() {
+        assert!(expense_active(Some(None)));
+        assert!(!expense_active(Some(Some(1))));
+        assert!(!expense_active(None));
+    }
+
+    #[test]
+    fn posting_facts_rejects_cancelled_and_missing_expense() {
+        let active = posting_facts(Some((
+            None,
+            "payment".to_owned(),
+            Some("party-1".to_owned()),
+        )))
+        .unwrap();
+        assert_eq!(active, ("payment".to_owned(), Some("party-1".to_owned())));
+        assert_eq!(
+            posting_facts(Some((
+                Some(1),
+                "payment".to_owned(),
+                Some("party-1".to_owned()),
+            )))
+            .unwrap_err()
+            .code,
+            "EXPENSE_CHANGED"
+        );
+        assert_eq!(posting_facts(None).unwrap_err().code, "EXPENSE_CHANGED");
     }
 
     #[test]
