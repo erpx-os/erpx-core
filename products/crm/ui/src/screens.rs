@@ -62,6 +62,13 @@ pub fn lead_record_ready(value: Option<&Result<Option<Lead>, CrmError>>) -> bool
     matches!(value, Some(Ok(Some(_))))
 }
 
+pub fn home_overview_error(value: Option<&Result<LeadPage, CrmError>>) -> Option<CrmError> {
+    match value {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    }
+}
+
 pub fn activity_record_current<'a>(
     value: Option<&'a (String, Result<Option<Activity>, CrmError>)>,
     picked: Option<&str>,
@@ -7583,6 +7590,11 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let (open_value, open_caption) = tile(view(got), |page: &LeadPage| {
         (open_opportunity_count(page), false)
     });
+    let overview_error = home_overview_error(got);
+    let retry_home = Callback::new(move |_: ()| {
+        let mut r = leads;
+        r.restart();
+    });
     let tab_now = tab.read().clone();
     let overview_label = home_tab_label("overview");
     let leads_label = home_tab_label("leads");
@@ -7784,6 +7796,10 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                 }
             }
             if tab_now == "overview" {
+            if let Some(error) = &overview_error {
+                {fail_block(error, retry_home)}
+            }
+            if overview_error.is_none() {
             section { class: "crm-tiles", aria_label: "CRM summary",
                 div { class: "crm-tile",
                     span { class: "crm-tile-label", "Leads" }
@@ -7802,6 +7818,7 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                         "Discovery, proposal or negotiation · {open_caption}"
                     }
                 }
+            }
             }
             }
         }
@@ -10688,7 +10705,7 @@ mod tests {
         MarketingReportView, MarketingTouch,
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
         attachment_home_block, build_home_tab, calendar_home_block, definitive_error,
-        forget_intent, held_locked, home_tab_label,
+        forget_intent, held_locked, home_overview_error, home_tab_label,
         intent_bound, lead_record_ready, activity_record_current,
         tenant_key, tenant_record_current,
         capture_purchase_block, lead_purchase_block, opportunity_purchase_block,
@@ -13269,6 +13286,28 @@ mod tests {
         assert_eq!(
             source_fingerprint(&["a".to_owned(), "b".to_owned()]),
             "a\u{1f}b"
+        );
+    }
+
+    #[test]
+    fn home_overview_error_covers_wait_ready_and_failures() {
+        let ready = LeadPage {
+            items: Vec::new(),
+            next_cursor: None,
+        };
+        assert_eq!(home_overview_error(None), None);
+        assert_eq!(home_overview_error(Some(&Ok(ready))), None);
+        assert_eq!(
+            home_overview_error(Some(&Err(CrmError::Unauthorized))),
+            Some(CrmError::Unauthorized)
+        );
+        assert_eq!(
+            home_overview_error(Some(&Err(CrmError::Denied(
+                "CRM access is denied for your role".to_owned()
+            )))),
+            Some(CrmError::Denied(
+                "CRM access is denied for your role".to_owned()
+            ))
         );
     }
 }

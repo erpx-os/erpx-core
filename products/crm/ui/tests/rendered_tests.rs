@@ -86,6 +86,13 @@ fn capture_swap_root(props: CaptureSwapProps) -> Element {
     LeadCapture(current.0, "acme".to_owned(), Callback::new(|_| {}))
 }
 
+fn home_swap_root(props: CaptureSwapProps) -> Element {
+    let live = use_signal(|| props.port.clone());
+    *props.slot.lock().expect("home port slot") = Some(live);
+    let current = live.read().clone();
+    CrmHome(current.0, "acme".to_owned())
+}
+
 #[derive(Clone)]
 struct SwapProps {
     port: Port,
@@ -688,6 +695,27 @@ impl Live {
         live
     }
 
+    fn start_home_swap(fake: Fake) -> Self {
+        install_converter();
+        let slot: Arc<Mutex<Option<Signal<Port>>>> = Arc::new(Mutex::new(None));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                home_swap_root,
+                CaptureSwapProps {
+                    port: Port(Arc::new(fake)),
+                    slot: slot.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            port_slot: Some(slot),
+            swap_slot: None,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
     fn start_lead_swap(fake: Fake) -> Self {
         install_converter();
         let slot: Arc<Mutex<Option<Signal<String>>>> = Arc::new(Mutex::new(None));
@@ -723,6 +751,20 @@ impl Live {
             tree: Tree::new(),
             port_slot: None,
             swap_slot: Some(slot),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_activity_record(fake: Fake, id: &str) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(activity_record_root, props(fake, id)),
+            tree: Tree::new(),
+            port_slot: None,
+            swap_slot: None,
         };
         let mutations = live.dom.rebuild_to_vec();
         live.tree.apply(mutations);
@@ -817,6 +859,10 @@ impl Live {
     fn showing(&self, needle: &str) -> bool {
         self.tree.text_of(0).contains(needle)
     }
+
+    fn live_count(&self, needle: &str) -> usize {
+        self.tree.text_of(0).matches(needle).count()
+    }
 }
 
 #[derive(Clone)]
@@ -834,6 +880,7 @@ struct Fake {
     marketing: Option<MarketingReportView>,
     change_log: Arc<Mutex<Vec<ActivityChange>>>,
     change_gate: Arc<ChangeGate>,
+    list_gate: Arc<ChangeGate>,
     change_fail: Option<CrmError>,
     company: Option<String>,
     user: Option<String>,
@@ -939,6 +986,7 @@ impl Fake {
             marketing: Some(sample_marketing()),
             change_log: Arc::new(Mutex::new(Vec::new())),
             change_gate: Arc::new(ChangeGate::new(true)),
+            list_gate: Arc::new(ChangeGate::new(true)),
             change_fail: None,
             company: None,
             user: None,
@@ -1178,7 +1226,9 @@ impl CrmPort for Fake {
             next_cursor: None,
         };
         let fail = self.fail.clone();
+        let gate = self.list_gate.clone();
         Box::pin(async move {
+            gate.wait().await;
             match fail {
                 Some(error) => Err(error),
                 None => Ok(page),
@@ -1634,6 +1684,16 @@ fn lead_record_missing_shows_not_found() {
 }
 
 #[test]
+fn activity_record_missing_shows_not_found_without_fallback_or_actions() {
+    let rendered = render(activity_record_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Activity not found");
+    assert_lacks(&rendered, "Call Niran");
+    assert_lacks(&rendered, "Acme expansion");
+    assert_lacks(&rendered, "Complete activity");
+    assert_lacks(&rendered, "Cancel activity");
+}
+
+#[test]
 fn identities_panel_renders_prospects_and_contacts() {
     let rendered = render(identities_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Prospects and identities");
@@ -1955,4 +2015,76 @@ fn stale_activity_picked_survives_lead_switch() {
     assert!(live.showing("New lead visit subject"));
     live.click("New lead visit subject");
     assert!(live.showing("Northstar booth"));
+}
+
+fn home_fake(user: &str, gate: Arc<ChangeGate>, denied: bool) -> Fake {
+    let mut fake = Fake::sample();
+    fake.company = Some(format!("company-{user}"));
+    fake.user = Some(user.to_owned());
+    fake.scopes = vec![format!("scope-{user}")];
+    fake.list_gate = gate;
+    if denied {
+        fake.fail = Some(CrmError::Denied("Old overview denied".to_owned()));
+    }
+    fake
+}
+
+#[test]
+fn crm_home_overview_loading_then_denied_then_current_tiles() {
+    let gate = Arc::new(ChangeGate::new(false));
+    let mut live = Live::start_home_swap(home_fake("old", gate.clone(), true));
+    assert!(live.showing("Loading"));
+    assert!(live.showing("Qualified"));
+    assert!(!live.showing("Old overview denied"));
+    assert!(!live.showing("First page"));
+    gate.release();
+    live.settle();
+    assert!(live.showing("Old overview denied"));
+    assert!(!live.showing("Qualified"));
+    assert!(!live.showing("First page"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Loading"));
+    let new_port: Arc<dyn CrmPort> = Arc::new(home_fake(
+        "new",
+        Arc::new(ChangeGate::new(true)),
+        false,
+    ));
+    live.swap_port_pending(Port(new_port));
+    live.settle();
+    assert!(live.showing("First page"));
+    assert!(live.showing("Qualified"));
+    assert!(!live.showing("Old overview denied"));
+    assert!(!live.showing("Loading"));
+}
+
+#[test]
+fn activity_record_by_id_renders_single_detail_without_duplicates() {
+    let mut fake = Fake::sample();
+    let duplicate = fake.activities[0].clone();
+    fake.activities.push(duplicate);
+    let live = Live::start_activity_record(fake, "act1");
+    assert_eq!(live.live_count("Call Niran"), 1, "subject detail occurrences");
+    assert_eq!(live.live_count("Acme expansion"), 1, "lead detail occurrences");
+    assert_eq!(live.live_count("2026-12-20"), 1, "due detail occurrences");
+    assert_eq!(live.live_count("Complete activity"), 1, "change action occurrences");
+    assert_eq!(live.live_count("Activity not found"), 0, "not found occurrences");
+    assert!(!live.showing("Loading…"));
+}
+
+#[test]
+fn crm_home_overview_unavailable_shows_retry_without_tiles() {
+    let fake = Fake::failing(CrmError::Unavailable(
+        "CRM overview is unavailable".to_owned(),
+    ));
+    let mut live = Live::start_home_swap(fake);
+    assert!(live.showing("CRM overview is unavailable"));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("Qualified"));
+    assert!(!live.showing("First page"));
+    assert!(!live.showing("Loading"));
+    live.click("Try again");
+    assert!(live.showing("CRM overview is unavailable"));
+    assert!(live.showing("Try again"));
+    assert!(!live.showing("Qualified"));
+    assert!(!live.showing("Loading"));
 }

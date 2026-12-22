@@ -44,7 +44,7 @@
 .crm-done{padding:12px 0}
 .crm-area{resize:vertical;min-height:88px;font-family:inherit}
 .crm-eyebrow,.crm-title,.crm-muted,.crm-error,.crm-h2,.crm-tile-label,.crm-tile-value,.crm-tile-caption,.crm-row-title,.crm-row-sub,.crm-action,.crm-action-note,.crm-step,.crm-readiness li,.crm-field dt{overflow-wrap:anywhere}
-.crm-root a:focus-visible,.crm-root button:focus-visible,.crm-root input:focus-visible,.crm-root select:focus-visible,.crm-root textarea:focus-visible{outline:2px solid var(--ui-brand,#2f69f5);outline-offset:2px}
+.crm-root a:focus-visible,.crm-root button:focus-visible,.crm-root input:focus-visible,.crm-root select:focus-visible,.crm-root textarea:focus-visible,.crm-root summary:focus-visible{outline:2px solid var(--ui-brand,#2f69f5);outline-offset:2px}
 .crm-root .crm-scrim:focus-visible{outline-offset:-2px}
 .crm-btn:disabled{opacity:.55;cursor:not-allowed}
 @media (prefers-reduced-motion: reduce){.crm-root,.crm-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

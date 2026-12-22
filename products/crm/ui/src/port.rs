@@ -2492,9 +2492,7 @@ pub(crate) fn qualify_receipt_matches(
 ) -> bool {
     receipt.id == lead_id
         && qualify.expected_version.checked_add(1) == Some(receipt.version)
-        && !receipt.opportunity_id.is_empty()
-        && receipt.opportunity_id.chars().count() <= 200
-        && !receipt.opportunity_id.chars().any(char::is_control)
+        && receipt.opportunity_id == format!("opportunity-{}", qualify_key(lead_id, qualify))
 }
 
 pub fn reassign_key(lead_id: &str, reassign: &LeadReassign) -> String {
@@ -4849,6 +4847,11 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                     CrmError::Unavailable("malformed activity workspace in CRM response".into())
                 })?;
             let workspace_lead = text_of(lead, &["id"]);
+            if workspace_lead != lead_id {
+                return Err(CrmError::Unavailable(
+                    "malformed activity workspace in CRM response".into(),
+                ));
+            }
             let mut seen: BTreeSet<String> = BTreeSet::new();
             let mut items = Vec::new();
             for row in items_of(&data)? {
@@ -6112,7 +6115,7 @@ mod tests {
         let receipt = LeadQualifyReceipt {
             id: "lead-1".to_owned(),
             version: 2,
-            opportunity_id: "opportunity-1".to_owned(),
+            opportunity_id: format!("opportunity-{}", qualify_key("lead-1", &qualify)),
         };
         assert!(qualify_receipt_matches(&receipt, "lead-1", &qualify));
         assert!(!qualify_receipt_matches(&receipt, "lead-2", &qualify));
@@ -6122,6 +6125,21 @@ mod tests {
         let mut blank_opportunity = receipt.clone();
         blank_opportunity.opportunity_id = String::new();
         assert!(!qualify_receipt_matches(&blank_opportunity, "lead-1", &qualify));
+        let mut wrong_opportunity = receipt.clone();
+        wrong_opportunity.opportunity_id =
+            format!("opportunity-{}", qualify_key("lead-2", &qualify));
+        assert!(!qualify_receipt_matches(
+            &wrong_opportunity,
+            "lead-1",
+            &qualify
+        ));
+        let mut other_opportunity = receipt.clone();
+        other_opportunity.opportunity_id = "opportunity-other".to_owned();
+        assert!(!qualify_receipt_matches(
+            &other_opportunity,
+            "lead-1",
+            &qualify
+        ));
     }
 
     fn reassign(intent: &str) -> LeadReassign {
@@ -8721,6 +8739,40 @@ mod tests {
                 "mismatched activity lead in CRM response".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn http_list_activities_rejects_stale_workspace_lead() {
+        let workspace = |lead: &str| {
+            serde_json::json!({
+                "data": {
+                    "lead": {"id": lead},
+                    "items": [{
+                        "id": "act-1",
+                        "lead_id": lead,
+                        "activity_type": "call",
+                        "subject": "Call Secret Contact",
+                        "status": "open",
+                        "version": 1,
+                    }],
+                },
+                "context": {},
+            })
+            .to_string()
+        };
+        let (port, _) = hist_http(Ok((200, workspace("lead-1"))));
+        let page = run(port.list_activities("lead-1")).expect("matching workspace");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "act-1");
+        let (port, _) = hist_http(Ok((200, workspace("lead-9"))));
+        let err = run(port.list_activities("lead-1")).expect_err("stale workspace must fail");
+        assert_eq!(
+            err,
+            CrmError::Unavailable("malformed activity workspace in CRM response".to_owned())
+        );
+        let shown = format!("{err:?}");
+        assert!(!shown.contains("Secret"), "{shown}");
+        assert!(!shown.contains("lead-9"), "{shown}");
     }
 
     #[test]

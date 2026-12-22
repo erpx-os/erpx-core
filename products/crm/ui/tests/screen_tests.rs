@@ -18,7 +18,8 @@ use erpx_crm_product_ui::screens::{
     account_row, activities_lead, activity_rows, build_identity_account, build_identity_contact,
     build_identity_guest_link, build_identity_guest_sharing, build_identity_link_finance,
     build_lead_create, build_report_filters, campaign_label, capture_block, contact_row,
-    error_line, guest_link_label, lead_rows, money, qualified_count, report_access_text,
+    error_line, guest_link_label, home_overview_error, lead_record_ready, lead_rows, money,
+    qualified_count, report_access_text,
     report_block, report_rows, report_value_text, retryable, source_fingerprint, tenant_key,
     tenant_record_current, unlinked_accounts, valid_close_reference,
 };
@@ -625,7 +626,7 @@ fn http_get_lead_parse_workspace_row() {
 fn http_list_activities_request_shape_and_parse() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
+        r#"{"data":{"lead":{"id":"lead/1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act1","lead_id":"lead/1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_activities("lead/1")).expect("page");
@@ -888,6 +889,107 @@ fn http_list_activities_cross_lead_after_lead_change_is_unavailable() {
     ] {
         assert!(!shown.contains(secret), "{shown}");
     }
+}
+
+#[test]
+fn http_list_activities_stale_workspace_lead_is_unavailable() {
+    let body = |lead: &str| {
+        format!(
+            r#"{{"data":{{"lead":{{"id":"{lead}","title":"Acme expansion","status":"qualified","stage":"discovery","version":3}},"items":[{{"id":"act1","lead_id":"{lead}","activity_type":"call","subject":"Call Secret Contact","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true}}],"canCreate":true,"canManage":false,"history":[],"recipients":[]}},"context":{{}}}}"#
+        )
+    };
+    let rec = Rec::new(200, &body("lead1"));
+    let port = http(rec.clone());
+    let page = run(port.list_activities("lead1")).expect("matching workspace");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "act1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities?leadId=lead1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    let rec = Rec::new(200, &body("lead9"));
+    let port = http(rec.clone());
+    let err = run(port.list_activities("lead1")).expect_err("stale workspace must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed activity workspace in CRM response".to_owned())
+    );
+    let shown = format!("{err:?}");
+    for secret in ["lead9", "Call Secret Contact"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities?leadId=lead1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn stale_workspace_and_failed_reload_record_cannot_remain_actionable() {
+    let stamp = |company: &str| {
+        source_fingerprint(&[
+            tenant_key("acme", Some(company), None, None, None),
+            "user-1".to_owned(),
+            "scope-1".to_owned(),
+            "lead1".to_owned(),
+        ])
+    };
+    let lead = Mock::sample().leads[0].clone();
+    assert_eq!(lead.id, "lead1");
+    let stale: (String, Result<Option<Lead>, CrmError>) = (stamp("co1"), Ok(Some(lead.clone())));
+    let current = stamp("co2");
+    let stale_shown = tenant_record_current(Some(&stale), &current);
+    assert!(stale_shown.is_none());
+    assert!(!lead_record_ready(stale_shown));
+    let refreshed: (String, Result<Option<Lead>, CrmError>) =
+        (current.clone(), Ok(Some(lead)));
+    assert!(lead_record_ready(tenant_record_current(
+        Some(&refreshed),
+        &current
+    )));
+    let denied_reload: (String, Result<Option<Lead>, CrmError>) =
+        (current.clone(), Err(CrmError::Unauthorized));
+    let denied_shown = tenant_record_current(Some(&denied_reload), &current);
+    assert!(matches!(denied_shown, Some(Err(CrmError::Unauthorized))));
+    assert!(!lead_record_ready(denied_shown));
+    let home_stamp = |company: &str| {
+        source_fingerprint(&[
+            tenant_key("acme", Some(company), None, None, None),
+            "user-1".to_owned(),
+            "scope-1".to_owned(),
+        ])
+    };
+    let prior_page: (String, Result<LeadPage, CrmError>) = (
+        home_stamp("co1"),
+        Ok(run(Mock::sample().list_leads(None)).expect("prior page")),
+    );
+    let stale_page = tenant_record_current(Some(&prior_page), &home_stamp("co2"));
+    assert!(stale_page.is_none());
+    assert_eq!(home_overview_error(stale_page), None);
+    let failed_page: (String, Result<LeadPage, CrmError>) = (
+        home_stamp("co2"),
+        Err(CrmError::Denied(
+            "CRM access is denied for your role".to_owned(),
+        )),
+    );
+    let failed_shown = tenant_record_current(Some(&failed_page), &home_stamp("co2"));
+    assert_eq!(
+        home_overview_error(failed_shown),
+        Some(CrmError::Denied(
+            "CRM access is denied for your role".to_owned()
+        ))
+    );
 }
 
 #[test]
@@ -1591,16 +1693,20 @@ fn qual(intent: &str) -> LeadQualify {
 
 #[test]
 fn http_qualify_lead_request_shape_and_receipt() {
-    let rec = PostRec::new(
-        200,
-        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
+        qualify_key("lead1", &qualify)
     );
+    let rec = PostRec::new(200, &body);
     let port = http_post(rec.clone());
-    let receipt = run(port.qualify_lead("lead1", &qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
-        .expect("qualify receipt");
+    let receipt = run(port.qualify_lead("lead1", &qualify)).expect("qualify receipt");
     assert_eq!(receipt.id, "lead1");
     assert_eq!(receipt.version, 3);
-    assert_eq!(receipt.opportunity_id, "opportunity-1");
+    assert_eq!(
+        receipt.opportunity_id,
+        format!("opportunity-{}", qualify_key("lead1", &qualify))
+    );
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -1627,22 +1733,36 @@ fn http_qualify_lead_request_shape_and_receipt() {
 
 #[test]
 fn http_qualify_lead_receipt_mismatch_is_unavailable() {
-    let port = http_post(PostRec::new(
-        200,
-        r#"{"data":{"id":"lead1","version":9,"opportunityId":"opportunity-1"},"context":{}}"#,
-    ));
-    let err = run(port.qualify_lead("lead1", &qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
-        .expect_err("mismatched version must fail");
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"lead1","version":9,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
+        qualify_key("lead1", &qualify)
+    );
+    let port = http_post(PostRec::new(200, &body));
+    let err = run(port.qualify_lead("lead1", &qualify)).expect_err("mismatched version must fail");
     assert_eq!(
         err,
         CrmError::Unavailable("mismatched lead qualify receipt in CRM response".to_owned())
     );
-    let port = http_post(PostRec::new(
-        200,
-        r#"{"data":{"id":"other","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
-    ));
-    let err = run(port.qualify_lead("lead1", &qual("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
-        .expect_err("mismatched lead must fail");
+    let qualify = qual("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let body = format!(
+        r#"{{"data":{{"id":"other","version":3,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
+        qualify_key("lead1", &qualify)
+    );
+    let port = http_post(PostRec::new(200, &body));
+    let err = run(port.qualify_lead("lead1", &qualify)).expect_err("mismatched lead must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched lead qualify receipt in CRM response".to_owned())
+    );
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let foreign = format!("opportunity-{}", qualify_key("lead2", &qualify));
+    let body = format!(
+        r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"{foreign}"}},"context":{{}}}}"#
+    );
+    let port = http_post(PostRec::new(200, &body));
+    let err = run(port.qualify_lead("lead1", &qualify))
+        .expect_err("foreign opportunity must fail");
     assert_eq!(
         err,
         CrmError::Unavailable("mismatched lead qualify receipt in CRM response".to_owned())
@@ -2507,10 +2627,12 @@ fn http_win_opportunity_forbidden_maps_to_denied() {
 
 #[test]
 fn http_command_sends_derived_idempotency_key_once_despite_stale_header() {
-    let rec = PostRec::new(
-        200,
-        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
+        qualify_key("lead1", &qualify)
     );
+    let rec = PostRec::new(200, &body);
     let port = HttpCrmPort::new(
         "http://127.0.0.1:4100",
         "acme",
@@ -2521,7 +2643,6 @@ fn http_command_sends_derived_idempotency_key_once_despite_stale_header() {
         rec.clone(),
     )
     .with_context(ctx());
-    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     run(port.qualify_lead("lead1", &qualify)).expect("qualify receipt");
     let calls = rec.calls();
     let keys: Vec<&str> = calls[0]
@@ -2561,12 +2682,13 @@ fn http_create_lead_replay_reuses_key_body_and_receipt() {
 
 #[test]
 fn http_qualify_lead_replay_reuses_key_body_and_receipt() {
-    let rec = PostRec::new(
-        200,
-        r#"{"data":{"id":"lead1","version":3,"opportunityId":"opportunity-1"},"context":{}}"#,
-    );
-    let port = http_post(rec.clone());
     let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let body = format!(
+        r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
+        qualify_key("lead1", &qualify)
+    );
+    let rec = PostRec::new(200, &body);
+    let port = http_post(rec.clone());
     let first = run(port.qualify_lead("lead1", &qualify)).expect("first receipt");
     let replay = run(port.qualify_lead("lead1", &qualify)).expect("replay receipt");
     assert_eq!(first, replay);
@@ -2659,6 +2781,73 @@ fn http_create_activity_retry_after_ambiguous_failure_reuses_key_body_and_receip
     assert!(retryable(&err));
     let receipt = run(port.create_activity(&create)).expect("retry receipt");
     assert_eq!(receipt.id, format!("crm-activity-{key}"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_qualify_lead_retry_after_ambiguous_failure_reuses_key_body_and_receipt() {
+    let picked = Some("lead1".to_owned());
+    let lead_id = activities_lead(&picked).expect("picked lead id");
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let key = qualify_key(&lead_id, &qualify);
+    assert_ne!(
+        key,
+        qualify_key(&lead_id, &qual("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+    );
+    let body = format!(
+        r#"{{"data":{{"id":"{lead_id}","version":3,"opportunityId":"opportunity-{key}"}},"context":{{}}}}"#
+    );
+    let rec = SeqPostRec::new(vec![
+        Err("connection refused".to_owned()),
+        Ok((200, body.clone())),
+    ]);
+    let port = http_seq(rec.clone());
+    let err = run(port.qualify_lead(&lead_id, &qualify)).expect_err("lost reply must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    assert_eq!(activities_lead(&picked).as_deref(), Some(lead_id.as_str()));
+    let receipt = run(port.qualify_lead(&lead_id, &qualify)).expect("retry receipt");
+    assert_eq!(receipt.id.as_str(), lead_id.as_str());
+    assert_eq!(receipt.version, 3);
+    assert_eq!(receipt.opportunity_id, format!("opportunity-{key}"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    let foreign = format!("opportunity-{}", qualify_key("lead2", &qualify));
+    let mismatched = format!(
+        r#"{{"data":{{"id":"{lead_id}","version":3,"opportunityId":"{foreign}"}},"context":{{}}}}"#
+    );
+    let rec = SeqPostRec::new(vec![Ok((200, mismatched)), Ok((200, body))]);
+    let port = http_seq(rec.clone());
+    let err = run(port.qualify_lead(&lead_id, &qualify))
+        .expect_err("foreign opportunity must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched lead qualify receipt in CRM response".to_owned())
+    );
+    assert!(retryable(&err));
+    let receipt = run(port.qualify_lead(&lead_id, &qualify)).expect("retry receipt");
+    assert_eq!(receipt.opportunity_id, format!("opportunity-{key}"));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, calls[1].0);
