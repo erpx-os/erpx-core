@@ -8,12 +8,13 @@ use crate::port::{
     Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
     BillDetail, BillPage, BillPolicyEvent, BillPolicyInput, BillPolicyView, CaptureReceiptRef,
     CountStockOption, LandedAccount, LandedCost,
-    LandedCostDetail, LandedCreateInput, LandedOptions, LandedTransitionInput, Movement,
+    LandedCostDetail, LandedCostEvent, LandedCostLine, LandedCostLot, LandedCreateInput,
+    LandedOptions, LandedTransitionInput, Movement,
     PostingAccount, PostingReceipt, PostingSetupInput, PostingSetupView, PromiseDetail,
     PromiseHistory,
     PromiseLine, PromiseOpenLine, PromiseScheduleLine,
     PromiseReceipt, PromiseRecordInput, PromiseRecordLine, Product, ProductPage,
-    ProductSaveInput, PurchaseOrder, PurchaseOrderDetail,
+    ProductSaveInput, PurchaseOrder, PurchaseOrderDetail, PurchaseOrderDetailLine,
     PurchaseOrderPage, PurchaseOrderSaveInput, PurchaseOrderSaveLine,
     PurchaseOrderTransitionInput, ReceiptAllocationInput, ReceiptInput,
     ReceiptLineInput, ReceiptSource, ReorderActionInput, ReorderPolicy,
@@ -25,7 +26,8 @@ use crate::port::{
     QualitySpecMetricInput, QualitySpecSaveInput, QualityWorkspace, Rfq,
     RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
     RfqOfferLineInput, RfqPage, RfqReceipt, RfqSupplierOption, RfqTransitionInput, StockCount,
-    StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
+    StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountPageQuery,
+    StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
     StockRegister, StockRegisterCount, StockRegisterLot, Supplier, SupplierPage,
     SupplierSaveInput, SupplyError, SupplyPort, Transit, TransitActInput,
@@ -230,6 +232,18 @@ pub fn stock_refs(key: &str) -> Option<(String, String)> {
     Some((warehouse_id.to_owned(), product_id.to_owned()))
 }
 
+pub fn lot_key(lot: &StockRegisterLot) -> String {
+    format!("{}\u{1f}{}", lot.id, lot.warehouse_id)
+}
+
+pub fn lot_refs(key: &str) -> Option<(String, String)> {
+    let (id, warehouse_id) = key.split_once('\u{1f}')?;
+    if id.is_empty() || warehouse_id.is_empty() || warehouse_id.contains('\u{1f}') {
+        return None;
+    }
+    Some((id.to_owned(), warehouse_id.to_owned()))
+}
+
 pub fn stock_row(item: &Availability) -> Row {
     let title = if !item.name.trim().is_empty() {
         item.name.clone()
@@ -284,7 +298,7 @@ pub fn register_lot_row(lot: &StockRegisterLot) -> Row {
         .or_else(|| lot.serial_number.clone())
         .unwrap_or_else(|| lot.id.clone());
     Row {
-        id: lot.id.clone(),
+        id: lot_key(lot),
         title,
         sub: join_bits(&[&lot.sku, &lot.warehouse_name, &lot.status]),
         tag: qty_text(lot.quantity_milli, ""),
@@ -317,11 +331,57 @@ pub fn register_lots_for(
         .collect()
 }
 
+enum LotLookup<'a> {
+    Found(&'a StockRegisterLot),
+    Ambiguous,
+    NotFound,
+}
+
+fn unique_lot<'a>(
+    lots: &'a [StockRegisterLot],
+    hit: impl Fn(&StockRegisterLot) -> bool,
+) -> Option<Option<&'a StockRegisterLot>> {
+    let mut first: Option<&StockRegisterLot> = None;
+    for lot in lots {
+        if !hit(lot) {
+            continue;
+        }
+        match first {
+            None => first = Some(lot),
+            Some(seen) if seen.id != lot.id => return Some(None),
+            _ => {}
+        }
+    }
+    first.map(Some)
+}
+
+fn lot_lookup<'a>(register: &'a StockRegister, id: &str) -> LotLookup<'a> {
+    if id.is_empty() {
+        return LotLookup::NotFound;
+    }
+    if let Some(lot) = register.lots.iter().find(|lot| lot.id == id) {
+        return LotLookup::Found(lot);
+    }
+    match unique_lot(&register.lots, |lot| lot.lot_code.as_deref() == Some(id)) {
+        Some(Some(lot)) => return LotLookup::Found(lot),
+        Some(None) => return LotLookup::Ambiguous,
+        None => {}
+    }
+    match unique_lot(&register.lots, |lot| lot.serial_number.as_deref() == Some(id)) {
+        Some(Some(lot)) => LotLookup::Found(lot),
+        Some(None) => LotLookup::Ambiguous,
+        None => LotLookup::NotFound,
+    }
+}
+
 pub fn register_lot_by_id<'a>(
     register: &'a StockRegister,
     id: &str,
 ) -> Option<&'a StockRegisterLot> {
-    register.lots.iter().find(|lot| lot.id == id)
+    match lot_lookup(register, id) {
+        LotLookup::Found(lot) => Some(lot),
+        _ => None,
+    }
 }
 
 pub fn register_counts_for(
@@ -334,6 +394,28 @@ pub fn register_counts_for(
         .filter(|count| count.warehouse_id == warehouse_id)
         .cloned()
         .collect()
+}
+
+pub fn register_stock_for_key<'a>(
+    register: &'a StockRegister,
+    key: &str,
+) -> Option<&'a Availability> {
+    let (warehouse_id, product_id) = stock_refs(key)?;
+    register
+        .stock
+        .iter()
+        .find(|item| item.warehouse_id == warehouse_id && item.product_id == product_id)
+}
+
+pub fn register_lot_for_key<'a>(
+    register: &'a StockRegister,
+    key: &str,
+) -> Option<&'a StockRegisterLot> {
+    let (id, warehouse_id) = lot_refs(key)?;
+    register
+        .lots
+        .iter()
+        .find(|lot| lot.id == id && lot.warehouse_id == warehouse_id)
 }
 
 pub fn filter_register_lots(
@@ -626,6 +708,88 @@ pub fn decide_ready(detail: &BillDetail) -> bool {
     detail.can_review && detail.version >= 1
 }
 
+pub fn decide_actions(detail: &BillDetail) -> Vec<(&'static str, &'static str)> {
+    if !decide_ready(detail) {
+        return Vec::new();
+    }
+    let mut actions = Vec::new();
+    if detail.bill.state == "review" && detail.quantity_matches {
+        actions.push(("approve", "Approve"));
+    }
+    if matches!(
+        detail.bill.state.as_str(),
+        "review" | "approved" | "invoiced"
+    ) {
+        actions.push(("return", "Return for correction"));
+    }
+    actions
+}
+
+pub fn decide_variance_visible(detail: &BillDetail, action: &str) -> bool {
+    action == "approve"
+        && detail.price_variance
+        && decide_actions(detail)
+            .iter()
+            .any(|(value, _)| *value == "approve")
+}
+
+pub fn decide_action_for(detail: &BillDetail, current: &str) -> String {
+    let actions = decide_actions(detail);
+    if actions.iter().any(|(value, _)| *value == current) {
+        return current.to_owned();
+    }
+    actions
+        .first()
+        .map(|(value, _)| (*value).to_owned())
+        .unwrap_or_else(|| "return".to_owned())
+}
+
+pub fn decide_blocked_note(detail: &BillDetail) -> Option<&'static str> {
+    if !decide_actions(detail).is_empty() {
+        return None;
+    }
+    if detail.bill.state == "returned" {
+        return Some("This bill was returned for correction and cannot be reviewed again here.");
+    }
+    if !matches!(
+        detail.bill.state.as_str(),
+        "review" | "approved" | "invoiced"
+    ) {
+        return Some("This bill cannot be reviewed from its current state.");
+    }
+    Some(
+        "You cannot review this bill. Review is not available from its current state or access.",
+    )
+}
+
+pub fn decide_invoiced_note(detail: &BillDetail) -> Option<&'static str> {
+    (detail.bill.state == "invoiced" && decide_ready(detail)).then_some(
+        "Returning this invoice voids its unposted AP draft and releases all matched receipts for a corrected invoice. The original draft and review remain in history; stock and posted goods GL stay unchanged.",
+    )
+}
+
+pub fn bill_prepare_note(detail: &BillDetail) -> Option<&'static str> {
+    if detail.bill.state != "approved" {
+        return None;
+    }
+    Some(if detail.can_prepare {
+        "You are the assigned invoicing owner for this purchase order. AP preparation is not available in this view."
+    } else {
+        "AP preparation is assigned to the purchase-order invoicing owner. Your access does not include preparing this invoice."
+    })
+}
+
+pub fn bill_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn bill_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
 pub fn decide_replay_held(
     held_id: Option<&str>,
     bill_id: &str,
@@ -913,6 +1077,29 @@ pub fn count_rows(page: &StockCountPage) -> Vec<Row> {
     page.items.iter().map(count_row).collect()
 }
 
+pub fn count_statuses() -> [&'static str; 6] {
+    [
+        "draft", "submitted", "approved", "rejected", "posted", "cancelled",
+    ]
+}
+
+pub fn count_page_query(q: &str, status: &str, cursor: Option<String>) -> StockCountPageQuery {
+    StockCountPageQuery {
+        q: q.to_owned(),
+        status: status.to_owned(),
+        cursor: cursor.filter(|value| !value.is_empty()),
+    }
+}
+
+pub fn count_page_scope(query: &StockCountPageQuery) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}",
+        query.q,
+        query.status,
+        query.cursor.as_deref().unwrap_or_default()
+    )
+}
+
 pub fn count_actions(status: &str) -> Vec<(String, String)> {
     let owned = |pairs: &[(&str, &str)]| {
         pairs
@@ -956,6 +1143,10 @@ pub fn count_section(section: &str) -> Option<&'static str> {
 
 pub fn count_section_ok(section: &str) -> bool {
     section == "overview"
+}
+
+pub fn count_detail_scope(port: &Arc<dyn SupplyPort>, id: &str) -> String {
+    scope_key("", port, &format!("{id}\u{1f}overview"))
 }
 
 pub fn count_problems(action: &str, status: &str, version: i64, reason: &str) -> Vec<String> {
@@ -1048,6 +1239,17 @@ pub fn next_transfer_status(action: &str) -> Option<&'static str> {
 
 pub fn transfer_ready(transfer: &Transfer) -> bool {
     transfer.version >= 1 && !transfer_actions(&transfer.status).is_empty()
+}
+
+pub fn transfer_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn transfer_section_ok(section: &str) -> bool {
+    section == "overview"
 }
 
 pub fn transfer_problems(action: &str, status: &str, version: i64, reason: &str) -> Vec<String> {
@@ -2086,6 +2288,14 @@ pub fn count_save_ready(detail: &StockCountDetail) -> bool {
         && detail.quality_hold_id.is_none()
 }
 
+pub fn count_revise_replay_held(
+    held_id: Option<&str>,
+    count_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    decide_replay_held(held_id, count_id, error)
+}
+
 pub fn count_seed_drafts(seed: &StockCountSaveSeed) -> Vec<CountSaveLineDraft> {
     seed.lines
         .iter()
@@ -2341,6 +2551,10 @@ fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
     }
 }
 
+fn tile_retry<T>(value: &View<T>) -> bool {
+    matches!(value, View::Fail(error) if retryable(error))
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         div { class: "sup-head",
@@ -2402,7 +2616,8 @@ fn rfq_detail(rfq: &Rfq) -> Element {
     }
 }
 
-fn bill_detail(bill: &Bill) -> Element {
+fn bill_detail(detail: &BillDetail) -> Element {
+    let bill = &detail.bill;
     rsx! {
         dl { class: "sup-fields",
             div { class: "sup-field", dt { "Reference" } dd { "{bill.reference}" } }
@@ -2410,7 +2625,20 @@ fn bill_detail(bill: &Bill) -> Element {
             div { class: "sup-field", dt { "Order" } dd { "{bill.order_number}" } }
             div { class: "sup-field", dt { "Total" } dd { "{money(bill.total_minor, &bill.currency)}" } }
             div { class: "sup-field", dt { "State" } dd { "{bill.state}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{detail.version}" } }
         }
+    }
+}
+
+fn bill_prepare_view(detail: &BillDetail) -> Element {
+    match bill_prepare_note(detail) {
+        Some(note) => rsx! {
+            div {
+                h3 { class: "sup-h3", "Prepare AP invoice" }
+                p { class: "sup-muted", "{note}" }
+            }
+        },
+        None => rsx! {},
     }
 }
 
@@ -2546,7 +2774,7 @@ pub fn rfq_actions(detail: &RfqDetail) -> Vec<(String, String)> {
     if matches!(status, "review" | "approved") && detail.can_approve {
         actions.push(("return".to_owned(), "Return to collect revised offers".to_owned()));
     }
-    if matches!(status, "collecting" | "review" | "approved") && detail.can_cancel != Some(false) {
+    if matches!(status, "collecting" | "review" | "approved") && detail.can_cancel == Some(true) {
         actions.push(("cancel".to_owned(), "Cancel quotation request".to_owned()));
     }
     actions
@@ -2570,6 +2798,17 @@ pub fn rfq_act_replay_held(
 
 pub fn rfq_act_pending_blocked(held_id: Option<&str>, rfq_id: &str, pending: bool) -> bool {
     held_id == Some(rfq_id) && pending
+}
+
+pub fn rfq_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn rfq_section_ok(section: &str) -> bool {
+    section == "overview"
 }
 
 pub fn tax_bps_of(percent: &str) -> Option<i64> {
@@ -2756,6 +2995,94 @@ pub fn landed_rows(items: &[LandedCost]) -> Vec<Row> {
     items.iter().map(landed_row).collect()
 }
 
+pub fn landed_line_rows(detail: &LandedCostDetail) -> Vec<Row> {
+    detail
+        .lines
+        .iter()
+        .map(|line: &LandedCostLine| {
+            let title = if line.name.trim().is_empty() {
+                line.sku.clone()
+            } else {
+                line.name.clone()
+            };
+            Row {
+                id: line.id.clone(),
+                title,
+                sub: join_bits(&[
+                    &line.sku,
+                    &qty_text(line.quantity_milli, &line.unit),
+                    &money(line.receipt_value_minor, &detail.cost.currency),
+                ]),
+                tag: money(line.allocated_minor, &detail.cost.currency),
+            }
+        })
+        .collect()
+}
+
+pub fn landed_lot_rows(detail: &LandedCostDetail) -> Vec<Row> {
+    detail
+        .lots
+        .iter()
+        .map(|lot: &LandedCostLot| {
+            let quantity = qty_text(lot.quantity_milli, "");
+            let receipt = money(lot.receipt_value_minor, &detail.cost.currency);
+            Row {
+                id: lot.id.clone(),
+                title: if !lot.serial_number.trim().is_empty() {
+                    format!("Serial {}", lot.serial_number)
+                } else if !lot.lot_code.trim().is_empty() {
+                    format!("Lot {}", lot.lot_code)
+                } else {
+                    lot.lot_id.clone()
+                },
+                sub: join_bits(&[&quantity, &receipt]),
+                tag: money(lot.allocated_minor, &detail.cost.currency),
+            }
+        })
+        .collect()
+}
+
+fn landed_event_time(created_at: i64) -> String {
+    if created_at <= 0 {
+        return String::new();
+    }
+    let days = created_at.div_euclid(86_400_000);
+    let rest = created_at.rem_euclid(86_400_000);
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        rest / 3_600_000,
+        (rest % 3_600_000) / 60_000
+    )
+}
+
+pub fn landed_event_rows(events: &[LandedCostEvent]) -> Vec<Row> {
+    events
+        .iter()
+        .map(|event: &LandedCostEvent| Row {
+            id: event.id.clone(),
+            title: event.action.replace('_', " "),
+            sub: event.reason.clone(),
+            tag: landed_event_time(event.created_at),
+        })
+        .collect()
+}
+
 pub fn landed_actions(status: &str) -> Vec<(String, String)> {
     match status {
         "submitted" => vec![
@@ -2877,6 +3204,17 @@ pub fn landed_account_options(accounts: &[LandedAccount]) -> Vec<(String, String
         .collect()
 }
 
+pub fn landed_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn landed_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
 pub fn reorder_status(policy: &ReorderPolicy) -> &'static str {
     if policy.proposed_reorder_point_milli.is_some() {
         "pending"
@@ -2903,6 +3241,17 @@ pub fn reorder_actions(policy: &ReorderPolicy) -> Vec<(String, String)> {
 
 pub fn reorder_ready(policy: &ReorderPolicy) -> bool {
     policy.version >= 1
+}
+
+pub fn reorder_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn reorder_section_ok(section: &str) -> bool {
+    section == "overview"
 }
 
 pub fn reorder_outcome_ok(action: &str, status: &str) -> bool {
@@ -3139,6 +3488,57 @@ pub fn next_po_status(action: &str) -> Option<&'static str> {
     }
 }
 
+pub fn po_tax_pct(bps: i64) -> String {
+    let sign = if bps < 0 { "-" } else { "" };
+    let abs = bps.unsigned_abs();
+    let whole = abs / 100;
+    let rem = abs % 100;
+    if rem == 0 {
+        format!("{sign}{whole}%")
+    } else {
+        let mut tail = format!("{rem:02}");
+        while tail.ends_with('0') {
+            tail.pop();
+        }
+        format!("{sign}{whole}.{tail}%")
+    }
+}
+
+pub fn po_line_row(line: &PurchaseOrderDetailLine, currency: &str) -> Row {
+    let title = if line.description.trim().is_empty() {
+        line.sku.clone()
+    } else {
+        line.description.clone()
+    };
+    let ordered = qty_text(line.quantity_milli, &line.unit);
+    let received = format!("Received {}", qty_text(line.fulfilled_milli, &line.unit));
+    let unit_price = format!("Unit {}", money(line.price_minor, currency));
+    let tax = format!("Tax {}", po_tax_pct(line.tax_bps));
+    let tracking = if line.tracking_mode == "none" {
+        "None".to_owned()
+    } else {
+        line.tracking_mode.clone()
+    };
+    let subtotal = format!("Subtotal {}", money(line.subtotal_minor, currency));
+    Row {
+        id: line.id.clone(),
+        title,
+        sub: join_bits(&[
+            &line.sku,
+            &ordered,
+            &received,
+            &unit_price,
+            &tax,
+            &tracking,
+            &subtotal,
+        ]),
+        tag: money(
+            line.subtotal_minor.saturating_add(line.tax_minor),
+            currency,
+        ),
+    }
+}
+
 pub fn po_ready(detail: &PurchaseOrderDetail) -> bool {
     detail.version >= 1 && !detail.lines.is_empty()
 }
@@ -3192,6 +3592,15 @@ pub fn po_transition_input(
 
 pub fn po_transition_stale(error: &SupplyError) -> bool {
     matches!(error, SupplyError::Conflict { .. })
+}
+
+pub fn po_setup_required(error: &SupplyError) -> bool {
+    matches!(
+        error,
+        SupplyError::Conflict {
+            code: Some(code), ..
+        } if code == "COMMERCE_SETUP_REQUIRED"
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3996,6 +4405,14 @@ pub fn product_replay_held(
     held_id == Some(product_id) && error.is_some_and(retryable)
 }
 
+pub fn product_create_visible(waiting: bool, error: Option<&SupplyError>) -> bool {
+    !waiting
+        && !matches!(
+            error,
+            Some(SupplyError::Unauthorized | SupplyError::Forbidden)
+        )
+}
+
 fn mint_product_key(attempt: u64) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -4098,6 +4515,14 @@ pub fn warehouse_replay_held(
     error: Option<&SupplyError>,
 ) -> bool {
     held_id == Some(warehouse_id) && error.is_some_and(retryable)
+}
+
+pub fn warehouse_create_visible(waiting: bool, error: Option<&SupplyError>) -> bool {
+    !waiting
+        && !matches!(
+            error,
+            Some(SupplyError::Unauthorized | SupplyError::Forbidden)
+        )
 }
 
 fn mint_warehouse_key(attempt: u64) -> Option<String> {
@@ -4998,6 +5423,7 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     });
     let mut query = use_signal(String::new);
     let mut picked = use_signal(|| None::<String>);
+    let mut picked_lot = use_signal(|| None::<String>);
     let got = register_res.read();
     let (register, reg_error, reg_waiting) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None, false),
@@ -5031,6 +5457,21 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
         },
         _ => Vec::new(),
     };
+    let want_lot = picked_lot.read().clone();
+    let stock_record_view = match (&register, &want) {
+        (Some(page), Some(key)) => match register_stock_for_key(page, key) {
+            Some(item) => stock_detail_view(item),
+            None => not_found("Stock position not found"),
+        },
+        _ => rsx! {},
+    };
+    let lot_record_view = match (&register, &want_lot) {
+        (Some(page), Some(key)) => match register_lot_for_key(page, key) {
+            Some(lot) => lot_detail_view(lot, &page.currency),
+            None => not_found("Inventory lot not found"),
+        },
+        _ => rsx! {},
+    };
     rsx! {
         section { class: "sup-card", aria_label: "Stock register",
             h2 { class: "sup-h2", "Stock register" }
@@ -5063,9 +5504,11 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                         p { class: "sup-muted", "Stock, lots and counts will appear here as soon as they are recorded." }
                     }
                 }
-                if !page.stock.is_empty() {
+                if !page.stock.is_empty() || !(page.lots.is_empty() && page.counts.is_empty()) {
                     h3 { "Stock" }
-                    if stock_items.is_empty() {
+                    if page.stock.is_empty() {
+                        p { class: "sup-muted", "No stock recorded." }
+                    } else if stock_items.is_empty() {
                         p { class: "sup-muted", "No stock matches your search." }
                     }
                     div { class: "sup-rows",
@@ -5091,19 +5534,25 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                         }
                     }
                 }
-                if !page.lots.is_empty() {
+                if !page.lots.is_empty() || !(page.stock.is_empty() && page.counts.is_empty()) {
                     h3 { "Lots" }
-                    if lot_items.is_empty() {
+                    if page.lots.is_empty() {
+                        p { class: "sup-muted", "No tracked lots." }
+                    } else if lot_items.is_empty() {
                         p { class: "sup-muted", "No lots match your search." }
                     }
                     div { class: "sup-rows",
                         for lot in lot_items.clone() {
                             {
                                 let row = register_lot_row(&lot);
+                                let key = row.id.clone();
+                                let active = want_lot.as_ref() == Some(&key);
                                 rsx! {
-                                    div {
+                                    button {
                                         key: "{row.id}",
-                                        class: "sup-row",
+                                        class: if active { "sup-row sup-row-active" } else { "sup-row" },
+                                        aria_pressed: if active { "true" } else { "false" },
+                                        onclick: move |_| picked_lot.set(Some(key.clone())),
                                         span {
                                             span { class: "sup-row-title", "{row.title}" }
                                             span { class: "sup-row-sub", "{row.sub}" }
@@ -5115,9 +5564,11 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                         }
                     }
                 }
-                if !page.counts.is_empty() {
+                if !page.counts.is_empty() || !(page.stock.is_empty() && page.lots.is_empty()) {
                     h3 { "Counts" }
-                    if count_items.is_empty() {
+                    if page.counts.is_empty() {
+                        p { class: "sup-muted", "No counts." }
+                    } else if count_items.is_empty() {
                         p { class: "sup-muted", "No counts match your search." }
                     }
                     div { class: "sup-rows",
@@ -5144,6 +5595,9 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
         if want.is_some() {
             section { class: "sup-card", aria_label: "Lots for selected stock",
                 h2 { class: "sup-h2", "Lots for selected stock" }
+                if register.is_some() {
+                    {stock_record_view}
+                }
                 if picked_lots.is_empty() {
                     p { class: "sup-muted", "No tracked lots for this stock position." }
                 }
@@ -5151,10 +5605,14 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                     for lot in picked_lots.clone() {
                         {
                             let row = register_lot_row(&lot);
+                            let key = row.id.clone();
+                            let active = want_lot.as_ref() == Some(&key);
                             rsx! {
-                                div {
+                                button {
                                     key: "{row.id}",
-                                    class: "sup-row",
+                                    class: if active { "sup-row sup-row-active" } else { "sup-row" },
+                                    aria_pressed: if active { "true" } else { "false" },
+                                    onclick: move |_| picked_lot.set(Some(key.clone())),
                                     span {
                                         span { class: "sup-row-title", "{row.title}" }
                                         span { class: "sup-row-sub", "{row.sub}" }
@@ -5165,6 +5623,12 @@ fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                         }
                     }
                 }
+            }
+        }
+        if want_lot.is_some() && register.is_some() {
+            section { class: "sup-card", aria_label: "Inventory lot record",
+                h2 { class: "sup-h2", "Inventory lot record" }
+                {lot_record_view}
             }
         }
     }
@@ -5525,12 +5989,20 @@ fn supply_home_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element 
         async move { p.list_bills().await }
     });
     let got_rfqs = rfqs.read();
-    let (rfq_value, rfq_caption) = tile(view((*got_rfqs).as_ref()), |page: &RfqPage| {
-        page.items.len()
-    });
+    let rfq_view = view((*got_rfqs).as_ref());
+    let rfq_retry = tile_retry(&rfq_view);
+    let (rfq_value, rfq_caption) = tile(rfq_view, |page: &RfqPage| page.items.len());
     let got_bills = bills.read();
-    let (bill_value, bill_caption) = tile(view((*got_bills).as_ref()), |page: &BillPage| {
-        page.items.len()
+    let bill_view = view((*got_bills).as_ref());
+    let bill_retry = tile_retry(&bill_view);
+    let (bill_value, bill_caption) = tile(bill_view, |page: &BillPage| page.items.len());
+    let retry_rfqs = Callback::new(move |_: ()| {
+        let mut r = rfqs;
+        r.restart();
+    });
+    let retry_bills = Callback::new(move |_: ()| {
+        let mut r = bills;
+        r.restart();
     });
     rsx! {
         div { class: "sup-root",
@@ -5541,11 +6013,25 @@ fn supply_home_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element 
                     span { class: "sup-tile-label", "Requests for quotation" }
                     span { class: "sup-tile-value", "{rfq_value}" }
                     span { class: "sup-tile-caption", "{rfq_caption}" }
+                    if rfq_retry {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            onclick: move |_| retry_rfqs.call(()),
+                            "Try again"
+                        }
+                    }
                 }
                 div { class: "sup-tile",
                     span { class: "sup-tile-label", "Supplier bills" }
                     span { class: "sup-tile-value", "{bill_value}" }
                     span { class: "sup-tile-caption", "{bill_caption}" }
+                    if bill_retry {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            onclick: move |_| retry_bills.call(()),
+                            "Try again"
+                        }
+                    }
                 }
             }
             StockMovementJourneyView { port: Port(port.clone()) }
@@ -5626,6 +6112,69 @@ fn inventory_quality_home_body(port: Arc<dyn SupplyPort>, holding_slug: String) 
                     ProductJourneyView { port: Port(port.clone()) }
                     WarehouseJourneyView { port: Port(port.clone()) }
                     QualityJourneyView { port: Port(port.clone()) }
+                },
+            }
+        }
+    }
+}
+
+pub fn purchasing_pages() -> Vec<Row> {
+    [
+        ("orders", "Purchase orders"),
+        ("suppliers", "Suppliers"),
+        ("rfqs", "Supplier quotation requests"),
+        ("supplier-bills", "Supplier bills"),
+        ("landed-costs", "Landed costs"),
+        ("setup/posting", "Posting setup"),
+    ]
+    .into_iter()
+    .map(|(segment, title)| Row {
+        id: segment.to_owned(),
+        title: title.to_owned(),
+        sub: format!("purchasing/{segment}"),
+        tag: String::new(),
+    })
+    .collect()
+}
+
+#[allow(non_snake_case)]
+pub fn PurchasingHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "purchasing-home");
+    rsx! {
+        PurchasingHomeView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn PurchasingHomeView(port: Port, holding_slug: String) -> Element {
+    purchasing_home_body(port.0, holding_slug)
+}
+
+fn purchasing_home_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let gate = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_purchase_orders().await }
+    });
+    let got = gate.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut g = gate;
+        g.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Purchasing", &holding_slug)}
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(_) => rsx! {
+                    PurchaseOrderListJourneyView { port: Port(port.clone()) }
+                    SupplierJourneyView { port: Port(port.clone()) }
+                    RfqListView { port: Port(port.clone()), holding_slug: holding_slug.clone() }
+                    BillListView { port: Port(port.clone()), holding_slug: holding_slug.clone() }
+                    LandedJourneyView { port: Port(port.clone()) }
+                    PostingSetupJourneyView { port: Port(port.clone()) }
                 },
             }
         }
@@ -6074,15 +6623,54 @@ fn rfq_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
+    RfqRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn RfqRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     rsx! {
-        RfqRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+        RfqRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn RfqRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    rfq_record_body(port.0, holding_slug, id)
+fn RfqRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    rfq_record_section_body(port.0, holding_slug, id, record_section)
+}
+
+fn rfq_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if rfq_section(&record_section).is_none() {
+        return rsx! {
+            div { class: "sup-root",
+                style { "{CSS}" }
+                {head("Request for quotation", &holding_slug)}
+                section { class: "sup-card", aria_label: "Quotation request record",
+                    {not_found("Request for quotation section not found")}
+                }
+            }
+        };
+    }
+    rfq_record_body(port, holding_slug, id)
 }
 
 fn rfq_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
@@ -6181,7 +6769,7 @@ fn rfq_act_journey_body(
     let first_action = rfq_actions(&detail)
         .first()
         .map(|(value, _)| value.clone())
-        .unwrap_or_else(|| "cancel".to_owned());
+        .unwrap_or_default();
     let mut t_action = use_signal(move || first_action.clone());
     let first_offer = detail
         .current
@@ -6661,7 +7249,11 @@ fn bill_decision_journey_body(
     let mut attempts = use_signal(|| 0_u64);
     let mut problems = use_signal(|| Vec::<String>::new());
     let mut announced = use_signal(|| None::<String>);
-    let mut action = use_signal(|| "approve".to_owned());
+    let first_action = decide_actions(&detail)
+        .first()
+        .map(|action| action.0)
+        .unwrap_or("return");
+    let mut action = use_signal(|| first_action.to_owned());
     let mut reason = use_signal(String::new);
     let mut variance = use_signal(String::new);
     let bill_id_now = detail.bill.id.clone();
@@ -6696,7 +7288,15 @@ fn bill_decision_journey_body(
         let mut r = made;
         r.restart();
     });
-    let ready_now = decide_ready(&detail);
+    let detail_then = detail.clone();
+    use_effect(move || {
+        let current = action.read().clone();
+        let next = decide_action_for(&detail_then, &current);
+        if current != next {
+            action.set(next);
+        }
+    });
+    let ready_now = !decide_actions(&detail).is_empty();
     let detail_now = detail.clone();
     let submit = Callback::new(move |_: ()| {
         if replay_held {
@@ -6714,11 +7314,26 @@ fn bill_decision_journey_body(
             ]);
             return;
         }
+        let chosen = decide_action_for(&detail_now, &action.read().clone());
+        if !decide_actions(&detail_now)
+            .iter()
+            .any(|(allowed, _)| *allowed == chosen)
+        {
+            problems.set(vec![
+                "This bill cannot take that decision from its current state.".to_owned(),
+            ]);
+            return;
+        }
+        let variance_submitted = if chosen == "approve" {
+            variance.read().clone()
+        } else {
+            String::new()
+        };
         let input = decide_input(
-            &action.read().clone(),
+            &chosen,
             detail_now.version,
             &reason.read().clone(),
-            &variance.read().clone(),
+            &variance_submitted,
         );
         let found = decide_problems(
             &input.action,
@@ -6748,7 +7363,16 @@ fn bill_decision_journey_body(
         draft.set(Some((detail_now.bill.id.clone(), input, key)));
     });
     let accounts = account_options(&detail.accounts);
-    let action_now = action.read().clone();
+    let actions = decide_actions(&detail);
+    let action_now = decide_action_for(&detail, &action.read().clone());
+    let blocked_note =
+        decide_blocked_note(&detail).unwrap_or("This bill cannot be reviewed from its current state.");
+    let invoiced_note = decide_invoiced_note(&detail);
+    let reason_placeholder = if actions.iter().any(|(value, _)| *value == "approve") {
+        "Why is this bill being approved or returned?"
+    } else {
+        "Why is this bill being returned?"
+    };
     let reason_now = reason.read().clone();
     let variance_now = variance.read().clone();
     let problems_now = problems.read().clone();
@@ -6760,8 +7384,11 @@ fn bill_decision_journey_body(
                     p { "Bill decision recorded — {receipt.status} (version {receipt.version})." }
                 }
             } else if !ready_now {
-                p { class: "sup-muted", "You cannot review this bill. A reviewer other than its preparer, with Finance approval access, is required." }
+                p { class: "sup-muted", "{blocked_note}" }
             } else {
+                if let Some(note) = invoiced_note {
+                    p { class: "sup-muted", "{note}" }
+                }
                 div { class: "sup-form-field",
                     label { class: "sup-search-label", r#for: "sup-bill-action", "Decision" }
                     select {
@@ -6770,8 +7397,9 @@ fn bill_decision_journey_body(
                         value: "{action_now}",
                         disabled: saving,
                         onchange: move |evt| action.set(evt.value()),
-                        option { value: "approve", "Approve" }
-                        option { value: "return", "Return for correction" }
+                        for (value, label) in actions.clone() {
+                            option { key: "{value}", value: "{value}", "{label}" }
+                        }
                     }
                 }
                 div { class: "sup-form-field",
@@ -6782,11 +7410,11 @@ fn bill_decision_journey_body(
                         rows: "3",
                         value: "{reason_now}",
                         disabled: saving,
-                        placeholder: "Why is this bill being approved or returned?",
+                        placeholder: "{reason_placeholder}",
                         oninput: move |evt| reason.set(evt.value()),
                     }
                 }
-                if !accounts.is_empty() {
+                if !accounts.is_empty() && decide_variance_visible(&detail, &action_now) {
                     div { class: "sup-form-field",
                         label { class: "sup-search-label", r#for: "sup-bill-variance", "Variance account" }
                         select {
@@ -7530,8 +8158,9 @@ fn bill_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
-                            {bill_detail(&detail.bill)}
+                            {bill_detail(detail)}
                             BillDecisionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_decided }
+                            {bill_prepare_view(detail)}
                         },
                         View::Ready(None) => not_found("Bill not found"),
                     }
@@ -8481,7 +9110,7 @@ pub fn StockCountReviseJourney(
     detail: StockCountDetail,
     on_saved: Callback<String>,
 ) -> Element {
-    let scope = scope_key("", &port, "stock-count-revise");
+    let scope = scope_key("", &port, &format!("stock-count-revise\u{1f}{}", detail.count.id));
     rsx! {
         StockCountReviseJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_saved: on_saved }
     }
@@ -8512,17 +9141,15 @@ fn stock_count_revise_journey_body(
         let p = second.clone();
         async move { p.list_stock_count_options().await }
     });
-    let mut draft = use_signal(|| None::<(StockCountSaveInput, String)>);
+    let mut draft = use_signal(|| None::<(String, StockCountSaveInput, String)>);
     let third = port.clone();
-    let held_id = count_id.clone();
     let made = use_resource(move || {
         let p = third.clone();
-        let want = held_id.clone();
         async move {
             let held = draft.read().clone();
             match held {
-                Some((input, key)) => p
-                    .save_stock_count(Some(&want), &input, &key)
+                Some((count_id, input, key)) => p
+                    .save_stock_count(Some(&count_id), &input, &key)
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -8578,27 +9205,37 @@ fn stock_count_revise_journey_body(
     let warehouses = count_warehouse_options(&options_now);
     let got_made = made.read();
     let held_now = draft.read().clone();
+    let held_id = held_now.as_ref().map(|(held_id, _, _)| held_id.clone());
+    let held_for_count = held_id.as_deref() == Some(count_id.as_str());
     let decided = match view((*got_made).as_ref()) {
         View::Ready(Some(receipt))
             if receipt.id == count_id
                 && receipt.version == version_now.saturating_add(1)
-                && matches!(&held_now, Some((held_input, _)) if held_input.expected_version == Some(version_now)) =>
+                && matches!(&held_now, Some((held_id, held_input, _)) if *held_id == count_id && held_input.expected_version == Some(version_now)) =>
         {
             Some(receipt.clone())
         }
         _ => None,
     };
-    let save_error = match view((*got_made).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
+    let save_error = if held_for_count {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
     };
-    let saving = draft.read().is_some() && (*got_made).is_none() && decided.is_none();
-    let replay_held = draft.read().is_some() && save_error.as_ref().is_some_and(retryable);
+    let saving = held_for_count && (*got_made).is_none() && decided.is_none();
+    let replay_held =
+        count_revise_replay_held(held_id.as_deref(), &count_id, save_error.as_ref());
     use_effect(move || {
         let got = made.read();
         if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let held_now = draft.read().clone();
+            let held_here =
+                matches!(&held_now, Some((held_id, _, _)) if *held_id == receipt.id);
             let tag = format!("{}:{}", receipt.id, receipt.version);
-            if announced.read().as_deref() != Some(tag.as_str()) {
+            if held_here && announced.read().as_deref() != Some(tag.as_str()) {
                 announced.set(Some(tag));
                 on_saved.call(receipt.id.clone());
             }
@@ -8663,8 +9300,8 @@ fn stock_count_revise_journey_body(
         }
         problems.set(Vec::new());
         let held = draft.read().clone();
-        if let Some((held_input, _)) = &held {
-            if *held_input == input {
+        if let Some((held_id, held_input, _)) = &held {
+            if *held_id == detail_now.count.id && *held_input == input {
                 let mut r = made;
                 r.restart();
                 return;
@@ -8676,7 +9313,7 @@ fn stock_count_revise_journey_body(
             return;
         };
         attempts.set(next);
-        draft.set(Some((input, key)));
+        draft.set(Some((detail_now.count.id.clone(), input, key)));
     });
     let warehouse_now = warehouse.read().clone();
     let date_now = count_date.read().clone();
@@ -10781,10 +11418,18 @@ fn StockCountJourneyScopedView(port: Port) -> Element {
 }
 
 fn stock_count_journey_body(port: Arc<dyn SupplyPort>) -> Element {
+    let mut search = use_signal(String::new);
+    let mut status = use_signal(String::new);
+    let mut stack = use_signal(|| vec![StockCountPageQuery::default()]);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_stock_counts().await }
+        async move {
+            let query = stack.read().last().cloned().unwrap_or_default();
+            let tag = count_page_scope(&query);
+            let out = p.list_stock_counts(&query).await;
+            (tag, out)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -10792,23 +11437,41 @@ fn stock_count_journey_body(port: Arc<dyn SupplyPort>) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
+            let tag = count_detail_scope(&p, want.as_deref().unwrap_or_default());
             let out = match &want {
                 Some(id) => p.get_stock_count_detail(id).await,
                 None => Ok(None),
             };
-            (want.unwrap_or_default(), out)
+            (tag, out)
         }
     });
+    let current_query = stack.read().last().cloned().unwrap_or_default();
+    let list_scope = count_page_scope(&current_query);
+    let filtered = !current_query.q.is_empty() || !current_query.status.is_empty();
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (count_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
-    };
-    let waiting = (*got).is_none();
+    let (rows, list_error, next_cursor, has_more, waiting) =
+        match scoped_view((*got).as_ref(), &list_scope) {
+            View::Ready(page) => (
+                count_rows(page),
+                None,
+                page.next_cursor.clone(),
+                page.has_more,
+                false,
+            ),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), None, false, false),
+            View::Wait => (Vec::new(), None, None, false, true),
+        };
+    let can_back = stack.read().len() > 1;
+    let search_text = search.read().clone();
+    let status_text = status.read().clone();
+    let next_for_more = next_cursor.clone();
+    let query_for_more = current_query.clone();
     let want = picked.read().clone();
     let got_record = record.read();
-    let record_scope = want.clone().unwrap_or_default();
+    let record_scope = want
+        .as_ref()
+        .map(|id| count_detail_scope(&port, id))
+        .unwrap_or_default();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -10825,13 +11488,54 @@ fn stock_count_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     });
     let on_created = Callback::new(move |id: String| {
         picked.set(Some(id));
+        let mut r = record;
+        r.restart();
         let mut l = list;
         l.restart();
+    });
+    let apply_filter = Callback::new(move |_: ()| {
+        let query = count_page_query(&search.read(), &status.read(), None);
+        stack.set(vec![query]);
+        let mut r = list;
+        r.restart();
     });
     rsx! {
         {StockCountSaveJourney(port.clone(), on_created)}
         section { class: "sup-card", aria_label: "Stock counts",
             h2 { class: "sup-h2", "Stock counts" }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Search stock counts" }
+                input {
+                    id: "sup-count-search",
+                    class: "sup-search-input",
+                    aria_label: "Search stock counts",
+                    r#type: "search",
+                    value: "{search_text}",
+                    placeholder: "Count, warehouse or reason",
+                    oninput: move |evt| search.set(evt.value()),
+                }
+            }
+            div { class: "sup-search",
+                label { class: "sup-search-label", "Count status" }
+                select {
+                    id: "sup-count-status",
+                    class: "sup-search-input",
+                    aria_label: "Count status",
+                    value: "{status_text}",
+                    onchange: move |evt| status.set(evt.value()),
+                    option { value: "", "All statuses" }
+                    for value in count_statuses() {
+                        option { key: "{value}", value: "{value}", "{value}" }
+                    }
+                }
+            }
+            div { class: "sup-actions",
+                button {
+                    class: "sup-btn sup-btn-ghost",
+                    onclick: move |_| apply_filter.call(()),
+                    "Filter counts"
+                }
+            }
             if waiting {
                 p { class: "sup-muted", "Loading…" }
             }
@@ -10839,9 +11543,13 @@ fn stock_count_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                 {fail_block(error, retry_list)}
             }
             if !waiting && list_error.is_none() && rows.is_empty() {
-                div { class: "sup-empty",
-                    p { class: "sup-empty-title", "No stock counts yet" }
-                    p { class: "sup-muted", "Physical counts will appear here as soon as they are prepared." }
+                if filtered {
+                    p { class: "sup-muted", "No stock counts match this filter." }
+                } else {
+                    div { class: "sup-empty",
+                        p { class: "sup-empty-title", "No stock counts yet" }
+                        p { class: "sup-muted", "Physical counts will appear here as soon as they are prepared." }
+                    }
                 }
             }
             div { class: "sup-rows",
@@ -10850,12 +11558,53 @@ fn stock_count_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                         key: "{row.id}",
                         class: if want.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
                         aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        onclick: move |_| {
+                            picked.set(Some(row.id.clone()));
+                            let mut r = record;
+                            r.restart();
+                        },
                         span {
                             span { class: "sup-row-title", "{row.title}" }
                             span { class: "sup-row-sub", "{row.sub}" }
                         }
                         span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+            div { class: "sup-actions",
+                if can_back {
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        onclick: move |_| {
+                            let mut pages = stack.write();
+                            if pages.len() > 1 {
+                                pages.pop();
+                            }
+                            drop(pages);
+                            let mut r = list;
+                            r.restart();
+                        },
+                        "Back"
+                    }
+                }
+                if has_more {
+                    if next_for_more.is_some() {
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            onclick: move |_| {
+                                if let Some(cursor) = next_for_more.clone() {
+                                    let next = count_page_query(
+                                        &query_for_more.q,
+                                        &query_for_more.status,
+                                        Some(cursor),
+                                    );
+                                    stack.write().push(next);
+                                }
+                                let mut r = list;
+                                r.restart();
+                            },
+                            "Load next page"
+                        }
                     }
                 }
             }
@@ -11476,11 +12225,101 @@ fn bill_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String)
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
-                        {bill_detail(&detail.bill)}
+                        {bill_detail(detail)}
                         BillDecisionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_decided }
+                        {bill_prepare_view(detail)}
                     },
                     View::Ready(None) => not_found("Bill not found"),
                 }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BillRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
+    rsx! {
+        BillRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
+    }
+}
+
+#[component]
+fn BillRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    bill_record_section_body(port.0, holding_slug, id, record_section)
+}
+
+fn bill_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = bill_section(&record_section);
+    let record_scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
+    let first = port.clone();
+    let want = id.clone();
+    let tag = record_scope.clone();
+    let fetch = section.is_some();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        let tag = tag.clone();
+        async move {
+            let out = if fetch {
+                p.get_bill_detail(&want).await
+            } else {
+                Ok(None)
+            };
+            (tag, out)
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let on_decided = Callback::new(move |_: String| {
+        let mut r = record;
+        r.restart();
+    });
+    let inner = match section {
+        None => not_found("Supplier bill section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(detail)) => rsx! {
+                {bill_detail(detail)}
+                BillDecisionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_decided }
+                {bill_prepare_view(detail)}
+            },
+            View::Ready(None) => not_found("Bill not found"),
+        },
+    };
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Supplier bill", &holding_slug)}
+            section { class: "sup-card", aria_label: "Supplier bill record",
+                {inner}
             }
         }
     }
@@ -11511,31 +12350,65 @@ fn transfer_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn TransferRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
+    TransferRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn TransferRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     rsx! {
-        TransferRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+        TransferRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn TransferRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    transfer_record_body(port.0, holding_slug, id)
+fn TransferRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    transfer_record_section_body(port.0, holding_slug, id, record_section)
 }
 
-fn transfer_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let mut held = use_signal(|| (port.clone(), id.clone()));
-    let held_now = held.read().clone();
-    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
-        held.set((port.clone(), id.clone()));
-    }
+fn transfer_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = transfer_section(&record_section);
+    let record_scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
+    let first = port.clone();
+    let want = id.clone();
+    let tag = record_scope.clone();
+    let fetch = section.is_some();
     let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        let tag = tag.clone();
         async move {
-            let (p, want) = held.read().clone();
-            let out = p.get_transfer(&want).await;
-            (want, out)
+            let out = if fetch {
+                p.get_transfer(&want).await
+            } else {
+                Ok(None)
+            };
+            (tag, out)
         }
     });
-    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -11545,23 +12418,38 @@ fn transfer_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: Str
         let mut r = record;
         r.restart();
     });
+    let inner = match section {
+        None => not_found("Warehouse transfer section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(transfer)) => rsx! {
+                {transfer_detail_view(transfer)}
+                TransferTransitionJourneyView { port: Port(port.clone()), detail: transfer.clone(), on_transitioned }
+            },
+            View::Ready(None) => not_found("Warehouse transfer not found"),
+        },
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Warehouse transfer", &holding_slug)}
             section { class: "sup-card", aria_label: "Warehouse transfer record",
-                match scoped_view((*got).as_ref(), &want) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(transfer)) => rsx! {
-                        {transfer_detail_view(transfer)}
-                        TransferTransitionJourneyView { port: Port(port.clone()), detail: transfer.clone(), on_transitioned }
-                    },
-                    View::Ready(None) => not_found("Warehouse transfer not found"),
-                }
+                {inner}
             }
         }
     }
+}
+
+pub fn stock_position_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn stock_position_section_ok(section: &str) -> bool {
+    section == "overview"
 }
 
 #[allow(non_snake_case)]
@@ -11571,20 +12459,36 @@ pub fn StockPositionRecord(
     warehouse_id: String,
     product_id: String,
 ) -> Element {
-    let scope = scope_key(&holding_slug, &port, &format!("{warehouse_id}\u{1f}{product_id}"));
+    StockPositionRecordSection(port, holding_slug, warehouse_id, product_id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn StockPositionRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    warehouse_id: String,
+    product_id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{warehouse_id}\u{1f}{product_id}\u{1f}{record_section}"),
+    );
     rsx! {
-        StockPositionRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, warehouse_id: warehouse_id, product_id: product_id }
+        StockPositionRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, warehouse_id: warehouse_id, product_id: product_id, record_section: record_section }
     }
 }
 
 #[component]
-fn StockPositionRecordView(
+fn StockPositionRecordSectionView(
     port: Port,
     holding_slug: String,
     warehouse_id: String,
     product_id: String,
+    record_section: String,
 ) -> Element {
-    stock_position_record_body(port.0, holding_slug, warehouse_id, product_id)
+    stock_position_record_body(port.0, holding_slug, warehouse_id, product_id, record_section)
 }
 
 fn stock_position_record_body(
@@ -11592,16 +12496,127 @@ fn stock_position_record_body(
     holding_slug: String,
     warehouse_id: String,
     product_id: String,
+    record_section: String,
 ) -> Element {
-    let mut held = use_signal(|| (port.clone(), (warehouse_id.clone(), product_id.clone())));
+    let section = stock_position_section(&record_section);
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (warehouse_id.clone(), product_id.clone(), record_section.clone()),
+        )
+    });
     let held_now = held.read().clone();
-    if held_now.1.0 != warehouse_id || held_now.1.1 != product_id || !Arc::ptr_eq(&held_now.0, &port) {
-        held.set((port.clone(), (warehouse_id.clone(), product_id.clone())));
+    if held_now.1.0 != warehouse_id
+        || held_now.1.1 != product_id
+        || held_now.1.2 != record_section
+        || !Arc::ptr_eq(&held_now.0, &port)
+    {
+        held.set((
+            port.clone(),
+            (warehouse_id.clone(), product_id.clone(), record_section.clone()),
+        ));
     }
     let record = use_resource(move || {
         async move {
             let (p, want) = held.read().clone();
-            let out = p.get_availability_detail(&want.0, &want.1).await;
+            let out = if stock_position_section(&want.2).is_some() {
+                p.get_availability_detail(&want.0, &want.1).await
+            } else {
+                Ok(None)
+            };
+            (format!("{}\u{1f}{}\u{1f}{}", want.0, want.1, want.2), out)
+        }
+    });
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}\u{1f}{}", want_pair.0, want_pair.1, want_pair.2);
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let inner = match section {
+        None => not_found("Stock position section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(item)) => rsx! { {stock_detail_view(item)} },
+            View::Ready(None) => not_found("Stock position not found"),
+        },
+    };
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Stock position", &holding_slug)}
+            section { class: "sup-card", aria_label: "Stock position record",
+                {inner}
+            }
+        }
+    }
+}
+
+pub fn movement_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn movement_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+#[allow(non_snake_case)]
+pub fn MovementRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    MovementRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn MovementRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
+    rsx! {
+        MovementRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
+    }
+}
+
+#[component]
+fn MovementRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    movement_record_section_body(port.0, holding_slug, id, record_section)
+}
+
+fn movement_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = movement_section(&record_section);
+    let mut held = use_signal(|| (port.clone(), (id.clone(), record_section.clone())));
+    let held_now = held.read().clone();
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), (id.clone(), record_section.clone())));
+    }
+    let record = use_resource(move || {
+        async move {
+            let (p, want) = held.read().clone();
+            let out = if movement_section(&want.1).is_some() {
+                p.get_movement(&want.0).await
+            } else {
+                Ok(None)
+            };
             (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
@@ -11612,65 +12627,21 @@ fn stock_position_record_body(
         let mut r = record;
         r.restart();
     });
-    rsx! {
-        div { class: "sup-root",
-            style { "{CSS}" }
-            {head("Stock position", &holding_slug)}
-            section { class: "sup-card", aria_label: "Stock position record",
-                match scoped_view((*got).as_ref(), &want) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(item)) => rsx! { {stock_detail_view(item)} },
-                    View::Ready(None) => not_found("Stock position not found"),
-                }
-            }
-        }
-    }
-}
-
-#[allow(non_snake_case)]
-pub fn MovementRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
-    rsx! {
-        MovementRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
-    }
-}
-
-#[component]
-fn MovementRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    movement_record_body(port.0, holding_slug, id)
-}
-
-fn movement_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let mut held = use_signal(|| (port.clone(), id.clone()));
-    let held_now = held.read().clone();
-    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
-        held.set((port.clone(), id.clone()));
-    }
-    let record = use_resource(move || {
-        async move {
-            let (p, want) = held.read().clone();
-            let out = p.get_movement(&want).await;
-            (want, out)
-        }
-    });
-    let want = held.read().clone().1;
-    let got = record.read();
-    let retry = Callback::new(move |_: ()| {
-        let mut r = record;
-        r.restart();
-    });
+    let inner = match section {
+        None => not_found("Inventory movement section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(item)) => rsx! { {movement_detail_view(item)} },
+            View::Ready(None) => not_found("Inventory movement not found"),
+        },
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Inventory movement", &holding_slug)}
             section { class: "sup-card", aria_label: "Inventory movement record",
-                match scoped_view((*got).as_ref(), &want) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(item)) => rsx! { {movement_detail_view(item)} },
-                    View::Ready(None) => not_found("Inventory movement not found"),
-                }
+                {inner}
             }
         }
     }
@@ -11713,13 +12684,13 @@ fn inventory_lot_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id
             style { "{CSS}" }
             {head("Inventory lot", &holding_slug)}
             section { class: "sup-card", aria_label: "Inventory lot record",
-                h2 { class: "sup-h2", "Inventory lot {id}" }
+                h2 { class: "sup-h2", "Inventory lot" }
                 match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(register) => {
-                        match register_lot_by_id(register, &want) {
-                            Some(lot) => {
+                        match lot_lookup(register, &want) {
+                            LotLookup::Found(lot) => {
                                 let siblings = register_lots_for(
                                     register,
                                     &lot.warehouse_id,
@@ -11778,7 +12749,13 @@ fn inventory_lot_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id
                                     }
                                 }
                             },
-                            None => not_found("Inventory lot not found"),
+                            LotLookup::Ambiguous => rsx! {
+                                div { class: "sup-empty",
+                                    p { class: "sup-empty-title", "Lot is ambiguous" }
+                                    p { class: "sup-muted", "This lot number or serial matches more than one lot. Open the lot by its lot ID." }
+                                }
+                            },
+                            LotLookup::NotFound => not_found("Inventory lot not found"),
                         }
                     }
                 }
@@ -11939,33 +12916,74 @@ fn transit_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element
     }
 }
 
+pub fn transit_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn transit_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
 #[allow(non_snake_case)]
 pub fn TransitRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
+    TransitRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn TransitRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     rsx! {
-        TransitRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+        TransitRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn TransitRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    transit_record_body(port.0, holding_slug, id)
+fn TransitRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    transit_record_section_body(port.0, holding_slug, id, record_section)
 }
 
-fn transit_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let mut held = use_signal(|| (port.clone(), id.clone()));
-    let held_now = held.read().clone();
-    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
-        held.set((port.clone(), id.clone()));
-    }
+fn transit_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = transit_section(&record_section);
+    let record_scope = format!("{id}\u{1f}{record_section}");
+    let first = port.clone();
+    let want = id.clone();
+    let tag = record_scope.clone();
+    let fetch = section.is_some();
     let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        let tag = tag.clone();
         async move {
-            let (p, want) = held.read().clone();
-            let out = p.get_transit_detail(&want).await;
-            (want, out)
+            let out = if fetch {
+                p.get_transit_detail(&want).await
+            } else {
+                Ok(None)
+            };
+            (tag, out)
         }
     });
-    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -11975,19 +12993,23 @@ fn transit_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: Stri
         let mut r = record;
         r.restart();
     });
+    let inner = match section {
+        None => not_found("Stock in transit section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(detail)) => rsx! {
+                {transit_record_sections(port.clone(), detail.clone(), on_acted)}
+            },
+            View::Ready(None) => not_found("Transport record not found"),
+        },
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Transport", &holding_slug)}
             section { class: "sup-card", aria_label: "Transport record",
-                match scoped_view((*got).as_ref(), &want) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        {transit_record_sections(port.clone(), detail.clone(), on_acted)}
-                    },
-                    View::Ready(None) => not_found("Transport record not found"),
-                }
+                {inner}
             }
         }
     }
@@ -13278,33 +14300,15 @@ fn po_record_sections(
     let lines = detail
         .lines
         .iter()
-        .map(|line| {
-            let title = if line.description.trim().is_empty() {
-                line.sku.clone()
-            } else {
-                line.description.clone()
-            };
-            let fulfilled = qty_text(line.fulfilled_milli, &line.unit);
-            Row {
-                id: line.id.clone(),
-                title,
-                sub: join_bits(&[
-                    &line.sku,
-                    &qty_text(line.quantity_milli, &line.unit),
-                    &format!("Received {fulfilled}"),
-                ]),
-                tag: money(
-                    line.subtotal_minor.saturating_add(line.tax_minor),
-                    &detail.currency,
-                ),
-            }
-        })
+        .map(|line| po_line_row(line, &detail.currency))
         .collect::<Vec<Row>>();
     rsx! {
         dl { class: "sup-fields",
             div { class: "sup-field", dt { "Number" } dd { "{detail.number}" } }
             div { class: "sup-field", dt { "Supplier" } dd { "{detail.party_name}" } }
             div { class: "sup-field", dt { "Status" } dd { "{detail.state}" } }
+            div { class: "sup-field", dt { "Subtotal" } dd { "{money(detail.subtotal_minor, &detail.currency)}" } }
+            div { class: "sup-field", dt { "Tax" } dd { "{money(detail.tax_minor, &detail.currency)}" } }
             div { class: "sup-field", dt { "Total" } dd { "{money(total, &detail.currency)}" } }
             div { class: "sup-field", dt { "Order date" } dd { "{detail.order_date}" } }
             div { class: "sup-field", dt { "Due date" } dd { "{detail.due_date}" } }
@@ -13820,8 +14824,12 @@ fn purchase_order_list_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let selected_now = wanted.read().clone();
     let record_scope = selected_now.clone().unwrap_or_default();
     let search_text = query.read().clone();
+    let setup_required =
+        matches!(view((*got).as_ref()), View::Fail(error) if po_setup_required(error));
     rsx! {
-        {PurchaseOrderCreateJourney(port.clone(), on_created)}
+        if !setup_required {
+            {PurchaseOrderCreateJourney(port.clone(), on_created)}
+        }
         section { class: "sup-card", aria_label: "Purchase orders",
             h2 { class: "sup-h2", "Purchase orders" }
             div { class: "sup-search",
@@ -13838,6 +14846,11 @@ fn purchase_order_list_journey_body(port: Arc<dyn SupplyPort>) -> Element {
             }
             match view((*got).as_ref()) {
                 View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) if po_setup_required(error) => rsx! {
+                    h3 { class: "sup-h3", "Purchasing posting setup required" }
+                    p { class: "sup-muted", "This company has no posting mapping for receipts and documents. A company finance operator can select the posting accounts below, then purchase orders will load here." }
+                    {PostingSetupJourney(port.clone())}
+                },
                 View::Fail(error) => fail_block(error, retry),
                 View::Ready(page) => {
                     let visible = filter_purchase_orders(&page.items, &search_text);
@@ -15312,7 +16325,9 @@ fn product_journey_body(port: Arc<dyn SupplyPort>) -> Element {
         l.restart();
     });
     rsx! {
-        {ProductSaveJourney(port.clone(), on_created)}
+        if product_create_visible(waiting, list_error.as_ref()) {
+            {ProductSaveJourney(port.clone(), on_created)}
+        }
         section { class: "sup-card", aria_label: "Products",
             h2 { class: "sup-h2", "Products" }
             div { class: "sup-search",
@@ -15397,61 +16412,115 @@ fn product_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element
     }
 }
 
+pub fn product_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn product_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
 #[allow(non_snake_case)]
 pub fn ProductRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
+    ProductRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn ProductRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     rsx! {
-        ProductRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+        ProductRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn ProductRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    product_record_body(port.0, holding_slug, id)
+fn ProductRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    product_record_section_body(port.0, holding_slug, id, record_section)
 }
 
-fn product_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let mut held = use_signal(|| (port.clone(), id.clone()));
+fn product_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = product_section(&record_section);
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        )
+    });
     let held_now = held.read().clone();
-    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
-        held.set((port.clone(), id.clone()));
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        ));
     }
     let list = use_resource(move || {
         async move {
             let (p, want) = held.read().clone();
-            let out = p.list_products().await;
-            (want, out)
+            let out = if product_section(&want.1).is_some() {
+                p.list_products().await
+            } else {
+                Ok(ProductPage {
+                    items: Vec::new(),
+                    currency: String::new(),
+                })
+            };
+            (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
-    let want = held.read().clone().1;
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
     let got = list.read();
     let retry_list = Callback::new(move |_: ()| {
-        let mut r = list;
-        r.restart();
+        let mut l = list;
+        l.restart();
     });
     let on_saved = Callback::new(move |_: String| {
         let mut l = list;
         l.restart();
     });
+    let inner = match section {
+        None => not_found("Product section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry_list),
+            View::Ready(page) => match product_by_id(&page.items, &want_pair.0) {
+                Some(product) => rsx! {
+                    {product_detail_view(product, &page.currency)}
+                    ProductReviseJourneyView { port: Port(port.clone()), detail: product.clone(), on_saved }
+                },
+                None => not_found("Product not found"),
+            },
+        },
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Product", &holding_slug)}
             section { class: "sup-card", aria_label: "Product record",
                 h2 { class: "sup-h2", "Product {id}" }
-                match scoped_view((*got).as_ref(), &want) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry_list),
-                    View::Ready(page) => {
-                        match product_by_id(&page.items, &want) {
-                            Some(product) => rsx! {
-                                {product_detail_view(product, &page.currency)}
-                                ProductReviseJourneyView { port: Port(port.clone()), detail: product.clone(), on_saved }
-                            },
-                            None => not_found("Product not found"),
-                        }
-                    }
-                }
+                {inner}
             }
         }
     }
@@ -15939,7 +17008,9 @@ fn warehouse_journey_body(port: Arc<dyn SupplyPort>) -> Element {
         l.restart();
     });
     rsx! {
-        {WarehouseSaveJourney(port.clone(), on_created)}
+        if warehouse_create_visible(waiting, list_error.as_ref()) {
+            {WarehouseSaveJourney(port.clone(), on_created)}
+        }
         section { class: "sup-card", aria_label: "Warehouses",
             h2 { class: "sup-h2", "Warehouses" }
             div { class: "sup-search",
@@ -16024,33 +17095,82 @@ fn warehouse_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Eleme
     }
 }
 
+pub fn warehouse_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn warehouse_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
 #[allow(non_snake_case)]
 pub fn WarehouseRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
+    WarehouseRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn WarehouseRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     rsx! {
-        WarehouseRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+        WarehouseRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn WarehouseRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    warehouse_record_body(port.0, holding_slug, id)
+fn WarehouseRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    warehouse_record_section_body(port.0, holding_slug, id, record_section)
 }
 
-fn warehouse_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let mut held = use_signal(|| (port.clone(), id.clone()));
+fn warehouse_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = warehouse_section(&record_section);
+    let mut held = use_signal(|| {
+        (
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        )
+    });
     let held_now = held.read().clone();
-    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
-        held.set((port.clone(), id.clone()));
+    if held_now.1.0 != id || held_now.1.1 != record_section || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((
+            port.clone(),
+            (id.clone(), record_section.clone()),
+        ));
     }
     let list = use_resource(move || {
         async move {
             let (p, want) = held.read().clone();
-            let out = p.list_warehouses().await;
-            (want, out)
+            let out = if warehouse_section(&want.1).is_some() {
+                p.list_warehouses().await
+            } else {
+                Ok(WarehousePage { items: Vec::new() })
+            };
+            (format!("{}\u{1f}{}", want.0, want.1), out)
         }
     });
-    let want = held.read().clone().1;
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
     let got = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
@@ -16060,25 +17180,27 @@ fn warehouse_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: St
         let mut l = list;
         l.restart();
     });
+    let inner = match section {
+        None => not_found("Warehouse section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &want) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry_list),
+            View::Ready(page) => match warehouse_by_id(&page.items, &want_pair.0) {
+                Some(warehouse) => rsx! {
+                    {warehouse_detail_view(warehouse)}
+                    WarehouseReviseJourneyView { port: Port(port.clone()), detail: warehouse.clone(), on_saved }
+                },
+                None => not_found("Warehouse not found"),
+            },
+        },
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Warehouse", &holding_slug)}
             section { class: "sup-card", aria_label: "Warehouse record",
                 h2 { class: "sup-h2", "Warehouse {id}" }
-                match scoped_view((*got).as_ref(), &want) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry_list),
-                    View::Ready(page) => {
-                        match warehouse_by_id(&page.items, &want) {
-                            Some(warehouse) => rsx! {
-                                {warehouse_detail_view(warehouse)}
-                                WarehouseReviseJourneyView { port: Port(port.clone()), detail: warehouse.clone(), on_saved }
-                            },
-                            None => not_found("Warehouse not found"),
-                        }
-                    }
-                }
+                {inner}
             }
         }
     }
@@ -17290,23 +18412,55 @@ fn QualitySpecJourneyView(
     QualitySpecJourney(port.0, workspace, on_saved)
 }
 
+fn quality_hold_scope(hold: &QualityHoldRow) -> String {
+    if !hold.serial_number.trim().is_empty() {
+        format!("Serial {}", hold.serial_number)
+    } else if !hold.lot_code.trim().is_empty() {
+        format!("Lot {}", hold.lot_code)
+    } else {
+        "Entire product".to_owned()
+    }
+}
+
+fn quality_held_quantity(hold: &QualityHoldRow) -> String {
+    qty_text(hold.held_quantity_milli.unwrap_or(0), &hold.product_unit)
+}
+
 fn quality_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: QualityDetail,
     on_acted: Callback<String>,
 ) -> Element {
     let hold = &detail.hold;
+    let scope = quality_hold_scope(hold);
+    let held_quantity = quality_held_quantity(hold);
+    let inspection_empty = if hold.status == "cancelled" {
+        "No inspection was performed."
+    } else {
+        "Awaiting independent inspection."
+    };
     rsx! {
         dl { class: "sup-fields",
             div { class: "sup-field", dt { "Product" } dd { "{hold.product_name}" } }
             div { class: "sup-field", dt { "Warehouse" } dd { "{hold.warehouse_name}" } }
+            div { class: "sup-field", dt { "Held quantity" } dd { "{held_quantity}" } }
+            div { class: "sup-field", dt { "Hold scope" } dd { "{scope}" } }
             div { class: "sup-field", dt { "Status" } dd { "{hold.status}" } }
             div { class: "sup-field", dt { "Due" } dd { "{hold.due_date}" } }
+            if !hold.expiry_date.trim().is_empty() {
+                div { class: "sup-field", dt { "Expiry" } dd { "{hold.expiry_date}" } }
+            }
             div { class: "sup-field", dt { "Reason" } dd { "{hold.reason}" } }
             div { class: "sup-field", dt { "Next step" } dd { "{hold.next_action}" } }
+            div { class: "sup-field", dt { "Version" } dd { "{hold.version}" } }
+            if let Some(spec_id) = &hold.spec_id {
+                div { class: "sup-field", dt { "Specification" } dd { "{spec_id}" } }
+            }
         }
-        if !detail.inspections.is_empty() {
-            h3 { class: "sup-h3", "Inspections" }
+        h3 { class: "sup-h3", "Inspections" }
+        if detail.inspections.is_empty() {
+            p { class: "sup-muted", "{inspection_empty}" }
+        } else {
             div { class: "sup-rows",
                 for row in detail.inspections.clone() {
                     div {
@@ -19119,23 +20273,10 @@ fn landed_record_sections(
     on_transitioned: Callback<String>,
 ) -> Element {
     let cost = &detail.cost;
-    let lines = detail
-        .lines
-        .iter()
-        .map(|line| {
-            let title = if line.name.trim().is_empty() {
-                line.sku.clone()
-            } else {
-                line.name.clone()
-            };
-            Row {
-                id: line.id.clone(),
-                title,
-                sub: join_bits(&[&line.sku, &qty_text(line.quantity_milli, &line.unit)]),
-                tag: money(line.allocated_minor, &cost.currency),
-            }
-        })
-        .collect::<Vec<Row>>();
+    let lines = landed_line_rows(&detail);
+    let lots = landed_lot_rows(&detail);
+    let events = landed_event_rows(&detail.events);
+    let allocation = cost.allocation_method.replace('_', " ");
     rsx! {
         dl { class: "sup-fields",
             div { class: "sup-field", dt { "Number" } dd { "{cost.number}" } }
@@ -19144,11 +20285,46 @@ fn landed_record_sections(
             div { class: "sup-field", dt { "Status" } dd { "{cost.status}" } }
             div { class: "sup-field", dt { "Amount" } dd { "{money(cost.amount_minor, &cost.currency)}" } }
             div { class: "sup-field", dt { "Cost date" } dd { "{cost.cost_date}" } }
+            div { class: "sup-field", dt { "Description" } dd { "{cost.description}" } }
+            div { class: "sup-field", dt { "Warehouse" } dd { "{cost.warehouse_name}" } }
+            div { class: "sup-field", dt { "Allocation" } dd { "{allocation}" } }
         }
         if !lines.is_empty() {
             h3 { class: "sup-h3", "Allocation" }
             div { class: "sup-rows",
                 for row in lines {
+                    div {
+                        key: "{row.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if !lots.is_empty() {
+            h3 { class: "sup-h3", "Lot and serial allocation" }
+            div { class: "sup-rows",
+                for row in lots {
+                    div {
+                        key: "{row.id}",
+                        class: "sup-row",
+                        span {
+                            span { class: "sup-row-title", "{row.title}" }
+                            span { class: "sup-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sup-row-tag", "{row.tag}" }
+                    }
+                }
+            }
+        }
+        if !events.is_empty() {
+            h3 { class: "sup-h3", "Audit history" }
+            div { class: "sup-rows",
+                for row in events {
                     div {
                         key: "{row.id}",
                         class: "sup-row",
@@ -19354,31 +20530,65 @@ fn landed_cost_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Ele
 
 #[allow(non_snake_case)]
 pub fn LandedCostRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
+    LandedCostRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn LandedCostRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     rsx! {
-        LandedCostRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+        LandedCostRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn LandedCostRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    landed_cost_record_body(port.0, holding_slug, id)
+fn LandedCostRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    landed_cost_record_section_body(port.0, holding_slug, id, record_section)
 }
 
-fn landed_cost_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let mut held = use_signal(|| (port.clone(), id.clone()));
-    let held_now = held.read().clone();
-    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
-        held.set((port.clone(), id.clone()));
-    }
+fn landed_cost_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = landed_section(&record_section);
+    let record_scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
+    let first = port.clone();
+    let want = id.clone();
+    let tag = record_scope.clone();
+    let fetch = section.is_some();
     let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        let tag = tag.clone();
         async move {
-            let (p, want) = held.read().clone();
-            let out = p.get_landed_cost_detail(&want).await;
-            (want, out)
+            let out = if fetch {
+                p.get_landed_cost_detail(&want).await
+            } else {
+                Ok(None)
+            };
+            (tag, out)
         }
     });
-    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -19388,19 +20598,23 @@ fn landed_cost_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: 
         let mut r = record;
         r.restart();
     });
+    let inner = match section {
+        None => not_found("Landed cost section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(detail)) => rsx! {
+                {landed_record_sections(port.clone(), detail.clone(), on_transitioned)}
+            },
+            View::Ready(None) => not_found("Landed cost not found"),
+        },
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Landed cost", &holding_slug)}
             section { class: "sup-card", aria_label: "Landed cost record",
-                match scoped_view((*got).as_ref(), &want) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        {landed_record_sections(port.clone(), detail.clone(), on_transitioned)}
-                    },
-                    View::Ready(None) => not_found("Landed cost not found"),
-                }
+                {inner}
             }
         }
     }
@@ -19541,22 +20755,66 @@ fn reorder_policy_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> 
 
 #[allow(non_snake_case)]
 pub fn ReorderPolicyRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let scope = scope_key(&holding_slug, &port, &id);
+    ReorderPolicyRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn ReorderPolicyRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     rsx! {
-        ReorderPolicyRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+        ReorderPolicyRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
     }
 }
 
 #[component]
-fn ReorderPolicyRecordView(port: Port, holding_slug: String, id: String) -> Element {
-    reorder_policy_record_body(port.0, holding_slug, id)
+fn ReorderPolicyRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    reorder_policy_record_section_body(port.0, holding_slug, id, record_section)
 }
 
-fn reorder_policy_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+fn reorder_policy_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = reorder_section(&record_section);
+    let record_scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     let first = port.clone();
+    let want = id.clone();
+    let tag = record_scope.clone();
+    let fetch = section.is_some();
     let record = use_resource(move || {
         let p = first.clone();
-        async move { p.list_reorder_policies().await }
+        let want = want.clone();
+        let tag = tag.clone();
+        async move {
+            let out = if fetch {
+                p.list_reorder_policies().await.map(|page| {
+                    page.items.iter().find(|item| item.id == want).cloned()
+                })
+            } else {
+                Ok(None)
+            };
+            (tag, out)
+        }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -19567,26 +20825,23 @@ fn reorder_policy_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, i
         let mut r = record;
         r.restart();
     });
-    let found = match view((*got).as_ref()) {
-        View::Ready(page) => page.items.iter().find(|item| item.id == id).cloned(),
-        _ => None,
+    let inner = match section {
+        None => not_found("Reorder policy section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(policy)) => rsx! {
+                {reorder_record_sections(port.clone(), policy.clone(), on_transitioned)}
+            },
+            View::Ready(None) => not_found("Reorder policy not found"),
+        },
     };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Reorder policy", &holding_slug)}
             section { class: "sup-card", aria_label: "Reorder policy record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(_) => {
-                        if let Some(policy) = &found {
-                            rsx! { {reorder_record_sections(port.clone(), policy.clone(), on_transitioned)} }
-                        } else {
-                            not_found("Reorder policy not found")
-                        }
-                    }
-                }
+                {inner}
             }
         }
     }
@@ -20369,7 +21624,7 @@ mod tests {
     use crate::port::Fut;
     use crate::port::{
         LandedCost, PostingAccount, PostingChart, PromiseHistory, PromiseHistoryEntry,
-        PromiseOpenLine, PromiseScheduleLine, PurchaseOrderDetailLine, QualityAlertRow,
+        PromiseOpenLine, PromiseScheduleLine, PurchaseOrderDetailLine, QualityAlertRow, ReorderPage,
         QualityDecision, QualityLotOption, QualityMetric, QualityStockOption,
         StockRegisterTotals,
     };
@@ -20413,6 +21668,46 @@ mod tests {
         };
         assert!(!rfq_create_ok(key, &wrong_version));
         assert!(!rfq_create_ok("supply-rfq-0123456789abcdef0123456789abcdef-2", &good));
+    }
+
+    #[test]
+    fn rfq_cancel_requires_explicit_grant() {
+        fn detail(status: &str, can_cancel: Option<bool>) -> RfqDetail {
+            RfqDetail {
+                rfq: Rfq {
+                    id: "rfq-1".to_owned(),
+                    title: "Chairs".to_owned(),
+                    status: status.to_owned(),
+                    currency: "THB".to_owned(),
+                    needed_date: "2027-02-01".to_owned(),
+                },
+                version: 3,
+                selected_offer_id: None,
+                source_blocked: false,
+                can_prepare: false,
+                can_approve: false,
+                can_cancel,
+                lines: Vec::new(),
+                current: Vec::new(),
+            }
+        }
+        fn has(detail: &RfqDetail) -> bool {
+            rfq_actions(detail).iter().any(|(value, _)| value == "cancel")
+        }
+        assert!(!has(&detail("collecting", None)));
+        assert!(!has(&detail("collecting", Some(false))));
+        assert!(has(&detail("collecting", Some(true))));
+        assert!(!has(&detail("review", None)));
+        assert!(!has(&detail("approved", None)));
+        assert!(has(&detail("review", Some(true))));
+        assert!(has(&detail("approved", Some(true))));
+        assert!(!has(&detail("ordered", Some(true))));
+        let missing = detail("collecting", None);
+        assert!(rfq_transition_problems(&missing, "cancel", "", "No longer needed.")
+            .iter()
+            .any(|problem| problem == "Choose an available action."));
+        let granted = detail("collecting", Some(true));
+        assert!(rfq_transition_problems(&granted, "cancel", "", "No longer needed.").is_empty());
     }
 
     #[test]
@@ -20585,6 +21880,26 @@ mod tests {
         assert!(supplier_replay_held(Some("party-1"), "party-1", Some(&denied)));
         assert!(!supplier_replay_held(Some("party-1"), "party-2", Some(&denied)));
         assert!(!supplier_replay_held(None, "party-1", Some(&denied)));
+    }
+
+    #[test]
+    fn count_revise_replay_holds_only_same_count_uncertain_outcome() {
+        let down =
+            SupplyError::Unavailable("Saved, but the count could not be re-read.".to_owned());
+        assert!(count_revise_replay_held(Some("count-1"), "count-1", Some(&down)));
+        assert!(count_revise_replay_held(
+            Some("count-1"),
+            "count-1",
+            Some(&SupplyError::Forbidden)
+        ));
+        assert!(!count_revise_replay_held(Some("count-1"), "count-2", Some(&down)));
+        assert!(!count_revise_replay_held(None, "count-1", Some(&down)));
+        assert!(!count_revise_replay_held(
+            Some("count-1"),
+            "count-1",
+            Some(&SupplyError::Invalid("bad revision".to_owned()))
+        ));
+        assert!(!count_revise_replay_held(Some("count-1"), "count-1", None));
     }
 
     #[test]
@@ -21213,6 +22528,20 @@ mod tests {
         assert!(!measured_value_ok("1.1234567"));
     }
 
+    #[test]
+    fn quality_record_scope_and_quantity_mirror_legacy_detail() {
+        let mut serial_hold = hold(decision(false, false));
+        serial_hold.serial_number = "SN-9".to_owned();
+        assert_eq!(quality_hold_scope(&serial_hold), "Serial SN-9");
+        assert_eq!(quality_hold_scope(&hold(decision(false, false))), "Lot L1");
+        let mut whole = hold(decision(false, false));
+        whole.lot_code = String::new();
+        assert_eq!(quality_hold_scope(&whole), "Entire product");
+        assert_eq!(quality_held_quantity(&whole), "5 pc");
+        whole.held_quantity_milli = None;
+        assert_eq!(quality_held_quantity(&whole), "0 pc");
+    }
+
     fn spec_workspace() -> QualityWorkspace {
         let mut ws = workspace();
         ws.products = vec![QualityProductOption {
@@ -21573,6 +22902,70 @@ mod tests {
         assert!(!po_transition_stale(&SupplyError::Unavailable("down".to_owned())));
     }
 
+    #[test]
+    fn po_setup_required_matches_only_setup_conflict() {
+        assert!(po_setup_required(&SupplyError::Conflict {
+            code: Some("COMMERCE_SETUP_REQUIRED".to_owned()),
+            message: "Original owner setup missing.".to_owned(),
+        }));
+        assert!(!po_setup_required(&SupplyError::Conflict {
+            code: Some("UNRELATED_SOURCE_CHANGED".to_owned()),
+            message: "The original source failed.".to_owned(),
+        }));
+        assert!(!po_setup_required(&SupplyError::Conflict {
+            code: None,
+            message: "http 409".to_owned(),
+        }));
+        assert!(!po_setup_required(&SupplyError::Forbidden));
+        assert!(!po_setup_required(&SupplyError::Unauthorized));
+        assert!(!po_setup_required(&SupplyError::NotFound));
+        assert!(!po_setup_required(&SupplyError::Unavailable("down".to_owned())));
+        assert!(!po_setup_required(&SupplyError::Invalid("no".to_owned())));
+    }
+
+    #[test]
+    fn po_tax_pct_formats_basis_points() {
+        assert_eq!(po_tax_pct(0), "0%");
+        assert_eq!(po_tax_pct(700), "7%");
+        assert_eq!(po_tax_pct(750), "7.5%");
+        assert_eq!(po_tax_pct(725), "7.25%");
+        assert_eq!(po_tax_pct(10_000), "100%");
+    }
+
+    #[test]
+    fn po_line_row_shows_price_tax_and_tracking() {
+        let detail = po_detail("draft", false);
+        let row = po_line_row(&detail.lines[0], &detail.currency);
+        assert_eq!(row.title, "Crates");
+        assert!(row.sub.contains("CRT-1"));
+        assert!(row.sub.contains("10 each"));
+        assert!(row.sub.contains("Received 0 each"));
+        assert!(row.sub.contains("Unit 1.00 THB"));
+        assert!(row.sub.contains("Tax 7%"));
+        assert!(row.sub.contains("lot"));
+        assert!(row.sub.contains("Subtotal 10.00 THB"));
+        assert_eq!(row.tag, "10.70 THB");
+        let mut untracked = detail.lines[0].clone();
+        untracked.tracking_mode = "none".to_owned();
+        let row = po_line_row(&untracked, &detail.currency);
+        assert!(row.sub.contains("None"));
+    }
+
+    #[test]
+    fn po_record_denied_shows_no_permission() {
+        let denied: (String, Result<Option<PurchaseOrderDetail>, SupplyError>) =
+            ("order-1".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "order-1"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("don't have permission"));
+        assert!(matches!(
+            scoped_view(Some(&denied), "order-2"),
+            View::Wait
+        ));
+    }
+
     fn reorder_policy(
         current: Option<i64>,
         proposed: Option<i64>,
@@ -21912,6 +23305,51 @@ mod tests {
         reconciled.totals.consistent = true;
         assert!(register_totals_line(&reconciled).contains("Reconciled"));
         assert!(!register_totals_line(&reconciled).contains("Does not reconcile"));
+    }
+
+    #[test]
+    fn count_page_query_scope_and_statuses_drive_pagination() {
+        assert_eq!(
+            count_statuses(),
+            [
+                "draft", "submitted", "approved", "rejected", "posted", "cancelled"
+            ]
+        );
+        let first = count_page_query("Main", "draft", None);
+        assert_eq!(first.q, "Main");
+        assert_eq!(first.status, "draft");
+        assert_eq!(first.cursor, None);
+        let empty = count_page_query("", "", Some(String::new()));
+        assert_eq!(empty.cursor, None);
+        let next = count_page_query("Main", "draft", Some("cursor-2".to_owned()));
+        assert_eq!(next.cursor.as_deref(), Some("cursor-2"));
+        assert_ne!(count_page_scope(&first), count_page_scope(&next));
+        assert_ne!(
+            count_page_scope(&next),
+            count_page_scope(&count_page_query("Main", "posted", Some("cursor-2".to_owned())))
+        );
+        assert_eq!(
+            count_page_scope(&next),
+            count_page_scope(&count_page_query("Main", "draft", Some("cursor-2".to_owned())))
+        );
+        let page = StockCountPage {
+            items: vec![StockCount {
+                id: "count-1".to_owned(),
+                number: "CNT-1".to_owned(),
+                status: "draft".to_owned(),
+                version: 1,
+                warehouse_name: "Main".to_owned(),
+                count_date: "2026-12-01".to_owned(),
+                reason: "Physical count".to_owned(),
+                net_value_minor: 0,
+            }],
+            next_cursor: Some("cursor-2".to_owned()),
+            previous_cursor: None,
+            has_more: true,
+        };
+        assert_eq!(count_rows(&page).len(), 1);
+        assert_eq!(page.next_cursor.as_deref(), Some("cursor-2"));
+        assert!(page.has_more);
     }
 
     #[test]
@@ -22392,6 +23830,103 @@ mod tests {
         assert!(!bill_policy_replay_held(true, None));
     }
 
+    fn bill_fixture(state: &str, can_review: bool, can_prepare: bool) -> BillDetail {
+        BillDetail {
+            bill: Bill {
+                id: "bill1".to_owned(),
+                reference: "INV-900".to_owned(),
+                supplier: "Acme".to_owned(),
+                order_number: "PO-1".to_owned(),
+                total_minor: 186_400,
+                currency: "THB".to_owned(),
+                state: state.to_owned(),
+            },
+            version: 3,
+            can_review,
+            can_prepare,
+            quantity_matches: true,
+            price_variance: false,
+            accounts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bill_decide_actions_cover_denied_and_state_rules() {
+        let review = bill_fixture("review", true, false);
+        assert!(decide_ready(&review));
+        assert_eq!(
+            decide_actions(&review),
+            vec![("approve", "Approve"), ("return", "Return for correction")]
+        );
+        let mut variance = review.clone();
+        variance.price_variance = true;
+        assert!(decide_variance_visible(&variance, "approve"));
+        assert!(!decide_variance_visible(&variance, "return"));
+        assert_eq!(decide_action_for(&variance, "approve"), "approve");
+        let mut mismatch = variance.clone();
+        mismatch.quantity_matches = false;
+        assert_eq!(
+            decide_actions(&mismatch),
+            vec![("return", "Return for correction")]
+        );
+        assert!(!decide_variance_visible(&mismatch, "approve"));
+        assert_eq!(decide_action_for(&mismatch, "approve"), "return");
+        let approved = bill_fixture("approved", true, true);
+        assert_eq!(
+            decide_actions(&approved),
+            vec![("return", "Return for correction")]
+        );
+        let invoiced = bill_fixture("invoiced", true, false);
+        assert_eq!(
+            decide_actions(&invoiced),
+            vec![("return", "Return for correction")]
+        );
+        let denied = bill_fixture("review", false, false);
+        assert!(!decide_ready(&denied));
+        assert!(decide_actions(&denied).is_empty());
+        let mut stale = bill_fixture("review", true, false);
+        stale.version = 0;
+        assert!(decide_actions(&stale).is_empty());
+        let returned = bill_fixture("returned", true, false);
+        assert!(decide_actions(&returned).is_empty());
+        assert!(!decide_variance_visible(&review, "approve"));
+        assert!(!decide_variance_visible(&review, "return"));
+        assert!(!decide_variance_visible(&approved, "approve"));
+        assert!(!decide_variance_visible(&invoiced, "approve"));
+        assert!(!decide_variance_visible(&denied, "approve"));
+        assert_eq!(decide_action_for(&review, "approve"), "approve");
+        assert_eq!(decide_action_for(&review, "bogus"), "approve");
+        assert_eq!(decide_action_for(&approved, "approve"), "return");
+        assert_eq!(decide_action_for(&invoiced, "approve"), "return");
+        assert!(decide_blocked_note(&review).is_none());
+        assert!(decide_blocked_note(&returned)
+            .is_some_and(|note| note.contains("returned for correction")
+                && !note.contains("reviewer other")));
+        assert!(decide_blocked_note(&denied)
+            .is_some_and(|note| note.contains("You cannot review this bill")
+                && !note.contains("reviewer other")
+                && !note.contains("preparer")));
+        assert!(decide_blocked_note(&stale)
+            .is_some_and(|note| note.contains("You cannot review this bill")
+                && !note.contains("reviewer other")
+                && !note.contains("preparer")));
+        assert!(decide_blocked_note(&bill_fixture("invoiced", false, false))
+            .is_some_and(|note| note.contains("You cannot review this bill")
+                && !note.contains("reviewer other")
+                && !note.contains("preparer")));
+        assert!(decide_invoiced_note(&invoiced)
+            .is_some_and(|note| note.contains("voids its unposted AP draft")));
+        assert!(decide_invoiced_note(&review).is_none());
+        assert!(decide_invoiced_note(&bill_fixture("invoiced", false, false)).is_none());
+        assert!(bill_prepare_note(&approved)
+            .is_some_and(|note| note.contains("assigned invoicing owner")
+                && note.contains("not available in this view")));
+        let not_owner = bill_fixture("approved", true, false);
+        assert!(bill_prepare_note(&not_owner)
+            .is_some_and(|note| note.contains("does not include preparing")));
+        assert!(bill_prepare_note(&review).is_none());
+    }
+
     fn register_lot(id: &str, warehouse_id: &str, product_id: &str) -> StockRegisterLot {
         StockRegisterLot {
             id: id.to_owned(),
@@ -22434,7 +23969,7 @@ mod tests {
 
     #[test]
     fn register_lot_helpers_find_lot_and_warehouse_counts() {
-        let register = StockRegister {
+        let mut register = StockRegister {
             stock: Vec::new(),
             lots: vec![
                 register_lot("lot-1", "wh1", "prod1"),
@@ -22454,9 +23989,15 @@ mod tests {
             },
             currency: "THB".to_owned(),
         };
+        register.lots[0].lot_code = Some("lot-2".to_owned());
+        register.lots[1].lot_code = None;
+        register.lots[1].serial_number = Some("SN-B".to_owned());
+        register.lots[2].lot_code = Some("LOT-C".to_owned());
         let found = register_lot_by_id(&register, "lot-2").expect("lot");
         assert_eq!(found.sku, "SKU-1");
         assert_eq!(found.warehouse_id, "wh1");
+        assert_eq!(register_lot_by_id(&register, "LOT-C").expect("lot").id, "lot-3");
+        assert_eq!(register_lot_by_id(&register, "SN-B").expect("lot").id, "lot-2");
         assert!(register_lot_by_id(&register, "lot-gone").is_none());
         assert!(register_lot_by_id(&register, "").is_none());
         let counts = register_counts_for(&register, "wh1");
@@ -22469,6 +24010,146 @@ mod tests {
             .collect::<Vec<StockRegisterLot>>();
         assert_eq!(siblings.len(), 1);
         assert_eq!(siblings[0].id, "lot-1");
+    }
+
+    #[test]
+    fn register_lot_lookup_rejects_ambiguous_code_and_serial() {
+        let mut a = register_lot("lot-a", "wh1", "prod1");
+        a.lot_code = Some("L-9".to_owned());
+        a.sku = "SKU-A".to_owned();
+        let mut b = register_lot("lot-b", "wh1", "prod2");
+        b.lot_code = Some("L-9".to_owned());
+        b.sku = "SKU-B".to_owned();
+        let mut c = register_lot("lot-c", "wh1", "prod1");
+        c.lot_code = None;
+        c.serial_number = Some("SN-X".to_owned());
+        let mut d = register_lot("lot-d", "wh1", "prod2");
+        d.lot_code = None;
+        d.serial_number = Some("SN-X".to_owned());
+        let mut e = register_lot("lot-e", "wh1", "prod1");
+        e.lot_code = Some("L-1".to_owned());
+        let mut e2 = e.clone();
+        e2.warehouse_id = "wh2".to_owned();
+        let register = StockRegister {
+            stock: Vec::new(),
+            lots: vec![a, b, c, d, e, e2],
+            counts: Vec::new(),
+            totals: StockRegisterTotals {
+                tracked_quantity_milli: 0,
+                tracked_value_minor: 0,
+                lot_quantity_milli: 0,
+                lot_value_minor: 0,
+                consistent: true,
+            },
+            currency: "THB".to_owned(),
+        };
+        assert!(matches!(lot_lookup(&register, "L-9"), LotLookup::Ambiguous));
+        assert!(register_lot_by_id(&register, "L-9").is_none());
+        assert!(matches!(lot_lookup(&register, "SN-X"), LotLookup::Ambiguous));
+        assert!(register_lot_by_id(&register, "SN-X").is_none());
+        assert_eq!(register_lot_by_id(&register, "L-1").expect("lot").id, "lot-e");
+        assert!(matches!(
+            lot_lookup(&register, "lot-b"),
+            LotLookup::Found(lot) if lot.id == "lot-b"
+        ));
+        assert!(matches!(lot_lookup(&register, "lot-gone"), LotLookup::NotFound));
+        assert!(matches!(lot_lookup(&register, ""), LotLookup::NotFound));
+    }
+
+    #[test]
+    fn register_stock_for_key_finds_only_exact_position() {
+        let item = Availability {
+            warehouse_id: "wh1".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            name: "Widget".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            quantity_milli: 10_000,
+            reserved_milli: 0,
+            quarantined_milli: 0,
+            in_transit_milli: 0,
+            value_minor: 60_000,
+            version: 2,
+            available_milli: 10_000,
+        };
+        let register = StockRegister {
+            stock: vec![item],
+            lots: vec![register_lot("lot-1", "wh1", "prod1")],
+            counts: Vec::new(),
+            totals: StockRegisterTotals {
+                tracked_quantity_milli: 10_000,
+                tracked_value_minor: 60_000,
+                lot_quantity_milli: 10_000,
+                lot_value_minor: 60_000,
+                consistent: true,
+            },
+            currency: "THB".to_owned(),
+        };
+        let key = stock_key("prod1", "wh1");
+        assert_eq!(
+            register_stock_for_key(&register, &key).expect("stock").sku,
+            "SKU-1"
+        );
+        assert!(register_stock_for_key(&register, &stock_key("prod1", "wh2")).is_none());
+        assert!(register_stock_for_key(&register, &stock_key("prod2", "wh1")).is_none());
+        assert!(register_stock_for_key(&register, "").is_none());
+        assert!(register_stock_for_key(&register, "no-separator").is_none());
+        assert!(register_stock_for_key(&register, &format!("{key}\u{1f}extra")).is_none());
+    }
+
+    #[test]
+    fn register_lot_for_key_finds_only_exact_warehouse_row() {
+        let mut first = register_lot("lot-1", "wh1", "prod1");
+        first.quantity_milli = 10_000;
+        first.version = 2;
+        let mut second = register_lot("lot-1", "wh2", "prod1");
+        second.quantity_milli = 20_000;
+        second.version = 3;
+        let register = StockRegister {
+            stock: Vec::new(),
+            lots: vec![first.clone(), second.clone()],
+            counts: Vec::new(),
+            totals: StockRegisterTotals {
+                tracked_quantity_milli: 0,
+                tracked_value_minor: 0,
+                lot_quantity_milli: 0,
+                lot_value_minor: 0,
+                consistent: true,
+            },
+            currency: "THB".to_owned(),
+        };
+        assert_ne!(lot_key(&first), lot_key(&second));
+        assert_ne!(register_lot_row(&first).id, register_lot_row(&second).id);
+        assert_eq!(
+            lot_refs(&lot_key(&second)),
+            Some(("lot-1".to_owned(), "wh2".to_owned()))
+        );
+        let hit = register_lot_for_key(&register, &lot_key(&second)).expect("lot");
+        assert_eq!(hit.warehouse_id, "wh2");
+        assert_eq!(hit.quantity_milli, 20_000);
+        assert_eq!(hit.version, 3);
+        assert_eq!(
+            register_lot_for_key(&register, &lot_key(&first))
+                .expect("lot")
+                .warehouse_id,
+            "wh1"
+        );
+        assert!(
+            register_lot_for_key(
+                &register,
+                &lot_key(&register_lot("lot-1", "wh-gone", "prod1"))
+            )
+            .is_none()
+        );
+        assert!(register_lot_for_key(&register, "lot-1").is_none());
+        assert!(register_lot_for_key(&register, "").is_none());
+        assert!(register_lot_for_key(&register, "\u{1f}wh1").is_none());
+        assert!(register_lot_for_key(&register, "lot-1\u{1f}").is_none());
+        assert!(
+            register_lot_for_key(&register, &format!("{}\u{1f}extra", lot_key(&first))).is_none()
+        );
     }
 
     struct ScopePort;
@@ -22575,6 +24256,1168 @@ mod tests {
         assert!(landed_rows(&[]).is_empty());
     }
 
+    struct LandedGatePort(SupplyError);
+
+    impl SupplyPort for LandedGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_landed_cost_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<LandedCostDetail>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct LandedRecordProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+    }
+
+    fn landed_record_root(props: LandedRecordProps) -> Element {
+        LandedCostRecord(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn render_landed_record_texts(props: LandedRecordProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(landed_record_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn landed_detail_rows_cover_lines_lots_and_events() {
+        let detail = LandedCostDetail {
+            cost: landed("submitted"),
+            lines: vec![LandedCostLine {
+                id: "line-1".to_owned(),
+                product_id: "product-1".to_owned(),
+                sku: "SKU-1".to_owned(),
+                name: "Widget".to_owned(),
+                unit: "pcs".to_owned(),
+                tracking_mode: "lot".to_owned(),
+                quantity_milli: 2000,
+                receipt_value_minor: 10000,
+                allocated_minor: 1250,
+            }],
+            lots: vec![
+                LandedCostLot {
+                    id: "lot-row-1".to_owned(),
+                    lot_id: "lot-1".to_owned(),
+                    lot_code: "L-7".to_owned(),
+                    serial_number: "SN-9".to_owned(),
+                    quantity_milli: 1000,
+                    receipt_value_minor: 5000,
+                    allocated_minor: 625,
+                },
+                LandedCostLot {
+                    id: "lot-row-2".to_owned(),
+                    lot_id: "lot-2".to_owned(),
+                    lot_code: "L-8".to_owned(),
+                    serial_number: String::new(),
+                    quantity_milli: 1000,
+                    receipt_value_minor: 4000,
+                    allocated_minor: 625,
+                },
+            ],
+            events: vec![LandedCostEvent {
+                id: "event-1".to_owned(),
+                action: "cost_submitted".to_owned(),
+                actor_id: "user-1".to_owned(),
+                reason: "Freight received".to_owned(),
+                created_at: 1766000000000,
+            }, LandedCostEvent {
+                id: "event-2".to_owned(),
+                action: "cost_approved".to_owned(),
+                actor_id: "user-2".to_owned(),
+                reason: "Checked".to_owned(),
+                created_at: 0,
+            }],
+        };
+        let lines = landed_line_rows(&detail);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].title, "Widget");
+        assert!(lines[0].sub.contains("100.00 THB"), "{}", lines[0].sub);
+        assert_eq!(lines[0].tag, "12.50 THB");
+        let lots = landed_lot_rows(&detail);
+        assert_eq!(lots[0].title, "Serial SN-9");
+        assert_eq!(lots[1].title, "Lot L-8");
+        assert!(lots[0].sub.contains("50.00 THB"), "{}", lots[0].sub);
+        assert!(lots[1].sub.contains("40.00 THB"), "{}", lots[1].sub);
+        assert_eq!(lots[0].tag, "6.25 THB");
+        let events = landed_event_rows(&detail.events);
+        assert_eq!(events[0].title, "cost submitted");
+        assert_eq!(events[0].sub, "Freight received");
+        assert_eq!(events[0].tag, "2025-12-17 19:33");
+        assert_eq!(events[1].tag, "");
+        let empty = LandedCostDetail {
+            cost: landed("posted"),
+            lines: Vec::new(),
+            lots: Vec::new(),
+            events: Vec::new(),
+        };
+        assert!(landed_line_rows(&empty).is_empty());
+        assert!(landed_lot_rows(&empty).is_empty());
+        assert!(landed_event_rows(&empty.events).is_empty());
+    }
+
+    #[test]
+    fn landed_cost_record_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(LandedGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_landed_record_texts(LandedRecordProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "cost-1".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            forbidden_texts
+                .iter()
+                .any(|text| text.contains("permission")),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Allocation"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "LC-1"),
+            "{forbidden_texts:?}"
+        );
+        let denied_port: Arc<dyn SupplyPort> =
+            Arc::new(LandedGatePort(SupplyError::Unauthorized));
+        let denied_texts = render_landed_record_texts(LandedRecordProps {
+            port: Port(denied_port),
+            holding_slug: "acme".to_owned(),
+            id: "cost-1".to_owned(),
+        });
+        assert!(
+            denied_texts.iter().any(|text| text == "Sign-in required"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "LC-1"),
+            "{denied_texts:?}"
+        );
+    }
+
+    struct LandedDetailPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for LandedDetailPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_landed_cost_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<LandedCostDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct LandedSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn landed_section_root(props: LandedSectionProps) -> Element {
+        LandedCostRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_landed_section_texts(props: LandedSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(landed_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn landed_record_section_selection_and_scope() {
+        assert_eq!(landed_section(""), Some("overview"));
+        assert_eq!(landed_section("overview"), Some("overview"));
+        assert_eq!(landed_section("history"), None);
+        assert_eq!(landed_section("Overview"), None);
+        assert_eq!(landed_section(" overview"), None);
+        assert_eq!(landed_section("bogus"), None);
+        assert!(landed_section_ok("overview"));
+        assert!(!landed_section_ok(""));
+        assert!(!landed_section_ok("history"));
+        assert!(!landed_section_ok("Overview"));
+        let denied: (String, Result<Option<LandedCostDetail>, SupplyError>) =
+            ("cost-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "cost-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "cost-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "cost-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn landed_record_history_skips_detail_fetch() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(LandedDetailPort(history_calls.clone()));
+        let history_texts = render_landed_section_texts(LandedSectionProps {
+            port: Port(history_port),
+            holding_slug: "acme".to_owned(),
+            id: "cost-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Landed cost section not found"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(LandedDetailPort(overview_calls.clone()));
+        let overview_texts = render_landed_section_texts(LandedSectionProps {
+            port: Port(overview_port),
+            holding_slug: "acme".to_owned(),
+            id: "cost-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts
+                .iter()
+                .any(|text| text == "Landed cost not found"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn landed_record_section_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(LandedGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_landed_section_texts(LandedSectionProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "cost-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "LC-1"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(LandedGatePort(SupplyError::Forbidden));
+        let bad_section_texts = render_landed_section_texts(LandedSectionProps {
+            port: Port(bad_section_port),
+            holding_slug: "acme".to_owned(),
+            id: "cost-1".to_owned(),
+            section: "bogus".to_owned(),
+        });
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Landed cost section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+    }
+
+    struct BillGatePort(SupplyError);
+
+    impl SupplyPort for BillGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_bill_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<BillDetail>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    struct BillDetailPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for BillDetailPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_bill_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<BillDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct BillSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn bill_section_root(props: BillSectionProps) -> Element {
+        BillRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_bill_section_texts(props: BillSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(bill_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn bill_record_section_selection_and_scope() {
+        assert_eq!(bill_section(""), Some("overview"));
+        assert_eq!(bill_section("overview"), Some("overview"));
+        assert_eq!(bill_section("history"), None);
+        assert_eq!(bill_section("Overview"), None);
+        assert_eq!(bill_section(" overview"), None);
+        assert_eq!(bill_section("bogus"), None);
+        assert!(bill_section_ok("overview"));
+        assert!(!bill_section_ok(""));
+        assert!(!bill_section_ok("history"));
+        assert!(!bill_section_ok("Overview"));
+        let denied: (String, Result<Option<BillDetail>, SupplyError>) =
+            ("bill-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "bill-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "bill-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "bill-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn bill_record_history_skips_detail_fetch() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(BillDetailPort(history_calls.clone()));
+        let history_texts = render_bill_section_texts(BillSectionProps {
+            port: Port(history_port),
+            holding_slug: "acme".to_owned(),
+            id: "bill-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Supplier bill section not found"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(BillDetailPort(overview_calls.clone()));
+        let overview_texts = render_bill_section_texts(BillSectionProps {
+            port: Port(overview_port),
+            holding_slug: "acme".to_owned(),
+            id: "bill-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts
+                .iter()
+                .any(|text| text == "Bill not found"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn bill_record_section_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(BillGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_bill_section_texts(BillSectionProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "bill-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "INV-900"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(BillGatePort(SupplyError::Forbidden));
+        let bad_section_texts = render_bill_section_texts(BillSectionProps {
+            port: Port(bad_section_port),
+            holding_slug: "acme".to_owned(),
+            id: "bill-1".to_owned(),
+            section: "bogus".to_owned(),
+        });
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Supplier bill section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+    }
+
+    struct TransferGatePort(SupplyError);
+
+    impl SupplyPort for TransferGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_transfer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Transfer>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    struct TransferDetailPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for TransferDetailPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_transfer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Transfer>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct TransferSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn transfer_section_root(props: TransferSectionProps) -> Element {
+        TransferRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_transfer_section_texts(props: TransferSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(transfer_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn transfer_record_section_selection_and_scope() {
+        assert_eq!(transfer_section(""), Some("overview"));
+        assert_eq!(transfer_section("overview"), Some("overview"));
+        assert_eq!(transfer_section("history"), None);
+        assert_eq!(transfer_section("Overview"), None);
+        assert_eq!(transfer_section(" overview"), None);
+        assert_eq!(transfer_section("bogus"), None);
+        assert!(transfer_section_ok("overview"));
+        assert!(!transfer_section_ok(""));
+        assert!(!transfer_section_ok("history"));
+        assert!(!transfer_section_ok("Overview"));
+        let denied: (String, Result<Option<Transfer>, SupplyError>) =
+            ("tr-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "tr-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "tr-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "tr-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn transfer_record_history_skips_detail_fetch() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(TransferDetailPort(history_calls.clone()));
+        let history_texts = render_transfer_section_texts(TransferSectionProps {
+            port: Port(history_port),
+            holding_slug: "acme".to_owned(),
+            id: "tr-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Warehouse transfer section not found"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(TransferDetailPort(overview_calls.clone()));
+        let overview_texts = render_transfer_section_texts(TransferSectionProps {
+            port: Port(overview_port),
+            holding_slug: "acme".to_owned(),
+            id: "tr-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts
+                .iter()
+                .any(|text| text == "Warehouse transfer not found"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn transfer_record_section_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(TransferGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_transfer_section_texts(TransferSectionProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "tr-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts
+                .iter()
+                .any(|text| text == "Warehouse transfer not found"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(TransferGatePort(SupplyError::Forbidden));
+        let bad_section_texts = render_transfer_section_texts(TransferSectionProps {
+            port: Port(bad_section_port),
+            holding_slug: "acme".to_owned(),
+            id: "tr-1".to_owned(),
+            section: "bogus".to_owned(),
+        });
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Warehouse transfer section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+    }
+
+    struct TransitGatePort(SupplyError);
+
+    impl SupplyPort for TransitGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_transit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    struct TransitDetailPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for TransitDetailPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_transit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct TransitSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn transit_section_root(props: TransitSectionProps) -> Element {
+        TransitRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_transit_section_texts(props: TransitSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(transit_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn transit_record_section_selection_and_scope() {
+        assert_eq!(transit_section(""), Some("overview"));
+        assert_eq!(transit_section("overview"), Some("overview"));
+        assert_eq!(transit_section("history"), None);
+        assert_eq!(transit_section("Overview"), None);
+        assert_eq!(transit_section(" overview"), None);
+        assert_eq!(transit_section("bogus"), None);
+        assert!(transit_section_ok("overview"));
+        assert!(!transit_section_ok(""));
+        assert!(!transit_section_ok("history"));
+        assert!(!transit_section_ok("Overview"));
+        let denied: (String, Result<Option<TransitDetail>, SupplyError>) =
+            ("transit-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "transit-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "transit-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "transit-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn transit_record_history_skips_detail_fetch() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(TransitDetailPort(history_calls.clone()));
+        let history_texts = render_transit_section_texts(TransitSectionProps {
+            port: Port(history_port),
+            holding_slug: "acme".to_owned(),
+            id: "transit-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Stock in transit section not found"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(TransitDetailPort(overview_calls.clone()));
+        let overview_texts = render_transit_section_texts(TransitSectionProps {
+            port: Port(overview_port),
+            holding_slug: "acme".to_owned(),
+            id: "transit-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts
+                .iter()
+                .any(|text| text == "Transport record not found"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn transit_record_section_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(TransitGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_transit_section_texts(TransitSectionProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "transit-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts
+                .iter()
+                .any(|text| text == "Transport record not found"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(TransitGatePort(SupplyError::Forbidden));
+        let bad_section_texts = render_transit_section_texts(TransitSectionProps {
+            port: Port(bad_section_port),
+            holding_slug: "acme".to_owned(),
+            id: "transit-1".to_owned(),
+            section: "bogus".to_owned(),
+        });
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Stock in transit section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+    }
+
+    struct RfqGatePort(SupplyError);
+
+    impl SupplyPort for RfqGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_rfq_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<RfqDetail>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    struct RfqDetailPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for RfqDetailPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_rfq_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<RfqDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RfqSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn rfq_section_root(props: RfqSectionProps) -> Element {
+        RfqRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_rfq_section_texts(props: RfqSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(rfq_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rfq_record_section_selection_and_scope() {
+        assert_eq!(rfq_section(""), Some("overview"));
+        assert_eq!(rfq_section("overview"), Some("overview"));
+        assert_eq!(rfq_section("history"), None);
+        assert_eq!(rfq_section("Overview"), None);
+        assert_eq!(rfq_section(" overview"), None);
+        assert_eq!(rfq_section("bogus"), None);
+        assert!(rfq_section_ok("overview"));
+        assert!(!rfq_section_ok(""));
+        assert!(!rfq_section_ok("history"));
+        assert!(!rfq_section_ok("Overview"));
+        let denied: (String, Result<Option<RfqDetail>, SupplyError>) =
+            ("rfq-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "rfq-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "rfq-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "rfq-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn rfq_record_history_skips_detail_fetch() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(RfqDetailPort(history_calls.clone()));
+        let history_texts = render_rfq_section_texts(RfqSectionProps {
+            port: Port(history_port),
+            holding_slug: "acme".to_owned(),
+            id: "rfq-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Request for quotation section not found"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(RfqDetailPort(overview_calls.clone()));
+        let overview_texts = render_rfq_section_texts(RfqSectionProps {
+            port: Port(overview_port),
+            holding_slug: "acme".to_owned(),
+            id: "rfq-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts
+                .iter()
+                .any(|text| text == "Request not found"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn rfq_record_section_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(RfqGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_rfq_section_texts(RfqSectionProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "rfq-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Request not found"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(RfqGatePort(SupplyError::Forbidden));
+        let bad_section_texts = render_rfq_section_texts(RfqSectionProps {
+            port: Port(bad_section_port),
+            holding_slug: "acme".to_owned(),
+            id: "rfq-1".to_owned(),
+            section: "bogus".to_owned(),
+        });
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Request for quotation section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+    }
+
     #[test]
     fn scope_key_changes_with_port_slug_and_record() {
         let first: Arc<dyn SupplyPort> = Arc::new(ScopePort);
@@ -22617,6 +25460,21 @@ mod tests {
         ));
         let pending: Option<(String, Result<Option<String>, SupplyError>)> = None;
         assert!(matches!(scoped_view(pending.as_ref(), "bill-1"), View::Wait));
+    }
+
+    #[test]
+    fn tile_retry_only_for_retryable_failures() {
+        assert!(tile_retry::<String>(&View::Fail(&SupplyError::Unavailable(
+            "down".to_owned()
+        ))));
+        assert!(tile_retry::<String>(&View::Fail(&SupplyError::Unauthorized)));
+        assert!(tile_retry::<String>(&View::Fail(&SupplyError::Forbidden)));
+        assert!(!tile_retry::<String>(&View::Fail(&SupplyError::NotFound)));
+        assert!(!tile_retry::<String>(&View::Fail(&SupplyError::Invalid(
+            "bad".to_owned()
+        ))));
+        assert!(!tile_retry::<String>(&View::<String>::Wait));
+        assert!(!tile_retry(&View::Ready(&"ready".to_owned())));
     }
 
     #[test]
@@ -22670,6 +25528,32 @@ mod tests {
             ..detail
         };
         assert!(!count_ready(&held));
+    }
+
+    #[test]
+    fn count_detail_scope_isolates_port_and_selection() {
+        let first: Arc<dyn SupplyPort> =
+            Arc::new(CountDetailPort(Arc::new(AtomicUsize::new(0))));
+        let second: Arc<dyn SupplyPort> =
+            Arc::new(CountDetailPort(Arc::new(AtomicUsize::new(0))));
+        let tag = count_detail_scope(&first, "count-1");
+        assert_eq!(tag, count_detail_scope(&first, "count-1"));
+        assert_ne!(tag, count_detail_scope(&second, "count-1"));
+        assert_ne!(tag, count_detail_scope(&first, "count-2"));
+        let denied: (String, Result<Option<StockCountDetail>, SupplyError>) =
+            (tag.clone(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), &count_detail_scope(&second, "count-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), &count_detail_scope(&first, "count-2")),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), &tag),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
     }
 
     #[test]
@@ -22737,6 +25621,612 @@ mod tests {
                 .iter()
                 .any(|text| text == "Stock count not found"),
             "{overview_texts:?}"
+        );
+    }
+
+    struct MovDetailPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for MovDetailPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_movement<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Movement>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct MovementSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn movement_section_root(props: MovementSectionProps) -> Element {
+        MovementRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_movement_texts(props: MovementSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(movement_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn movement_record_section_selection_and_scope() {
+        assert_eq!(movement_section(""), Some("overview"));
+        assert_eq!(movement_section("overview"), Some("overview"));
+        assert_eq!(movement_section("history"), None);
+        assert_eq!(movement_section("Overview"), None);
+        assert_eq!(movement_section(" overview"), None);
+        assert_eq!(movement_section("bogus"), None);
+        assert!(movement_section_ok("overview"));
+        assert!(!movement_section_ok(""));
+        assert!(!movement_section_ok("history"));
+        assert!(!movement_section_ok("Overview"));
+        let denied: (String, Result<Option<Movement>, SupplyError>) =
+            ("mov-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "mov-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "mov-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "mov-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn movement_record_bad_section_skips_detail_fetch() {
+        let bad_calls = Arc::new(AtomicUsize::new(0));
+        let bad_port: Arc<dyn SupplyPort> = Arc::new(MovDetailPort(bad_calls.clone()));
+        let bad_texts = render_movement_texts(MovementSectionProps {
+            port: Port(bad_port),
+            holding_slug: "acme".to_owned(),
+            id: "mov-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(bad_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            bad_texts
+                .iter()
+                .any(|text| text == "Inventory movement section not found"),
+            "{bad_texts:?}"
+        );
+        let ok_calls = Arc::new(AtomicUsize::new(0));
+        let ok_port: Arc<dyn SupplyPort> = Arc::new(MovDetailPort(ok_calls.clone()));
+        let ok_texts = render_movement_texts(MovementSectionProps {
+            port: Port(ok_port),
+            holding_slug: "acme".to_owned(),
+            id: "mov-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            ok_calls.load(Ordering::SeqCst) >= 1,
+            "{ok_texts:?}"
+        );
+        assert!(
+            ok_texts
+                .iter()
+                .any(|text| text == "Inventory movement not found"),
+            "{ok_texts:?}"
+        );
+    }
+
+    struct CountGatePort(SupplyError);
+
+    impl SupplyPort for CountGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_stock_count_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<StockCountDetail>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[test]
+    fn count_record_section_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(CountGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_count_texts(CountSectionProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "count-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "SC-1"),
+            "{forbidden_texts:?}"
+        );
+        let signed_out_port: Arc<dyn SupplyPort> =
+            Arc::new(CountGatePort(SupplyError::Unauthorized));
+        let signed_out_texts = render_count_texts(CountSectionProps {
+            port: Port(signed_out_port),
+            holding_slug: "acme".to_owned(),
+            id: "count-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            signed_out_texts.iter().any(|text| text == "Sign-in required"),
+            "{signed_out_texts:?}"
+        );
+        assert!(
+            !signed_out_texts.iter().any(|text| text == "SC-1"),
+            "{signed_out_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(CountGatePort(SupplyError::Forbidden));
+        let bad_section_texts = render_count_texts(CountSectionProps {
+            port: Port(bad_section_port),
+            holding_slug: "acme".to_owned(),
+            id: "count-1".to_owned(),
+            section: "bogus".to_owned(),
+        });
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Stock count section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+    }
+
+    struct ReorderListPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for ReorderListPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_reorder_policies<'a>(&'a self) -> Fut<'a, ReorderPage> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(ReorderPage { items: Vec::new() }) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ReorderSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn reorder_section_root(props: ReorderSectionProps) -> Element {
+        ReorderPolicyRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_reorder_texts(props: ReorderSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(reorder_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn reorder_record_section_selection_and_scope() {
+        assert_eq!(reorder_section(""), Some("overview"));
+        assert_eq!(reorder_section("overview"), Some("overview"));
+        assert_eq!(reorder_section("history"), None);
+        assert_eq!(reorder_section("Overview"), None);
+        assert_eq!(reorder_section(" overview"), None);
+        assert_eq!(reorder_section("bogus"), None);
+        assert!(reorder_section_ok("overview"));
+        assert!(!reorder_section_ok(""));
+        assert!(!reorder_section_ok("history"));
+        assert!(!reorder_section_ok("Overview"));
+        let denied: (String, Result<Option<ReorderPolicy>, SupplyError>) =
+            ("reorder-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "reorder-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "reorder-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "reorder-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn reorder_record_history_skips_fetch_and_overview_fetches() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(ReorderListPort(history_calls.clone()));
+        let history_texts = render_reorder_texts(ReorderSectionProps {
+            port: Port(history_port),
+            holding_slug: "acme".to_owned(),
+            id: "reorder-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Reorder policy section not found"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(ReorderListPort(overview_calls.clone()));
+        let overview_texts = render_reorder_texts(ReorderSectionProps {
+            port: Port(overview_port),
+            holding_slug: "acme".to_owned(),
+            id: "reorder-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts
+                .iter()
+                .any(|text| text == "Reorder policy not found"),
+            "{overview_texts:?}"
+        );
+    }
+
+    struct StockPosPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for StockPosPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_availability_detail<'a>(
+            &'a self,
+            warehouse_id: &'a str,
+            product_id: &'a str,
+        ) -> Fut<'a, Option<Availability>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(Some(Availability {
+                    warehouse_id: warehouse_id.to_owned(),
+                    product_id: product_id.to_owned(),
+                    sku: "SKU-POS-1".to_owned(),
+                    name: "Widget".to_owned(),
+                    unit: "pcs".to_owned(),
+                    tracking_mode: "none".to_owned(),
+                    warehouse_name: "Main".to_owned(),
+                    quantity_milli: 5000,
+                    reserved_milli: 1000,
+                    quarantined_milli: 0,
+                    in_transit_milli: 0,
+                    value_minor: 2500,
+                    version: 3,
+                    available_milli: 4000,
+                }))
+            })
+        }
+    }
+
+    struct StockPosGatePort(SupplyError);
+
+    impl SupplyPort for StockPosGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_availability_detail<'a>(
+            &'a self,
+            _warehouse_id: &'a str,
+            _product_id: &'a str,
+        ) -> Fut<'a, Option<Availability>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct StockPosSectionProps {
+        port: Port,
+        holding_slug: String,
+        warehouse_id: String,
+        product_id: String,
+        section: String,
+    }
+
+    fn stock_pos_section_root(props: StockPosSectionProps) -> Element {
+        StockPositionRecordSection(
+            props.port.0,
+            props.holding_slug,
+            props.warehouse_id,
+            props.product_id,
+            props.section,
+        )
+    }
+
+    fn render_stock_pos_texts(props: StockPosSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(stock_pos_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn stock_pos_props(port: Arc<dyn SupplyPort>, section: &str) -> StockPosSectionProps {
+        StockPosSectionProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+            warehouse_id: "warehouse-1".to_owned(),
+            product_id: "product-1".to_owned(),
+            section: section.to_owned(),
+        }
+    }
+
+    #[test]
+    fn stock_position_record_section_selection_and_scope() {
+        assert_eq!(stock_position_section(""), Some("overview"));
+        assert_eq!(stock_position_section("overview"), Some("overview"));
+        assert_eq!(stock_position_section("history"), None);
+        assert_eq!(stock_position_section("Overview"), None);
+        assert_eq!(stock_position_section(" overview"), None);
+        assert_eq!(stock_position_section("bogus"), None);
+        assert!(stock_position_section_ok("overview"));
+        assert!(!stock_position_section_ok(""));
+        assert!(!stock_position_section_ok("history"));
+        assert!(!stock_position_section_ok("Overview"));
+        let denied: (String, Result<Option<Availability>, SupplyError>) = (
+            "warehouse-1\u{1f}product-1\u{1f}overview".to_owned(),
+            Err(SupplyError::Forbidden),
+        );
+        assert!(matches!(
+            scoped_view(Some(&denied), "warehouse-1\u{1f}product-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "warehouse-2\u{1f}product-1\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "warehouse-1\u{1f}product-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "warehouse-1\u{1f}product-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn stock_position_record_history_skips_fetch_and_overview_allows() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(StockPosPort(history_calls.clone()));
+        let history_texts =
+            render_stock_pos_texts(stock_pos_props(history_port, "history"));
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Stock position section not found"),
+            "{history_texts:?}"
+        );
+        assert!(
+            !history_texts.iter().any(|text| text == "SKU-POS-1"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(StockPosPort(overview_calls.clone()));
+        let overview_texts =
+            render_stock_pos_texts(stock_pos_props(overview_port, "overview"));
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts.iter().any(|text| text == "SKU-POS-1"),
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts.iter().any(|text| text == "Widget"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn stock_position_record_section_denied_and_failure_show_no_detail() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(StockPosGatePort(SupplyError::Forbidden));
+        let forbidden_texts =
+            render_stock_pos_texts(stock_pos_props(forbidden_port, "overview"));
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "SKU-POS-1"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(StockPosGatePort(SupplyError::Forbidden));
+        let bad_section_texts =
+            render_stock_pos_texts(stock_pos_props(bad_section_port, "bogus"));
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Stock position section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+        let failure_port: Arc<dyn SupplyPort> = Arc::new(StockPosGatePort(
+            SupplyError::Unavailable("stock service unavailable".into()),
+        ));
+        let failure_texts =
+            render_stock_pos_texts(stock_pos_props(failure_port, "overview"));
+        assert!(
+            failure_texts
+                .iter()
+                .any(|text| text.contains("stock service unavailable")),
+            "{failure_texts:?}"
+        );
+        assert!(
+            failure_texts.iter().any(|text| text == "Try again"),
+            "{failure_texts:?}"
+        );
+        assert!(
+            !failure_texts.iter().any(|text| text == "SKU-POS-1"),
+            "{failure_texts:?}"
         );
     }
 
@@ -22860,6 +26350,976 @@ mod tests {
         assert!(
             !denied_texts.iter().any(|text| text == "Stock on hand"),
             "{denied_texts:?}"
+        );
+    }
+
+    #[test]
+    fn inventory_quality_home_failure_shows_recovery() {
+        let failure_port: Arc<dyn SupplyPort> = Arc::new(InventoryQualityGatePort(
+            SupplyError::Unavailable("inventory service unavailable".into()),
+        ));
+        let failure_texts = render_inventory_quality_texts(InventoryQualityProps {
+            port: Port(failure_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            failure_texts
+                .iter()
+                .any(|text| text.contains("inventory service unavailable")),
+            "{failure_texts:?}"
+        );
+        assert!(
+            failure_texts.iter().any(|text| text == "Try again"),
+            "{failure_texts:?}"
+        );
+        assert!(
+            !failure_texts.iter().any(|text| text == "Stock on hand"),
+            "{failure_texts:?}"
+        );
+        assert!(
+            !failure_texts.iter().any(|text| text == "No permission"),
+            "{failure_texts:?}"
+        );
+        assert!(
+            !failure_texts.iter().any(|text| text == "Sign-in required"),
+            "{failure_texts:?}"
+        );
+    }
+
+    #[test]
+    fn purchasing_pages_carry_purchasing_segments() {
+        let pages = purchasing_pages();
+        assert_eq!(
+            pages.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "orders",
+                "suppliers",
+                "rfqs",
+                "supplier-bills",
+                "landed-costs",
+                "setup/posting"
+            ]
+        );
+        assert_eq!(pages[0].title, "Purchase orders");
+        assert_eq!(pages[0].sub, "purchasing/orders");
+        assert_eq!(pages[5].title, "Posting setup");
+        assert_eq!(pages[5].sub, "purchasing/setup/posting");
+        assert!(pages.iter().all(|row| row.tag.is_empty()));
+    }
+
+    struct PurchasingGatePort(SupplyError);
+
+    impl SupplyPort for PurchasingGatePort {
+        fn list_rfqs<'a>(&'a self) -> crate::port::Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> crate::port::Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_purchase_orders<'a>(&'a self) -> crate::port::Fut<'a, PurchaseOrderPage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct PurchasingProps {
+        port: Port,
+        holding_slug: String,
+    }
+
+    fn purchasing_root(props: PurchasingProps) -> Element {
+        PurchasingHome(props.port.0, props.holding_slug)
+    }
+
+    fn render_purchasing_texts(props: PurchasingProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(purchasing_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn purchasing_home_denies_without_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(PurchasingGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_purchasing_texts(PurchasingProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            forbidden_texts
+                .iter()
+                .any(|text| text.contains("permission")),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Purchase orders"),
+            "{forbidden_texts:?}"
+        );
+        let denied_port: Arc<dyn SupplyPort> =
+            Arc::new(PurchasingGatePort(SupplyError::Unauthorized));
+        let denied_texts = render_purchasing_texts(PurchasingProps {
+            port: Port(denied_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            denied_texts.iter().any(|text| text == "Sign-in required"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            denied_texts.iter().any(|text| text == SIGN_IN_TEXT),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "Purchase orders"),
+            "{denied_texts:?}"
+        );
+    }
+
+    struct InventoryLotGatePort(SupplyError);
+
+    impl SupplyPort for InventoryLotGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_stock_register<'a>(&'a self) -> Fut<'a, StockRegister> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct InventoryLotRecordProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+    }
+
+    fn inventory_lot_record_root(props: InventoryLotRecordProps) -> Element {
+        InventoryLotRecord(props.port.0, props.holding_slug, props.id)
+    }
+
+    fn render_inventory_lot_record_texts(props: InventoryLotRecordProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(inventory_lot_record_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn inventory_lot_record_denied_shows_no_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(InventoryLotGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_inventory_lot_record_texts(InventoryLotRecordProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+            id: "lot-1".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            forbidden_texts
+                .iter()
+                .any(|text| text.contains("permission")),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Lot code"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Quality held"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text.contains("lot-1")),
+            "{forbidden_texts:?}"
+        );
+        let denied_port: Arc<dyn SupplyPort> =
+            Arc::new(InventoryLotGatePort(SupplyError::Unauthorized));
+        let denied_texts = render_inventory_lot_record_texts(InventoryLotRecordProps {
+            port: Port(denied_port),
+            holding_slug: "acme".to_owned(),
+            id: "lot-1".to_owned(),
+        });
+        assert!(
+            denied_texts.iter().any(|text| text == "Sign-in required"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            denied_texts.iter().any(|text| text == SIGN_IN_TEXT),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "Lot code"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text.contains("lot-1")),
+            "{denied_texts:?}"
+        );
+    }
+
+    struct WarehouseGatePort(SupplyError);
+
+    impl SupplyPort for WarehouseGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn list_warehouses<'a>(&'a self) -> Fut<'a, WarehousePage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct WarehouseListProps {
+        port: Port,
+        holding_slug: String,
+    }
+
+    fn warehouse_list_root(props: WarehouseListProps) -> Element {
+        WarehouseList(props.port.0, props.holding_slug)
+    }
+
+    fn render_warehouse_list_texts(props: WarehouseListProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(warehouse_list_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn warehouse_list_denied_hides_create_form() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(WarehouseGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_warehouse_list_texts(WarehouseListProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            forbidden_texts
+                .iter()
+                .any(|text| text.contains("permission")),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "New warehouse"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Create warehouse"),
+            "{forbidden_texts:?}"
+        );
+        let denied_port: Arc<dyn SupplyPort> =
+            Arc::new(WarehouseGatePort(SupplyError::Unauthorized));
+        let denied_texts = render_warehouse_list_texts(WarehouseListProps {
+            port: Port(denied_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            denied_texts.iter().any(|text| text == "Sign-in required"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            denied_texts.iter().any(|text| text == SIGN_IN_TEXT),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "New warehouse"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "Create warehouse"),
+            "{denied_texts:?}"
+        );
+    }
+
+    #[test]
+    fn warehouse_list_unavailable_keeps_create_form() {
+        assert!(warehouse_create_visible(
+            false,
+            Some(&SupplyError::Unavailable("down".to_owned()))
+        ));
+        assert!(!warehouse_create_visible(
+            false,
+            Some(&SupplyError::Unauthorized)
+        ));
+        assert!(!warehouse_create_visible(false, Some(&SupplyError::Forbidden)));
+        assert!(!warehouse_create_visible(true, None));
+        let port: Arc<dyn SupplyPort> = Arc::new(WarehouseGatePort(SupplyError::Unavailable(
+            "down".to_owned(),
+        )));
+        let texts = render_warehouse_list_texts(WarehouseListProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            texts.iter().any(|text| text == "New warehouse"),
+            "{texts:?}"
+        );
+    }
+
+    struct WarehouseRecordPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for WarehouseRecordPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_warehouses<'a>(&'a self) -> Fut<'a, WarehousePage> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(WarehousePage {
+                    items: vec![warehouse_fixture()],
+                })
+            })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct WarehouseRecordSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn warehouse_record_section_root(props: WarehouseRecordSectionProps) -> Element {
+        WarehouseRecordSection(
+            props.port.0,
+            props.holding_slug,
+            props.id,
+            props.section,
+        )
+    }
+
+    fn render_warehouse_record_texts(props: WarehouseRecordSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(warehouse_record_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn warehouse_record_props(port: Arc<dyn SupplyPort>, section: &str) -> WarehouseRecordSectionProps {
+        WarehouseRecordSectionProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+            id: "warehouse-1".to_owned(),
+            section: section.to_owned(),
+        }
+    }
+
+    #[test]
+    fn warehouse_record_section_selection_and_scope() {
+        assert_eq!(warehouse_section(""), Some("overview"));
+        assert_eq!(warehouse_section("overview"), Some("overview"));
+        assert_eq!(warehouse_section("history"), None);
+        assert_eq!(warehouse_section("Overview"), None);
+        assert_eq!(warehouse_section(" overview"), None);
+        assert_eq!(warehouse_section("bogus"), None);
+        assert!(warehouse_section_ok("overview"));
+        assert!(!warehouse_section_ok(""));
+        assert!(!warehouse_section_ok("history"));
+        assert!(!warehouse_section_ok("Overview"));
+        let denied: (String, Result<WarehousePage, SupplyError>) = (
+            "warehouse-1\u{1f}overview".to_owned(),
+            Err(SupplyError::Forbidden),
+        );
+        assert!(matches!(
+            scoped_view(Some(&denied), "warehouse-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "warehouse-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "warehouse-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn warehouse_record_section_history_skips_fetch_and_overview_allows() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(WarehouseRecordPort(history_calls.clone()));
+        let history_texts =
+            render_warehouse_record_texts(warehouse_record_props(history_port, "history"));
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Warehouse section not found"),
+            "{history_texts:?}"
+        );
+        assert!(
+            !history_texts.iter().any(|text| text == "Main warehouse"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(WarehouseRecordPort(overview_calls.clone()));
+        let overview_texts =
+            render_warehouse_record_texts(warehouse_record_props(overview_port, "overview"));
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts.iter().any(|text| text == "Main warehouse"),
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts.iter().any(|text| text == "WH1"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn warehouse_record_section_denied_and_failure_show_no_detail() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(WarehouseGatePort(SupplyError::Forbidden));
+        let forbidden_texts =
+            render_warehouse_record_texts(warehouse_record_props(forbidden_port, "overview"));
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Main warehouse"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(WarehouseGatePort(SupplyError::Forbidden));
+        let bad_section_texts =
+            render_warehouse_record_texts(warehouse_record_props(bad_section_port, "bogus"));
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Warehouse section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+        let failure_port: Arc<dyn SupplyPort> = Arc::new(WarehouseGatePort(
+            SupplyError::Unavailable("warehouse service unavailable".into()),
+        ));
+        let failure_texts =
+            render_warehouse_record_texts(warehouse_record_props(failure_port, "overview"));
+        assert!(
+            failure_texts
+                .iter()
+                .any(|text| text.contains("warehouse service unavailable")),
+            "{failure_texts:?}"
+        );
+        assert!(
+            failure_texts.iter().any(|text| text == "Try again"),
+            "{failure_texts:?}"
+        );
+        assert!(
+            !failure_texts.iter().any(|text| text == "Main warehouse"),
+            "{failure_texts:?}"
+        );
+    }
+
+    struct ProductRecordPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for ProductRecordPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(ProductPage {
+                    items: vec![product_fixture()],
+                    currency: "THB".to_owned(),
+                })
+            })
+        }
+    }
+
+    struct ProductGatePort(SupplyError);
+
+    impl SupplyPort for ProductGatePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+
+        fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ProductRecordSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn product_record_section_root(props: ProductRecordSectionProps) -> Element {
+        ProductRecordSection(
+            props.port.0,
+            props.holding_slug,
+            props.id,
+            props.section,
+        )
+    }
+
+    fn render_product_record_texts(props: ProductRecordSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(product_record_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn product_record_props(port: Arc<dyn SupplyPort>, section: &str) -> ProductRecordSectionProps {
+        ProductRecordSectionProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+            id: "prod-1".to_owned(),
+            section: section.to_owned(),
+        }
+    }
+
+    #[test]
+    fn product_record_section_selection_and_scope() {
+        assert_eq!(product_section(""), Some("overview"));
+        assert_eq!(product_section("overview"), Some("overview"));
+        assert_eq!(product_section("history"), None);
+        assert_eq!(product_section("Overview"), None);
+        assert_eq!(product_section(" overview"), None);
+        assert_eq!(product_section("bogus"), None);
+        assert!(product_section_ok("overview"));
+        assert!(!product_section_ok(""));
+        assert!(!product_section_ok("history"));
+        assert!(!product_section_ok("Overview"));
+        let denied: (String, Result<ProductPage, SupplyError>) = (
+            "prod-1\u{1f}overview".to_owned(),
+            Err(SupplyError::Forbidden),
+        );
+        assert!(matches!(
+            scoped_view(Some(&denied), "prod-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "prod-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "prod-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn product_record_section_history_skips_fetch_and_overview_allows() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(ProductRecordPort(history_calls.clone()));
+        let history_texts =
+            render_product_record_texts(product_record_props(history_port, "history"));
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Product section not found"),
+            "{history_texts:?}"
+        );
+        assert!(
+            !history_texts.iter().any(|text| text == "Widget"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(ProductRecordPort(overview_calls.clone()));
+        let overview_texts =
+            render_product_record_texts(product_record_props(overview_port, "overview"));
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts.iter().any(|text| text == "Widget"),
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts.iter().any(|text| text == "AB-1"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn product_record_section_denied_and_failure_show_no_detail() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(ProductGatePort(SupplyError::Forbidden));
+        let forbidden_texts =
+            render_product_record_texts(product_record_props(forbidden_port, "overview"));
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Widget"),
+            "{forbidden_texts:?}"
+        );
+        let bad_section_port: Arc<dyn SupplyPort> =
+            Arc::new(ProductGatePort(SupplyError::Forbidden));
+        let bad_section_texts =
+            render_product_record_texts(product_record_props(bad_section_port, "bogus"));
+        assert!(
+            bad_section_texts
+                .iter()
+                .any(|text| text == "Product section not found"),
+            "{bad_section_texts:?}"
+        );
+        assert!(
+            !bad_section_texts.iter().any(|text| text == "No permission"),
+            "{bad_section_texts:?}"
+        );
+        let failure_port: Arc<dyn SupplyPort> = Arc::new(ProductGatePort(
+            SupplyError::Unavailable("product service unavailable".into()),
+        ));
+        let failure_texts =
+            render_product_record_texts(product_record_props(failure_port, "overview"));
+        assert!(
+            failure_texts
+                .iter()
+                .any(|text| text.contains("product service unavailable")),
+            "{failure_texts:?}"
+        );
+        assert!(
+            failure_texts.iter().any(|text| text == "Try again"),
+            "{failure_texts:?}"
+        );
+        assert!(
+            !failure_texts.iter().any(|text| text == "Widget"),
+            "{failure_texts:?}"
+        );
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ProductListProps {
+        port: Port,
+        holding_slug: String,
+    }
+
+    fn product_list_root(props: ProductListProps) -> Element {
+        ProductList(props.port.0, props.holding_slug)
+    }
+
+    fn render_product_list_texts(props: ProductListProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(product_list_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn product_list_denied_hides_create_form() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(ProductGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_product_list_texts(ProductListProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            forbidden_texts
+                .iter()
+                .any(|text| text.contains("permission")),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "New product"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Create product"),
+            "{forbidden_texts:?}"
+        );
+        let denied_port: Arc<dyn SupplyPort> =
+            Arc::new(ProductGatePort(SupplyError::Unauthorized));
+        let denied_texts = render_product_list_texts(ProductListProps {
+            port: Port(denied_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            denied_texts.iter().any(|text| text == "Sign-in required"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            denied_texts.iter().any(|text| text == SIGN_IN_TEXT),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "New product"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "Create product"),
+            "{denied_texts:?}"
+        );
+    }
+
+    #[test]
+    fn product_list_unavailable_keeps_create_form() {
+        assert!(product_create_visible(
+            false,
+            Some(&SupplyError::Unavailable("down".to_owned()))
+        ));
+        assert!(!product_create_visible(
+            false,
+            Some(&SupplyError::Unauthorized)
+        ));
+        assert!(!product_create_visible(false, Some(&SupplyError::Forbidden)));
+        assert!(!product_create_visible(true, None));
+        let port: Arc<dyn SupplyPort> = Arc::new(ProductGatePort(SupplyError::Unavailable(
+            "down".to_owned(),
+        )));
+        let texts = render_product_list_texts(ProductListProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            texts.iter().any(|text| text == "New product"),
+            "{texts:?}"
         );
     }
 }

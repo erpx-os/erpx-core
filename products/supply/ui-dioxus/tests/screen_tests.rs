@@ -1,31 +1,55 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+use dioxus::prelude::*;
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
     Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
     BillDetail, BillPage, CaptureReceiptRef, CountProductOption,
-    CountStockOption, CountWarehouseOption, Fut, HttpSupplyPort, PromiseDetail, PromiseLine,
-    PromiseOrder, PromiseRecordInput, Rfq, RfqActInput, RfqCreateInput, RfqCreateLine,
+    CountStockOption, CountWarehouseOption, Fut, HttpSupplyPort, LandedCost, LandedCostDetail,
+    LandedCostEvent, LandedCostLine, LandedCostLot, PostingSetupInput, PromiseDetail,
+    PromiseLine,
+    Movement, Product, ProductPage, PromiseOrder, PromiseRecordInput, PurchaseOrderDetail,
+    PurchaseOrderDetailLine, QualityDecision,
+    ReorderPage, ReorderPolicy, Warehouse, WarehousePage, WarehouseSaveInput,
+    QualityDetail, QualityHoldRow, Rfq, RfqActInput,
+    RfqCreateInput, RfqCreateLine,
     RfqCurrentOffer, RfqDetail, RfqDetailLine, RfqOfferInput, RfqOfferLineInput, RfqPage,
-    RfqSupplierOption, RfqTransitionInput, StockCount, StockCountDetail, StockCountOptions,
-    StockCountSaveInput, SupplyError, SupplyPort, Transit, TransitActInput, TransitCancelInput,
+    RfqSupplierOption, RfqTransitionInput, StockCount, StockCountDetail, StockCountLine,
+    StockCountOptions,
+    StockCountPageQuery,
+    StockCountSaveInput, StockRegister, StockRegisterCount, StockRegisterLot, StockRegisterTotals,
+    Supplier, SupplierSaveInput, SupplyError, SupplyPort, Transit, TransitActInput, TransitCancelInput,
     TransitDetail, TransitDispatchInput, TransitEvent, TransitLine, TransitLossDecisionInput,
     TransitLossInput, TransitLot, TransitLotAllocationInput, TransitPage, TransitReceiveInput,
     TransitReceiveLineInput, Transfer, TransferLotOption, TransferOptions, TransferSaveAllocation,
     TransferSaveInput, TransferSaveLine, TransferStockOption, TransferTransitionInput,
 };
 use erpx_supply_product_ui::screens::{
-    BillCaptureLineDraft, CountSaveLineDraft, bill_rows, capture_input, capture_problems,
+    BillCaptureLineDraft, BillRecord, BillRecordSection, CountSaveLineDraft, InventoryLotRecord,
+    LandedCostRecord, LandedCostRecordSection, MovementRecord, MovementRecordSection,
+    ProductList, ProductRecord,
+    ProductRecordSection, PurchaseOrderRecord, QualityHoldRecord, ReorderPolicyRecord,
+    ReorderPolicyRecordSection, RfqRecord, RfqRecordSection, StockCountRecord,
+    StockCountRecordSection, StockPositionRecord, StockPositionRecordSection,
+    TransitRecord, TransferRecord, WarehouseRecord, WarehouseRecordSection,
+    bill_rows, capture_input,
+    capture_problems,
     capture_replay_held, count_input, count_problems, count_ready, count_save_input,
     count_save_problems, count_save_ready, create_input, create_problems, current_offer_options,
-    decide_input, decide_problems, decide_ready, decide_replay_held, error_line, money,
-    next_count_status, product_by_id, product_rows, promise_input, promise_problems,
+    decide_action_for, decide_actions, decide_blocked_note, decide_input, decide_problems,
+    decide_ready, decide_replay_held, decide_variance_visible, error_line, landed_ready,
+    landed_rows, money,
+    next_count_status, posting_ready, product_by_id, product_rows, promise_input, promise_problems,
     promise_ready, promise_replay_held,
     retryable, rfq_actions, rfq_act_replay_held, rfq_offer_input, rfq_offer_line_label,
     rfq_offer_problems, rfq_offer_ready, rfq_rows, rfq_transition_input, rfq_transition_problems,
-    scope_key, stock_row, supplier_options, tax_bps_of, transfer_actions, transfer_input,
+    filter_suppliers, scope_key, stock_row, supplier_by_id, supplier_options, supplier_rows,
+    warehouse_replay_held,
+    tax_bps_of, transfer_actions, transfer_input,
     transfer_lot_options,
     transfer_problems, transfer_product_options, transfer_ready, transfer_rows, transfer_save_input,
     transfer_save_problems, transfer_source_options, transfer_warehouse_options,
@@ -128,6 +152,77 @@ impl Transport for Rec {
             }),
             Err(message) => Err(message.clone()),
         }
+    }
+}
+
+#[derive(Clone)]
+struct SeqRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
+}
+
+impl SeqRec {
+    fn new(replies: Vec<(u16, String)>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn next(&self) -> Result<TransportResponse, String> {
+        let reply = self
+            .replies
+            .lock()
+            .expect("replies lock")
+            .pop_front()
+            .ok_or_else(|| "no queued reply".to_owned())?;
+        Ok(TransportResponse {
+            status: reply.0,
+            body: reply.1,
+        })
+    }
+}
+
+impl Transport for SeqRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.next()
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.next()
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.next()
     }
 }
 
@@ -308,6 +403,25 @@ fn http(transport: Rec) -> HttpSupplyPort<Rec> {
         transport,
     )
     .with_context(ctx())
+}
+
+fn seq_http(transport: SeqRec) -> HttpSupplyPort<SeqRec> {
+    HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn rfq_detail_body(id: &str) -> String {
+    format!(
+        r#"{{"data":{{"rfq":{{"id":"{id}","title":"New chairs quote","status":"collecting","currency":"THB","needed_date":"2027-02-01","version":1}},"lines":[],"offers":[],"offerLines":[],"events":[],"current":[],"sourceBlocked":false,"canPrepare":true,"canApprove":false,"canCancel":true}}}}"#
+    )
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -560,10 +674,13 @@ fn signed_in_stamps_present_once_on_read_and_write() {
         "Demand from facilities team",
         &lines,
     );
-    let write_rec = Rec::new(
-        201,
-        r#"{"data":{"id":"rfq-supply-rfq-stamp-key-1","version":1}}"#,
-    );
+    let write_rec = SeqRec::new(vec![
+        (
+            201,
+            r#"{"data":{"id":"rfq-supply-rfq-stamp-key-1","version":1}}"#.to_owned(),
+        ),
+        (200, rfq_detail_body("rfq-supply-rfq-stamp-key-1")),
+    ]);
     let write_port = HttpSupplyPort::new(
         "http://127.0.0.1:4100",
         "acme",
@@ -573,8 +690,15 @@ fn signed_in_stamps_present_once_on_read_and_write() {
     .with_context(stamped_ctx());
     run(write_port.create_rfq(&input, "supply-rfq-stamp-key-1")).expect("created rfq");
     let write_calls = write_rec.calls();
-    assert_eq!(write_calls.len(), 1);
+    assert_eq!(write_calls.len(), 2);
+    assert!(write_calls[0].0.starts_with("POST "));
+    assert_eq!(write_calls[1].0, "GET");
+    assert_eq!(
+        write_calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq-supply-rfq-stamp-key-1"
+    );
     assert_signed_in_stamps(&write_calls[0].2);
+    assert_signed_in_stamps(&write_calls[1].2);
 }
 
 #[test]
@@ -633,7 +757,7 @@ fn plain_404_surfaces_stay_errors_not_none() {
         SupplyError::NotFound
     );
     assert_eq!(
-        run(plain().list_stock_counts()).expect_err("counts plain 404"),
+        run(plain().list_stock_counts(&StockCountPageQuery::default())).expect_err("counts plain 404"),
         SupplyError::NotFound
     );
     assert_eq!(
@@ -1122,6 +1246,38 @@ fn http_get_stock_count_detail_parse_and_url() {
 }
 
 #[test]
+fn http_get_stock_count_detail_allowed_then_wrong_id_rejected() {
+    let allowed = r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB"},"lines":[{"product_id":"prod1","description":"Chairs","unit":"pcs","snapshot_quantity_milli":10000,"counted_quantity_milli":9000,"snapshot_value_minor":600,"counted_value_minor":540}],"lotLines":[],"history":[],"decisions":[]}}"#.to_owned();
+    let wrong = allowed.replace("\"id\":\"cnt1\"", "\"id\":\"cnt-other\"");
+    let rec = SeqRec::new(vec![(200, allowed), (200, wrong)]);
+    let port = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let got = run(port.get_stock_count_detail("cnt1")).expect("allowed count detail");
+    assert_eq!(got.expect("some detail").count.id, "cnt1");
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt1")).expect_err("wrong id must fail"),
+        SupplyError::Unavailable("stock count id mismatch".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(
+            call.1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts/cnt1"
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+    }
+}
+
+#[test]
 fn http_get_stock_count_save_seed_parse_and_url() {
     let rec = Rec::new(
         200,
@@ -1428,6 +1584,64 @@ fn http_list_movements_cursor_parse_and_url() {
 }
 
 #[test]
+fn http_movement_visible_in_own_tenant_and_scoped_out_cross_tenant() {
+    let body = r#"{"data":{"id":"mov1","warehouseId":"wh1","productId":"prod1","sku":"SKU-1","warehouseName":"Main","quantityMilli":-1000,"valueMinor":-6000,"movementDate":"2027-01-10","sourceType":"issue","sourceId":"src1","orderNumber":"SO-1","fulfillmentDate":"2027-01-11","createdAt":1768000000000}}"#;
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone());
+    let got = run(port.get_movement("mov1")).expect("movement");
+    let item = got.expect("some movement");
+    assert_eq!(item.id, "mov1");
+    assert_eq!(item.sku, "SKU-1");
+    assert_eq!(item.quantity_milli, -1000);
+    assert_eq!(item.source_type, "issue");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inventory/movements/mov1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let wrong_port = http(Rec::new(200, body));
+    assert_eq!(
+        run(wrong_port.get_movement("mov9")).expect_err("foreign id must fail"),
+        SupplyError::Unavailable("movement id mismatch".to_owned())
+    );
+    let other_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"INVENTORY_MOVEMENT_NOT_FOUND","message":"Inventory movement not found in this workspace."}}"#,
+    );
+    let other_ctx =
+        Context::new("co2", "asg2", 7, 3, Some("cnx".to_owned()), None).expect("other context");
+    let other = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        other_rec.clone(),
+    )
+    .with_context(other_ctx);
+    assert_eq!(run(other.get_movement("mov1")).expect("scoped read"), None);
+    let other_calls = other_rec.calls();
+    assert_eq!(other_calls.len(), 1);
+    assert_eq!(other_calls[0].0, "GET");
+    assert_eq!(
+        other_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/inventory/movements/mov1"
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-company"),
+        vec!["co2"]
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg2"]
+    );
+}
+
+#[test]
 fn http_stock_lists_denied_transport_and_not_found_stay_errors() {
     let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#;
     let port = http(Rec::new(403, denied));
@@ -1487,11 +1701,18 @@ fn http_create_rfq_success_shape_receipt_and_confirmation() {
         &lines,
     );
     let key = "supply-rfq-0123456789abcdef0123456789abcdef-1";
-    let rec = Rec::new(
-        201,
-        r#"{"data":{"id":"rfq-supply-rfq-0123456789abcdef0123456789abcdef-1","version":1}}"#,
-    );
-    let port = http(rec.clone());
+    let rec = SeqRec::new(vec![
+        (
+            201,
+            r#"{"data":{"id":"rfq-supply-rfq-0123456789abcdef0123456789abcdef-1","version":1}}"#
+                .to_owned(),
+        ),
+        (
+            200,
+            rfq_detail_body("rfq-supply-rfq-0123456789abcdef0123456789abcdef-1"),
+        ),
+    ]);
+    let port = seq_http(rec.clone());
     let receipt = run(port.create_rfq(&input, key)).expect("created rfq");
     assert_eq!(
         receipt.id,
@@ -1499,7 +1720,7 @@ fn http_create_rfq_success_shape_receipt_and_confirmation() {
     );
     assert_eq!(receipt.version, 1);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
     assert!(calls[0].0.starts_with("POST "));
     assert_eq!(
         calls[0].1,
@@ -1511,6 +1732,13 @@ fn http_create_rfq_success_shape_receipt_and_confirmation() {
         Some("application/json")
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq-supply-rfq-0123456789abcdef0123456789abcdef-1"
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[1].2, "idempotency-key"), None);
     let body = posted_body(&calls[0]);
     assert_eq!(body["title"], "New chairs quote");
     assert_eq!(body["warehouseId"], "wh1");
@@ -1543,6 +1771,8 @@ fn http_decide_bill_success_shape_receipt_and_confirmation() {
         version: 3,
         can_review: true,
         can_prepare: false,
+        quantity_matches: true,
+        price_variance: true,
         accounts: vec![BillAccount {
             id: "acc1".to_owned(),
             code: "6000".to_owned(),
@@ -1550,12 +1780,20 @@ fn http_decide_bill_success_shape_receipt_and_confirmation() {
         }],
     };
     assert!(decide_ready(&detail));
+    let values: Vec<&str> = decide_actions(&detail)
+        .iter()
+        .map(|(value, _)| *value)
+        .collect();
+    assert!(values.contains(&"approve") && values.contains(&"return"));
+    assert!(decide_variance_visible(&detail, "approve"));
+    assert!(!decide_variance_visible(&detail, "return"));
+    assert_eq!(decide_action_for(&detail, "approve"), "approve");
     assert!(decide_problems("approve", 3, "Verified against goods receipt.", "acc1").is_empty());
     let input = decide_input("approve", 3, "Verified against goods receipt.", "acc1");
     let key = "supply-bill-0123456789abcdef0123456789abcdef-1";
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"bill1","version":4,"status":"approved"}}"#,
+        r#"{"data":{"id":"bill1","version":4,"receiptCount":null,"status":"approved","matchingMode":null}}"#,
     );
     let port = http(rec.clone());
     let receipt = run(port.decide_bill("bill1", &input, key)).expect("bill decision");
@@ -1587,7 +1825,7 @@ fn http_decide_bill_success_shape_receipt_and_confirmation() {
     assert_eq!(returned.variance_account_id, None);
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"bill1","version":4,"status":"returned"}}"#,
+        r#"{"data":{"id":"bill1","version":4,"receiptCount":null,"status":"returned","matchingMode":null}}"#,
     );
     let port = http(rec.clone());
     let receipt = run(port.decide_bill("bill1", &returned, key)).expect("bill return");
@@ -1597,6 +1835,71 @@ fn http_decide_bill_success_shape_receipt_and_confirmation() {
     let body = posted_body(&calls[0]);
     assert_eq!(body["action"], "return");
     assert_eq!(body.get("varianceAccountId"), None);
+}
+
+#[test]
+fn bill_decide_actions_states_denials_mismatch_and_variance() {
+    let mk = |state: &str, can_review: bool, quantity_matches: bool, price_variance: bool| {
+        BillDetail {
+            bill: Bill {
+                id: "bill1".to_owned(),
+                reference: "INV-900".to_owned(),
+                supplier: "Acme".to_owned(),
+                order_number: "PO-1".to_owned(),
+                total_minor: 186_400,
+                currency: "THB".to_owned(),
+                state: state.to_owned(),
+            },
+            version: 3,
+            can_review,
+            can_prepare: false,
+            quantity_matches,
+            price_variance,
+            accounts: vec![BillAccount {
+                id: "acc1".to_owned(),
+                code: "6000".to_owned(),
+                name: "Freight".to_owned(),
+            }],
+        }
+    };
+    let values = |detail: &BillDetail| {
+        decide_actions(detail)
+            .iter()
+            .map(|(value, _)| *value)
+            .collect::<Vec<&str>>()
+    };
+    let eligible_variance = mk("review", true, true, true);
+    let eligible = values(&eligible_variance);
+    assert!(eligible.contains(&"approve") && eligible.contains(&"return"));
+    assert!(decide_variance_visible(&eligible_variance, "approve"));
+    assert!(!decide_variance_visible(&eligible_variance, "return"));
+    assert_eq!(decide_action_for(&eligible_variance, "approve"), "approve");
+    let clean = mk("review", true, true, false);
+    assert!(values(&clean).contains(&"approve"));
+    assert!(!decide_variance_visible(&clean, "approve"));
+    let mismatch = mk("review", true, false, true);
+    assert_eq!(values(&mismatch), vec!["return"]);
+    assert!(!decide_variance_visible(&mismatch, "approve"));
+    assert_eq!(decide_action_for(&mismatch, "approve"), "return");
+    let denied = mk("review", false, true, true);
+    assert!(!decide_ready(&denied));
+    assert!(values(&denied).is_empty());
+    assert!(!decide_variance_visible(&denied, "approve"));
+    assert!(decide_blocked_note(&denied)
+        .is_some_and(|note| note.contains("cannot review")));
+    let mut stale = mk("review", true, true, true);
+    stale.version = 0;
+    assert!(values(&stale).is_empty());
+    assert!(!decide_variance_visible(&stale, "approve"));
+    for state in ["approved", "invoiced"] {
+        let detail = mk(state, true, true, true);
+        assert_eq!(values(&detail), vec!["return"], "{state}");
+        assert!(!decide_variance_visible(&detail, "approve"), "{state}");
+    }
+    let returned = mk("returned", true, true, true);
+    assert!(values(&returned).is_empty());
+    assert!(decide_blocked_note(&returned)
+        .is_some_and(|note| note.contains("returned for correction")));
 }
 
 #[test]
@@ -2117,6 +2420,55 @@ fn http_rfq_detail_malformed_is_unavailable() {
             "expected Unavailable, got {err:?} for {body}"
         );
     }
+}
+
+#[test]
+fn http_rfq_detail_visible_in_own_tenant_and_scoped_out_cross_tenant() {
+    let rec = Rec::new(200, RFQ_DETAIL_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_rfq_detail("rfq1")).expect("rfq detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.rfq.id, "rfq1");
+    assert_eq!(detail.rfq.title, "Office chairs");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let other_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"RFQ_NOT_FOUND","message":"Quotation request not found in this scope."}}"#,
+    );
+    let other_ctx =
+        Context::new("co2", "asg2", 7, 3, Some("cnx".to_owned()), None).expect("other context");
+    let other = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        other_rec.clone(),
+    )
+    .with_context(other_ctx);
+    assert_eq!(run(other.get_rfq_detail("rfq1")).expect("scoped read"), None);
+    let other_calls = other_rec.calls();
+    assert_eq!(other_calls.len(), 1);
+    assert_eq!(other_calls[0].0, "GET");
+    assert_eq!(
+        other_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/procurement-rfqs/rfq1"
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-company"),
+        vec!["co2"]
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg2"]
+    );
 }
 
 #[test]
@@ -2678,6 +3030,51 @@ fn http_transfer_not_found_is_code_aware() {
     assert_eq!(
         run(port.list_transfers()).expect_err("forbidden must surface"),
         SupplyError::Forbidden
+    );
+}
+
+#[test]
+fn http_get_transfer_wrong_tenant_is_not_found() {
+    let rec = Rec::new(200, &transfer_json("draft"));
+    let port = http(rec.clone());
+    let got = run(port.get_transfer("tr1")).expect("transfer");
+    assert_eq!(got.expect("some transfer").id, "tr1");
+    let calls = rec.calls();
+    assert_eq!(
+        stamp_values(&calls[0].2, "x-erpx-context-company"),
+        vec!["co1"]
+    );
+    let other_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"TRANSFER_NOT_FOUND","message":"Warehouse transfer not found in this scope."}}"#,
+    );
+    let other_ctx =
+        Context::new("co2", "asg2", 7, 3, Some("cnx".to_owned()), None).expect("other context");
+    let other = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        other_rec.clone(),
+    )
+    .with_context(other_ctx);
+    assert_eq!(run(other.get_transfer("tr1")).expect("scoped read"), None);
+    let other_calls = other_rec.calls();
+    assert_eq!(other_calls.len(), 1);
+    assert_eq!(
+        other_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/inventory/native-transfer-detail/read"
+    );
+    assert_eq!(posted_body(&other_calls[0])["id"], "tr1");
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-company"),
+        vec!["co2"]
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg2"]
     );
 }
 
@@ -3903,6 +4300,7 @@ fn http_decide_bill_forbidden_and_result_unknown_lock_replay() {
         r#"{"data":{"id":"bill1","version":4,"status":"returned"}}"#,
         r#"{"data":{"id":"bill1","version":9,"status":"approved"}}"#,
         r#"{"data":{"id":"billX","version":4,"status":"approved"}}"#,
+        r#"{"data":{"id":"bill1","version":4,"receiptCount":2,"status":"approved","matchingMode":null}}"#,
     ];
     for body in bodies {
         let port = http(Rec::new(200, body));
@@ -4565,7 +4963,7 @@ fn http_capture_bill_success_shape_receipt_and_confirmation() {
     let rec = Rec::new(
         200,
         &format!(
-            r#"{{"data":{{"id":"bill-match-{key}","version":1,"receiptCount":2}}}}"#
+            r#"{{"data":{{"id":"bill-match-{key}","version":1,"receiptCount":2,"status":null,"matchingMode":null}}}}"#
         ),
     );
     let port = http(rec.clone());
@@ -4753,6 +5151,7 @@ fn http_capture_bill_forbidden_and_result_unknown_lock_replay() {
         format!(r#"{{"data":{{"id":"bill-match-{key}","version":2,"receiptCount":2}}}}"#),
         format!(r#"{{"data":{{"id":"bill-match-{key}","version":1,"receiptCount":1}}}}"#),
         format!(r#"{{"data":{{"id":"bill-match-{key}","version":1}}}}"#),
+        format!(r#"{{"data":{{"id":"bill-match-{key}","version":1,"receiptCount":2,"status":"approved","matchingMode":null}}}}"#),
     ];
     for body in bodies {
         let port = http(Rec::new(200, &body));
@@ -4764,6 +5163,118 @@ fn http_capture_bill_forbidden_and_result_unknown_lock_replay() {
         );
         assert!(capture_replay_held(true, Some(&err)), "{body}");
     }
+}
+
+#[test]
+fn http_save_warehouse_revise_permission_change_holds_retry_for_selected_warehouse() {
+    let key = "supply-warehouse-0123456789abcdef0123456789abcdef-9";
+    let input = WarehouseSaveInput {
+        code: "WH1".to_owned(),
+        name: "Main warehouse west".to_owned(),
+        branch_id: "branch-1".to_owned(),
+        status: "active".to_owned(),
+        expected_version: Some(2),
+    };
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.save_warehouse(Some("warehouse-1"), &input, key))
+        .expect_err("revise must be forbidden after permission change");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(retryable(&err));
+    assert!(warehouse_replay_held(
+        Some("warehouse-1"),
+        "warehouse-1",
+        Some(&err)
+    ));
+    assert!(!warehouse_replay_held(
+        Some("warehouse-2"),
+        "warehouse-1",
+        Some(&err)
+    ));
+    assert!(!warehouse_replay_held(None, "warehouse-1", Some(&err)));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/warehouses/warehouse-1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in required."}}"#,
+    ));
+    let err = run(port.save_warehouse(Some("warehouse-1"), &input, key))
+        .expect_err("revise must be unauthorized");
+    assert_eq!(err, SupplyError::Unauthorized);
+    assert!(warehouse_replay_held(
+        Some("warehouse-1"),
+        "warehouse-1",
+        Some(&err)
+    ));
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.save_warehouse(Some("warehouse-1"), &input, key))
+        .expect_err("revise transport down");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    assert!(warehouse_replay_held(
+        Some("warehouse-1"),
+        "warehouse-1",
+        Some(&err)
+    ));
+    assert_eq!(rec.calls().len(), 1);
+    let bodies = [
+        r#"{"data":{"id":"warehouse-9","version":3}}"#,
+        r#"{"data":{"id":"warehouse-1","version":99}}"#,
+        r#"{"data":{"id":"warehouse-1"}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.save_warehouse(Some("warehouse-1"), &input, key))
+            .expect_err("bad receipt");
+        assert_eq!(
+            err,
+            SupplyError::Unavailable("malformed warehouse receipt".to_owned()),
+            "{body}"
+        );
+        assert!(warehouse_replay_held(
+            Some("warehouse-1"),
+            "warehouse-1",
+            Some(&err)
+        ));
+    }
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"WAREHOUSE_INVALID","message":"Choose an active branch in this company."}}"#,
+    ));
+    let err = run(port.save_warehouse(Some("warehouse-1"), &input, key))
+        .expect_err("server invalid");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Choose an active branch in this company.".to_owned())
+    );
+    assert!(!retryable(&err));
+    assert!(!warehouse_replay_held(
+        Some("warehouse-1"),
+        "warehouse-1",
+        Some(&err)
+    ));
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let mut stale = input.clone();
+    stale.expected_version = None;
+    let err = run(port.save_warehouse(Some("warehouse-1"), &stale, key))
+        .expect_err("stale selection must fail locally");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("Refresh the warehouse before saving.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }
 
 fn transit_json(status: &str, version: i64) -> String {
@@ -4864,6 +5375,96 @@ fn http_get_transit_detail_parse_and_url() {
         run(port.get_transit_detail("transit1")).expect_err("id mismatch must fail"),
         SupplyError::Unavailable(_)
     ));
+}
+
+#[test]
+fn http_transit_detail_visible_in_own_tenant_and_scoped_out_cross_tenant() {
+    let body = format!(
+        r#"{{"data":{{"transit":{},"lines":[{}],"lots":[{}],"events":[{}]}}}}"#,
+        transit_json("in_transit", 2),
+        transit_line_json("lot"),
+        transit_lot_json(),
+        transit_loss_event_json()
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let got = run(port.get_transit_detail("transit1")).expect("transit detail");
+    let detail = got.expect("some detail");
+    assert_eq!(detail.transit.id, "transit1");
+    assert_eq!(detail.transit.status, "in_transit");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit/transit1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let foreign_line = format!(
+        r#"{{"data":{{"transit":{},"lines":[{}],"lots":[{}],"events":[{}]}}}}"#,
+        transit_json("in_transit", 2),
+        transit_line_json("lot").replace(
+            "\"transit_id\":\"transit1\"",
+            "\"transit_id\":\"transit9\""
+        ),
+        transit_lot_json(),
+        transit_loss_event_json()
+    );
+    let port = http(Rec::new(200, &foreign_line));
+    assert!(matches!(
+        run(port.get_transit_detail("transit1")).expect_err("foreign line must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let foreign_event = format!(
+        r#"{{"data":{{"transit":{},"lines":[{}],"lots":[{}],"events":[{}]}}}}"#,
+        transit_json("in_transit", 2),
+        transit_line_json("lot"),
+        transit_lot_json(),
+        transit_loss_event_json().replace(
+            "\"transit_id\":\"transit1\"",
+            "\"transit_id\":\"transit9\""
+        )
+    );
+    let port = http(Rec::new(200, &foreign_event));
+    assert!(matches!(
+        run(port.get_transit_detail("transit1")).expect_err("foreign event must fail"),
+        SupplyError::Unavailable(_)
+    ));
+    let other_rec = Rec::new(
+        404,
+        r#"{"error":{"code":"TRANSIT_NOT_FOUND","message":"Transport record not found in this scope."}}"#,
+    );
+    let other_ctx =
+        Context::new("co2", "asg2", 7, 3, Some("cnx".to_owned()), None).expect("other context");
+    let other = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        other_rec.clone(),
+    )
+    .with_context(other_ctx);
+    assert_eq!(
+        run(other.get_transit_detail("transit1")).expect("scoped read"),
+        None
+    );
+    let other_calls = other_rec.calls();
+    assert_eq!(other_calls.len(), 1);
+    assert_eq!(other_calls[0].0, "GET");
+    assert_eq!(
+        other_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/stock-transit/transit1"
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-company"),
+        vec!["co2"]
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg2"]
+    );
 }
 
 #[test]
@@ -5320,4 +5921,2446 @@ fn transit_screen_helpers_mirror_server_rules() {
         &[("tlot1".to_owned(), "2".to_owned())],
     );
     assert!(!transit_receive_problems(&serial, &bad_serial).is_empty());
+}
+
+const STOCK_POSITION_BODY: &str = r#"{"data":{"warehouseId":"wh1","productId":"prod1","sku":"SKU-1","name":"Chairs","unit":"pcs","trackingMode":"none","warehouseName":"Main","quantityMilli":10000,"reservedMilli":2000,"quarantinedMilli":0,"inTransitMilli":2000,"valueMinor":60000,"version":3,"availableMilli":8000}}"#;
+
+#[test]
+fn stock_position_http_allowed_and_wrong_id_or_tenant_rejected() {
+    let rec = Rec::new(200, STOCK_POSITION_BODY);
+    let port = http(rec.clone());
+    let item = run(port.get_availability_detail("wh1", "prod1"))
+        .expect("stock position read")
+        .expect("allowed record present");
+    assert_eq!(item.warehouse_id, "wh1");
+    assert_eq!(item.product_id, "prod1");
+    assert_eq!(item.sku, "SKU-1");
+    assert_eq!(item.name, "Chairs");
+    assert_eq!(item.warehouse_name, "Main");
+    assert_eq!(item.available_milli, 8_000);
+    assert_eq!(item.version, 3);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert!(
+        calls[0]
+            .1
+            .ends_with("/api/v1/holdings/acme/inventory/availability/wh1/prod1"),
+        "{}",
+        calls[0].1
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+
+    let wrong_id = http(Rec::new(
+        404,
+        "{\"error\":{\"code\":\"INVENTORY_AVAILABILITY_NOT_FOUND\",\"message\":\"Stock position not found in this workspace.\"}}",
+    ));
+    assert_eq!(
+        run(wrong_id.get_availability_detail("wh1", "prod-gone")).expect("wrong id read"),
+        None
+    );
+
+    let mismatch_body =
+        STOCK_POSITION_BODY.replace("\"productId\":\"prod1\"", "\"productId\":\"prod-other\"");
+    let mismatch = http(Rec::new(200, &mismatch_body));
+    assert_eq!(
+        run(mismatch.get_availability_detail("wh1", "prod1")),
+        Err(SupplyError::Unavailable("availability id mismatch".to_owned()))
+    );
+
+    let other_rec = Rec::new(
+        404,
+        "{\"error\":{\"code\":\"INVENTORY_AVAILABILITY_NOT_FOUND\",\"message\":\"Stock position not found in this workspace.\"}}",
+    );
+    let other_tenant = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "other",
+        vec![("host".to_owned(), "other.jesadakorn.com".to_owned())],
+        other_rec.clone(),
+    )
+    .with_context(ctx());
+    assert_eq!(
+        run(other_tenant.get_availability_detail("wh1", "prod1")).expect("cross tenant read"),
+        None
+    );
+    let other_calls = other_rec.calls();
+    assert_eq!(other_calls.len(), 1);
+    assert!(
+        other_calls[0]
+            .1
+            .ends_with("/api/v1/holdings/other/inventory/availability/wh1/prod1"),
+        "{}",
+        other_calls[0].1
+    );
+}
+
+#[test]
+fn posting_setup_http_allowed_and_wrong_tenant_rejected() {
+    let key = "supply-posting-0123456789abcdef0123456789abcdef-1";
+    let context_key = "a".repeat(64);
+    let view_body = |company: &str, seen_key: &str| {
+        serde_json::json!({
+            "data": {
+                "id": company,
+                "status": "configured",
+                "companyId": company,
+                "available": true,
+                "configured": false,
+                "version": 0,
+                "canConfigure": true,
+                "contextKey": seen_key,
+                "configuration": null,
+                "charts": [{"id": "chart-1", "name": "Main", "baseCurrency": "THB"}],
+                "accounts": [{"id": "a1", "chartId": "chart-1", "code": "1100", "name": "Cash", "category": "asset", "currency": "THB", "controlKind": "bank"}],
+                "unavailableReason": null,
+            }
+        })
+        .to_string()
+    };
+    let input = PostingSetupInput {
+        context_key: context_key.clone(),
+        chart_id: "chart-1".to_owned(),
+        currency: "THB".to_owned(),
+        reason: "Initial company setup".to_owned(),
+        receivable_account_id: "a1".to_owned(),
+        payable_account_id: "a2".to_owned(),
+        revenue_account_id: "a3".to_owned(),
+        inventory_account_id: "a4".to_owned(),
+        clearing_account_id: "a5".to_owned(),
+        cogs_account_id: "a6".to_owned(),
+        input_tax_account_id: "a7".to_owned(),
+        output_tax_account_id: "a8".to_owned(),
+        cash_account_id: "a9".to_owned(),
+    };
+
+    let rec = Rec::new(200, &view_body("co1", &context_key));
+    let port = http(rec.clone());
+    let view = run(port.get_posting_setup()).expect("posting setup read");
+    assert_eq!(view.company_id, "co1");
+    assert!(view.available && view.can_configure);
+    assert_eq!(view.configured, Some(false));
+    assert_eq!(view.version, Some(0));
+    assert_eq!(view.context_key.as_deref(), Some(context_key.as_str()));
+    assert_eq!(view.charts.len(), 1);
+    assert_eq!(view.charts[0].base_currency, "THB");
+    assert_eq!(view.accounts.len(), 1);
+    assert_eq!(view.accounts[0].control_kind, "bank");
+    assert!(posting_ready(&view));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/posting-setup"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+
+    let foreign_view_rec = Rec::new(200, &view_body("co-other", &context_key));
+    let foreign_view = http(foreign_view_rec.clone());
+    assert_eq!(
+        run(foreign_view.get_posting_setup()),
+        Err(SupplyError::Unavailable("malformed posting setup".to_owned()))
+    );
+    assert_eq!(foreign_view_rec.calls().len(), 1);
+
+    let receipt_body = serde_json::json!({
+        "data": {"id": "co1", "status": "configured", "version": 1}
+    })
+    .to_string();
+    let init_rec = SeqRec::new(vec![
+        (200, view_body("co1", &context_key)),
+        (200, receipt_body),
+    ]);
+    let init = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        init_rec.clone(),
+    )
+    .with_context(ctx());
+    let receipt = run(init.initialize_posting_setup(&input, key)).expect("posting setup initialize");
+    assert_eq!(receipt.id, "co1");
+    assert_eq!(receipt.status, "configured");
+    assert_eq!(receipt.version, 1);
+    let calls = init_rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert!(calls[1].0.starts_with("POST "), "{}", calls[1].0);
+    assert_eq!(calls[1].1, calls[0].1);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some(key));
+    let sent = posted_body(&calls[1]);
+    assert_eq!(sent["expectedVersion"], 0);
+    assert_eq!(sent["chartId"], "chart-1");
+    assert_eq!(sent["currency"], "THB");
+    assert_eq!(sent["contextKey"], context_key.as_str());
+    assert_eq!(sent["cashAccountId"], "a9");
+
+    let foreign_rec = Rec::new(200, &view_body("co-other", &context_key));
+    let foreign = http(foreign_rec.clone());
+    assert_eq!(
+        run(foreign.initialize_posting_setup(&input, key)),
+        Err(SupplyError::Unavailable("malformed posting setup".to_owned()))
+    );
+    let calls = foreign_rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+
+    let stale_key = "b".repeat(64);
+    let stale_rec = Rec::new(200, &view_body("co1", &stale_key));
+    let stale = http(stale_rec.clone());
+    assert_eq!(
+        run(stale.initialize_posting_setup(&input, key)),
+        Err(SupplyError::Invalid(
+            "Refresh posting setup before configuring.".to_owned()
+        ))
+    );
+    let calls = stale_rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+}
+
+const LANDED_COST_BODY: &str = r#"{"id":"landed-1","number":"LC-1","status":"submitted","version":1,"fulfillment_id":"fulfillment-1","fulfillment_number":"FR-1","order_id":"order-1","order_number":"PO-1","cost_date":"2026-12-01","description":"Freight charges","allocation_method":"quantity","amount_minor":5000,"currency":"THB","credit_account_id":"account-1","warehouse_name":"Main warehouse"}"#;
+
+fn landed_detail_body() -> String {
+    format!(
+        r#"{{"data":{{"cost":{},"lines":[{{"id":"lline-1","landed_cost_id":"landed-1","product_id":"product-1","sku":"SKU-1","name":"Widget","unit":"pcs","tracking_mode":"none","quantity_milli":1000,"receipt_value_minor":4000,"allocated_minor":500}}],"lots":[{{"id":"llot-1","landed_cost_line_id":"lline-1","lot_id":"lot-1","lot_code":"LOT-1","serial_number":null,"quantity_milli":1000,"receipt_value_minor":4000,"allocated_minor":500}}],"events":[{{"id":"levent-1","landed_cost_id":"landed-1","action":"created","actor_id":"user-1","reason":"Created","created_at":1700000000000}}]}}}}"#, LANDED_COST_BODY
+    )
+}
+
+#[test]
+fn landed_cost_http_allowed_and_wrong_id_or_tenant_rejected() {
+    let list_body = format!(r#"{{"data":[{}]}}"#, LANDED_COST_BODY);
+    let rec = Rec::new(200, &list_body);
+    let port = http(rec.clone());
+    let items = run(port.list_landed_for_order("order-1")).expect("landed cost list");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "landed-1");
+    assert_eq!(items[0].number, "LC-1");
+    assert_eq!(items[0].order_number, "PO-1");
+    let rows = landed_rows(&items);
+    assert_eq!(rows[0].title, "LC-1");
+    assert_eq!(rows[0].sub, "PO-1 · submitted");
+    assert_eq!(rows[0].tag, "50.00 THB");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/landed-costs/for-order/order-1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+
+    let rec = Rec::new(200, &landed_detail_body());
+    let port = http(rec.clone());
+    let detail = run(port.get_landed_cost_detail("landed-1"))
+        .expect("landed cost detail")
+        .expect("allowed record present");
+    assert_eq!(detail.cost.id, "landed-1");
+    assert_eq!(detail.cost.number, "LC-1");
+    assert_eq!(detail.cost.status, "submitted");
+    assert_eq!(detail.cost.version, 1);
+    assert_eq!(detail.lines.len(), 1);
+    assert_eq!(detail.lines[0].sku, "SKU-1");
+    assert_eq!(detail.lots.len(), 1);
+    assert_eq!(detail.lots[0].lot_code, "LOT-1");
+    assert_eq!(detail.events.len(), 1);
+    assert_eq!(detail.events[0].action, "created");
+    assert!(landed_ready(&detail));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/landed-costs/landed-1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+
+    let wrong_id = http(Rec::new(
+        404,
+        "{\"error\":{\"code\":\"LANDED_COST_NOT_FOUND\",\"message\":\"Landed cost not found in this scope.\"}}",
+    ));
+    assert_eq!(
+        run(wrong_id.get_landed_cost_detail("landed-9")).expect("wrong id read"),
+        None
+    );
+
+    let mismatch_body =
+        landed_detail_body().replace("\"id\":\"landed-1\"", "\"id\":\"landed-9\"");
+    let mismatch = http(Rec::new(200, &mismatch_body));
+    assert_eq!(
+        run(mismatch.get_landed_cost_detail("landed-1")),
+        Err(SupplyError::Unavailable("landed cost id mismatch".to_owned()))
+    );
+
+    let other_rec = Rec::new(
+        404,
+        "{\"error\":{\"code\":\"LANDED_COST_NOT_FOUND\",\"message\":\"Landed cost not found in this scope.\"}}",
+    );
+    let other_ctx =
+        Context::new("co2", "asg2", 7, 3, Some("cnx".to_owned()), None).expect("other context");
+    let other_tenant = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        other_rec.clone(),
+    )
+    .with_context(other_ctx);
+    assert_eq!(
+        run(other_tenant.get_landed_cost_detail("landed-1")).expect("cross tenant read"),
+        None
+    );
+    let other_calls = other_rec.calls();
+    assert_eq!(other_calls.len(), 1);
+    assert_eq!(other_calls[0].0, "GET");
+    assert_eq!(
+        other_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/landed-costs/landed-1"
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-company"),
+        vec!["co2"]
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg2"]
+    );
+}
+
+#[test]
+fn suppliers_http_allowed_and_wrong_id_or_tenant_rejected() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[],"parties":[{"id":"party-1","kind":"supplier","code":"SUP-1","name":"Acme Supply","currency":"THB","status":"active","version":2,"payment_terms_days":45,"credit_limit_minor":250000,"notification_email":"ap@acme.co","notification_consent":"granted"},{"id":"party-2","kind":"supplier","code":"SUP-2","name":"Beta Trading","currency":"THB","status":"blocked","version":1},{"id":"party-3","kind":"customer","code":"CUS-1","name":"Buyer","currency":"THB","status":"active","version":1}],"products":[],"warehouses":[],"currency":"THB"}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_suppliers()).expect("supplier page");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, "party-1");
+    assert_eq!(page.items[0].code, "SUP-1");
+    assert_eq!(page.items[0].version, 2);
+    assert_eq!(page.items[0].payment_terms_days, 45);
+    assert_eq!(page.items[0].credit_limit_minor, 250_000);
+    assert_eq!(page.items[0].notification_email, "ap@acme.co");
+    assert_eq!(page.items[0].notification_consent, "granted");
+    assert_eq!(page.items[1].id, "party-2");
+    assert_eq!(page.items[1].status, "blocked");
+    assert_eq!(page.items[1].payment_terms_days, 30);
+    assert_eq!(page.items[1].credit_limit_minor, 0);
+    assert_eq!(page.items[1].notification_email, "");
+    assert_eq!(page.items[1].notification_consent, "unknown");
+    let rows = supplier_rows(&page);
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec!["party-1", "party-2"]
+    );
+    assert_eq!(rows[0].title, "Acme Supply");
+    assert_eq!(rows[0].sub, "SUP-1 · active");
+    assert_eq!(rows[0].tag, "THB");
+    assert_eq!(rows[1].title, "Beta Trading");
+    assert_eq!(rows[1].sub, "SUP-2 · blocked");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+
+    let restored = supplier_by_id(&page.items, &rows[1].id).expect("picked supplier");
+    assert_eq!(restored.code, "SUP-2");
+    assert!(supplier_by_id(&page.items, "party-9").is_none());
+    assert!(supplier_by_id(&page.items, "PARTY-2").is_none());
+    let filtered = filter_suppliers(&page.items, "sup-2");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, "party-2");
+
+    let other_rec = Rec::new(
+        403,
+        "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Supplier list is not available in this scope.\"}}",
+    );
+    let other_ctx =
+        Context::new("co2", "asg2", 7, 3, Some("cnx".to_owned()), None).expect("other context");
+    let other_tenant = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        other_rec.clone(),
+    )
+    .with_context(other_ctx);
+    assert_eq!(
+        run(other_tenant.list_suppliers()),
+        Err(SupplyError::Forbidden)
+    );
+    let other_calls = other_rec.calls();
+    assert_eq!(other_calls.len(), 1);
+    assert_eq!(other_calls[0].0, "GET");
+    assert_eq!(
+        other_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/commerce"
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-company"),
+        vec!["co2"]
+    );
+    assert_eq!(
+        stamp_values(&other_calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg2"]
+    );
+}
+
+
+#[derive(Clone)]
+struct AliasPort(Arc<dyn SupplyPort>);
+
+impl PartialEq for AliasPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, Props)]
+struct AliasNavProps {
+    port: AliasPort,
+    holding_slug: String,
+    gate: Arc<AtomicBool>,
+}
+
+impl PartialEq for AliasNavProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port
+            && self.holding_slug == other.holding_slug
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn alias_lot(id: &str, code: &str, sku: &str) -> StockRegisterLot {
+    StockRegisterLot {
+        id: id.to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        product_id: "prod1".to_owned(),
+        sku: sku.to_owned(),
+        tracking_mode: "lot".to_owned(),
+        warehouse_name: "Main warehouse".to_owned(),
+        lot_code: Some(code.to_owned()),
+        serial_number: None,
+        manufactured_date: None,
+        expiry_date: None,
+        status: "active".to_owned(),
+        quantity_milli: 1_000,
+        value_minor: 5_000,
+        version: 1,
+        quality_hold_milli: 0,
+        quality_status: None,
+    }
+}
+
+fn alias_movement(id: &str, sku: &str, order_number: &str) -> Movement {
+    Movement {
+        id: id.to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        product_id: "prod1".to_owned(),
+        sku: sku.to_owned(),
+        warehouse_name: "Main warehouse".to_owned(),
+        quantity_milli: 5_000,
+        value_minor: 30_000,
+        movement_date: "2027-01-10".to_owned(),
+        source_type: "receipt".to_owned(),
+        source_id: "rcpt-1".to_owned(),
+        order_number: order_number.to_owned(),
+        fulfillment_date: "2027-01-10".to_owned(),
+        created_at: 1_768_003_200,
+    }
+}
+
+fn alias_product(id: &str, sku: &str, name: &str) -> Product {
+    Product {
+        id: id.to_owned(),
+        sku: sku.to_owned(),
+        name: name.to_owned(),
+        unit: "pcs".to_owned(),
+        tracking_mode: "lot".to_owned(),
+        item_type: "goods".to_owned(),
+        price_minor: 1_250,
+        tax_bps: 700,
+        status: "active".to_owned(),
+        version: 1,
+    }
+}
+
+fn alias_warehouse(id: &str, code: &str, name: &str) -> Warehouse {
+    Warehouse {
+        id: id.to_owned(),
+        branch_id: "branch-a1".to_owned(),
+        code: code.to_owned(),
+        name: name.to_owned(),
+        status: "active".to_owned(),
+        version: 2,
+    }
+}
+
+fn alias_reorder(id: &str, sku: &str, product_name: &str) -> ReorderPolicy {
+    ReorderPolicy {
+        id: id.to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        warehouse_name: "Main warehouse".to_owned(),
+        branch_id: "branch-a1".to_owned(),
+        product_id: "prod1".to_owned(),
+        sku: sku.to_owned(),
+        product_name: product_name.to_owned(),
+        unit: "pcs".to_owned(),
+        current_reorder_point_milli: Some(5_000),
+        proposed_reorder_point_milli: Some(8_000),
+        requested_by: "user1".to_owned(),
+        approved_by: None,
+        retired_at: None,
+        version: 2,
+        last_decision: None,
+        last_review_reason: None,
+    }
+}
+
+fn alias_availability(product_id: &str, sku: &str, name: &str) -> Availability {
+    Availability {
+        warehouse_id: "wh1".to_owned(),
+        product_id: product_id.to_owned(),
+        sku: sku.to_owned(),
+        name: name.to_owned(),
+        unit: "pcs".to_owned(),
+        tracking_mode: "lot".to_owned(),
+        warehouse_name: "Main warehouse".to_owned(),
+        quantity_milli: 10_000,
+        reserved_milli: 2_000,
+        quarantined_milli: 0,
+        in_transit_milli: 0,
+        value_minor: 60_000,
+        version: 1,
+        available_milli: 8_000,
+    }
+}
+
+fn alias_transfer(id: &str, number: &str, reason: &str) -> Transfer {
+    Transfer {
+        id: id.to_owned(),
+        number: number.to_owned(),
+        status: "draft".to_owned(),
+        version: 1,
+        transfer_date: "2027-01-20".to_owned(),
+        reason: reason.to_owned(),
+        total_value_minor: 125_000,
+        currency: "THB".to_owned(),
+        source_warehouse_id: "wh1".to_owned(),
+        source_warehouse_name: "Main".to_owned(),
+        target_warehouse_id: "wh2".to_owned(),
+        target_warehouse_name: "Branch".to_owned(),
+        delivery_mode: "direct".to_owned(),
+    }
+}
+
+fn alias_count(id: &str, number: &str) -> StockCountDetail {
+    StockCountDetail {
+        count: StockCount {
+            id: id.to_owned(),
+            number: number.to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            warehouse_name: "Main warehouse".to_owned(),
+            count_date: "2027-01-15".to_owned(),
+            reason: "Cycle count".to_owned(),
+            net_value_minor: 0,
+        },
+        currency: "THB".to_owned(),
+        quality_hold_id: None,
+        lines: vec![StockCountLine {
+            product_id: "prod1".to_owned(),
+            description: "Chairs".to_owned(),
+            unit: "pcs".to_owned(),
+            snapshot_quantity_milli: 10_000,
+            counted_quantity_milli: 9_000,
+            snapshot_value_minor: 60_000,
+            counted_value_minor: 54_000,
+        }],
+    }
+}
+
+fn alias_bill(id: &str, reference: &str, supplier: &str, order_number: &str) -> BillDetail {
+    BillDetail {
+        bill: Bill {
+            id: id.to_owned(),
+            reference: reference.to_owned(),
+            supplier: supplier.to_owned(),
+            order_number: order_number.to_owned(),
+            total_minor: 186_400,
+            currency: "THB".to_owned(),
+            state: "review".to_owned(),
+        },
+        version: 1,
+        can_review: false,
+        can_prepare: false,
+        quantity_matches: true,
+        price_variance: false,
+        accounts: Vec::new(),
+    }
+}
+
+fn alias_quality(id: &str, product_name: &str, reason: &str) -> QualityDetail {
+    QualityDetail {
+        hold: QualityHoldRow {
+            id: id.to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            product_id: "prod1".to_owned(),
+            product_name: product_name.to_owned(),
+            product_unit: "pcs".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            warehouse_name: "Main warehouse".to_owned(),
+            lot_id: Some("lot-a".to_owned()),
+            lot_code: "LOT-A".to_owned(),
+            serial_number: String::new(),
+            expiry_date: String::new(),
+            reason: reason.to_owned(),
+            due_date: "2027-03-04".to_owned(),
+            status: "held".to_owned(),
+            version: 1,
+            last_result: None,
+            held_quantity_milli: Some(5_000),
+            quantity_scope: "lot".to_owned(),
+            spec_id: None,
+            eligible_count: 1,
+            decision: QualityDecision {
+                can_inspect: true,
+                can_release: false,
+                can_cancel: true,
+                can_review_cancellation: false,
+                can_disposition: false,
+            },
+            next_action: "Inspect the held stock".to_owned(),
+        },
+        inspections: Vec::new(),
+        spec_metrics: Vec::new(),
+    }
+}
+
+fn alias_transit(
+    id: &str,
+    number: &str,
+    source: &str,
+    target: &str,
+    tracking: &str,
+    sku: &str,
+    name: &str,
+    lot_code: &str,
+) -> TransitDetail {
+    TransitDetail {
+        transit: Transit {
+            id: id.to_owned(),
+            number: number.to_owned(),
+            status: "in_transit".to_owned(),
+            version: 3,
+            transfer_id: "tr1".to_owned(),
+            source_name: source.to_owned(),
+            target_name: target.to_owned(),
+            due_date: "2027-01-27".to_owned(),
+            currency: "THB".to_owned(),
+            dispatch_date: Some("2027-01-21".to_owned()),
+            tracking_reference: Some(tracking.to_owned()),
+            pending_losses: 0,
+            receivable_count: 1,
+        },
+        lines: vec![TransitLine {
+            id: "line1".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: sku.to_owned(),
+            name: name.to_owned(),
+            tracking_mode: "lot".to_owned(),
+            quantity_milli: 10_000,
+            received_milli: 0,
+            lost_milli: 0,
+            pending_loss_milli: 0,
+            value_minor: 50_000,
+            settled_value_minor: 0,
+        }],
+        lots: vec![TransitLot {
+            id: "tlot1".to_owned(),
+            transit_line_id: "line1".to_owned(),
+            lot_code: Some(lot_code.to_owned()),
+            serial_number: None,
+            expiry_date: Some("2027-06-01".to_owned()),
+            quantity_milli: 10_000,
+            received_milli: 0,
+            lost_milli: 0,
+            pending_loss_milli: 0,
+        }],
+        events: Vec::new(),
+    }
+}
+
+fn alias_order(
+    id: &str,
+    number: &str,
+    party_name: &str,
+    description: &str,
+    sku: &str,
+) -> PurchaseOrderDetail {
+    PurchaseOrderDetail {
+        id: id.to_owned(),
+        number: number.to_owned(),
+        state: "draft".to_owned(),
+        version: 2,
+        party_id: "party-1".to_owned(),
+        party_name: party_name.to_owned(),
+        warehouse_id: Some("wh-1".to_owned()),
+        currency: "THB".to_owned(),
+        order_date: "2027-01-05".to_owned(),
+        due_date: "2027-02-05".to_owned(),
+        note: String::new(),
+        subtotal_minor: 1_000,
+        tax_minor: 70,
+        discount_approval_required: false,
+        lines: vec![PurchaseOrderDetailLine {
+            id: "line-1".to_owned(),
+            product_id: "prod-1".to_owned(),
+            description: description.to_owned(),
+            sku: sku.to_owned(),
+            unit: "each".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            item_type: "stock".to_owned(),
+            quantity_milli: 10_000,
+            fulfilled_milli: 0,
+            price_minor: 100,
+            tax_bps: 700,
+            subtotal_minor: 1_000,
+            tax_minor: 70,
+            ordinal: 0,
+        }],
+    }
+}
+
+fn alias_landed(
+    id: &str,
+    number: &str,
+    order_number: &str,
+    description: &str,
+    line_name: &str,
+    serial: &str,
+    event_reason: &str,
+) -> LandedCostDetail {
+    LandedCostDetail {
+        cost: LandedCost {
+            id: id.to_owned(),
+            number: number.to_owned(),
+            status: "submitted".to_owned(),
+            version: 1,
+            fulfillment_id: "receipt-1".to_owned(),
+            fulfillment_number: "GR-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            order_number: order_number.to_owned(),
+            cost_date: "2027-01-18".to_owned(),
+            description: description.to_owned(),
+            allocation_method: "quantity".to_owned(),
+            amount_minor: 1_250,
+            currency: "THB".to_owned(),
+            credit_account_id: "acct-1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+        },
+        lines: vec![LandedCostLine {
+            id: "line1".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            name: line_name.to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            quantity_milli: 10_000,
+            receipt_value_minor: 60_000,
+            allocated_minor: 1_250,
+        }],
+        lots: vec![LandedCostLot {
+            id: "lotrow1".to_owned(),
+            lot_id: "lot-1".to_owned(),
+            lot_code: "L-7".to_owned(),
+            serial_number: serial.to_owned(),
+            quantity_milli: 10_000,
+            receipt_value_minor: 45_000,
+            allocated_minor: 1_250,
+        }],
+        events: vec![LandedCostEvent {
+            id: "ev1".to_owned(),
+            action: "cost_submitted".to_owned(),
+            actor_id: "user1".to_owned(),
+            reason: event_reason.to_owned(),
+            created_at: 1_766_000_000_000,
+        }],
+    }
+}
+
+fn alias_rfq_detail(id: &str, title: &str, needed_date: &str) -> RfqDetail {
+    RfqDetail {
+        rfq: Rfq {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            status: "collecting".to_owned(),
+            currency: "THB".to_owned(),
+            needed_date: needed_date.to_owned(),
+        },
+        version: 2,
+        selected_offer_id: None,
+        source_blocked: false,
+        can_prepare: true,
+        can_approve: false,
+        can_cancel: Some(true),
+        lines: vec![RfqDetailLine {
+            id: "line1".to_owned(),
+            product_id: "prod1".to_owned(),
+            description: "Chairs".to_owned(),
+            unit: "pcs".to_owned(),
+            quantity_milli: 10_000,
+        }],
+        current: vec![RfqCurrentOffer {
+            id: "offer1".to_owned(),
+            supplier_name: "Acme Supplies".to_owned(),
+            reference: "QT-1".to_owned(),
+            valid_until: "2027-02-20".to_owned(),
+        }],
+    }
+}
+
+struct AliasFake;
+
+impl SupplyPort for AliasFake {
+    fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+        Box::pin(async { Err(SupplyError::Unavailable("unused".to_owned())) })
+    }
+
+    fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+        Box::pin(async { Err(SupplyError::Unavailable("unused".to_owned())) })
+    }
+
+    fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+        Box::pin(async { Err(SupplyError::Unavailable("unused".to_owned())) })
+    }
+
+    fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+        Box::pin(async { Err(SupplyError::Unavailable("unused".to_owned())) })
+    }
+
+    fn get_bill_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "bill-a" => Some(alias_bill("bill-a", "INV-A", "Supplier A", "PO-BILL-A")),
+                "bill-b" => Some(alias_bill("bill-b", "INV-B", "Supplier B", "PO-BILL-B")),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_stock_count_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StockCountDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "cnt-a" => Some(alias_count("cnt-a", "SC-A")),
+                "cnt-b" => Some(alias_count("cnt-b", "SC-B")),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_movement<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Movement>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "mov-a" => Some(alias_movement("mov-a", "SKU-MA", "PO-A")),
+                "mov-b" => Some(alias_movement("mov-b", "SKU-MB", "PO-B")),
+                _ => None,
+            })
+        })
+    }
+
+    fn list_stock_register<'a>(&'a self) -> Fut<'a, StockRegister> {
+        Box::pin(async {
+            Ok(StockRegister {
+                stock: Vec::new(),
+                lots: vec![
+                    alias_lot("lot-a", "LOT-A", "SKU-A"),
+                    alias_lot("lot-b", "LOT-B", "SKU-B"),
+                ],
+                counts: vec![StockRegisterCount {
+                    id: "cnt-9".to_owned(),
+                    number: "SC-9".to_owned(),
+                    status: "draft".to_owned(),
+                    version: 1,
+                    count_date: "2027-01-15".to_owned(),
+                    reason: "Cycle count".to_owned(),
+                    warehouse_id: "wh1".to_owned(),
+                    warehouse_name: "Main warehouse".to_owned(),
+                    net_value_minor: 0,
+                    posted_at: None,
+                    journal_id: None,
+                    initial_physical_source: false,
+                    created_at: 0,
+                    updated_at: 0,
+                }],
+                totals: StockRegisterTotals {
+                    tracked_quantity_milli: 2_000,
+                    tracked_value_minor: 10_000,
+                    lot_quantity_milli: 2_000,
+                    lot_value_minor: 10_000,
+                    consistent: true,
+                },
+                currency: "THB".to_owned(),
+            })
+        })
+    }
+
+    fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
+        Box::pin(async {
+            Ok(ProductPage {
+                items: vec![
+                    alias_product("prod-a", "SKU-GA", "Gauge A"),
+                    alias_product("prod-b", "SKU-GB", "Gauge B"),
+                ],
+                currency: "THB".to_owned(),
+            })
+        })
+    }
+
+    fn get_quality_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<QualityDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "hold-a" => Some(alias_quality("hold-a", "Held gadget A", "Damaged A")),
+                "hold-b" => Some(alias_quality("hold-b", "Held gadget B", "Damaged B")),
+                _ => None,
+            })
+        })
+    }
+
+    fn list_warehouses<'a>(&'a self) -> Fut<'a, WarehousePage> {
+        Box::pin(async {
+            Ok(WarehousePage {
+                items: vec![
+                    alias_warehouse("wh-a", "WH-A", "Depot A"),
+                    alias_warehouse("wh-b", "WH-B", "Depot B"),
+                ],
+            })
+        })
+    }
+
+    fn list_reorder_policies<'a>(&'a self) -> Fut<'a, ReorderPage> {
+        Box::pin(async {
+            Ok(ReorderPage {
+                items: vec![
+                    alias_reorder("reorder-a", "SKU-RA", "Widget A"),
+                    alias_reorder("reorder-b", "SKU-RB", "Widget B"),
+                ],
+            })
+        })
+    }
+
+    fn get_availability_detail<'a>(
+        &'a self,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+    ) -> Fut<'a, Option<Availability>> {
+        let warehouse_id = warehouse_id.to_owned();
+        let product_id = product_id.to_owned();
+        Box::pin(async move {
+            Ok(match (warehouse_id.as_str(), product_id.as_str()) {
+                ("wh1", "prod-a") => Some(alias_availability("prod-a", "SKU-SA", "Gauge A")),
+                ("wh1", "prod-b") => Some(alias_availability("prod-b", "SKU-SB", "Gauge B")),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_transfer<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Transfer>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "tr-a" => Some(alias_transfer("tr-a", "TR-A", "Rebalance A")),
+                "tr-b" => Some(alias_transfer("tr-b", "TR-B", "Rebalance B")),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_transit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "tn-a" => Some(alias_transit(
+                    "tn-a", "TNT-A", "Main A", "Branch A", "TRK-A", "SKU-TA", "Widget A", "LOT-TA",
+                )),
+                "tn-b" => Some(alias_transit(
+                    "tn-b", "TNT-B", "Main B", "Branch B", "TRK-B", "SKU-TB", "Widget B", "LOT-TB",
+                )),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_landed_cost_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LandedCostDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "lc-a" => Some(alias_landed(
+                    "lc-a", "LC-A", "PO-LA", "Freight A", "Chairs A", "SN-A", "Freight received A",
+                )),
+                "lc-b" => Some(alias_landed(
+                    "lc-b", "LC-B", "PO-LB", "Freight B", "Chairs B", "SN-B", "Freight received B",
+                )),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_purchase_order_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<PurchaseOrderDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "ord-a" => Some(alias_order("ord-a", "PO-A", "Supplier A", "Crates A", "SKU-PA")),
+                "ord-b" => Some(alias_order("ord-b", "PO-B", "Supplier B", "Crates B", "SKU-PB")),
+                _ => None,
+            })
+        })
+    }
+
+    fn get_rfq_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RfqDetail>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            Ok(match id.as_str() {
+                "rfq-a" => Some(alias_rfq_detail("rfq-a", "Office chairs A", "2027-02-01")),
+                "rfq-b" => Some(alias_rfq_detail("rfq-b", "Office chairs B", "2027-03-01")),
+                _ => None,
+            })
+        })
+    }
+}
+
+struct AliasDeniedFake;
+
+impl SupplyPort for AliasDeniedFake {
+    fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn list_reorder_policies<'a>(&'a self) -> Fut<'a, ReorderPage> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn list_warehouses<'a>(&'a self) -> Fut<'a, WarehousePage> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_availability_detail<'a>(
+        &'a self,
+        _warehouse_id: &'a str,
+        _product_id: &'a str,
+    ) -> Fut<'a, Option<Availability>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_transfer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Transfer>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_transit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_landed_cost_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<LandedCostDetail>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_purchase_order_detail<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<PurchaseOrderDetail>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_rfq_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<RfqDetail>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_bill_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<BillDetail>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_stock_count_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<StockCountDetail>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_quality_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<QualityDetail>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn get_movement<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Movement>> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+
+    fn list_stock_register<'a>(&'a self) -> Fut<'a, StockRegister> {
+        Box::pin(async { Err(SupplyError::Forbidden) })
+    }
+}
+
+fn collect_alias_texts(out: &mut Vec<String>, mutations: &dioxus::dioxus_vdom::Mutations) {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation};
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                out.push(value.clone());
+            }
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => out.push(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn settle_alias(dom: &mut VirtualDom, out: &mut Vec<String>) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_alias_texts(out, &mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn render_alias_with(
+    port: Arc<dyn SupplyPort>,
+    root: fn(AliasNavProps) -> Element,
+    gate: Arc<AtomicBool>,
+) -> (VirtualDom, Vec<String>) {
+    let mut dom = VirtualDom::new_with_props(
+        root,
+        AliasNavProps {
+            port: AliasPort(port),
+            holding_slug: "acme".to_owned(),
+            gate,
+        },
+    );
+    let mut out = Vec::new();
+    collect_alias_texts(&mut out, &dom.rebuild_to_vec());
+    settle_alias(&mut dom, &mut out);
+    (dom, out)
+}
+
+fn render_alias_nav(
+    root: fn(AliasNavProps) -> Element,
+    gate: Arc<AtomicBool>,
+) -> (VirtualDom, Vec<String>) {
+    render_alias_with(Arc::new(AliasFake), root, gate)
+}
+
+fn render_alias_denied(root: fn(AliasNavProps) -> Element) -> Vec<String> {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, out) = render_alias_with(Arc::new(AliasDeniedFake), root, gate);
+    out
+}
+
+fn navigate_alias(dom: &mut VirtualDom, gate: &AtomicBool) -> Vec<String> {
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut out = Vec::new();
+    settle_alias(dom, &mut out);
+    out
+}
+
+fn assert_alias_has(texts: &[String], needle: &str) {
+    assert!(
+        texts.iter().any(|text| text == needle),
+        "missing {needle:?} in {texts:?}"
+    );
+}
+
+fn assert_alias_lacks(texts: &[String], needle: &str) {
+    assert!(
+        !texts.iter().any(|text| text == needle),
+        "unexpected {needle:?} in {texts:?}"
+    );
+}
+
+fn alias_lot_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "lot-gone"
+    } else {
+        "lot-a"
+    };
+    InventoryLotRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_quality_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "hold-b"
+    } else {
+        "hold-a"
+    };
+    QualityHoldRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_movement_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "mov-b"
+    } else {
+        "mov-a"
+    };
+    MovementRecordSection(
+        props.port.0,
+        props.holding_slug,
+        id.to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_product_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "prod-b"
+    } else {
+        "prod-a"
+    };
+    ProductRecordSection(
+        props.port.0,
+        props.holding_slug,
+        id.to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_count_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "cnt-b"
+    } else {
+        "cnt-a"
+    };
+    StockCountRecordSection(
+        props.port.0,
+        props.holding_slug,
+        id.to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_product_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "prod-b"
+    } else {
+        "prod-a"
+    };
+    ProductRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_reorder_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "reorder-b"
+    } else {
+        "reorder-a"
+    };
+    ReorderPolicyRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_reorder_section_root(props: AliasNavProps) -> Element {
+    ReorderPolicyRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "reorder-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_reorder_bogus_section_root(props: AliasNavProps) -> Element {
+    ReorderPolicyRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "reorder-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+fn alias_stock_position_nav_root(props: AliasNavProps) -> Element {
+    let product_id = if props.gate.load(Ordering::Relaxed) {
+        "prod-b"
+    } else {
+        "prod-a"
+    };
+    StockPositionRecord(
+        props.port.0,
+        props.holding_slug,
+        "wh1".to_owned(),
+        product_id.to_owned(),
+    )
+}
+
+fn alias_stock_position_section_root(props: AliasNavProps) -> Element {
+    StockPositionRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "wh1".to_owned(),
+        "prod-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_stock_position_bogus_section_root(props: AliasNavProps) -> Element {
+    StockPositionRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "wh1".to_owned(),
+        "prod-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+fn alias_warehouse_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "wh-b"
+    } else {
+        "wh-a"
+    };
+    WarehouseRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_warehouse_section_root(props: AliasNavProps) -> Element {
+    WarehouseRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "wh-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_warehouse_bogus_section_root(props: AliasNavProps) -> Element {
+    WarehouseRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "wh-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+fn alias_transfer_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "tr-b"
+    } else {
+        "tr-a"
+    };
+    TransferRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_transit_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "tn-b"
+    } else {
+        "tn-a"
+    };
+    TransitRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_order_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "ord-b"
+    } else {
+        "ord-a"
+    };
+    PurchaseOrderRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_landed_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "lc-b"
+    } else {
+        "lc-a"
+    };
+    LandedCostRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_landed_section_root(props: AliasNavProps) -> Element {
+    LandedCostRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "lc-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_landed_bogus_section_root(props: AliasNavProps) -> Element {
+    LandedCostRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "lc-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+fn alias_rfq_section_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "rfq-b"
+    } else {
+        "rfq-a"
+    };
+    RfqRecordSection(
+        props.port.0,
+        props.holding_slug,
+        id.to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_rfq_section_root(props: AliasNavProps) -> Element {
+    RfqRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "rfq-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_rfq_bogus_section_root(props: AliasNavProps) -> Element {
+    RfqRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "rfq-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+#[test]
+fn inventory_lot_record_shows_identity_and_navigation_drops_stale_lot() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_lot_nav_root, gate.clone());
+    assert_alias_has(&initial, "LOT-A");
+    assert_alias_has(&initial, "SKU-A");
+    assert_alias_has(&initial, "Counts at this warehouse");
+    assert_alias_has(&initial, "SC-9");
+    assert_alias_lacks(&initial, "Inventory lot not found");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "Inventory lot not found");
+    assert_alias_lacks(&navigated, "LOT-A");
+    assert_alias_lacks(&navigated, "SKU-A");
+    assert_alias_lacks(&navigated, "SC-9");
+}
+
+#[test]
+fn quality_hold_record_navigation_drops_stale_hold() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_quality_nav_root, gate.clone());
+    assert_alias_has(&initial, "Held gadget A");
+    assert_alias_has(&initial, "Damaged A");
+    assert_alias_lacks(&initial, "Held gadget B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "Held gadget B");
+    assert_alias_has(&navigated, "Damaged B");
+    assert_alias_lacks(&navigated, "Held gadget A");
+    assert_alias_lacks(&navigated, "Damaged A");
+}
+
+#[test]
+fn movement_record_section_navigation_drops_stale_movement() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_movement_nav_root, gate.clone());
+    assert_alias_has(&initial, "PO-A");
+    assert_alias_has(&initial, "SKU-MA");
+    assert_alias_lacks(&initial, "PO-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "PO-B");
+    assert_alias_has(&navigated, "SKU-MB");
+    assert_alias_lacks(&navigated, "PO-A");
+    assert_alias_lacks(&navigated, "SKU-MA");
+}
+
+#[test]
+fn product_record_section_navigation_drops_stale_product() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_product_nav_root, gate.clone());
+    assert_alias_has(&initial, "Gauge A");
+    assert_alias_has(&initial, "SKU-GA");
+    assert_alias_lacks(&initial, "Gauge B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "Gauge B");
+    assert_alias_has(&navigated, "SKU-GB");
+    assert_alias_lacks(&navigated, "Gauge A");
+    assert_alias_lacks(&navigated, "SKU-GA");
+}
+
+#[test]
+fn stock_count_record_section_navigation_drops_stale_count() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_count_nav_root, gate.clone());
+    assert_alias_has(&initial, "SC-A");
+    assert_alias_has(&initial, "Chairs");
+    assert_alias_lacks(&initial, "SC-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "SC-B");
+    assert_alias_lacks(&navigated, "SC-A");
+}
+
+#[test]
+fn product_record_navigation_drops_stale_product_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_product_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "Gauge A");
+    assert_alias_has(&initial, "SKU-GA");
+    assert_alias_lacks(&initial, "Gauge B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "Gauge B");
+    assert_alias_has(&navigated, "SKU-GB");
+    assert_alias_lacks(&navigated, "Gauge A");
+    assert_alias_lacks(&navigated, "SKU-GA");
+    let denied = render_alias_denied(alias_product_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "Gauge A");
+    assert_alias_lacks(&denied, "SKU-GA");
+}
+
+#[test]
+fn reorder_policy_record_navigation_drops_stale_policy_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_reorder_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "SKU-RA · Widget A");
+    assert_alias_has(&initial, "Current point");
+    assert_alias_lacks(&initial, "SKU-RB · Widget B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "SKU-RB · Widget B");
+    assert_alias_lacks(&navigated, "SKU-RA · Widget A");
+    let denied = render_alias_denied(alias_reorder_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "SKU-RA · Widget A");
+    assert_alias_lacks(&denied, "Current point");
+}
+
+#[test]
+fn reorder_policy_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_reorder_section_root, gate.clone());
+    assert_alias_has(&overview, "SKU-RA · Widget A");
+    assert_alias_has(&overview, "Current point");
+    assert_alias_lacks(&overview, "Reorder policy section not found");
+    let (_dom, bogus) = render_alias_nav(alias_reorder_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Reorder policy section not found");
+    assert_alias_lacks(&bogus, "SKU-RA · Widget A");
+    assert_alias_lacks(&bogus, "Current point");
+    let denied = render_alias_denied(alias_reorder_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "SKU-RA · Widget A");
+}
+
+#[test]
+fn stock_position_record_navigation_drops_stale_position_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_stock_position_nav_root, gate.clone());
+    assert_alias_has(&initial, "SKU-SA");
+    assert_alias_has(&initial, "Gauge A");
+    assert_alias_lacks(&initial, "SKU-SB");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "SKU-SB");
+    assert_alias_has(&navigated, "Gauge B");
+    assert_alias_lacks(&navigated, "SKU-SA");
+    assert_alias_lacks(&navigated, "Gauge A");
+    let denied = render_alias_denied(alias_stock_position_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "SKU-SA");
+    assert_alias_lacks(&denied, "Gauge A");
+}
+
+#[test]
+fn stock_position_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_stock_position_section_root, gate.clone());
+    assert_alias_has(&overview, "SKU-SA");
+    assert_alias_has(&overview, "Available");
+    assert_alias_lacks(&overview, "Stock position section not found");
+    let (_dom, bogus) = render_alias_nav(alias_stock_position_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Stock position section not found");
+    assert_alias_lacks(&bogus, "SKU-SA");
+    assert_alias_lacks(&bogus, "Available");
+    let denied = render_alias_denied(alias_stock_position_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "SKU-SA");
+    assert_alias_lacks(&denied, "Available");
+}
+
+#[test]
+fn warehouse_record_navigation_drops_stale_warehouse_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_warehouse_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "WH-A");
+    assert_alias_has(&initial, "Depot A");
+    assert_alias_lacks(&initial, "WH-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "WH-B");
+    assert_alias_has(&navigated, "Depot B");
+    assert_alias_lacks(&navigated, "WH-A");
+    assert_alias_lacks(&navigated, "Depot A");
+    let denied = render_alias_denied(alias_warehouse_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "WH-A");
+    assert_alias_lacks(&denied, "Depot A");
+}
+
+#[test]
+fn warehouse_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_warehouse_section_root, gate.clone());
+    assert_alias_has(&overview, "WH-A");
+    assert_alias_has(&overview, "Depot A");
+    assert_alias_lacks(&overview, "Warehouse section not found");
+    let (_dom, bogus) = render_alias_nav(alias_warehouse_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Warehouse section not found");
+    assert_alias_lacks(&bogus, "Warehouse not found");
+    assert_alias_lacks(&bogus, "WH-A");
+    assert_alias_lacks(&bogus, "Depot A");
+    let denied = render_alias_denied(alias_warehouse_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "WH-A");
+}
+
+#[test]
+fn transfer_record_navigation_drops_stale_transfer_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_transfer_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "TR-A");
+    assert_alias_has(&initial, "Rebalance A");
+    assert_alias_lacks(&initial, "TR-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "TR-B");
+    assert_alias_has(&navigated, "Rebalance B");
+    assert_alias_lacks(&navigated, "TR-A");
+    assert_alias_lacks(&navigated, "Rebalance A");
+    let denied = render_alias_denied(alias_transfer_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "TR-A");
+    assert_alias_lacks(&denied, "Rebalance A");
+}
+
+#[test]
+fn transit_record_navigation_drops_stale_transit_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_transit_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "TNT-A");
+    assert_alias_has(&initial, "Main A → Branch A");
+    assert_alias_has(&initial, "TRK-A");
+    assert_alias_has(&initial, "Transport lines");
+    assert_alias_has(&initial, "SKU-TA · Widget A");
+    assert_alias_has(&initial, "Lots and serials");
+    assert_alias_lacks(&initial, "TNT-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "TNT-B");
+    assert_alias_has(&navigated, "Main B → Branch B");
+    assert_alias_has(&navigated, "SKU-TB · Widget B");
+    assert_alias_lacks(&navigated, "TNT-A");
+    assert_alias_lacks(&navigated, "Main A → Branch A");
+    assert_alias_lacks(&navigated, "TRK-A");
+    assert_alias_lacks(&navigated, "SKU-TA · Widget A");
+    let denied = render_alias_denied(alias_transit_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "TNT-A");
+    assert_alias_lacks(&denied, "Transport lines");
+    assert_alias_lacks(&denied, "SKU-TA · Widget A");
+}
+
+#[test]
+fn purchase_order_record_navigation_drops_stale_order_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_order_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "PO-A");
+    assert_alias_has(&initial, "Supplier A");
+    assert_alias_has(&initial, "Lines");
+    assert_alias_has(&initial, "Crates A");
+    assert_alias_lacks(&initial, "PO-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "PO-B");
+    assert_alias_has(&navigated, "Supplier B");
+    assert_alias_has(&navigated, "Crates B");
+    assert_alias_lacks(&navigated, "PO-A");
+    assert_alias_lacks(&navigated, "Supplier A");
+    assert_alias_lacks(&navigated, "Crates A");
+    let denied = render_alias_denied(alias_order_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "PO-A");
+    assert_alias_lacks(&denied, "Supplier A");
+    assert_alias_lacks(&denied, "Crates A");
+}
+
+#[test]
+fn landed_cost_record_navigation_drops_stale_cost_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_landed_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "LC-A");
+    assert_alias_has(&initial, "PO-LA");
+    assert_alias_has(&initial, "Freight A");
+    assert_alias_has(&initial, "Allocation");
+    assert_alias_has(&initial, "Chairs A");
+    assert_alias_has(&initial, "Audit history");
+    assert_alias_has(&initial, "Freight received A");
+    assert_alias_lacks(&initial, "LC-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "LC-B");
+    assert_alias_has(&navigated, "PO-LB");
+    assert_alias_has(&navigated, "Freight B");
+    assert_alias_has(&navigated, "Chairs B");
+    assert_alias_has(&navigated, "Freight received B");
+    assert_alias_lacks(&navigated, "LC-A");
+    assert_alias_lacks(&navigated, "PO-LA");
+    assert_alias_lacks(&navigated, "Freight A");
+    assert_alias_lacks(&navigated, "Chairs A");
+    assert_alias_lacks(&navigated, "Freight received A");
+    let denied = render_alias_denied(alias_landed_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "LC-A");
+    assert_alias_lacks(&denied, "Freight A");
+    assert_alias_lacks(&denied, "Allocation");
+}
+
+#[test]
+fn landed_cost_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_landed_section_root, gate.clone());
+    assert_alias_has(&overview, "LC-A");
+    assert_alias_has(&overview, "Freight A");
+    assert_alias_has(&overview, "Allocation");
+    assert_alias_lacks(&overview, "Landed cost section not found");
+    let (_dom, bogus) = render_alias_nav(alias_landed_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Landed cost section not found");
+    assert_alias_lacks(&bogus, "LC-A");
+    assert_alias_lacks(&bogus, "Allocation");
+    let denied = render_alias_denied(alias_landed_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "LC-A");
+    assert_alias_lacks(&denied, "Allocation");
+}
+
+#[test]
+fn rfq_record_section_navigation_drops_stale_request_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_rfq_section_nav_root, gate.clone());
+    assert_alias_has(&initial, "Office chairs A");
+    assert_alias_has(&initial, "collecting");
+    assert_alias_has(&initial, "2027-02-01");
+    assert_alias_lacks(&initial, "Office chairs B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "Office chairs B");
+    assert_alias_has(&navigated, "2027-03-01");
+    assert_alias_lacks(&navigated, "Office chairs A");
+    assert_alias_lacks(&navigated, "2027-02-01");
+    let denied = render_alias_denied(alias_rfq_section_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "Office chairs A");
+    assert_alias_lacks(&denied, "2027-02-01");
+}
+
+#[test]
+fn rfq_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_rfq_section_root, gate.clone());
+    assert_alias_has(&overview, "Office chairs A");
+    assert_alias_has(&overview, "collecting");
+    assert_alias_lacks(&overview, "Request for quotation section not found");
+    let (_dom, bogus) = render_alias_nav(alias_rfq_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Request for quotation section not found");
+    assert_alias_lacks(&bogus, "Office chairs A");
+    assert_alias_lacks(&bogus, "collecting");
+    let denied = render_alias_denied(alias_rfq_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "Office chairs A");
+}
+
+fn alias_bill_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "bill-b"
+    } else {
+        "bill-a"
+    };
+    BillRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_bill_section_root(props: AliasNavProps) -> Element {
+    BillRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "bill-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_bill_bogus_section_root(props: AliasNavProps) -> Element {
+    BillRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "bill-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+fn alias_rfq_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "rfq-b"
+    } else {
+        "rfq-a"
+    };
+    RfqRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_count_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "cnt-b"
+    } else {
+        "cnt-a"
+    };
+    StockCountRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_count_section_root(props: AliasNavProps) -> Element {
+    StockCountRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "cnt-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_count_bogus_section_root(props: AliasNavProps) -> Element {
+    StockCountRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "cnt-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+#[test]
+fn bill_record_navigation_drops_stale_bill_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_bill_nav_root, gate.clone());
+    assert_alias_has(&initial, "INV-A");
+    assert_alias_has(&initial, "Supplier A");
+    assert_alias_has(&initial, "PO-BILL-A");
+    assert_alias_lacks(&initial, "INV-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "INV-B");
+    assert_alias_has(&navigated, "Supplier B");
+    assert_alias_has(&navigated, "PO-BILL-B");
+    assert_alias_lacks(&navigated, "INV-A");
+    assert_alias_lacks(&navigated, "Supplier A");
+    assert_alias_lacks(&navigated, "PO-BILL-A");
+    let denied = render_alias_denied(alias_bill_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "INV-A");
+    assert_alias_lacks(&denied, "Supplier A");
+}
+
+#[test]
+fn bill_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_bill_section_root, gate.clone());
+    assert_alias_has(&overview, "INV-A");
+    assert_alias_has(&overview, "Supplier A");
+    assert_alias_lacks(&overview, "Supplier bill section not found");
+    let (_dom, bogus) = render_alias_nav(alias_bill_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Supplier bill section not found");
+    assert_alias_lacks(&bogus, "INV-A");
+    assert_alias_lacks(&bogus, "Supplier A");
+    let denied = render_alias_denied(alias_bill_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "INV-A");
+    assert_alias_lacks(&denied, "Supplier A");
+}
+
+#[test]
+fn rfq_record_navigation_drops_stale_request_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_rfq_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "Office chairs A");
+    assert_alias_has(&initial, "collecting");
+    assert_alias_has(&initial, "2027-02-01");
+    assert_alias_lacks(&initial, "Office chairs B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "Office chairs B");
+    assert_alias_has(&navigated, "2027-03-01");
+    assert_alias_lacks(&navigated, "Office chairs A");
+    assert_alias_lacks(&navigated, "2027-02-01");
+    let denied = render_alias_denied(alias_rfq_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "Office chairs A");
+    assert_alias_lacks(&denied, "2027-02-01");
+}
+
+#[test]
+fn stock_count_record_navigation_drops_stale_count_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_count_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "SC-A");
+    assert_alias_has(&initial, "Chairs");
+    assert_alias_has(&initial, "Counted lines");
+    assert_alias_lacks(&initial, "SC-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "SC-B");
+    assert_alias_has(&navigated, "Counted lines");
+    assert_alias_lacks(&navigated, "SC-A");
+    let denied = render_alias_denied(alias_count_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "SC-A");
+    assert_alias_lacks(&denied, "Chairs");
+    assert_alias_lacks(&denied, "Counted lines");
+}
+
+#[test]
+fn stock_count_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_count_section_root, gate.clone());
+    assert_alias_has(&overview, "SC-A");
+    assert_alias_has(&overview, "Chairs");
+    assert_alias_has(&overview, "Counted lines");
+    assert_alias_lacks(&overview, "Stock count section not found");
+    let (_dom, bogus) = render_alias_nav(alias_count_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Stock count section not found");
+    assert_alias_lacks(&bogus, "SC-A");
+    assert_alias_lacks(&bogus, "Chairs");
+    assert_alias_lacks(&bogus, "Counted lines");
+    let denied = render_alias_denied(alias_count_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "SC-A");
+    assert_alias_lacks(&denied, "Counted lines");
+}
+
+#[test]
+fn quality_hold_record_denied_shows_no_permission() {
+    let denied = render_alias_denied(alias_quality_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "Held gadget A");
+    assert_alias_lacks(&denied, "Damaged A");
+}
+
+#[test]
+fn inventory_lot_record_denied_shows_no_permission() {
+    let denied = render_alias_denied(alias_lot_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "LOT-A");
+    assert_alias_lacks(&denied, "SKU-A");
+}
+
+fn alias_movement_record_nav_root(props: AliasNavProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "mov-b"
+    } else {
+        "mov-a"
+    };
+    MovementRecord(props.port.0, props.holding_slug, id.to_owned())
+}
+
+fn alias_movement_section_root(props: AliasNavProps) -> Element {
+    MovementRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "mov-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_movement_bogus_section_root(props: AliasNavProps) -> Element {
+    MovementRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "mov-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+fn alias_product_section_root(props: AliasNavProps) -> Element {
+    ProductRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "prod-a".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_product_bogus_section_root(props: AliasNavProps) -> Element {
+    ProductRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "prod-a".to_owned(),
+        "history".to_owned(),
+    )
+}
+
+#[test]
+fn movement_record_navigation_drops_stale_movement_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (mut dom, initial) = render_alias_nav(alias_movement_record_nav_root, gate.clone());
+    assert_alias_has(&initial, "PO-A");
+    assert_alias_has(&initial, "SKU-MA");
+    assert_alias_lacks(&initial, "PO-B");
+    let navigated = navigate_alias(&mut dom, &gate);
+    assert_alias_has(&navigated, "PO-B");
+    assert_alias_has(&navigated, "SKU-MB");
+    assert_alias_lacks(&navigated, "PO-A");
+    assert_alias_lacks(&navigated, "SKU-MA");
+    let denied = render_alias_denied(alias_movement_record_nav_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "PO-A");
+    assert_alias_lacks(&denied, "SKU-MA");
+}
+
+#[test]
+fn movement_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_movement_section_root, gate.clone());
+    assert_alias_has(&overview, "PO-A");
+    assert_alias_has(&overview, "SKU-MA");
+    assert_alias_lacks(&overview, "Inventory movement section not found");
+    let (_dom, bogus) = render_alias_nav(alias_movement_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Inventory movement section not found");
+    assert_alias_lacks(&bogus, "Inventory movement not found");
+    assert_alias_lacks(&bogus, "PO-A");
+    assert_alias_lacks(&bogus, "SKU-MA");
+    let denied = render_alias_denied(alias_movement_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "PO-A");
+    assert_alias_lacks(&denied, "SKU-MA");
+}
+
+#[test]
+fn product_record_section_shows_overview_and_bogus_section_is_safe() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, overview) = render_alias_nav(alias_product_section_root, gate.clone());
+    assert_alias_has(&overview, "Gauge A");
+    assert_alias_has(&overview, "SKU-GA");
+    assert_alias_lacks(&overview, "Product section not found");
+    let (_dom, bogus) = render_alias_nav(alias_product_bogus_section_root, gate.clone());
+    assert_alias_has(&bogus, "Product section not found");
+    assert_alias_lacks(&bogus, "Product not found");
+    assert_alias_lacks(&bogus, "Gauge A");
+    assert_alias_lacks(&bogus, "SKU-GA");
+    let denied = render_alias_denied(alias_product_section_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "Gauge A");
+    assert_alias_lacks(&denied, "SKU-GA");
+}
+
+fn alias_product_list_root(props: AliasNavProps) -> Element {
+    ProductList(props.port.0, props.holding_slug)
+}
+
+fn alias_movement_default_section_root(props: AliasNavProps) -> Element {
+    MovementRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "mov-a".to_owned(),
+        String::new(),
+    )
+}
+
+fn alias_movement_gone_root(props: AliasNavProps) -> Element {
+    MovementRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "mov-gone".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_warehouse_default_section_root(props: AliasNavProps) -> Element {
+    WarehouseRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "wh-a".to_owned(),
+        String::new(),
+    )
+}
+
+fn alias_warehouse_gone_root(props: AliasNavProps) -> Element {
+    WarehouseRecordSection(
+        props.port.0,
+        props.holding_slug,
+        "wh-gone".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn alias_order_gone_root(props: AliasNavProps) -> Element {
+    PurchaseOrderRecord(props.port.0, props.holding_slug, "ord-gone".to_owned())
+}
+
+#[test]
+fn product_list_shows_rows_and_denied_shows_no_permission() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, listed) = render_alias_nav(alias_product_list_root, gate.clone());
+    assert_alias_has(&listed, "Products");
+    assert_alias_has(&listed, "Gauge A");
+    assert_alias_has(&listed, "SKU-GA · active");
+    assert_alias_has(&listed, "12.50 THB");
+    assert_alias_has(&listed, "Gauge B");
+    assert_alias_has(&listed, "SKU-GB · active");
+    assert_alias_lacks(&listed, "No products yet");
+    assert_alias_lacks(&listed, "No permission");
+    let denied = render_alias_denied(alias_product_list_root);
+    assert_alias_has(&denied, "No permission");
+    assert_alias_lacks(&denied, "Gauge A");
+    assert_alias_lacks(&denied, "SKU-GA · active");
+    assert_alias_lacks(&denied, "12.50 THB");
+}
+
+#[test]
+fn movement_record_default_section_shows_record_and_missing_id_is_not_found() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, shown) = render_alias_nav(alias_movement_default_section_root, gate.clone());
+    assert_alias_has(&shown, "PO-A");
+    assert_alias_has(&shown, "SKU-MA");
+    assert_alias_lacks(&shown, "Inventory movement section not found");
+    let (_dom, gone) = render_alias_nav(alias_movement_gone_root, gate.clone());
+    assert_alias_has(&gone, "Inventory movement not found");
+    assert_alias_lacks(&gone, "Inventory movement section not found");
+    assert_alias_lacks(&gone, "PO-A");
+    assert_alias_lacks(&gone, "SKU-MA");
+}
+
+#[test]
+fn warehouse_record_default_section_shows_record_and_missing_id_is_not_found() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, shown) = render_alias_nav(alias_warehouse_default_section_root, gate.clone());
+    assert_alias_has(&shown, "WH-A");
+    assert_alias_has(&shown, "Depot A");
+    assert_alias_lacks(&shown, "Warehouse section not found");
+    let (_dom, gone) = render_alias_nav(alias_warehouse_gone_root, gate.clone());
+    assert_alias_has(&gone, "Warehouse not found");
+    assert_alias_lacks(&gone, "Warehouse section not found");
+    assert_alias_lacks(&gone, "WH-A");
+    assert_alias_lacks(&gone, "Depot A");
+}
+
+#[test]
+fn purchase_order_record_missing_id_is_not_found() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let (_dom, gone) = render_alias_nav(alias_order_gone_root, gate.clone());
+    assert_alias_has(&gone, "Purchase order not found");
+    assert_alias_lacks(&gone, "PO-A");
+    assert_alias_lacks(&gone, "Supplier A");
+    assert_alias_lacks(&gone, "Lines");
+}
+
+#[derive(Clone)]
+struct PartyRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    rows: Arc<Mutex<Vec<serde_json::Value>>>,
+    receipts: Arc<Mutex<Vec<(String, String, i64)>>>,
+    denied: Arc<Mutex<bool>>,
+}
+
+impl PartyRec {
+    fn new() -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            rows: Arc::new(Mutex::new(Vec::new())),
+            receipts: Arc::new(Mutex::new(Vec::new())),
+            denied: Arc::new(Mutex::new(false)),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn deny(&self, value: bool) {
+        *self.denied.lock().expect("denied lock") = value;
+    }
+}
+
+fn party_credit_minor(text: &str) -> i64 {
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (text, ""),
+    };
+    let mut minor = whole.parse::<i64>().unwrap_or(0) * 100;
+    let mut digits = fraction.to_owned();
+    while digits.len() < 2 {
+        digits.push('0');
+    }
+    digits.truncate(2);
+    minor += digits.parse::<i64>().unwrap_or(0);
+    minor
+}
+
+fn party_row(id: &str, body: &serde_json::Value, version: i64) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "kind": "supplier",
+        "code": body["code"],
+        "name": body["name"],
+        "currency": "THB",
+        "status": body["status"],
+        "version": version,
+        "payment_terms_days": body["paymentTermsDays"],
+        "credit_limit_minor": party_credit_minor(body["creditLimit"].as_str().unwrap_or("0")),
+        "notification_email": body["notificationEmail"],
+        "notification_consent": body["notificationConsent"],
+    })
+}
+
+impl Transport for PartyRec {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        if !url.ends_with("/commerce") {
+            return Err("unexpected get".to_owned());
+        }
+        let rows = self.rows.lock().expect("rows lock").clone();
+        let body = serde_json::json!({
+            "data": {
+                "orders": [],
+                "parties": rows,
+                "products": [],
+                "warehouses": [],
+                "currency": "THB",
+            }
+        })
+        .to_string();
+        Ok(TransportResponse { status: 200, body })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        if *self.denied.lock().expect("denied lock") {
+            let body = "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Your selected role does not grant this permission.\"}}".to_owned();
+            return Ok(TransportResponse { status: 403, body });
+        }
+        let key = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.clone())
+            .expect("idempotency key");
+        let seen = self
+            .receipts
+            .lock()
+            .expect("receipts lock")
+            .iter()
+            .find(|(seen_key, _, _)| seen_key == &key)
+            .map(|(_, id, version)| (id.clone(), *version));
+        if let Some((id, version)) = seen {
+            let body = serde_json::json!({"data": {"id": id, "version": version}}).to_string();
+            return Ok(TransportResponse { status: 200, body });
+        }
+        let sent: serde_json::Value = serde_json::from_str(body).expect("party body json");
+        let create = url.ends_with("/commerce/parties");
+        let id = if create {
+            format!("parties-{key}")
+        } else {
+            url.rsplit('/').next().expect("party id").to_owned()
+        };
+        let mut rows = self.rows.lock().expect("rows lock");
+        let version = if create {
+            rows.push(party_row(&id, &sent, 1));
+            1
+        } else {
+            let row = rows
+                .iter_mut()
+                .find(|row| row["id"].as_str() == Some(id.as_str()))
+                .expect("stored party");
+            if row["version"] != sent["expectedVersion"] {
+                let body = "{\"error\":{\"code\":\"VERSION_CONFLICT\",\"message\":\"The master record changed. Refresh and try again.\"}}".to_owned();
+                return Ok(TransportResponse { status: 409, body });
+            }
+            let version = row["version"].as_i64().expect("stored version") + 1;
+            *row = party_row(&id, &sent, version);
+            version
+        };
+        self.receipts
+            .lock()
+            .expect("receipts lock")
+            .push((key, id.clone(), version));
+        let body = serde_json::json!({"data": {"id": id, "version": version}}).to_string();
+        Ok(TransportResponse { status: 200, body })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("unexpected patch".to_owned())
+    }
+}
+
+fn party_http(transport: PartyRec) -> HttpSupplyPort<PartyRec> {
+    HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn supplier_save_input() -> SupplierSaveInput {
+    SupplierSaveInput {
+        code: "SUP-9".to_owned(),
+        name: "Acme Supply".to_owned(),
+        payment_terms_days: 45,
+        credit_limit: "2500.50".to_owned(),
+        status: "active".to_owned(),
+        notification_email: "ap@acme.co".to_owned(),
+        notification_consent: "granted".to_owned(),
+        expected_version: None,
+    }
+}
+
+fn stored_supplier(id: &str, version: i64, payment_terms_days: i64) -> Supplier {
+    Supplier {
+        id: id.to_owned(),
+        code: "SUP-9".to_owned(),
+        name: "Acme Supply".to_owned(),
+        currency: "THB".to_owned(),
+        status: "active".to_owned(),
+        version,
+        payment_terms_days,
+        credit_limit_minor: 250050,
+        notification_email: "ap@acme.co".to_owned(),
+        notification_consent: "granted".to_owned(),
+    }
+}
+
+#[test]
+fn http_save_supplier_round_trip_and_replay_keeps_retry_key() {
+    let key = "supply-supplier-0123456789abcdef0123456789abcdef-1";
+    let want_id = format!("parties-{key}");
+    let rec = PartyRec::new();
+    let port = party_http(rec.clone());
+    let input = supplier_save_input();
+    let created = run(port.save_supplier(None, &input, key)).expect("create supplier");
+    assert_eq!(created.id, want_id);
+    assert_eq!(created.version, 1);
+    let listed = run(port.list_suppliers()).expect("list suppliers");
+    assert_eq!(listed.items, vec![stored_supplier(&want_id, 1, 45)]);
+    let replayed = run(port.save_supplier(None, &input, key)).expect("replay supplier");
+    assert_eq!(replayed, created);
+    let relisted = run(port.list_suppliers()).expect("relist suppliers");
+    assert_eq!(relisted.items, vec![stored_supplier(&want_id, 1, 45)]);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].1.ends_with("/commerce/parties"), "{}", calls[0].1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key));
+    assert_eq!(calls[1].0, "GET");
+    assert!(calls[1].1.ends_with("/commerce"), "{}", calls[1].1);
+    assert_eq!(calls[2].0, calls[0].0);
+    assert_eq!(calls[2].1, calls[0].1);
+    assert_eq!(header(&calls[2].2, "idempotency-key"), Some(key));
+    assert_eq!(posted_body(&calls[0])["creditLimit"], "2500.50");
+    assert_eq!(posted_body(&calls[2])["creditLimit"], "2500.50");
+}
+
+#[test]
+fn http_save_supplier_stale_and_denied_keep_retry_key() {
+    let key = "supply-supplier-0123456789abcdef0123456789abcdef-1";
+    let want_id = format!("parties-{key}");
+    let rec = PartyRec::new();
+    let port = party_http(rec.clone());
+    let input = supplier_save_input();
+    rec.deny(true);
+    assert_eq!(
+        run(port.save_supplier(None, &input, key)),
+        Err(SupplyError::Forbidden)
+    );
+    assert!(run(port.list_suppliers())
+        .expect("list after denied")
+        .items
+        .is_empty());
+    rec.deny(false);
+    let created = run(port.save_supplier(None, &input, key)).expect("retry denied save");
+    assert_eq!(created.id, want_id);
+    assert_eq!(created.version, 1);
+    let mut revise = input.clone();
+    revise.payment_terms_days = 60;
+    revise.expected_version = Some(1);
+    let revise_key = "supply-supplier-0123456789abcdef0123456789abcdef-2";
+    let revised = run(port.save_supplier(Some(&want_id), &revise, revise_key))
+        .expect("revise supplier");
+    assert_eq!(revised.version, 2);
+    assert_eq!(
+        run(port.list_suppliers()).expect("list revised").items,
+        vec![stored_supplier(&want_id, 2, 60)]
+    );
+    let stale_key = "supply-supplier-0123456789abcdef0123456789abcdef-3";
+    assert_eq!(
+        run(port.save_supplier(Some(&want_id), &revise, stale_key)),
+        Err(SupplyError::Conflict {
+            code: Some("VERSION_CONFLICT".to_owned()),
+            message: "The master record changed. Refresh and try again.".to_owned(),
+        })
+    );
+    let mut local_stale = revise.clone();
+    local_stale.expected_version = Some(0);
+    let calls_before = rec.calls().len();
+    assert_eq!(
+        run(port.save_supplier(Some(&want_id), &local_stale, stale_key)),
+        Err(SupplyError::Invalid(
+            "Refresh the supplier before saving.".to_owned()
+        ))
+    );
+    assert_eq!(rec.calls().len(), calls_before);
+    assert_eq!(
+        run(port.list_suppliers()).expect("list after stale").items,
+        vec![stored_supplier(&want_id, 2, 60)]
+    );
+    let calls = rec.calls();
+    let posts: Vec<_> = calls
+        .iter()
+        .filter(|call| call.0.starts_with("POST "))
+        .collect();
+    assert_eq!(posts.len(), 4);
+    assert_eq!(header(&posts[0].2, "idempotency-key"), Some(key));
+    assert_eq!(header(&posts[1].2, "idempotency-key"), Some(key));
+    assert_eq!(header(&posts[2].2, "idempotency-key"), Some(revise_key));
+    assert_eq!(header(&posts[3].2, "idempotency-key"), Some(stale_key));
+    assert!(
+        posts[2].1.ends_with(&format!("/commerce/parties/{want_id}")),
+        "{}",
+        posts[2].1
+    );
 }

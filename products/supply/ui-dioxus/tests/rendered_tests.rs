@@ -6,24 +6,44 @@ use std::sync::{Arc, Mutex};
 
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
+use erpx_client::{Transport, TransportResponse};
 use erpx_supply_product_ui::port::{
     Availability, AvailabilityPage, Bill, BillAccount, BillDecisionInput, BillDecisionReceipt,
     BillDetail, BillPage, CountProductOption, CountStockOption, CountWarehouseOption, Fut,
-    LandedCost, LandedCostDetail, LandedCostLine, Movement, MovementPage, PromiseDetail,
-    PromiseLine, PromiseOrder, PromiseReceipt,
-    PromiseRecordInput, Rfq, RfqActInput, RfqActReceipt, RfqCreateInput, RfqCurrentOffer,
+    HttpSupplyPort, LandedCost, LandedCostDetail, LandedCostEvent, LandedCostLine, LandedCostLot,
+    Movement,
+    MovementPage, Product, ProductPage, PromiseDetail, PromiseLine, PromiseOrder,
+    PromiseReceipt, PurchaseOrder,
+    PurchaseOrderPage, ReorderPage,
+    ReorderPolicy,
+    PromiseRecordInput, QualityCancellationCursor, QualityCancellationPage, QualityDecision,
+    PostingAccount, PostingChart, PostingReceipt, PostingSetupInput, PostingSetupView,
+    QualityAlertPage, QualityWorkspace,
+    QualityDetail, QualityHoldRow, QualityInspection, QualityMetric, Rfq, RfqActInput,
+    RfqActReceipt, RfqCreateInput, RfqCurrentOffer,
     RfqDetail, RfqDetailLine, RfqPage, RfqReceipt, RfqSupplierOption, RfqSupplierOptions,
-    StockCount, StockCountDetail, StockCountLine, StockCountOptions, StockCountPage,
+    StockCount, StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountPageQuery,
     StockCountSaveInput, StockCountSaveReceipt, StockCountSaveSeed, StockCountSaveSeedLine,
+    StockRegister, StockRegisterCount, StockRegisterLot, StockRegisterTotals,
     StockCountTransitionInput, StockCountTransitionReceipt, SupplyError, SupplyPort, Transit,
     TransitActInput, TransitActReceipt, TransitDetail, TransitEvent, TransitLine, TransitLot,
     TransitPage, Transfer, TransferLotOption, TransferOptions, TransferPage, TransferSaveInput,
     TransferSaveReceipt, TransferStockOption, TransferTransitionInput,
-    TransferTransitionReceipt,
+    TransferTransitionReceipt, Warehouse, WarehousePage,
 };
 use erpx_supply_product_ui::screens::{
-    BillList, BillRecord, LandedCostRecord, RfqList, RfqRecord, StockCountList, StockCountRecord,
-    StockMovementJourney, SupplyHome, TransitList, TransitRecord, TransferList, TransferRecord,
+    BillList, BillRecord, BillRecordSection, InventoryQualityHome, LandedCostList,
+    LandedCostRecord, LandedCostRecordSection, PostingSetupPage, QualityHoldList,
+    MovementRecord, ProductList,
+    ProductRecord,
+    PurchaseOrderList, PurchasingHome, QualityHoldRecord,
+    ReorderPolicyRecordSection, RfqList,
+    RfqRecord, RfqRecordSection,
+    StockCountList, StockCountRecord, StockCountRecordSection, StockMovementJourney,
+    StockPositionRecordSection,
+    StockRegisterList,
+    SupplyHome, TransitList,
+    TransitRecord, TransitRecordSection, TransferList, TransferRecord, WarehouseRecordSection,
 };
 
 #[derive(Clone)]
@@ -54,12 +74,20 @@ fn rfq_record_root(props: RootProps) -> Element {
     RfqRecord(props.port.0, props.holding_slug, props.id)
 }
 
+fn rfq_section_root(props: SectionProps) -> Element {
+    RfqRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
 fn bill_list_root(props: RootProps) -> Element {
     BillList(props.port.0, props.holding_slug)
 }
 
 fn bill_record_root(props: RootProps) -> Element {
     BillRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn bill_section_root(props: SectionProps) -> Element {
+    BillRecordSection(props.port.0, props.holding_slug, props.id, props.section)
 }
 
 fn stock_count_list_root(props: RootProps) -> Element {
@@ -90,8 +118,99 @@ fn movement_root(props: RootProps) -> Element {
     StockMovementJourney(props.port.0)
 }
 
+fn movement_record_root(props: RootProps) -> Element {
+    MovementRecord(props.port.0, props.holding_slug, props.id)
+}
+
 fn landed_record_root(props: RootProps) -> Element {
     LandedCostRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn quality_hold_list_root(props: RootProps) -> Element {
+    QualityHoldList(props.port.0, props.holding_slug)
+}
+
+fn landed_cost_list_root(props: RootProps) -> Element {
+    LandedCostList(props.port.0, props.holding_slug)
+}
+
+fn posting_setup_root(props: RootProps) -> Element {
+    PostingSetupPage(props.port.0, props.holding_slug)
+}
+
+fn product_record_root(props: RootProps) -> Element {
+    ProductRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn product_list_root(props: RootProps) -> Element {
+    ProductList(props.port.0, props.holding_slug)
+}
+
+fn quality_hold_record_root(props: RootProps) -> Element {
+    QualityHoldRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn purchasing_root(props: RootProps) -> Element {
+    PurchasingHome(props.port.0, props.holding_slug)
+}
+
+fn inventory_quality_root(props: RootProps) -> Element {
+    InventoryQualityHome(props.port.0, props.holding_slug)
+}
+
+fn purchase_order_list_root(props: RootProps) -> Element {
+    PurchaseOrderList(props.port.0, props.holding_slug)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SectionProps {
+    port: Port,
+    holding_slug: String,
+    id: String,
+    section: String,
+}
+
+fn reorder_section_root(props: SectionProps) -> Element {
+    ReorderPolicyRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn landed_section_root(props: SectionProps) -> Element {
+    LandedCostRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn stock_count_section_root(props: SectionProps) -> Element {
+    StockCountRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn warehouse_section_root(props: SectionProps) -> Element {
+    WarehouseRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn transit_section_root(props: SectionProps) -> Element {
+    TransitRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct StockPosProps {
+    port: Port,
+    holding_slug: String,
+    warehouse_id: String,
+    product_id: String,
+    section: String,
+}
+
+fn stock_register_list_root(props: RootProps) -> Element {
+    StockRegisterList(props.port.0, props.holding_slug)
+}
+
+fn stock_pos_root(props: StockPosProps) -> Element {
+    StockPositionRecordSection(
+        props.port.0,
+        props.holding_slug,
+        props.warehouse_id,
+        props.product_id,
+        props.section,
+    )
 }
 
 #[derive(Default)]
@@ -667,6 +786,25 @@ impl Live {
     }
 }
 
+fn section_props(fake: Fake, id: &str, section: &str) -> SectionProps {
+    SectionProps {
+        port: Port(Arc::new(fake)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    }
+}
+
+fn stock_pos_props(fake: Fake, warehouse_id: &str, product_id: &str) -> StockPosProps {
+    StockPosProps {
+        port: Port(Arc::new(fake)),
+        holding_slug: "acme".to_owned(),
+        warehouse_id: warehouse_id.to_owned(),
+        product_id: product_id.to_owned(),
+        section: "overview".to_owned(),
+    }
+}
+
 fn props(fake: Fake, id: &str) -> RootProps {
     RootProps {
         port: Port(Arc::new(fake)),
@@ -725,6 +863,54 @@ fn sample_availability() -> Vec<Availability> {
     }]
 }
 
+fn sample_stock_register() -> StockRegister {
+    StockRegister {
+        stock: sample_availability(),
+        lots: vec![StockRegisterLot {
+            id: "lot1".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            lot_code: Some("LOT-1".to_owned()),
+            serial_number: None,
+            manufactured_date: None,
+            expiry_date: None,
+            status: "active".to_owned(),
+            quantity_milli: 12_000,
+            value_minor: 9_900,
+            version: 2,
+            quality_hold_milli: 0,
+            quality_status: None,
+        }],
+        counts: vec![StockRegisterCount {
+            id: "cnt1".to_owned(),
+            number: "SC-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 2,
+            count_date: "2027-01-15".to_owned(),
+            reason: "Cycle count January".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+            net_value_minor: -6_000,
+            posted_at: None,
+            journal_id: None,
+            initial_physical_source: false,
+            created_at: 1768003200,
+            updated_at: 1768003200,
+        }],
+        totals: StockRegisterTotals {
+            tracked_quantity_milli: 10_000,
+            tracked_value_minor: 60_000,
+            lot_quantity_milli: 12_000,
+            lot_value_minor: 9_900,
+            consistent: true,
+        },
+        currency: "THB".to_owned(),
+    }
+}
+
 fn sample_movements() -> Vec<Movement> {
     vec![Movement {
         id: "mov1".to_owned(),
@@ -772,6 +958,8 @@ fn sample_bill_detail(bill: &Bill) -> BillDetail {
     BillDetail {
         bill: bill.clone(),
         version: 2,
+        quantity_matches: true,
+        price_variance: true,
         can_review: true,
         can_prepare: false,
         accounts: vec![BillAccount {
@@ -1022,8 +1210,189 @@ fn sample_landed_detail(status: &str, version: i64) -> LandedCostDetail {
             receipt_value_minor: 60_000,
             allocated_minor: 1_250,
         }],
+        lots: vec![LandedCostLot {
+            id: "lotrow1".to_owned(),
+            lot_id: "lot-1".to_owned(),
+            lot_code: "L-7".to_owned(),
+            serial_number: "SN-9".to_owned(),
+            quantity_milli: 10_000,
+            receipt_value_minor: 45_000,
+            allocated_minor: 1_250,
+        }],
+        events: vec![LandedCostEvent {
+            id: "ev1".to_owned(),
+            action: "cost_submitted".to_owned(),
+            actor_id: "user1".to_owned(),
+            reason: "Freight received".to_owned(),
+            created_at: 1766000000000,
+        }],
+    }
+}
+
+fn sample_quality_detail() -> QualityDetail {
+    QualityDetail {
+        hold: QualityHoldRow {
+            id: "hold-1".to_owned(),
+            warehouse_id: "wh1".to_owned(),
+            product_id: "prod1".to_owned(),
+            product_name: "Quality widget".to_owned(),
+            product_unit: "pcs".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            warehouse_name: "Main warehouse".to_owned(),
+            lot_id: Some("lot-1".to_owned()),
+            lot_code: "LOT-Q1".to_owned(),
+            serial_number: String::new(),
+            expiry_date: "2028-01-31".to_owned(),
+            reason: "Damaged packaging".to_owned(),
+            due_date: "2027-03-04".to_owned(),
+            status: "held".to_owned(),
+            version: 2,
+            last_result: Some("pass".to_owned()),
+            held_quantity_milli: Some(5_000),
+            quantity_scope: "lot".to_owned(),
+            spec_id: Some("spec-1".to_owned()),
+            eligible_count: 1,
+            decision: QualityDecision {
+                can_inspect: true,
+                can_release: false,
+                can_cancel: true,
+                can_review_cancellation: false,
+                can_disposition: false,
+            },
+            next_action: "Inspect the held stock".to_owned(),
+        },
+        inspections: vec![QualityInspection {
+            id: "insp-1".to_owned(),
+            result: "fail".to_owned(),
+            evidence: "Crushed corner found".to_owned(),
+            inspected_by: "user1".to_owned(),
+            spec_id: Some("spec-1".to_owned()),
+        }],
+        spec_metrics: vec![QualityMetric {
+            id: "metric-1".to_owned(),
+            spec_id: "spec-1".to_owned(),
+            code: "temp".to_owned(),
+            label: "Temperature".to_owned(),
+            unit: "C".to_owned(),
+            minimum: Some("2".to_owned()),
+            maximum: Some("8".to_owned()),
+            ordinal: 1,
+        }],
+    }
+}
+
+fn sample_reorder_policy() -> ReorderPolicy {
+    ReorderPolicy {
+        id: "reorder-1".to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        warehouse_name: "Main".to_owned(),
+        branch_id: "br1".to_owned(),
+        product_id: "prod1".to_owned(),
+        sku: "SKU-1".to_owned(),
+        product_name: "Chairs".to_owned(),
+        unit: "pcs".to_owned(),
+        current_reorder_point_milli: Some(5_000),
+        proposed_reorder_point_milli: Some(8_000),
+        requested_by: "user1".to_owned(),
+        approved_by: None,
+        retired_at: None,
+        version: 1,
+        last_decision: None,
+        last_review_reason: Some("Monthly review".to_owned()),
+    }
+}
+
+fn sample_purchase_orders() -> Vec<PurchaseOrder> {
+    vec![PurchaseOrder {
+        id: "po1".to_owned(),
+        number: "PO-900".to_owned(),
+        state: "open".to_owned(),
+        version: 1,
+        party_name: "Acme Supplies".to_owned(),
+        warehouse_id: "wh1".to_owned(),
+        currency: "THB".to_owned(),
+        order_date: "2026-12-01".to_owned(),
+        due_date: "2026-12-20".to_owned(),
+        subtotal_minor: 170_000,
+        tax_minor: 16_400,
+    }]
+}
+
+fn sample_warehouses() -> Vec<Warehouse> {
+    vec![Warehouse {
+        id: "wh1".to_owned(),
+        branch_id: "branch-1".to_owned(),
+        code: "WH1".to_owned(),
+        name: "Central warehouse".to_owned(),
+        status: "active".to_owned(),
+        version: 2,
+    }]
+}
+
+fn sample_products() -> Vec<Product> {
+    vec![Product {
+        id: "prod-1".to_owned(),
+        sku: "SKU-P1".to_owned(),
+        name: "Inspection gauge".to_owned(),
+        unit: "pcs".to_owned(),
+        tracking_mode: "lot".to_owned(),
+        item_type: "goods".to_owned(),
+        price_minor: 1250,
+        tax_bps: 700,
+        status: "active".to_owned(),
+        version: 3,
+    }]
+}
+
+
+fn sample_quality_workspace() -> QualityWorkspace {
+    QualityWorkspace {
+        holds: vec![sample_quality_detail().hold],
+        stock: Vec::new(),
         lots: Vec::new(),
-        events: Vec::new(),
+        products: Vec::new(),
+        specifications: Vec::new(),
+        spec_metrics: Vec::new(),
+        can_hold: false,
+        can_manage_specs: false,
+    }
+}
+
+fn sample_posting_view() -> PostingSetupView {
+    let account = |id: &str, category: &str, control: &str| PostingAccount {
+        id: id.to_owned(),
+        chart_id: "chart-1".to_owned(),
+        code: id.to_owned(),
+        name: id.to_owned(),
+        category: category.to_owned(),
+        currency: "THB".to_owned(),
+        control_kind: control.to_owned(),
+    };
+    PostingSetupView {
+        company_id: "company-1".to_owned(),
+        available: true,
+        configured: Some(false),
+        version: Some(0),
+        can_configure: true,
+        context_key: Some("a".repeat(64)),
+        configuration: None,
+        charts: vec![PostingChart {
+            id: "chart-1".to_owned(),
+            name: "Main".to_owned(),
+            base_currency: "THB".to_owned(),
+        }],
+        accounts: vec![
+            account("recv", "asset", "receivable"),
+            account("pay", "liability", "payable"),
+            account("rev", "revenue", "none"),
+            account("inv", "asset", "none"),
+            account("clear", "liability", "none"),
+            account("cogs", "expense", "none"),
+            account("vat-in", "asset", "none"),
+            account("vat-out", "liability", "none"),
+            account("cash", "asset", "bank"),
+        ],
+        unavailable_reason: None,
     }
 }
 
@@ -1058,16 +1427,37 @@ struct Fake {
     rfqs: Vec<Rfq>,
     bills: Vec<Bill>,
     bill_detail: Option<BillDetail>,
+    bill_calls: Arc<AtomicUsize>,
     availability: Vec<Availability>,
     movements: Vec<Movement>,
     counts: Vec<StockCount>,
     transfers: Vec<Transfer>,
     transits: Vec<Transit>,
     transit_detail: Option<TransitDetail>,
+    transit_calls: Arc<AtomicUsize>,
     promise: Option<PromiseDetail>,
     landed_detail: Option<LandedCostDetail>,
+    quality_workspace: Option<QualityWorkspace>,
+    landed_costs: Vec<LandedCost>,
+    posting_view: Option<PostingSetupView>,
+    quality_calls: Arc<AtomicUsize>,
+    landed_calls: Arc<AtomicUsize>,
+    posting_calls: Arc<AtomicUsize>,
+    posting_init_calls: Arc<AtomicUsize>,
+    quality_detail: Option<QualityDetail>,
+    purchase_orders: Vec<PurchaseOrder>,
+    reorder_policies: Vec<ReorderPolicy>,
+    warehouses: Vec<Warehouse>,
+    warehouse_calls: Arc<AtomicUsize>,
+    products: Vec<Product>,
+    product_calls: Arc<AtomicUsize>,
+    reorder_calls: Arc<AtomicUsize>,
+    avail_calls: Arc<AtomicUsize>,
+    register: StockRegister,
+    register_calls: Arc<AtomicUsize>,
     fail: Option<SupplyError>,
     pending: bool,
+    held: bool,
     act_calls: Arc<AtomicUsize>,
     act_ids: Arc<Mutex<Vec<String>>>,
     act_keys: Arc<Mutex<Vec<String>>>,
@@ -1083,16 +1473,37 @@ impl Fake {
             rfqs: sample_rfqs(),
             bills: sample_bills(),
             bill_detail: None,
+            bill_calls: Arc::new(AtomicUsize::new(0)),
             availability: sample_availability(),
             movements: sample_movements(),
             counts: sample_counts(),
             transfers: sample_transfers(),
             transits: vec![sample_transit()],
             transit_detail: Some(sample_transit_detail()),
+            transit_calls: Arc::new(AtomicUsize::new(0)),
             promise: Some(sample_promise_detail()),
             landed_detail: Some(sample_landed_detail("submitted", 1)),
+            quality_workspace: Some(sample_quality_workspace()),
+            landed_costs: vec![sample_landed_detail("submitted", 1).cost],
+            posting_view: Some(sample_posting_view()),
+            quality_calls: Arc::new(AtomicUsize::new(0)),
+            landed_calls: Arc::new(AtomicUsize::new(0)),
+            posting_calls: Arc::new(AtomicUsize::new(0)),
+            posting_init_calls: Arc::new(AtomicUsize::new(0)),
+            quality_detail: Some(sample_quality_detail()),
+            purchase_orders: sample_purchase_orders(),
+            reorder_policies: vec![sample_reorder_policy()],
+            warehouses: sample_warehouses(),
+            warehouse_calls: Arc::new(AtomicUsize::new(0)),
+            products: sample_products(),
+            product_calls: Arc::new(AtomicUsize::new(0)),
+            reorder_calls: Arc::new(AtomicUsize::new(0)),
+            avail_calls: Arc::new(AtomicUsize::new(0)),
+            register: sample_stock_register(),
+            register_calls: Arc::new(AtomicUsize::new(0)),
             fail: None,
             pending: false,
+            held: false,
             act_calls: Arc::new(AtomicUsize::new(0)),
             act_ids: Arc::new(Mutex::new(Vec::new())),
             act_keys: Arc::new(Mutex::new(Vec::new())),
@@ -1114,16 +1525,49 @@ impl Fake {
             rfqs: Vec::new(),
             bills: Vec::new(),
             bill_detail: None,
+            bill_calls: Arc::new(AtomicUsize::new(0)),
             availability: Vec::new(),
             movements: Vec::new(),
             counts: Vec::new(),
             transfers: Vec::new(),
             transits: Vec::new(),
             transit_detail: None,
+            transit_calls: Arc::new(AtomicUsize::new(0)),
             promise: None,
             landed_detail: None,
+            quality_workspace: None,
+            landed_costs: Vec::new(),
+            posting_view: None,
+            quality_calls: Arc::new(AtomicUsize::new(0)),
+            landed_calls: Arc::new(AtomicUsize::new(0)),
+            posting_calls: Arc::new(AtomicUsize::new(0)),
+            posting_init_calls: Arc::new(AtomicUsize::new(0)),
+            quality_detail: None,
+            purchase_orders: Vec::new(),
+            reorder_policies: Vec::new(),
+            warehouses: Vec::new(),
+            warehouse_calls: Arc::new(AtomicUsize::new(0)),
+            products: Vec::new(),
+            product_calls: Arc::new(AtomicUsize::new(0)),
+            reorder_calls: Arc::new(AtomicUsize::new(0)),
+            avail_calls: Arc::new(AtomicUsize::new(0)),
+            register: StockRegister {
+                stock: Vec::new(),
+                lots: Vec::new(),
+                counts: Vec::new(),
+                totals: StockRegisterTotals {
+                    tracked_quantity_milli: 0,
+                    tracked_value_minor: 0,
+                    lot_quantity_milli: 0,
+                    lot_value_minor: 0,
+                    consistent: true,
+                },
+                currency: "THB".to_owned(),
+            },
+            register_calls: Arc::new(AtomicUsize::new(0)),
             fail: None,
             pending: false,
+            held: false,
             act_calls: Arc::new(AtomicUsize::new(0)),
             act_ids: Arc::new(Mutex::new(Vec::new())),
             act_keys: Arc::new(Mutex::new(Vec::new())),
@@ -1213,6 +1657,44 @@ impl SupplyPort for Fake {
         })
     }
 
+    fn list_stock_register<'a>(&'a self) -> Fut<'a, StockRegister> {
+        self.register_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let register = self.register.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(register),
+            }
+        })
+    }
+
+    fn get_availability_detail<'a>(
+        &'a self,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+    ) -> Fut<'a, Option<Availability>> {
+        self.avail_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let found = self
+            .availability
+            .iter()
+            .find(|item| item.warehouse_id == warehouse_id && item.product_id == product_id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
     fn list_movements<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, MovementPage> {
         if self.pending {
             return Box::pin(std::future::pending());
@@ -1226,6 +1708,20 @@ impl SupplyPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(page),
+            }
+        })
+    }
+
+    fn get_movement<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Movement>> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let found = self.movements.iter().find(|item| item.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
             }
         })
     }
@@ -1343,6 +1839,7 @@ impl SupplyPort for Fake {
     }
 
     fn get_bill_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<BillDetail>> {
+        self.bill_calls.fetch_add(1, Ordering::Relaxed);
         if self.pending {
             return Box::pin(std::future::pending());
         }
@@ -1385,12 +1882,18 @@ impl SupplyPort for Fake {
         })
     }
 
-    fn list_stock_counts<'a>(&'a self) -> Fut<'a, StockCountPage> {
+    fn list_stock_counts<'a>(
+        &'a self,
+        _query: &'a StockCountPageQuery,
+    ) -> Fut<'a, StockCountPage> {
         if self.pending {
             return Box::pin(std::future::pending());
         }
         let page = StockCountPage {
             items: self.counts.clone(),
+            next_cursor: None,
+            previous_cursor: None,
+            has_more: false,
         };
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -1408,11 +1911,18 @@ impl SupplyPort for Fake {
         if self.pending {
             return Box::pin(std::future::pending());
         }
+        let held = self.held;
         let found = self
             .counts
             .iter()
             .find(|count| count.id == id)
-            .map(sample_count_detail);
+            .map(|count| {
+                let mut detail = sample_count_detail(count);
+                if held {
+                    detail.quality_hold_id = Some("hold-1".to_owned());
+                }
+                detail
+            });
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -1642,6 +2152,7 @@ impl SupplyPort for Fake {
     }
 
     fn get_transit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TransitDetail>> {
+        self.transit_calls.fetch_add(1, Ordering::Relaxed);
         let found = self
             .transit_detail
             .clone()
@@ -1668,6 +2179,232 @@ impl SupplyPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_quality_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<QualityDetail>> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let found = self
+            .quality_detail
+            .clone()
+            .filter(|detail| detail.hold.id == id);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_quality_cancellations<'a>(
+        &'a self,
+        id: &'a str,
+        _cursor: Option<&'a QualityCancellationCursor>,
+    ) -> Fut<'a, Option<QualityCancellationPage>> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let head_version = self
+            .quality_detail
+            .as_ref()
+            .filter(|detail| detail.hold.id == id)
+            .map(|detail| detail.hold.version)
+            .unwrap_or(1);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(Some(QualityCancellationPage {
+                    items: Vec::new(),
+                    next_before: None,
+                    head_version,
+                    history_revision: format!("qch1:{}", "a".repeat(64)),
+                })),
+            }
+        })
+    }
+
+    fn list_reorder_policies<'a>(&'a self) -> Fut<'a, ReorderPage> {
+        self.reorder_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let page = ReorderPage {
+            items: self.reorder_policies.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_purchase_orders<'a>(&'a self) -> Fut<'a, PurchaseOrderPage> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let page = PurchaseOrderPage {
+            items: self.purchase_orders.clone(),
+            currency: "THB".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_warehouses<'a>(&'a self) -> Fut<'a, WarehousePage> {
+        self.warehouse_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let page = WarehousePage {
+            items: self.warehouses.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn list_products<'a>(&'a self) -> Fut<'a, ProductPage> {
+        self.product_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let page = ProductPage {
+            items: self.products.clone(),
+            currency: "THB".to_owned(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_quality_workspace<'a>(&'a self) -> Fut<'a, QualityWorkspace> {
+        self.quality_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let workspace = self.quality_workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(workspace.unwrap_or(QualityWorkspace {
+                    holds: Vec::new(),
+                    stock: Vec::new(),
+                    lots: Vec::new(),
+                    products: Vec::new(),
+                    specifications: Vec::new(),
+                    spec_metrics: Vec::new(),
+                    can_hold: false,
+                    can_manage_specs: false,
+                })),
+            }
+        })
+    }
+
+    fn list_quality_alerts<'a>(&'a self) -> Fut<'a, QualityAlertPage> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(QualityAlertPage { items: Vec::new() }),
+            }
+        })
+    }
+
+    fn list_landed_for_order<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<LandedCost>> {
+        self.landed_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let items = self
+            .landed_costs
+            .iter()
+            .filter(|cost| cost.order_id.as_str() == id || cost.order_number.as_str() == id)
+            .cloned()
+            .collect();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(items),
+            }
+        })
+    }
+
+    fn get_posting_setup<'a>(&'a self) -> Fut<'a, PostingSetupView> {
+        self.posting_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let view = self.posting_view.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(view.unwrap_or(PostingSetupView {
+                    company_id: String::new(),
+                    available: false,
+                    configured: None,
+                    version: None,
+                    can_configure: false,
+                    context_key: None,
+                    configuration: None,
+                    charts: Vec::new(),
+                    accounts: Vec::new(),
+                    unavailable_reason: Some(
+                        "posting setup is not supported by this port".to_owned(),
+                    ),
+                })),
+            }
+        })
+    }
+
+    fn initialize_posting_setup<'a>(
+        &'a self,
+        _input: &'a PostingSetupInput,
+        _key: &'a str,
+    ) -> Fut<'a, PostingReceipt> {
+        self.posting_init_calls.fetch_add(1, Ordering::Relaxed);
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let company_id = self
+            .posting_view
+            .as_ref()
+            .map(|view| view.company_id.clone())
+            .unwrap_or_default();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostingReceipt {
+                    id: company_id,
+                    status: "configured".to_owned(),
+                    version: 1,
+                }),
             }
         })
     }
@@ -1759,6 +2496,127 @@ fn supply_home_empty_shows_zero_tiles_and_empty_journeys() {
 }
 
 #[test]
+fn supply_home_retry_tiles_follow_retryable_failures() {
+    let unavailable = render(
+        home_root,
+        props(
+            Fake::failing(SupplyError::Unavailable("summary unavailable".to_owned())),
+            "",
+        ),
+    );
+    assert_has(&unavailable, "Requests for quotation");
+    assert_has(&unavailable, "Supplier bills");
+    assert_has(&unavailable, "summary unavailable");
+    assert_has(&unavailable, "Try again");
+    assert!(unavailable.exact("!"), "{:?}", unavailable.texts);
+
+    let invalid = render(
+        home_root,
+        props(
+            Fake::failing(SupplyError::Invalid("bad summary input".to_owned())),
+            "",
+        ),
+    );
+    assert_has(&invalid, "bad summary input");
+    assert_lacks(&invalid, "Loaded");
+    assert_lacks(&invalid, "Try again");
+    assert!(invalid.exact("!"), "{:?}", invalid.texts);
+
+    let pending = render(home_root, props(Fake::hanging(), ""));
+    assert_has(&pending, "Loading");
+    assert_lacks(&pending, "Loaded");
+    assert_lacks(&pending, "Try again");
+}
+
+#[test]
+fn purchasing_home_allowed_renders_workspace_and_denied_gate_hides_it() {
+    let allowed = render(purchasing_root, props(Fake::sample(), ""));
+    assert_has(&allowed, "Purchasing");
+    assert_has(&allowed, "Purchase orders");
+    assert_has(&allowed, "PO-900");
+    assert_has(&allowed, "Acme Supplies");
+    assert_has(&allowed, "Office chairs");
+    assert_has(&allowed, "INV-900");
+
+    let forbidden = render(
+        purchasing_root,
+        props(Fake::failing(SupplyError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_has(&forbidden, "permission to do this in this workspace");
+    assert_lacks(&forbidden, "Purchase orders");
+    assert_lacks(&forbidden, "PO-900");
+    assert_lacks(&forbidden, "Office chairs");
+    assert_lacks(&forbidden, "INV-900");
+
+    let pending = render(purchasing_root, props(Fake::hanging(), ""));
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "PO-900");
+    assert_lacks(&pending, "Office chairs");
+    assert_lacks(&pending, "INV-900");
+}
+
+#[test]
+fn inventory_quality_home_allowed_renders_workspace_and_denied_gate_hides_it() {
+    let allowed = render(inventory_quality_root, props(Fake::sample(), ""));
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "Inventory & quality");
+    assert_has(&allowed, "Stock on hand");
+    assert_has(&allowed, "Chairs");
+    assert_has(&allowed, "Stock movements");
+    assert_has(&allowed, "Quality holds");
+    assert_lacks(&allowed, "No permission");
+    assert_lacks(&allowed, "Sign-in required");
+
+    let forbidden = render(
+        inventory_quality_root,
+        props(Fake::failing(SupplyError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_has(&forbidden, "permission to do this in this workspace");
+    assert_lacks(&forbidden, "Stock on hand");
+    assert_lacks(&forbidden, "Chairs");
+    assert_lacks(&forbidden, "Stock movements");
+    assert_lacks(&forbidden, "Quality holds");
+
+    let pending = render(inventory_quality_root, props(Fake::hanging(), ""));
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "Stock on hand");
+    assert_lacks(&pending, "Chairs");
+    assert_lacks(&pending, "Stock movements");
+    assert_lacks(&pending, "Quality holds");
+}
+
+#[test]
+fn purchase_order_list_rendered_allowed_and_wrong_tenant_rejected() {
+    let allowed = render(purchase_order_list_root, props(Fake::sample(), ""));
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "Purchase orders");
+    assert_has(&allowed, "PO-900");
+    assert_has(&allowed, "Acme Supplies · open");
+    assert_has(&allowed, "1,864.00 THB");
+    assert_lacks(&allowed, "No purchase orders yet");
+    assert_lacks(&allowed, "No permission");
+
+    let forbidden = render(
+        purchase_order_list_root,
+        props(Fake::failing(SupplyError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_has(&forbidden, "permission");
+    assert_lacks(&forbidden, "PO-900");
+    assert_lacks(&forbidden, "Acme Supplies · open");
+    assert_lacks(&forbidden, "1,864.00 THB");
+
+    let empty = render(purchase_order_list_root, props(Fake::empty(), ""));
+    assert_has(&empty, "Purchase orders");
+    assert_has(&empty, "No purchase orders yet");
+    assert_lacks(&empty, "PO-900");
+    assert_lacks(&empty, "Acme Supplies · open");
+    assert_lacks(&empty, "1,864.00 THB");
+}
+
+#[test]
 fn stock_movement_renders_stock_and_movement_rows() {
     let rendered = render(movement_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Stock on hand");
@@ -1789,6 +2647,61 @@ fn stock_movement_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Chairs");
+}
+
+#[test]
+fn movement_record_renders_detail() {
+    let rendered = render(movement_record_root, props(Fake::sample(), "mov1"));
+    assert_has(&rendered, "Supply · acme");
+    assert_has(&rendered, "Inventory movement");
+    assert_has(&rendered, "SKU-1");
+    assert_has(&rendered, "Main");
+    assert_has(&rendered, "receipt");
+    assert_has(&rendered, "rcpt1");
+    assert_has(&rendered, "PO-1");
+    assert_has(&rendered, "2027-01-10");
+    assert!(rendered.exact("5"), "movement qty missing: {:?}", rendered.texts);
+    assert_lacks(&rendered, "Inventory movement not found");
+}
+
+#[test]
+fn movement_record_denied_and_cross_scope_suppress_detail() {
+    let allowed = render(movement_record_root, props(Fake::sample(), "mov1"));
+    assert_has(&allowed, "SKU-1");
+    assert_has(&allowed, "rcpt1");
+
+    let denied = render(
+        movement_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "mov1"),
+    );
+    assert_has(&denied, "No permission");
+    assert_lacks(&denied, "SKU-1");
+    assert_lacks(&denied, "rcpt1");
+    assert_lacks(&denied, "2027-01-10");
+
+    let cross_scope = render(movement_record_root, props(Fake::empty(), "mov1"));
+    assert_has(&cross_scope, "Inventory movement not found");
+    assert_has(&cross_scope, "It may belong to another workspace");
+    assert_lacks(&cross_scope, "SKU-1");
+    assert_lacks(&cross_scope, "rcpt1");
+
+    let wrong_id = render(movement_record_root, props(Fake::sample(), "gone"));
+    assert_has(&wrong_id, "Inventory movement not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "SKU-1");
+    assert_lacks(&wrong_id, "rcpt1");
+}
+
+#[test]
+fn movement_record_unauthorized_shows_sign_in() {
+    let rendered = render(
+        movement_record_root,
+        props(Fake::failing(SupplyError::Unauthorized), "mov1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "SKU-1");
+    assert_lacks(&rendered, "rcpt1");
 }
 
 #[test]
@@ -1852,6 +2765,67 @@ fn rfq_record_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Office chairs");
+}
+
+#[test]
+fn rfq_record_denied_and_cross_scope_suppress_detail() {
+    let allowed = render(rfq_record_root, props(Fake::sample(), "rfq1"));
+    assert_has(&allowed, "Office chairs");
+
+    let denied = render(
+        rfq_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "rfq1"),
+    );
+    assert_has(&denied, "No permission");
+    assert_lacks(&denied, "Office chairs");
+    assert_lacks(&denied, "2027-02-01");
+
+    let cross_scope = render(rfq_record_root, props(Fake::empty(), "rfq1"));
+    assert_has(&cross_scope, "Request not found");
+    assert_has(&cross_scope, "It may belong to another workspace");
+    assert_lacks(&cross_scope, "Office chairs");
+    assert_lacks(&cross_scope, "2027-02-01");
+}
+
+#[test]
+fn rfq_record_section_missing_and_forbidden_suppress_detail_and_actions() {
+    let allowed = render(
+        rfq_section_root,
+        section_props(Fake::sample(), "rfq1", "overview"),
+    );
+    assert_has(&allowed, "Office chairs");
+    assert_has(&allowed, "Record decision");
+
+    let missing = render(
+        rfq_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&missing, "Request not found");
+    assert_has(&missing, "It may belong to another workspace");
+    assert_lacks(&missing, "Office chairs");
+    assert_lacks(&missing, "Record decision");
+    assert_lacks(&missing, "Record quotation");
+
+    let forbidden = render(
+        rfq_section_root,
+        section_props(
+            Fake::failing(SupplyError::Forbidden),
+            "rfq1",
+            "overview",
+        ),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "Office chairs");
+    assert_lacks(&forbidden, "Record decision");
+    assert_lacks(&forbidden, "Record quotation");
+
+    let unknown = render(
+        rfq_section_root,
+        section_props(Fake::sample(), "rfq1", "bogus"),
+    );
+    assert_has(&unknown, "Request for quotation section not found");
+    assert_lacks(&unknown, "Office chairs");
+    assert_lacks(&unknown, "Record decision");
 }
 
 #[test]
@@ -1963,6 +2937,166 @@ fn bill_record_denied_and_stale_roles_suppress_decision() {
     assert_lacks(&forbidden, "INV-900");
     assert_lacks(&forbidden, "Review this bill");
     assert_lacks(&forbidden, "Record decision");
+
+    let pending = render(bill_record_root, props(Fake::hanging(), "bill1"));
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "INV-900");
+    assert_lacks(&pending, "Record decision");
+
+    let unavailable = render(
+        bill_record_root,
+        props(
+            Fake::failing(SupplyError::Unavailable(
+                "bill detail unavailable".to_owned(),
+            )),
+            "bill1",
+        ),
+    );
+    assert_has(&unavailable, "bill detail unavailable");
+    assert_has(&unavailable, "Try again");
+    assert_lacks(&unavailable, "INV-900");
+    assert_lacks(&unavailable, "Record decision");
+}
+
+struct WireRec {
+    body: String,
+}
+
+impl Transport for WireRec {
+    fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status: 200,
+            body: self.body.clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status: 200,
+            body: self.body.clone(),
+        })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status: 200,
+            body: self.body.clone(),
+        })
+    }
+}
+
+fn bill_wire_props(
+    quantity_matches: bool,
+    price_variance: bool,
+    invoiced_milli: i64,
+    invoiced_subtotal_minor: i64,
+) -> RootProps {
+    let body = format!(
+        r#"{{"data":{{"bill":{{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":{invoiced_subtotal_minor},"expected_subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1","version":3,"quantity_matches":{quantity_matches},"price_variance":{price_variance}}},"lines":[{{"id":"line1","expected_quantity_milli":10000,"quantity_milli":{invoiced_milli},"expected_subtotal_minor":170000,"subtotal_minor":{invoiced_subtotal_minor},"tax_minor":16400}}],"receipts":[],"events":[],"accounts":[{{"id":"acc1","code":"5010","name":"Office supplies"}}],"canReview":true,"canPrepare":false}}}}"#
+    );
+    RootProps {
+        port: Port(Arc::new(HttpSupplyPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            WireRec { body },
+        ))),
+        holding_slug: "acme".to_owned(),
+        id: "bill1".to_owned(),
+    }
+}
+
+fn bill_wire_text_after_approve(props: RootProps) -> String {
+    install_converter();
+    let mut dom = VirtualDom::new_with_props(bill_record_root, props);
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    for _ in 0..64 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+    let id = tree.field_id("sup-bill-action");
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: "approve".to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "change", event, id);
+    for _ in 0..64 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+    tree.text_of(0)
+}
+
+#[test]
+fn bill_record_quantity_mismatch_hides_approval() {
+    let matched = render(bill_record_root, bill_wire_props(true, false, 10_000, 170_000));
+    assert_has(&matched, "INV-900");
+    assert_has(&matched, "Review this bill");
+    assert_has(&matched, "Approve");
+    assert_has(&matched, "Return for correction");
+
+    let mismatched = render(bill_record_root, bill_wire_props(false, false, 5_000, 170_000));
+    assert_has(&mismatched, "INV-900");
+    assert_has(&mismatched, "Review this bill");
+    assert_has(&mismatched, "Record decision");
+    assert_has(&mismatched, "Return for correction");
+    assert_lacks(&mismatched, "Approve");
+
+    let contradictory_denied =
+        render(bill_record_root, bill_wire_props(false, false, 10_000, 170_000));
+    assert_has(&contradictory_denied, "INV-900");
+    assert_has(&contradictory_denied, "Return for correction");
+    assert_lacks(&contradictory_denied, "Approve");
+
+    let server_flag_short_line_denied =
+        render(bill_record_root, bill_wire_props(true, false, 5_000, 170_000));
+    assert_has(&server_flag_short_line_denied, "INV-900");
+    assert_has(&server_flag_short_line_denied, "Return for correction");
+    assert_lacks(&server_flag_short_line_denied, "Approve");
+}
+
+#[test]
+fn bill_record_price_variance_keeps_approval_and_shows_variance_account() {
+    let with_variance = render(bill_record_root, bill_wire_props(true, true, 10_000, 175_000));
+    assert_has(&with_variance, "INV-900");
+    assert_has(&with_variance, "Review this bill");
+    assert_has(&with_variance, "Approve");
+    assert_has(&with_variance, "Return for correction");
+    let after_approve = bill_wire_text_after_approve(bill_wire_props(true, true, 10_000, 175_000));
+    assert!(
+        after_approve.contains("Variance account"),
+        "missing variance account after approve in {after_approve:?}"
+    );
+    assert!(after_approve.contains("Office supplies"));
+
+    let without_variance =
+        bill_wire_text_after_approve(bill_wire_props(true, false, 10_000, 170_000));
+    assert!(!without_variance.contains("Variance account"));
+    assert!(!without_variance.contains("Office supplies"));
 }
 
 #[test]
@@ -2207,6 +3341,17 @@ fn landed_record_authorized_detail_and_denied_states_suppress_action() {
     assert_has(&authorized, "12.50 THB");
     assert_has(&authorized, "2026-12-20");
     assert_has(&authorized, "Allocation");
+    assert_has(&authorized, "Freight for receipt");
+    assert_has(&authorized, "quantity");
+    assert_has(&authorized, "600.00 THB");
+    assert_has(&authorized, "Lot and serial allocation");
+    assert_has(&authorized, "Serial SN-9");
+    assert_has(&authorized, "450.00 THB");
+    assert_has(&authorized, "Audit history");
+    assert_has(&authorized, "cost submitted");
+    assert_has(&authorized, "2025-12-17 19:33");
+    assert_lacks(&authorized, "1970-01-21 10:33");
+    assert_has(&authorized, "Freight received");
     assert_has(&authorized, "Chairs");
     assert_has(&authorized, "Review landed cost");
     assert_has(&authorized, "Record action");
@@ -2237,8 +3382,104 @@ fn landed_record_authorized_detail_and_denied_states_suppress_action() {
     );
     assert_has(&forbidden, "No permission");
     assert_lacks(&forbidden, "LC-1");
+    assert_lacks(&forbidden, "Freight for receipt");
+    assert_lacks(&forbidden, "Lot and serial allocation");
+    assert_lacks(&forbidden, "Serial SN-9");
+    assert_lacks(&forbidden, "450.00 THB");
+    assert_lacks(&forbidden, "Audit history");
+    assert_lacks(&forbidden, "Freight received");
     assert_lacks(&forbidden, "Review landed cost");
     assert_lacks(&forbidden, "Record action");
+
+    let unauthorized = render(
+        landed_record_root,
+        props(Fake::failing(SupplyError::Unauthorized), "cost-1"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "LC-1");
+    assert_lacks(&unauthorized, "Lot and serial allocation");
+    assert_lacks(&unauthorized, "Audit history");
+
+    let pending = render(landed_record_root, props(Fake::hanging(), "cost-1"));
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "LC-1");
+    assert_lacks(&pending, "Lot and serial allocation");
+    assert_lacks(&pending, "Audit history");
+    assert_lacks(&pending, "Record action");
+}
+
+#[test]
+fn reorder_record_section_rendered_denied_loading_unknown_and_missing_suppress_policy() {
+    let found_fake = Fake::sample();
+    let found_calls = found_fake.reorder_calls.clone();
+    let found = render(
+        reorder_section_root,
+        section_props(found_fake, "reorder-1", "overview"),
+    );
+    assert!(
+        found_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        found.texts
+    );
+    assert_has(&found, "Reorder policy");
+    assert_has(&found, "SKU-1");
+    assert_has(&found, "Chairs");
+    assert_has(&found, "Main");
+    assert_has(&found, "pending");
+    assert_has(&found, "5 pcs");
+    assert_has(&found, "8 pcs");
+    assert_has(&found, "user1");
+    assert_has(&found, "Last review: Monthly review");
+
+    let history_fake = Fake::sample();
+    let history_calls = history_fake.reorder_calls.clone();
+    let history = render(
+        reorder_section_root,
+        section_props(history_fake, "reorder-1", "history"),
+    );
+    assert_eq!(history_calls.load(Ordering::Relaxed), 0);
+    assert_has(&history, "Reorder policy section not found");
+    assert_lacks(&history, "SKU-1");
+    assert_lacks(&history, "Chairs");
+    assert_lacks(&history, "Current point");
+
+    let missing = render(
+        reorder_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&missing, "Reorder policy not found");
+    assert_lacks(&missing, "SKU-1");
+    assert_lacks(&missing, "Chairs");
+    assert_lacks(&missing, "Current point");
+
+    let forbidden = render(
+        reorder_section_root,
+        section_props(Fake::failing(SupplyError::Forbidden), "reorder-1", "overview"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "SKU-1");
+    assert_lacks(&forbidden, "Chairs");
+    assert_lacks(&forbidden, "Current point");
+
+    let unauthorized = render(
+        reorder_section_root,
+        section_props(
+            Fake::failing(SupplyError::Unauthorized),
+            "reorder-1",
+            "overview",
+        ),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "Chairs");
+    assert_lacks(&unauthorized, "Current point");
+
+    let pending = render(
+        reorder_section_root,
+        section_props(Fake::hanging(), "reorder-1", "overview"),
+    );
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "Chairs");
+    assert_lacks(&pending, "Current point");
 }
 
 #[test]
@@ -2422,4 +3663,1134 @@ fn rfq_act_deferred_resolution_after_port_switch_never_presents_old_error_and_ne
     assert_eq!(held_old.len(), 1);
     assert_eq!(held_new.len(), 1);
     assert_ne!(held_old[0], held_new[0]);
+}
+
+#[test]
+fn stock_position_record_rendered_allowed_detail_and_wrong_id_rejected() {
+    let allowed_fake = Fake::sample();
+    let allowed_calls = allowed_fake.avail_calls.clone();
+    let allowed = render(stock_pos_root, stock_pos_props(allowed_fake, "wh1", "prod1"));
+    assert!(
+        allowed_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        allowed.texts
+    );
+    assert_has(&allowed, "Stock position");
+    assert_has(&allowed, "SKU-1");
+    assert_has(&allowed, "Chairs");
+    assert_has(&allowed, "Main");
+    assert_has(&allowed, "10 pcs");
+    assert_has(&allowed, "2 pcs");
+    assert_has(&allowed, "8 pcs");
+    assert!(allowed.exact("600"), "{:?}", allowed.texts);
+    assert_lacks(&allowed, "Stock position not found");
+    assert_lacks(&allowed, "Stock position section not found");
+
+    let wrong_product = render(
+        stock_pos_root,
+        stock_pos_props(Fake::sample(), "wh1", "prod-gone"),
+    );
+    assert_has(&wrong_product, "Stock position not found");
+    assert_lacks(&wrong_product, "SKU-1");
+    assert_lacks(&wrong_product, "Chairs");
+    assert_lacks(&wrong_product, "8 pcs");
+
+    let wrong_warehouse = render(
+        stock_pos_root,
+        stock_pos_props(Fake::sample(), "wh-gone", "prod1"),
+    );
+    assert_has(&wrong_warehouse, "Stock position not found");
+    assert_lacks(&wrong_warehouse, "SKU-1");
+    assert_lacks(&wrong_warehouse, "Chairs");
+    assert_lacks(&wrong_warehouse, "8 pcs");
+}
+
+#[test]
+fn stock_register_list_rendered_allowed_and_wrong_tenant_rejected() {
+    let allowed_fake = Fake::sample();
+    let allowed_calls = allowed_fake.register_calls.clone();
+    let allowed = render(stock_register_list_root, props(allowed_fake, ""));
+    assert!(
+        allowed_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        allowed.texts
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "Stock register");
+    assert_has(
+        &allowed,
+        "THB · tracked 10 · lots 12 · tracked value 600.00 THB · lot value 99.00 THB · Reconciled",
+    );
+    assert_has(&allowed, "Stock");
+    assert_has(&allowed, "Chairs");
+    assert_has(&allowed, "Main · SKU-1");
+    assert_has(&allowed, "8 pcs");
+    assert_has(&allowed, "Lots");
+    assert_has(&allowed, "LOT-1");
+    assert_has(&allowed, "SKU-1 · Main · active");
+    assert_has(&allowed, "Counts");
+    assert_has(&allowed, "SC-1");
+    assert_has(&allowed, "Main · draft · 2027-01-15");
+    assert_has(&allowed, "-60.00 THB");
+    assert_lacks(&allowed, "No stock register entries");
+    assert_lacks(&allowed, "No permission");
+    assert_lacks(&allowed, "Sign-in required");
+
+    let forbidden = render(
+        stock_register_list_root,
+        props(Fake::failing(SupplyError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_has(&forbidden, "permission");
+    assert_lacks(&forbidden, "Chairs");
+    assert_lacks(&forbidden, "LOT-1");
+    assert_lacks(&forbidden, "SC-1");
+    assert_lacks(&forbidden, "Reconciled");
+
+    let unauthorized = render(
+        stock_register_list_root,
+        props(Fake::failing(SupplyError::Unauthorized), ""),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "Chairs");
+    assert_lacks(&unauthorized, "LOT-1");
+    assert_lacks(&unauthorized, "SC-1");
+
+    let empty = render(stock_register_list_root, props(Fake::empty(), ""));
+    assert_has(&empty, "Stock register");
+    assert_has(&empty, "No stock register entries");
+    assert_lacks(&empty, "Chairs");
+    assert_lacks(&empty, "LOT-1");
+    assert_lacks(&empty, "SC-1");
+
+    let pending = render(stock_register_list_root, props(Fake::hanging(), ""));
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "Chairs");
+    assert_lacks(&pending, "LOT-1");
+    assert_lacks(&pending, "SC-1");
+}
+
+#[test]
+fn warehouse_record_section_rendered_allowed_detail_and_rejections() {
+    let allowed_fake = Fake::sample();
+    let allowed_calls = allowed_fake.warehouse_calls.clone();
+    let allowed = render(
+        warehouse_section_root,
+        section_props(allowed_fake, "wh1", "overview"),
+    );
+    assert!(
+        allowed_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        allowed.texts
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "Warehouse wh1");
+    assert_has(&allowed, "WH1");
+    assert_has(&allowed, "Central warehouse");
+    assert_has(&allowed, "branch-1");
+    assert!(allowed.exact("active"), "{:?}", allowed.texts);
+    assert!(allowed.exact("2"), "{:?}", allowed.texts);
+    assert_lacks(&allowed, "Warehouse not found");
+    assert_lacks(&allowed, "Warehouse section not found");
+
+    let wrong_id = render(
+        warehouse_section_root,
+        section_props(Fake::sample(), "wh-gone", "overview"),
+    );
+    assert_has(&wrong_id, "Warehouse not found");
+    assert_lacks(&wrong_id, "WH1");
+    assert_lacks(&wrong_id, "Central warehouse");
+    assert_lacks(&wrong_id, "branch-1");
+    assert_lacks(&wrong_id, "Warehouse section not found");
+
+    let bogus_fake = Fake::sample();
+    let bogus_calls = bogus_fake.warehouse_calls.clone();
+    let bogus = render(
+        warehouse_section_root,
+        section_props(bogus_fake, "wh1", "history"),
+    );
+    assert_eq!(bogus_calls.load(Ordering::Relaxed), 0, "{:?}", bogus.texts);
+    assert_has(&bogus, "Warehouse section not found");
+    assert_lacks(&bogus, "Warehouse not found");
+    assert_lacks(&bogus, "WH1");
+    assert_lacks(&bogus, "Central warehouse");
+    assert_lacks(&bogus, "branch-1");
+
+    let forbidden = render(
+        warehouse_section_root,
+        section_props(Fake::failing(SupplyError::Forbidden), "wh1", "overview"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "Warehouse not found");
+    assert_lacks(&forbidden, "Warehouse section not found");
+    assert_lacks(&forbidden, "WH1");
+    assert_lacks(&forbidden, "Central warehouse");
+    assert_lacks(&forbidden, "branch-1");
+
+    let unauthorized = render(
+        warehouse_section_root,
+        section_props(
+            Fake::failing(SupplyError::Unauthorized),
+            "wh1",
+            "overview",
+        ),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "Warehouse not found");
+    assert_lacks(&unauthorized, "WH1");
+    assert_lacks(&unauthorized, "Central warehouse");
+    assert_lacks(&unauthorized, "branch-1");
+}
+
+#[test]
+fn product_record_rendered_allowed_detail_and_rejections() {
+    let allowed_fake = Fake::sample();
+    let allowed_calls = allowed_fake.product_calls.clone();
+    let allowed = render(
+        product_record_root,
+        props(allowed_fake, "prod-1"),
+    );
+    assert!(
+        allowed_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        allowed.texts
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "Product prod-1");
+    assert_has(&allowed, "SKU-P1");
+    assert_has(&allowed, "Inspection gauge");
+    assert_has(&allowed, "pcs");
+    assert_has(&allowed, "lot");
+    assert_has(&allowed, "goods");
+    assert_lacks(&allowed, "Product not found");
+    assert_lacks(&allowed, "No permission");
+    assert_lacks(&allowed, "Sign-in required");
+
+    let wrong_id = render(
+        product_record_root,
+        props(Fake::sample(), "prod-gone"),
+    );
+    assert_has(&wrong_id, "Product prod-gone");
+    assert_has(&wrong_id, "Product not found");
+    assert_lacks(&wrong_id, "SKU-P1");
+    assert_lacks(&wrong_id, "Inspection gauge");
+
+    let forbidden = render(
+        product_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "prod-1"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "Product not found");
+    assert_lacks(&forbidden, "SKU-P1");
+    assert_lacks(&forbidden, "Inspection gauge");
+
+    let unauthorized = render(
+        product_record_root,
+        props(Fake::failing(SupplyError::Unauthorized), "prod-1"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "Product not found");
+    assert_lacks(&unauthorized, "SKU-P1");
+    assert_lacks(&unauthorized, "Inspection gauge");
+
+    let pending = render(
+        product_record_root,
+        props(Fake::hanging(), "prod-1"),
+    );
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "Product not found");
+    assert_lacks(&pending, "SKU-P1");
+    assert_lacks(&pending, "Inspection gauge");
+}
+
+#[test]
+fn product_list_rendered_allowed_record_and_rejections() {
+    let allowed_fake = Fake::sample();
+    let allowed_calls = allowed_fake.product_calls.clone();
+    let allowed = render(product_list_root, props(allowed_fake, ""));
+    assert!(
+        allowed_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        allowed.texts
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "Products");
+    assert_has(&allowed, "Inspection gauge");
+    assert_has(&allowed, "SKU-P1 · active");
+    assert_has(&allowed, "12.50 THB");
+    assert_lacks(&allowed, "No products yet");
+    assert_lacks(&allowed, "Product not found");
+    assert_lacks(&allowed, "No permission");
+    assert_lacks(&allowed, "Sign-in required");
+
+    let wrong_tenant = render(product_list_root, props(Fake::empty(), ""));
+    assert_has(&wrong_tenant, "Products");
+    assert_has(&wrong_tenant, "No products yet");
+    assert_lacks(&wrong_tenant, "Inspection gauge");
+    assert_lacks(&wrong_tenant, "SKU-P1 · active");
+    assert_lacks(&wrong_tenant, "12.50 THB");
+
+    let forbidden = render(
+        product_list_root,
+        props(Fake::failing(SupplyError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_has(&forbidden, "permission to do this in this workspace");
+    assert_lacks(&forbidden, "No products yet");
+    assert_lacks(&forbidden, "Inspection gauge");
+    assert_lacks(&forbidden, "SKU-P1 · active");
+    assert_lacks(&forbidden, "12.50 THB");
+
+    let unauthorized = render(
+        product_list_root,
+        props(Fake::failing(SupplyError::Unauthorized), ""),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "No products yet");
+    assert_lacks(&unauthorized, "Inspection gauge");
+    assert_lacks(&unauthorized, "SKU-P1 · active");
+    assert_lacks(&unauthorized, "12.50 THB");
+
+    let pending = render(product_list_root, props(Fake::hanging(), ""));
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "No products yet");
+    assert_lacks(&pending, "Inspection gauge");
+    assert_lacks(&pending, "SKU-P1 · active");
+    assert_lacks(&pending, "12.50 THB");
+}
+
+#[test]
+fn quality_hold_record_rendered_allowed_detail_and_rejections() {
+    let allowed = render(
+        quality_hold_record_root,
+        props(Fake::sample(), "hold-1"),
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "Quality hold");
+    assert_has(&allowed, "Quality widget");
+    assert_has(&allowed, "Main warehouse");
+    assert_has(&allowed, "held");
+    assert_has(&allowed, "2027-03-04");
+    assert_has(&allowed, "Damaged packaging");
+    assert_has(&allowed, "Inspect the held stock");
+    assert_has(&allowed, "Inspections");
+    assert_has(&allowed, "Crushed corner found");
+    assert_has(&allowed, "user1");
+    assert_has(&allowed, "Cancellation history");
+    assert_has(&allowed, "No cancellation history for this hold yet");
+    assert_lacks(&allowed, "Quality hold not found");
+    assert_lacks(&allowed, "No permission");
+    assert_lacks(&allowed, "Sign-in required");
+
+    let wrong_id = render(
+        quality_hold_record_root,
+        props(Fake::sample(), "hold-gone"),
+    );
+    assert_has(&wrong_id, "Quality hold not found");
+    assert_has(&wrong_id, "It may belong to another workspace");
+    assert_lacks(&wrong_id, "Quality widget");
+    assert_lacks(&wrong_id, "Damaged packaging");
+    assert_lacks(&wrong_id, "Crushed corner found");
+    assert_lacks(&wrong_id, "2027-03-04");
+    assert_lacks(&wrong_id, "Inspect the held stock");
+
+    let wrong_tenant = render(
+        quality_hold_record_root,
+        props(Fake::empty(), "hold-1"),
+    );
+    assert_has(&wrong_tenant, "Quality hold not found");
+    assert_has(&wrong_tenant, "It may belong to another workspace");
+    assert_lacks(&wrong_tenant, "Quality widget");
+    assert_lacks(&wrong_tenant, "Damaged packaging");
+    assert_lacks(&wrong_tenant, "Crushed corner found");
+    assert_lacks(&wrong_tenant, "2027-03-04");
+    assert_lacks(&wrong_tenant, "Inspect the held stock");
+
+    let forbidden = render(
+        quality_hold_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "hold-1"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "Quality hold not found");
+    assert_lacks(&forbidden, "Quality widget");
+    assert_lacks(&forbidden, "Damaged packaging");
+    assert_lacks(&forbidden, "Crushed corner found");
+
+    let unauthorized = render(
+        quality_hold_record_root,
+        props(Fake::failing(SupplyError::Unauthorized), "hold-1"),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "Quality hold not found");
+    assert_lacks(&unauthorized, "Quality widget");
+    assert_lacks(&unauthorized, "Damaged packaging");
+    assert_lacks(&unauthorized, "Crushed corner found");
+
+    let pending = render(
+        quality_hold_record_root,
+        props(Fake::hanging(), "hold-1"),
+    );
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "Quality hold not found");
+    assert_lacks(&pending, "Quality widget");
+    assert_lacks(&pending, "Damaged packaging");
+    assert_lacks(&pending, "Crushed corner found");
+}
+
+#[test]
+fn landed_cost_section_route_allow_deny_failure_t_d428635137a8() {
+    let allowed = render(
+        landed_section_root,
+        section_props(Fake::sample(), "cost-1", "overview"),
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "LC-1");
+    assert_has(&allowed, "Allocation");
+    assert_has(&allowed, "Lot and serial allocation");
+    assert_has(&allowed, "Serial SN-9");
+    assert_has(&allowed, "Audit history");
+    assert_has(&allowed, "Review landed cost");
+    assert_has(&allowed, "Record action");
+
+    let unknown = render(
+        landed_section_root,
+        section_props(Fake::sample(), "cost-1", "history"),
+    );
+    assert_has(&unknown, "Landed cost section not found");
+    assert_lacks(&unknown, "LC-1");
+    assert_lacks(&unknown, "Allocation");
+    assert_lacks(&unknown, "Review landed cost");
+    assert_lacks(&unknown, "Record action");
+
+    let forbidden = render(
+        landed_section_root,
+        section_props(Fake::failing(SupplyError::Forbidden), "cost-1", "overview"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "LC-1");
+    assert_lacks(&forbidden, "Lot and serial allocation");
+    assert_lacks(&forbidden, "Audit history");
+    assert_lacks(&forbidden, "Record action");
+
+    let failed = render(
+        landed_section_root,
+        section_props(
+            Fake::failing(SupplyError::Unavailable(
+                "landed cost service unavailable".to_owned(),
+            )),
+            "cost-1",
+            "overview",
+        ),
+    );
+    assert_has(&failed, "landed cost service unavailable");
+    assert_lacks(&failed, "LC-1");
+    assert_lacks(&failed, "Lot and serial allocation");
+    assert_lacks(&failed, "Audit history");
+    assert_lacks(&failed, "Record action");
+}
+
+#[test]
+fn landed_cost_record_pane_default_section_t_27ee1c95b299() {
+    let pane = render(
+        landed_section_root,
+        section_props(Fake::sample(), "cost-1", ""),
+    );
+    assert_has(&pane, "Supply · acme");
+    assert_has(&pane, "LC-1");
+    assert_has(&pane, "Allocation");
+    assert_has(&pane, "Audit history");
+    assert_has(&pane, "Review landed cost");
+
+    let denied = render(
+        landed_section_root,
+        section_props(
+            Fake::failing(SupplyError::Unauthorized),
+            "cost-1",
+            "",
+        ),
+    );
+    assert_has(&denied, "Sign-in required");
+    assert_lacks(&denied, "LC-1");
+    assert_lacks(&denied, "Allocation");
+    assert_lacks(&denied, "Audit history");
+    assert_lacks(&denied, "Record action");
+}
+
+#[test]
+fn transfer_list_deny_and_failure_t_cca7c10baae2() {
+    let forbidden = render(
+        transfer_list_root,
+        props(Fake::failing(SupplyError::Forbidden), ""),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "TR-1");
+    assert_lacks(&forbidden, "No warehouse transfers yet");
+
+    let failed = render(
+        transfer_list_root,
+        props(
+            Fake::failing(SupplyError::Unavailable(
+                "transfer service unavailable".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&failed, "transfer service unavailable");
+    assert_lacks(&failed, "TR-1");
+    assert_lacks(&failed, "No warehouse transfers yet");
+
+    let pending = render(transfer_list_root, props(Fake::hanging(), ""));
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "TR-1");
+    assert_lacks(&pending, "No warehouse transfers yet");
+}
+
+#[test]
+fn quality_hold_record_load_failure_t_a2414aa59140() {
+    let failed = render(
+        quality_hold_record_root,
+        props(
+            Fake::failing(SupplyError::Unavailable(
+                "quality service unavailable".to_owned(),
+            )),
+            "hold-1",
+        ),
+    );
+    assert_has(&failed, "quality service unavailable");
+    assert_lacks(&failed, "Quality hold not found");
+    assert_lacks(&failed, "Quality widget");
+    assert_lacks(&failed, "Damaged packaging");
+    assert_lacks(&failed, "Crushed corner found");
+    assert_lacks(&failed, "Inspections");
+
+    let missing = render(
+        quality_hold_record_root,
+        props(Fake::failing(SupplyError::NotFound), "hold-1"),
+    );
+    assert_has(&missing, "That record was not found.");
+    assert_lacks(&missing, "Quality widget");
+    assert_lacks(&missing, "Damaged packaging");
+    assert_lacks(&missing, "Crushed corner found");
+    assert_lacks(&missing, "Inspections");
+}
+
+#[test]
+fn reorder_record_cross_holding_and_failure_t_689fbff467b0() {
+    let cross_holding = render(
+        reorder_section_root,
+        section_props(Fake::empty(), "reorder-1", "overview"),
+    );
+    assert_has(&cross_holding, "Reorder policy not found");
+    assert_lacks(&cross_holding, "SKU-1");
+    assert_lacks(&cross_holding, "Chairs");
+    assert_lacks(&cross_holding, "Current point");
+
+    let failed = render(
+        reorder_section_root,
+        section_props(
+            Fake::failing(SupplyError::Unavailable(
+                "reorder service unavailable".to_owned(),
+            )),
+            "reorder-1",
+            "overview",
+        ),
+    );
+    assert_has(&failed, "reorder service unavailable");
+    assert_lacks(&failed, "No permission");
+    assert_lacks(&failed, "Sign-in required");
+    assert_lacks(&failed, "SKU-1");
+    assert_lacks(&failed, "Chairs");
+    assert_lacks(&failed, "Current point");
+
+    let default_section = render(
+        reorder_section_root,
+        section_props(Fake::sample(), "reorder-1", ""),
+    );
+    assert_has(&default_section, "Reorder policy");
+    assert_has(&default_section, "SKU-1");
+    assert_has(&default_section, "Chairs");
+    assert_has(&default_section, "Current point");
+}
+
+#[test]
+fn stock_count_section_route_allow_and_failure_t_d6b9c6206604() {
+    let allowed = render(
+        stock_count_section_root,
+        section_props(Fake::sample(), "cnt1", ""),
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "SC-1");
+    assert_has(&allowed, "Counted lines");
+    assert_has(&allowed, "Chairs");
+    assert_has(&allowed, "Count actions");
+    assert_has(&allowed, "Record action");
+
+    let unknown = render(
+        stock_count_section_root,
+        section_props(Fake::sample(), "cnt1", "history"),
+    );
+    assert_has(&unknown, "Stock count section not found");
+    assert_lacks(&unknown, "SC-1");
+    assert_lacks(&unknown, "Chairs");
+    assert_lacks(&unknown, "Counted lines");
+    assert_lacks(&unknown, "Record action");
+
+    let failed = render(
+        stock_count_section_root,
+        section_props(
+            Fake::failing(SupplyError::Unavailable(
+                "stock count service unavailable".to_owned(),
+            )),
+            "cnt1",
+            "overview",
+        ),
+    );
+    assert_has(&failed, "stock count service unavailable");
+    assert_lacks(&failed, "SC-1");
+    assert_lacks(&failed, "Chairs");
+    assert_lacks(&failed, "Counted lines");
+    assert_lacks(&failed, "Record action");
+
+    let mut held_fake = Fake::sample();
+    held_fake.held = true;
+    let held = render(
+        stock_count_section_root,
+        section_props(held_fake, "cnt1", "overview"),
+    );
+    assert_has(&held, "SC-1");
+    assert_has(&held, "Chairs");
+    assert_has(
+        &held,
+        "This count is under a quality hold. Use the quality disposition workflow for controlled stock.",
+    );
+}
+
+#[derive(Clone)]
+struct TransitNavProps {
+    port: Port,
+    gate: Arc<AtomicBool>,
+}
+
+impl PartialEq for TransitNavProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn transit_nav_root(props: TransitNavProps) -> Element {
+    let section = if props.gate.load(Ordering::Relaxed) {
+        "history"
+    } else {
+        "overview"
+    };
+    TransitRecordSection(
+        props.port.0,
+        "acme".to_owned(),
+        "transit1".to_owned(),
+        section.to_owned(),
+    )
+}
+
+fn settle_transit_nav(dom: &mut VirtualDom, tree: &mut Tree) {
+    for _ in 0..64 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+#[test]
+fn transit_record_section_rendered_unknown_fails_closed_without_stale_record_after_navigation() {
+    let allowed_fake = Fake::sample();
+    let allowed_calls = allowed_fake.transit_calls.clone();
+    let allowed = render(
+        transit_section_root,
+        section_props(allowed_fake, "transit1", "overview"),
+    );
+    assert!(
+        allowed_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        allowed.texts
+    );
+    assert_has(&allowed, "Supply · acme");
+    assert_has(&allowed, "TNT-1");
+    assert_has(&allowed, "TRK-1");
+    assert_has(&allowed, "SKU-1 · Widget");
+    assert_has(&allowed, "LOT-1");
+    assert_has(&allowed, "loss_requested");
+    assert_has(&allowed, "Record receiving outcome");
+    assert_lacks(&allowed, "Stock in transit section not found");
+    assert_lacks(&allowed, "Transport record not found");
+
+    let default_section = render(
+        transit_section_root,
+        section_props(Fake::sample(), "transit1", ""),
+    );
+    assert_has(&default_section, "TNT-1");
+    assert_has(&default_section, "Record receiving outcome");
+    assert_lacks(&default_section, "Stock in transit section not found");
+
+    let unknown_fake = Fake::sample();
+    let unknown_calls = unknown_fake.transit_calls.clone();
+    let unknown = render(
+        transit_section_root,
+        section_props(unknown_fake, "transit1", "history"),
+    );
+    assert_eq!(unknown_calls.load(Ordering::Relaxed), 0, "{:?}", unknown.texts);
+    assert_has(&unknown, "Stock in transit section not found");
+    assert_lacks(&unknown, "Transport record not found");
+    assert_lacks(&unknown, "No permission");
+    assert_lacks(&unknown, "TNT-1");
+    assert_lacks(&unknown, "TRK-1");
+    assert_lacks(&unknown, "Widget");
+    assert_lacks(&unknown, "LOT-1");
+    assert_lacks(&unknown, "loss_requested");
+    assert_lacks(&unknown, "Record receiving outcome");
+
+    let denied_fake = Fake::failing(SupplyError::Forbidden);
+    let denied_calls = denied_fake.transit_calls.clone();
+    let denied_unknown = render(
+        transit_section_root,
+        section_props(denied_fake, "transit1", "bogus"),
+    );
+    assert_eq!(
+        denied_calls.load(Ordering::Relaxed),
+        0,
+        "{:?}",
+        denied_unknown.texts
+    );
+    assert_has(&denied_unknown, "Stock in transit section not found");
+    assert_lacks(&denied_unknown, "No permission");
+    assert_lacks(&denied_unknown, "TNT-1");
+
+    let missing = render(
+        transit_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&missing, "Transport record not found");
+    assert_lacks(&missing, "Stock in transit section not found");
+    assert_lacks(&missing, "TNT-1");
+
+    let nav_fake = Fake::sample();
+    let nav_calls = nav_fake.transit_calls.clone();
+    let gate = Arc::new(AtomicBool::new(false));
+    install_converter();
+    let mut dom = VirtualDom::new_with_props(
+        transit_nav_root,
+        TransitNavProps {
+            port: Port(Arc::new(nav_fake)),
+            gate: gate.clone(),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    settle_transit_nav(&mut dom, &mut tree);
+    let before = tree.text_of(0);
+    assert!(before.contains("TNT-1"), "{before:?}");
+    assert!(before.contains("Record receiving outcome"), "{before:?}");
+    let calls_before = nav_calls.load(Ordering::Relaxed);
+    assert!(calls_before >= 1, "{before:?}");
+
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_transit_nav(&mut dom, &mut tree);
+    let after = tree.text_of(0);
+    assert!(after.contains("Stock in transit section not found"), "{after:?}");
+    assert!(!after.contains("TNT-1"), "{after:?}");
+    assert!(!after.contains("TRK-1"), "{after:?}");
+    assert!(!after.contains("Widget"), "{after:?}");
+    assert!(!after.contains("LOT-1"), "{after:?}");
+    assert!(!after.contains("loss_requested"), "{after:?}");
+    assert!(!after.contains("Record receiving outcome"), "{after:?}");
+    assert_eq!(nav_calls.load(Ordering::Relaxed), calls_before, "{after:?}");
+
+    gate.store(false, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    settle_transit_nav(&mut dom, &mut tree);
+    let back = tree.text_of(0);
+    assert!(back.contains("TNT-1"), "{back:?}");
+    assert!(back.contains("Record receiving outcome"), "{back:?}");
+    assert!(!back.contains("Stock in transit section not found"), "{back:?}");
+    assert!(nav_calls.load(Ordering::Relaxed) > calls_before, "{back:?}");
+}
+
+#[test]
+fn bill_record_section_rendered_allowed_detail_and_denied_scope() {
+    let allowed_fake = Fake::sample();
+    let allowed_calls = allowed_fake.bill_calls.clone();
+    let allowed = render(
+        bill_section_root,
+        section_props(allowed_fake, "bill1", "overview"),
+    );
+    assert!(
+        allowed_calls.load(Ordering::Relaxed) >= 1,
+        "{:?}",
+        allowed.texts
+    );
+    assert_has(&allowed, "Supplier bill");
+    assert_has(&allowed, "INV-900");
+    assert_has(&allowed, "Acme");
+    assert_has(&allowed, "PO-1");
+    assert_has(&allowed, "Office supplies");
+    assert_has(&allowed, "Review this bill");
+    assert_has(&allowed, "Record decision");
+    assert_has(&allowed, "Return for correction");
+    assert_lacks(&allowed, "Supplier bill section not found");
+    assert_lacks(&allowed, "Bill not found");
+    assert_lacks(&allowed, "No permission");
+
+    let default_section = render(
+        bill_section_root,
+        section_props(Fake::sample(), "bill1", ""),
+    );
+    assert_has(&default_section, "INV-900");
+    assert_has(&default_section, "Record decision");
+    assert_lacks(&default_section, "Supplier bill section not found");
+
+    let unknown_fake = Fake::sample();
+    let unknown_calls = unknown_fake.bill_calls.clone();
+    let unknown = render(
+        bill_section_root,
+        section_props(unknown_fake, "bill1", "history"),
+    );
+    assert_eq!(unknown_calls.load(Ordering::Relaxed), 0, "{:?}", unknown.texts);
+    assert_has(&unknown, "Supplier bill section not found");
+    assert_lacks(&unknown, "Bill not found");
+    assert_lacks(&unknown, "No permission");
+    assert_lacks(&unknown, "INV-900");
+    assert_lacks(&unknown, "Office supplies");
+    assert_lacks(&unknown, "Record decision");
+
+    let denied_unknown_fake = Fake::failing(SupplyError::Forbidden);
+    let denied_unknown_calls = denied_unknown_fake.bill_calls.clone();
+    let denied_unknown = render(
+        bill_section_root,
+        section_props(denied_unknown_fake, "bill1", "bogus"),
+    );
+    assert_eq!(
+        denied_unknown_calls.load(Ordering::Relaxed),
+        0,
+        "{:?}",
+        denied_unknown.texts
+    );
+    assert_has(&denied_unknown, "Supplier bill section not found");
+    assert_lacks(&denied_unknown, "No permission");
+    assert_lacks(&denied_unknown, "INV-900");
+
+    let forbidden = render(
+        bill_section_root,
+        section_props(Fake::failing(SupplyError::Forbidden), "bill1", "overview"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "Supplier bill section not found");
+    assert_lacks(&forbidden, "Bill not found");
+    assert_lacks(&forbidden, "INV-900");
+    assert_lacks(&forbidden, "Office supplies");
+    assert_lacks(&forbidden, "Record decision");
+    assert_lacks(&forbidden, "Return for correction");
+
+    let unauthorized = render(
+        bill_section_root,
+        section_props(
+            Fake::failing(SupplyError::Unauthorized),
+            "bill1",
+            "overview",
+        ),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "INV-900");
+    assert_lacks(&unauthorized, "Record decision");
+
+    let mut role_denied = Fake::sample();
+    let mut detail = sample_bill_detail(&sample_bills()[0]);
+    detail.can_review = false;
+    role_denied.bill_detail = Some(detail);
+    let role_rendered = render(
+        bill_section_root,
+        section_props(role_denied, "bill1", "overview"),
+    );
+    assert_has(&role_rendered, "INV-900");
+    assert_has(&role_rendered, "You cannot review this bill");
+    assert_lacks(&role_rendered, "Record decision");
+    assert_lacks(&role_rendered, "Return for correction");
+    assert_lacks(&role_rendered, "Office supplies");
+
+    let missing = render(
+        bill_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&missing, "Bill not found");
+    assert_lacks(&missing, "Supplier bill section not found");
+    assert_lacks(&missing, "INV-900");
+    assert_lacks(&missing, "Record decision");
+}
+
+struct RootLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl RootLive {
+    fn start(root: fn(RootProps) -> Element, fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn click(&mut self, label: &str) {
+        let id = self.tree.button_id(label);
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+        self.settle();
+    }
+
+    fn fill(&mut self, html_id: &str, event_name: &'static str, value: &str) {
+        let id = self.tree.field_id(html_id);
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, event_name, event, id);
+        self.settle();
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+#[test]
+fn quality_hold_list_rendered_search_and_row_click_opens_detail() {
+    let fake = Fake::sample();
+    let calls = fake.quality_calls.clone();
+    let mut live = RootLive::start(quality_hold_list_root, fake);
+    assert!(
+        calls.load(Ordering::Relaxed) >= 1,
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Supply · acme"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Quality holds"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Quality widget"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Main warehouse · held"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("2027-03-04"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("No quality holds"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("No permission"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Sign-in required"), "{}", live.tree.text_of(0));
+
+    live.fill("sup-quality-search", "input", "no-match-xyz");
+    assert!(
+        live.showing("No quality holds match your search."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Quality widget"), "{}", live.tree.text_of(0));
+
+    live.fill("sup-quality-search", "input", "");
+    assert!(live.showing("Quality widget"), "{}", live.tree.text_of(0));
+
+    live.click("Quality widget");
+    assert!(live.showing("Hold hold-1"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Damaged packaging"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Inspect the held stock"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Inspections"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Crushed corner found"),
+        "{}",
+        live.tree.text_of(0)
+    );
+
+    let denied = RootLive::start(
+        quality_hold_list_root,
+        Fake::failing(SupplyError::Forbidden),
+    );
+    assert!(denied.showing("No permission"), "{}", denied.tree.text_of(0));
+    assert!(
+        !denied.showing("Quality widget"),
+        "{}",
+        denied.tree.text_of(0)
+    );
+
+    let pending = RootLive::start(quality_hold_list_root, Fake::hanging());
+    assert!(pending.showing("Loading…"), "{}", pending.tree.text_of(0));
+    assert!(
+        !pending.showing("Quality widget"),
+        "{}",
+        pending.tree.text_of(0)
+    );
+}
+
+#[test]
+fn landed_cost_list_rendered_load_order_and_row_click_opens_detail() {
+    let fake = Fake::sample();
+    let calls = fake.landed_calls.clone();
+    let mut live = RootLive::start(landed_cost_list_root, fake);
+    assert!(live.showing("Supply · acme"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Landed costs"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Load landed costs for a purchase order."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Load a landed cost to review it."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("LC-1"), "{}", live.tree.text_of(0));
+
+    live.fill("sup-landed-order", "input", "order-1");
+    live.click("Load landed costs");
+    assert!(
+        calls.load(Ordering::Relaxed) >= 1,
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("LC-1"), "{}", live.tree.text_of(0));
+    assert!(live.showing("PO-1 · submitted"), "{}", live.tree.text_of(0));
+    assert!(live.showing("12.50 THB"), "{}", live.tree.text_of(0));
+
+    live.click("LC-1");
+    assert!(
+        live.showing("Freight for receipt"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Review landed cost"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Record action"), "{}", live.tree.text_of(0));
+
+    let mut denied = RootLive::start(
+        landed_cost_list_root,
+        Fake::failing(SupplyError::Forbidden),
+    );
+    denied.fill("sup-landed-order", "input", "order-1");
+    denied.click("Load landed costs");
+    assert!(denied.showing("No permission"), "{}", denied.tree.text_of(0));
+    assert!(!denied.showing("LC-1"), "{}", denied.tree.text_of(0));
+
+    let mut pending = RootLive::start(landed_cost_list_root, Fake::hanging());
+    pending.fill("sup-landed-order", "input", "order-1");
+    pending.click("Load landed costs");
+    assert!(pending.showing("Loading…"), "{}", pending.tree.text_of(0));
+    assert!(!pending.showing("LC-1"), "{}", pending.tree.text_of(0));
+}
+
+#[test]
+fn posting_setup_rendered_submit_validation_then_configure_succeeds() {
+    let fake = Fake::sample();
+    let init_calls = fake.posting_init_calls.clone();
+    let mut live = RootLive::start(posting_setup_root, fake);
+    assert!(live.showing("Supply · acme"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Posting setup"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Select chart"), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Configure posting accounts"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Posting accounts configured —"),
+        "{}",
+        live.tree.text_of(0)
+    );
+
+    live.click("Configure posting accounts");
+    assert!(live.showing("Choose a chart."), "{}", live.tree.text_of(0));
+    assert!(
+        live.showing("Enter a setup reason between 3 and 1000 characters."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert_eq!(
+        init_calls.load(Ordering::Relaxed),
+        0,
+        "{}",
+        live.tree.text_of(0)
+    );
+
+    live.fill("sup-posting-chart", "change", "chart-1");
+    assert!(live.showing("Currency THB."), "{}", live.tree.text_of(0));
+    live.fill("sup-posting-receivable", "change", "recv");
+    live.fill("sup-posting-payable", "change", "pay");
+    live.fill("sup-posting-revenue", "change", "rev");
+    live.fill("sup-posting-inventory", "change", "inv");
+    live.fill("sup-posting-clearing", "change", "clear");
+    live.fill("sup-posting-cogs", "change", "cogs");
+    live.fill("sup-posting-inputTax", "change", "vat-in");
+    live.fill("sup-posting-outputTax", "change", "vat-out");
+    live.fill("sup-posting-cash", "change", "cash");
+    live.fill("sup-posting-reason", "input", "Initial company setup");
+    live.click("Configure posting accounts");
+    assert!(
+        init_calls.load(Ordering::Relaxed) >= 1,
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Posting accounts configured — configured (version 1)."),
+        "{}",
+        live.tree.text_of(0)
+    );
+
+    let denied = RootLive::start(
+        posting_setup_root,
+        Fake::failing(SupplyError::Forbidden),
+    );
+    assert!(denied.showing("No permission"), "{}", denied.tree.text_of(0));
+    assert!(
+        !denied.showing("Configure posting accounts"),
+        "{}",
+        denied.tree.text_of(0)
+    );
+
+    let pending = RootLive::start(posting_setup_root, Fake::hanging());
+    assert!(pending.showing("Loading…"), "{}", pending.tree.text_of(0));
+    assert!(
+        !pending.showing("Configure posting accounts"),
+        "{}",
+        pending.tree.text_of(0)
+    );
 }

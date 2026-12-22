@@ -32,7 +32,7 @@ button.sup-row{cursor:pointer}
 .sup-body{font-size:14px;margin:0 0 8px;overflow-wrap:anywhere}
 .sup-search{margin:0 0 12px}
 .sup-search-label{display:block;font-size:13px;color:var(--ui-muted,#586577);margin:0 0 6px;min-width:0;overflow-wrap:anywhere}
-.sup-search-input{width:100%;box-sizing:border-box;min-width:0;min-height:var(--ui-control-height,44px);border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:8px;padding:10px 12px;font-size:14px;color:var(--ui-ink-strong,#182534);background:var(--ui-card,#fff)}
+.sup-search-input{width:100%;box-sizing:border-box;min-width:0;min-height:var(--ui-control-height,44px);border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:8px;padding:10px 12px;font-size:16px;color:var(--ui-ink-strong,#182534);background:var(--ui-card,#fff)}
 .sup-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
 .sup-form-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .sup-form-field{margin:0 0 12px}
