@@ -68,6 +68,14 @@ const ownerRoots: Partial<Record<ProductHostKey, string>> = {
 };
 function appKey(value: string): value is ProductHostKey { return (appKeys as readonly string[]).includes(value); }
 function validSegment(value: string) { return /^[a-z0-9][a-z0-9_-]*$/.test(value); }
+function registeredHoldingSlug(slug: string) { return slug === oasisDemoHolding.holdingSlug || holdingHostForSlug(slug, 'public') !== undefined || holdingHostForSlug(slug, 'contributor') !== undefined; }
+function publicFormId(holdingSlug: string, parts: string[]) {
+  if (parts[0] !== 'forms') return null;
+  const safe = (value: string) => validSegment(value) && !reservedWorkspaceSlug(value) && !registeredHoldingSlug(value);
+  if (parts.length === 2) return safe(parts[1]) ? parts[1] : null;
+  if (parts.length === 3 && parts[1] === holdingSlug) return safe(parts[2]) ? parts[2] : null;
+  return null;
+}
 export function internalWorkspaceBase(holdingSlug: string, branchSlug?: string, departmentSlug?: string) {
   return `/holdings/${holdingSlug}${branchSlug ? `/branches/${branchSlug}` : ''}${departmentSlug ? `/departments/${departmentSlug}` : ''}`;
 }
@@ -104,6 +112,7 @@ export function parseHoldingRoute(holdingSlug: string, pathname: string, profile
     if (ticketHolding !== undefined && ticketHolding !== holdingSlug) return null;
     return { app: 'portal', internalPath: `/customer-portal/${holdingSlug}/tickets`, kind: 'page' };
   }
+  if (parts[0] === 'forms') { const formId = publicFormId(holdingSlug, parts); return formId ? { app: 'forms', internalPath: `/forms/${holdingSlug}/${formId}`, kind: 'page' } : null; }
   if (publicRoots[parts[0]]) return { app: publicRoots[parts[0]], internalPath: `/${parts[0]}/${holdingSlug}${parts.length > 1 ? '/' + parts.slice(1).join('/') : ''}`, kind: 'page' };
   if (parts[0] === 'holdings') {
     if (!holdingPathMatches(holdingSlug, pathname)) return null;
@@ -140,9 +149,10 @@ export function parseHoldingRoute(holdingSlug: string, pathname: string, profile
 }
 export function holdingPathMatches(holdingSlug: string, pathname: string) {
   if (publicPortalTickets.test(pathname)) return true;
+  if (pathname === '/forms' || pathname.startsWith('/forms/')) return publicFormId(holdingSlug, pathname.split('/').filter(Boolean)) !== null;
   const match = pathname.match(/^\/(?:api\/(?:v1|public)\/)?holdings\/([^/]+)(?:\/|$)/)
     ?? pathname.match(/^\/(?:api\/v1\/front|front)\/([^/]+)(?:\/|$)/)
-    ?? pathname.match(/^\/(?:api\/(?:public\/booking|customer-portal|legal-portal|public\/marketing)|book|customer-portal|legal-portal|forms)\/([^/]+)(?:\/|$)/);
+    ?? pathname.match(/^\/(?:api\/(?:public\/booking|customer-portal|legal-portal|public\/marketing)|book|customer-portal|legal-portal)\/([^/]+)(?:\/|$)/);
   return !match || match[1] === holdingSlug;
 }
 /** Translate an owner URL without changing its query, fragment, or record identity. */

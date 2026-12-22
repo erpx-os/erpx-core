@@ -23,6 +23,7 @@ describe('Holding addresses',()=>{
   ['/departments/accounting/people','people','/holdings/acme/departments/accounting/people-organization/people/directory/current'],
   ['/bangkok/finance/reports/company','finance','/holdings/acme/branches/bangkok/finance/reports/company'],
   ['/forms/survey','forms','/forms/acme/survey'],
+  ['/forms/contact','forms','/forms/acme/contact'],
   ['/book/manage','booking','/book/acme/manage'],
   ['/__erpx/pos/front/acme/acme-co/logo','pos','/front/acme/acme-co/pos/logo'],
  ])('maps %s to its owner without losing scope',(path,app,internal)=>{
@@ -42,6 +43,29 @@ describe('Holding addresses',()=>{
   expect(holdingGatewayApp(host,foreign)).toBeNull();
   expect(holdingGatewayApp(host,'/api/customer-portal/northstar/tickets')).toBeNull();
   expect(holdingPathMatches('acme','/customer-portal/tickets/unreviewed')).toBe(false);
+ });
+ it('routes visible public forms on acme once and rejects foreign and encoded forms',()=>{
+  const host='acme.jesadakorn.com';
+  for(const [path,internal] of [['/forms/contact','/forms/acme/contact'],['/forms/survey','/forms/acme/survey']] as const){
+   expect(parseHoldingRoute('acme',path)).toEqual({app:'forms',internalPath:internal,kind:'page'});
+   expect(holdingPathMatches('acme',path)).toBe(true);
+   expect(holdingPathMatches('acme',internal)).toBe(true);
+   expect(holdingGatewayApp(host,path+'?reference=one&tag=a&tag=b')).toBe('forms');
+  }
+  for(const path of ['/forms/../contact','/forms/%2fcontact','/forms/contact%2fextra','/forms/contact%5cextra','/api/v1/holdings/northstar/forms/contact','/api/public/marketing/northstar/contact']){
+   expect(holdingPathMatches('acme',path)).toBe(false);
+   expect(parseHoldingRoute('acme',path)).toBeNull();
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  for(const path of ['/forms/northstar','/forms/northstar/contact','/forms/erpx/survey','/forms/contact/extra','/forms/%2e%2e/contact']){
+   expect(holdingPathMatches('acme',path)).toBe(false);
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  for(const path of ['/forms%2fcontact','/forms%5ccontact']){
+   expect(parseHoldingRoute('acme',path)).toBeNull();
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  expect(holdingGatewayApp('unknown.jesadakorn.com','/forms/contact?reference=one')).toBeNull();
  });
  it('opens a picker when an app has no explicit workspace',()=>{
   expect(parseHoldingRoute('acme','/finance')).toMatchObject({kind:'entry',app:'finance'});
