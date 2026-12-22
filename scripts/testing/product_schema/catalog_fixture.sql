@@ -21,7 +21,9 @@ CREATE TABLE public.erpx_probe_parent (
     a integer NOT NULL,
     b integer NOT NULL,
     CONSTRAINT erpx_probe_parent_pk PRIMARY KEY (a, b)
-);
+) PARTITION BY RANGE (a);
+CREATE TABLE public.erpx_probe_parent_default
+    PARTITION OF public.erpx_probe_parent DEFAULT;
 CREATE TABLE public.erpx_probe_child (
     id integer NOT NULL,
     parent_a integer NOT NULL,
@@ -40,6 +42,7 @@ CREATE MATERIALIZED VIEW public.erpx_probe_matview AS SELECT id, parent_a FROM p
 DO $$
 DECLARE
     po oid;
+    lo oid;
     co oid;
     eo oid;
     vo oid;
@@ -47,6 +50,7 @@ DECLARE
     n integer;
 BEGIN
     po := 'public.erpx_probe_parent'::regclass::oid;
+    lo := 'public.erpx_probe_parent_default'::regclass::oid;
     co := 'public.erpx_probe_child'::regclass::oid;
     eo := 'public.erpx_probe_external'::regclass::oid;
     vo := 'public.erpx_probe_view'::regclass::oid;
@@ -56,33 +60,56 @@ BEGIN
     JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
     WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
         AND c.relkind IN ('r', 'p', 'v', 'm');
-    IF n <> 5 THEN
-        RAISE EXCEPTION 'catalog_fixture: expected 5 probe relations, got %', n;
+    IF n <> 6 THEN
+        RAISE EXCEPTION 'catalog_fixture: expected 6 probe relations, got %', n;
     END IF;
-    IF (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = po) <> 'r'
+    IF (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = po) <> 'p'
+        OR (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = lo) <> 'r'
         OR (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = co) <> 'r'
         OR (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = eo) <> 'r'
         OR (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = vo) <> 'v'
         OR (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = mo) <> 'm' THEN
         RAISE EXCEPTION 'catalog_fixture: probe relation kinds mismatch';
     END IF;
+    IF NOT (SELECT c.relispartition FROM pg_catalog.pg_class AS c WHERE c.oid = lo)
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_inherits AS i
+            WHERE i.inhrelid = lo AND i.inhparent = po
+        ) THEN
+        RAISE EXCEPTION 'catalog_fixture: probe partition leaf mismatch';
+    END IF;
     SELECT count(*) INTO n
     FROM pg_catalog.pg_constraint AS k
-    WHERE k.contype = 'f' AND k.conrelid IN (po, co, eo);
+    WHERE k.contype = 'f' AND k.conparentid = 0 AND k.conrelid IN (po, co, eo);
     IF n <> 2 THEN
         RAISE EXCEPTION 'catalog_fixture: expected 2 probe foreign keys, got %', n;
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_constraint AS k
-        WHERE k.conname = 'erpx_probe_child_parent_fk' AND k.conrelid = co AND k.confrelid = po
+        WHERE k.conname = 'erpx_probe_child_parent_fk' AND k.conparentid = 0 AND k.conrelid = co AND k.confrelid = po
     ) THEN
         RAISE EXCEPTION 'catalog_fixture: missing fk erpx_probe_child_parent_fk on erpx_probe_child -> erpx_probe_parent';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_constraint AS k
-        WHERE k.conname = 'erpx_probe_external_child_fk' AND k.conrelid = eo AND k.confrelid = co
+        WHERE k.conname = 'erpx_probe_external_child_fk' AND k.conparentid = 0 AND k.conrelid = eo AND k.confrelid = co
     ) THEN
         RAISE EXCEPTION 'catalog_fixture: missing fk erpx_probe_external_child_fk on erpx_probe_external -> erpx_probe_child';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_constraint AS k
+        JOIN pg_catalog.pg_constraint AS p ON p.oid = k.conparentid
+        WHERE k.contype = 'f'
+            AND k.conparentid <> 0
+            AND k.conrelid = co
+            AND k.confrelid = lo
+            AND p.conname = 'erpx_probe_child_parent_fk'
+            AND p.conparentid = 0
+            AND p.conrelid = co
+            AND p.confrelid = po
+    ) THEN
+        RAISE EXCEPTION 'catalog_fixture: missing generated fk clone for erpx_probe_child_parent_fk on erpx_probe_child -> erpx_probe_parent_default';
     END IF;
     SELECT count(*) INTO n
     FROM (

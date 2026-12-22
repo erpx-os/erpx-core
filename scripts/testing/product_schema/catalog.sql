@@ -44,6 +44,7 @@ FROM (
     JOIN pg_catalog.pg_class AS t ON t.oid = COALESCE(rt.root, t0.oid)
     JOIN pg_catalog.pg_namespace AS tn ON tn.oid = t.relnamespace
     WHERE k.contype = 'f'
+        AND k.conparentid = 0
         AND sn.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
         AND sn.nspname !~ '^pg_(toast_)?temp(_[0-9]+)?$'
         AND tn.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
