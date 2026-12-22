@@ -564,6 +564,9 @@ pub fn events_on_day<'a>(
         return Vec::new();
     }
     let (day_start, day_end) = day_bounds(zone, date);
+    if day_start >= day_end {
+        return Vec::new();
+    }
     events
         .iter()
         .filter(|event| {
@@ -613,7 +616,7 @@ pub fn event_span_label(zone: &Zone, event: &CalendarEvent) -> String {
         );
     }
     let end_at_day_start = event.end_utc == day_bounds(zone, end.date).0;
-    if end.seconds_of_day == 0 || end_at_day_start {
+    if end_at_day_start {
         return format!(
             "{} {} – midnight at the start of {}",
             start.date.long_label(),
@@ -714,7 +717,9 @@ pub fn layout_day(
     let (day_start, day_end) = day_bounds(zone, date);
     let mut day: Vec<&CalendarEvent> = visible
         .iter()
-        .filter(|event| event.start_utc < day_end && event.end_utc > day_start)
+        .filter(|event| {
+            day_start < day_end && event.start_utc < day_end && event.end_utc > day_start
+        })
         .collect();
     day.sort_by(|a, b| (a.start_utc, &a.id).cmp(&(b.start_utc, &b.id)));
     let mut placed: Vec<PlacedEvent> = Vec::new();
@@ -890,12 +895,17 @@ pub fn can_reschedule(event: &CalendarEvent, permitted: bool) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NudgeGate {
     pending: Option<RescheduleRequest>,
-    base: i64,
+    base: Option<CalendarEvent>,
 }
 
 impl NudgeGate {
     pub fn pending(&self) -> Option<&RescheduleRequest> {
         self.pending.as_ref()
+    }
+
+    fn clear(&mut self) {
+        self.pending = None;
+        self.base = None;
     }
 
     pub fn request(
@@ -909,27 +919,37 @@ impl NudgeGate {
         if self.pending.is_some() {
             return None;
         }
-        let base = events.iter().find(|event| event.id == id)?.start_utc;
+        let base = events.iter().find(|event| event.id == id)?.clone();
         let request = nudge_request(events, id, delta_seconds, permitted).ok()?;
-        self.base = base;
+        self.base = Some(base);
         self.pending = Some(request.clone());
         Some(request)
     }
 
     pub fn sync(&mut self, host: &[CalendarEvent], permitted: bool) {
-        let Some(pending) = self.pending.as_ref() else {
+        let Some(pending) = self.pending.clone() else {
             return;
         };
-        let duration = pending.new_end_utc - pending.new_start_utc;
-        let base_end = self.base.saturating_add(duration);
+        let Some(base) = self.base.clone() else {
+            self.pending = None;
+            return;
+        };
         let event = host.iter().find(|event| event.id == pending.id);
-        let confirmed = event.is_some_and(|event| {
-            event.start_utc == pending.new_start_utc && event.end_utc == pending.new_end_utc
+        let same_event = event.is_some_and(|event| {
+            event.title == base.title
+                && event.visible == base.visible
+                && event.reschedulable == base.reschedulable
         });
-        let unchanged = event.is_some_and(|event| {
-            event.start_utc == self.base && event.end_utc == base_end
-        });
-        let revoked = !permitted || event.is_none_or(|event| !can_reschedule(event, true));
+        let confirmed = same_event
+            && event.is_some_and(|event| {
+                event.start_utc == pending.new_start_utc && event.end_utc == pending.new_end_utc
+            });
+        let unchanged = same_event
+            && event.is_some_and(|event| {
+                event.start_utc == base.start_utc && event.end_utc == base.end_utc
+            });
+        let revoked =
+            !permitted || !same_event || event.is_none_or(|event| !can_reschedule(event, true));
         if revoked || confirmed || !unchanged {
             self.pending = None;
         }
@@ -1044,6 +1064,45 @@ fn selection_ok(selected: Option<&str>, events: &[CalendarEvent]) -> bool {
     selected.is_some_and(|id| events.iter().any(|event| event.visible && event.id == id))
 }
 
+fn range_changed(
+    scope: &(Date, CalendarView, usize, Zone),
+    anchor: Date,
+    view: CalendarView,
+    width: u32,
+    zone: &Zone,
+) -> bool {
+    *scope != (anchor, view, days_per_page(view, width), zone.clone())
+}
+
+fn window_origin_changed(
+    scope: &(Date, CalendarView, usize, Zone),
+    anchor: Date,
+    view: CalendarView,
+    width: u32,
+) -> bool {
+    scope.0 != anchor || scope.1 != view || scope.2 != days_per_page(view, width)
+}
+
+fn selected_in_window(
+    selected: Option<&str>,
+    zone: &Zone,
+    dates: &[Date],
+    events: &[CalendarEvent],
+) -> bool {
+    let Some(id) = selected else {
+        return false;
+    };
+    let Some(event) = events
+        .iter()
+        .find(|event| event.visible && event.id == id)
+    else {
+        return false;
+    };
+    dates
+        .iter()
+        .any(|date| event_segment(zone, *date, event).is_some())
+}
+
 fn permitted_zone_name<'a>(zone: &'a Zone, visible: &[CalendarEvent]) -> &'a str {
     if visible.is_empty() {
         ""
@@ -1069,9 +1128,20 @@ pub fn WorkspaceCalendar(
 ) -> Element {
     let mut items = use_signal(|| events.clone());
     let mut source = use_signal(|| events.clone());
+    let mut window_scope = use_signal(|| (anchor, view, days_per_page(view, width), zone.clone()));
     let mut page = use_signal(|| 0i32);
     let mut selected = use_signal(|| None::<String>);
     let mut pending = use_signal(|| NudgeGate::default());
+    let mut origin_changed_now = false;
+    if range_changed(&window_scope.peek(), anchor, view, width, &zone) {
+        let origin_changed = window_origin_changed(&window_scope.peek(), anchor, view, width);
+        *window_scope.write() = (anchor, view, days_per_page(view, width), zone.clone());
+        if origin_changed {
+            origin_changed_now = true;
+            page.set(0);
+            pending.write().clear();
+        }
+    }
     let next = refreshed(&source.peek(), &events);
     let adopted = next.is_some();
     if let Some(fresh) = next {
@@ -1094,8 +1164,17 @@ pub fn WorkspaceCalendar(
         .cloned()
         .collect();
     let page_value = *page.read();
-    let selected_value = selected.read().clone();
     let dates = page_dates(view, width, anchor, page_value);
+    if origin_changed_now
+        && selected.peek().is_some()
+        && !selected_in_window(selected.peek().as_deref(), &zone, &dates, &visible)
+    {
+        selected.set(None);
+    }
+    let selected_value = selected
+        .read()
+        .clone()
+        .filter(|id| selected_in_window(Some(id), &zone, &dates, &visible));
     let ordered = event_ids_in_order(&zone, &dates, &visible);
     let selected_event = selected_value
         .as_ref()
@@ -1198,7 +1277,11 @@ pub fn WorkspaceCalendar(
                                     -NUDGE_KEY_SECONDS
                                 };
                                 if let Some(handler) = nudge_for_keys.as_ref() {
-                                    if let Some(id) = selected.read().clone() {
+                                    if let Some(id) = selected
+                                        .read()
+                                        .clone()
+                                        .filter(|id| ordered_for_keys.contains(id))
+                                    {
                                         let request = gate_for_keys.write().request(
                                             &items.read(),
                                             &id,
@@ -1329,7 +1412,8 @@ pub fn WorkspaceCalendar(
                             Some(event) => {
                                 let detail =
                                     format!("{} · {}", event.title, event_span_label(&zone, event));
-                                let permitted = crate::workspace_calendar::can_reschedule(event, can_reschedule);
+                                let permitted = crate::workspace_calendar::can_reschedule(event, can_reschedule)
+                                    && on_nudge.is_some();
                                 let earlier_id = event.id.clone();
                                 let later_id = event.id.clone();
                                 let earlier_label = format!("Move {} earlier", event.title);
@@ -1341,7 +1425,7 @@ pub fn WorkspaceCalendar(
                                 rsx! {
                                     div { class: "workspace-calendar-detail", role: "region", aria_label: "Selected event",
                                         span { class: "workspace-calendar-detail-label", "{detail}" }
-                                        if permitted && on_nudge.is_some() {
+                                        if permitted {
                                             button {
                                                 class: "fx-btn fx-btn-ghost",
                                                 r#type: "button",
@@ -2023,6 +2107,65 @@ mod tests {
     }
 
     #[test]
+    fn skipped_date_never_buckets_crossing_event() {
+        let transition = at(2011, 12, 30, 10);
+        let zone = Zone::new(
+            "Test/Skip",
+            -10 * 3_600,
+            vec![OffsetTransition {
+                utc_seconds: transition,
+                offset_after_seconds: 14 * 3_600,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            day_bounds(&zone, date(2011, 12, 30)),
+            (transition, transition)
+        );
+        let crossing = ev("cross", transition - 3_600, transition + 3_600);
+        assert_eq!(
+            events_on_day(&zone, date(2011, 12, 29), std::slice::from_ref(&crossing)).len(),
+            1
+        );
+        assert!(
+            events_on_day(&zone, date(2011, 12, 30), std::slice::from_ref(&crossing)).is_empty()
+        );
+        assert_eq!(
+            events_on_day(&zone, date(2011, 12, 31), std::slice::from_ref(&crossing)).len(),
+            1
+        );
+        assert_eq!(event_segment(&zone, date(2011, 12, 30), &crossing), None);
+        assert!(
+            layout_day(&zone, date(2011, 12, 30), std::slice::from_ref(&crossing))
+                .unwrap()
+                .is_empty()
+        );
+        let first =
+            layout_day(&zone, date(2011, 12, 29), std::slice::from_ref(&crossing)).unwrap();
+        assert_eq!((first[0].top_minutes, first[0].height_minutes), (1_380, 60));
+        let second =
+            layout_day(&zone, date(2011, 12, 31), std::slice::from_ref(&crossing)).unwrap();
+        assert_eq!((second[0].top_minutes, second[0].height_minutes), (0, 60));
+        let ending = ev("end", transition - 3_600, transition);
+        assert!(
+            events_on_day(&zone, date(2011, 12, 31), std::slice::from_ref(&ending)).is_empty()
+        );
+        assert!(
+            layout_day(&zone, date(2011, 12, 30), std::slice::from_ref(&ending))
+                .unwrap()
+                .is_empty()
+        );
+        let starting = ev("start", transition, transition + 3_600);
+        assert!(
+            events_on_day(&zone, date(2011, 12, 29), std::slice::from_ref(&starting)).is_empty()
+        );
+        assert_eq!(
+            events_on_day(&zone, date(2011, 12, 31), std::slice::from_ref(&starting)).len(),
+            1
+        );
+    }
+
+    #[test]
     fn spring_boundary_segment_uses_local_midnight() {
         let zone = spring_zone();
         let event = ev("night", at(2026, 3, 8, 3), at(2026, 3, 8, 7) + 1_800);
@@ -2247,5 +2390,229 @@ mod tests {
         let renewed = gate.request(&events, "a", 900, true).unwrap();
         assert_eq!(renewed, first);
         assert_eq!(gate.request(&events, "a", 900, true), None);
+    }
+
+    #[test]
+    fn range_switch_resets_window_and_prunes_stale_selection() {
+        let zone = Zone::fixed("UTC", 0).unwrap();
+        let anchor = date(2026, 3, 8);
+        let scope = (
+            anchor,
+            CalendarView::Week,
+            days_per_page(CalendarView::Week, 1_280),
+            zone.clone(),
+        );
+        assert!(!range_changed(&scope, anchor, CalendarView::Week, 1_280, &zone));
+        assert!(!range_changed(&scope, anchor, CalendarView::Week, 900, &zone));
+        assert!(range_changed(
+            &scope,
+            date(2026, 4, 1),
+            CalendarView::Week,
+            1_280,
+            &zone
+        ));
+        assert!(range_changed(&scope, anchor, CalendarView::Day, 1_280, &zone));
+        assert!(range_changed(&scope, anchor, CalendarView::Week, 899, &zone));
+        let narrow = (
+            anchor,
+            CalendarView::Week,
+            days_per_page(CalendarView::Week, 800),
+            zone.clone(),
+        );
+        assert!(!range_changed(&narrow, anchor, CalendarView::Week, 800, &zone));
+        assert!(range_changed(&narrow, anchor, CalendarView::Week, 900, &zone));
+        let day = (
+            anchor,
+            CalendarView::Day,
+            days_per_page(CalendarView::Day, 800),
+            zone.clone(),
+        );
+        assert!(!range_changed(&day, anchor, CalendarView::Day, 1_280, &zone));
+        let stale = vec![ev("a", at(2026, 3, 9, 9), at(2026, 3, 9, 10))];
+        let new_window = page_dates(CalendarView::Week, 1_280, date(2026, 4, 1), 0);
+        assert!(selection_ok(Some("a"), &stale));
+        assert!(!selected_in_window(Some("a"), &zone, &new_window, &stale));
+        let fresh = vec![ev("a", at(2026, 4, 1, 9), at(2026, 4, 1, 10))];
+        assert!(selected_in_window(Some("a"), &zone, &new_window, &fresh));
+        let denied = vec![ev("a", at(2026, 4, 1, 9), at(2026, 4, 1, 10)).visible(false)];
+        assert!(!selected_in_window(Some("a"), &zone, &new_window, &denied));
+        assert!(!selected_in_window(None, &zone, &new_window, &fresh));
+        assert!(!selected_in_window(Some("a"), &zone, &[], &fresh));
+    }
+
+    #[test]
+    fn fold_midnight_exclusive_end_and_zone_range_reset() {
+        let zone = Zone::new(
+            "Test/MidnightFold",
+            -4 * 3_600,
+            vec![OffsetTransition {
+                utc_seconds: at(2026, 11, 1, 5),
+                offset_after_seconds: -5 * 3_600,
+            }],
+        )
+        .unwrap();
+        let first_midnight = at(2026, 11, 1, 4);
+        let second_midnight = at(2026, 11, 1, 5);
+        assert_eq!(day_bounds(&zone, date(2026, 11, 1)).0, first_midnight);
+        assert_eq!(day_bounds(&zone, date(2026, 10, 31)).1, first_midnight);
+        let ending_first = ev("a", at(2026, 11, 1, 3), first_midnight);
+        assert!(
+            events_on_day(&zone, date(2026, 11, 1), std::slice::from_ref(&ending_first))
+                .is_empty()
+        );
+        assert_eq!(
+            event_accessible_label(&zone, &ending_first),
+            "a, October 31, 2026 23:00 – midnight at the start of November 1, 2026"
+        );
+        let ending_second = ev("b", at(2026, 11, 1, 3), second_midnight);
+        assert_eq!(
+            events_on_day(&zone, date(2026, 11, 1), std::slice::from_ref(&ending_second)).len(),
+            1
+        );
+        assert_eq!(
+            event_accessible_label(&zone, &ending_second),
+            "b, October 31, 2026 23:00 – November 1, 2026 00:00"
+        );
+        let starting_second = ev("c", second_midnight, at(2026, 11, 1, 6));
+        assert!(!selected_in_window(
+            Some("c"),
+            &zone,
+            &[date(2026, 10, 31)],
+            std::slice::from_ref(&starting_second)
+        ));
+        assert!(selected_in_window(
+            Some("c"),
+            &zone,
+            &[date(2026, 11, 1)],
+            std::slice::from_ref(&starting_second)
+        ));
+        let utc = Zone::fixed("UTC", 0).unwrap();
+        let scope = (date(2026, 11, 1), CalendarView::Day, 1, utc.clone());
+        assert!(!range_changed(
+            &scope,
+            date(2026, 11, 1),
+            CalendarView::Day,
+            800,
+            &utc
+        ));
+        assert!(range_changed(
+            &scope,
+            date(2026, 11, 1),
+            CalendarView::Day,
+            800,
+            &zone
+        ));
+    }
+
+    #[test]
+    fn pending_nudge_drops_when_adopted_event_identity_changes() {
+        let events = vec![ev("a", at(2026, 3, 9, 9), at(2026, 3, 9, 10))];
+        let mut gate = NudgeGate::default();
+        let first = gate.request(&events, "a", 900, true).unwrap();
+        let mut replaced = events.clone();
+        replaced[0].title = "Other workspace event".to_owned();
+        gate.sync(&replaced, true);
+        assert_eq!(gate.pending(), None);
+        let renewed = gate.request(&replaced, "a", 900, true).unwrap();
+        assert_eq!(renewed, first);
+    }
+
+    #[test]
+    fn month_window_buckets_by_civil_day_ahead_of_utc() {
+        let zone = Zone::fixed("Pacific/Kiritimati", 14 * 3_600).unwrap();
+        let event = ev("first", at(2026, 3, 31, 11), at(2026, 3, 31, 12));
+        let event_ref = std::slice::from_ref(&event);
+        assert_eq!(events_on_day(&zone, date(2026, 4, 1), event_ref).len(), 1);
+        assert!(events_on_day(&zone, date(2026, 3, 31), event_ref).is_empty());
+        let window = page_dates(CalendarView::Week, 1_280, date(2026, 3, 30), 0);
+        assert!(selected_in_window(Some("first"), &zone, &window, event_ref));
+        assert_eq!(
+            segment_label(&zone, date(2026, 4, 1), &event),
+            "01:00 – 02:00"
+        );
+    }
+
+    #[test]
+    fn timezone_change_preserves_page_origin_and_selected_event() {
+        let utc = Zone::fixed("UTC", 0).unwrap();
+        let plus14 = Zone::fixed("Pacific/Kiritimati", 14 * 3_600).unwrap();
+        let anchor = date(2026, 3, 30);
+        let scope = (
+            anchor,
+            CalendarView::Week,
+            days_per_page(CalendarView::Week, 1_280),
+            utc.clone(),
+        );
+        assert!(range_changed(
+            &scope,
+            anchor,
+            CalendarView::Week,
+            1_280,
+            &plus14
+        ));
+        assert!(!window_origin_changed(
+            &scope,
+            anchor,
+            CalendarView::Week,
+            1_280
+        ));
+        assert!(window_origin_changed(
+            &scope,
+            date(2026, 3, 31),
+            CalendarView::Week,
+            1_280
+        ));
+        assert!(window_origin_changed(
+            &scope,
+            anchor,
+            CalendarView::Day,
+            1_280
+        ));
+        assert!(window_origin_changed(
+            &scope,
+            anchor,
+            CalendarView::Week,
+            899
+        ));
+        assert!(!window_origin_changed(
+            &scope,
+            anchor,
+            CalendarView::Week,
+            900
+        ));
+        let event = ev("first", at(2026, 3, 31, 20), at(2026, 3, 31, 21));
+        let events = std::slice::from_ref(&event);
+        let week = page_dates(CalendarView::Week, 1_280, anchor, 0);
+        assert!(selected_in_window(Some("first"), &utc, &week, events));
+        assert!(selected_in_window(Some("first"), &plus14, &week, events));
+        let day = [date(2026, 3, 31)];
+        assert!(selected_in_window(Some("first"), &utc, &day, events));
+        assert!(!selected_in_window(Some("first"), &plus14, &day, events));
+        assert!(selection_ok(Some("first"), events));
+    }
+
+    #[test]
+    fn origin_change_releases_pending_nudge_for_new_range() {
+        let events = vec![ev("a", at(2026, 3, 9, 9), at(2026, 3, 9, 10))];
+        let mut gate = NudgeGate::default();
+        let first = gate.request(&events, "a", 900, true).unwrap();
+        gate.sync(&events, true);
+        assert!(gate.pending().is_some());
+        assert_eq!(gate.request(&events, "a", 900, true), None);
+        gate.clear();
+        assert_eq!(gate.pending(), None);
+        assert_eq!(gate.request(&events, "a", 900, true), Some(first));
+    }
+
+    #[test]
+    fn anchor_change_prunes_selection_outside_new_window() {
+        let zone = Zone::fixed("UTC", 0).unwrap();
+        let old_window = page_dates(CalendarView::Week, 1_280, date(2026, 3, 8), 0);
+        let new_window = page_dates(CalendarView::Week, 1_280, date(2026, 4, 1), 0);
+        let stale = vec![ev("a", at(2026, 3, 9, 9), at(2026, 3, 9, 10))];
+        assert!(selected_in_window(Some("a"), &zone, &old_window, &stale));
+        assert!(!selected_in_window(Some("a"), &zone, &new_window, &stale));
+        let spanning = vec![ev("a", at(2026, 3, 9, 9), at(2026, 4, 3, 10))];
+        assert!(selected_in_window(Some("a"), &zone, &new_window, &spanning));
     }
 }
