@@ -813,16 +813,71 @@ fn in_area(row: &Row, area: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FinanceRecord {
+    Bank,
+    YearClosings,
+    InvoiceSection(String, &'static str),
     Invoice(String),
     Journal(String),
     Payment(String),
     Refund(String),
 }
 
-fn finance_record(row: &Row) -> Option<FinanceRecord> {
+fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
     let href = row.href.as_deref()?;
-    let path = href.split(['?', '#']).next().unwrap_or_default();
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let path = href.split(['?', '#']).next()?;
+    let raw = path.strip_prefix('/')?;
+    if raw.contains("//") || raw.ends_with('/') {
+        return None;
+    }
+    let mut query_section = None;
+    if let Some((_, query)) = href.split('#').next()?.split_once('?') {
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if pct_decode(name)? == "recordSection" {
+                if query_section.is_some() || value.is_empty() {
+                    return None;
+                }
+                query_section = Some(pct_decode(value)?);
+            }
+        }
+    }
+    let path_parts: Vec<_> = raw.split('/').collect();
+    let parts = match path_parts.as_slice() {
+        ["holdings", owner, "@record", rest @ ..] | ["holdings", owner, rest @ ..]
+            if !slug.is_empty() && *owner == slug => rest,
+        ["holdings", ..] => return None,
+        ["@record", rest @ ..] if !slug.is_empty() => rest,
+        rest => rest,
+    };
+    let route = match parts {
+        ["finance", owner, rest @ ..] if *owner == slug && !slug.is_empty() => rest,
+        ["finance", rest @ ..] => rest,
+        _ => &[][..],
+    };
+    match route {
+        ["bank"] | ["year-closings"] if query_section.is_none() && row.source_id.is_none() => {
+            return Some(if route[0] == "bank" {
+                FinanceRecord::Bank
+            } else {
+                FinanceRecord::YearClosings
+            });
+        }
+        ["invoices", id, tail @ ..] | ["documents", "invoices", id, tail @ ..] => {
+            if !record_id_ok(id) || id.contains('%') || row.source_id.as_deref().is_some_and(|source| source != *id) {
+                return None;
+            }
+            let section = match (tail, query_section.as_deref()) {
+                ([], None) => return Some(FinanceRecord::Invoice((*id).to_owned())),
+                ([], Some(section)) => section,
+                ([section], None) => *section,
+                _ => return None,
+            };
+            let section = erpx_finance_product_ui::screens::record_section(Some(section))?;
+            return Some(FinanceRecord::InvoiceSection((*id).to_owned(), section));
+        }
+        _ if query_section.is_some() && query_section.as_deref() != Some("overview") => return None,
+        _ => {}
+    }
     if parts.len() != 3 || parts[0] != "finance" {
         return None;
     }
@@ -3791,6 +3846,11 @@ fn InvoiceListView(
 }
 
 #[component]
+fn InvoiceSectionView(port: FinPort, slug: String, id: String, section: String) -> Element {
+    erpx_finance_product_ui::InvoiceRecordPaneSection(port.0, slug, id, Some(section))
+}
+
+#[component]
 fn InvoiceRecordView(port: FinPort, slug: String, id: String) -> Element {
     erpx_finance_product_ui::InvoiceRecord(port.0, slug, id)
 }
@@ -4026,7 +4086,11 @@ const FIN_IDS: [&str; 29] = [
 
 #[component]
 fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> Element {
-    let mut screen = use_signal(|| FinanceScreen::Home);
+    let mut screen = use_signal(|| match &record {
+        Some(FinanceRecord::Bank) => FinanceScreen::Bank,
+        Some(FinanceRecord::YearClosings) => FinanceScreen::YearClosings,
+        _ => FinanceScreen::Home,
+    });
     let filter_slug = slug.clone();
     let mut fin_filter =
         use_signal(move || (filter_slug, erpx_finance_product_ui::screens::TodayFilter::All));
@@ -4551,6 +4615,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
             }
             match &record {
+                Some(FinanceRecord::InvoiceSection(id, section)) => rsx! {
+                    InvoiceSectionView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.to_string() }
+                },
                 Some(FinanceRecord::Invoice(id)) if !(now == FinanceScreen::Invoice && invoice.as_ref() == Some(id)) => rsx! {
                     InvoiceRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                 },
@@ -22900,7 +22967,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let active_title = active.as_ref().map(|row| row.title.clone()).unwrap_or_default();
     let active_context = active.as_ref().map(|row| row.context.clone()).unwrap_or_default();
     let active_href = active.as_ref().and_then(|row| row.href.clone());
-    let active_record = active.as_ref().and_then(finance_record);
+    let active_record = active.as_ref().and_then(|row| finance_record(row, &panel_slug));
     let active_support_record = active.as_ref().and_then(support_record);
     let active_pos_record = active.as_ref().and_then(|row| pos_record(row, &panel_slug));
     let active_sales_record = active.as_ref().and_then(sales_record);
@@ -23299,7 +23366,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             main { class: "fx-main",
                 if fin_on {
                     div { key: "finance-{mount_stamp}",
-                        FinancePanel { port: finance.clone(), slug: panel_slug.clone(), record: active_record.clone() }
+                        FinancePanel { key: "{panel_slug}:{active_id:?}", port: finance.clone(), slug: panel_slug.clone(), record: active_record.clone() }
                     }
                 }
                 if sales_on {
@@ -26271,18 +26338,18 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            finance_record(&rows[0]),
+            finance_record(&rows[0], "acme"),
             Some(FinanceRecord::Invoice("inv-1".to_owned()))
         );
         assert_eq!(
-            finance_record(&rows[1]),
+            finance_record(&rows[1], "acme"),
             Some(FinanceRecord::Journal("jv-1".to_owned()))
         );
-        assert_eq!(finance_record(&rows[2]), None);
-        assert_eq!(finance_record(&rows[3]), None);
-        assert_eq!(finance_record(&rows[4]), None);
-        assert_eq!(finance_record(&rows[5]), None);
-        assert_eq!(finance_record(&rows[6]), None);
+        assert_eq!(finance_record(&rows[2], "acme"), None);
+        assert_eq!(finance_record(&rows[3], "acme"), None);
+        assert_eq!(finance_record(&rows[4], "acme"), None);
+        assert_eq!(finance_record(&rows[5], "acme"), None);
+        assert_eq!(finance_record(&rows[6], "acme"), None);
         let bare = snapshot(&[fin_item(
             8,
             "Journal no source",
@@ -26291,7 +26358,7 @@ mod tests {
             None,
         )]);
         assert_eq!(
-            finance_record(&bare[0]),
+            finance_record(&bare[0], "acme"),
             Some(FinanceRecord::Journal("jv-2".to_owned()))
         );
         let cash = snapshot(&[
@@ -26318,14 +26385,14 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            finance_record(&cash[0]),
+            finance_record(&cash[0], "acme"),
             Some(FinanceRecord::Payment("pay-1".to_owned()))
         );
         assert_eq!(
-            finance_record(&cash[1]),
+            finance_record(&cash[1], "acme"),
             Some(FinanceRecord::Refund("ref-1".to_owned()))
         );
-        assert_eq!(finance_record(&cash[2]), None);
+        assert_eq!(finance_record(&cash[2], "acme"), None);
         let sectioned = snapshot(&[
             fin_item(
                 12,
@@ -26357,15 +26424,15 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            finance_record(&sectioned[0]),
-            Some(FinanceRecord::Invoice("inv-1".to_owned()))
+            finance_record(&sectioned[0], "acme"),
+            None
         );
         assert_eq!(
-            finance_record(&sectioned[1]),
+            finance_record(&sectioned[1], "acme"),
             Some(FinanceRecord::Journal("jv-1".to_owned()))
         );
-        assert_eq!(finance_record(&sectioned[2]), None);
-        assert_eq!(finance_record(&sectioned[3]), None);
+        assert_eq!(finance_record(&sectioned[2], "acme"), None);
+        assert_eq!(finance_record(&sectioned[3], "acme"), None);
     }
 
     #[test]
@@ -33287,6 +33354,136 @@ mod tests {
             got.iter().any(|url| url.contains("personId=person-9")),
             "{got:?}"
         );
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct FinanceLinkProps {
+        port: FinPort,
+        slug: String,
+        record: Option<FinanceRecord>,
+    }
+
+    fn finance_link_root(props: FinanceLinkProps) -> Element {
+        rsx! {
+            FinancePanel { port: props.port, slug: props.slug, record: props.record }
+        }
+    }
+
+    fn finance_link(href: &str, source: Option<&str>) -> Option<FinanceRecord> {
+        let rows = snapshot(&[fin_item(1, "Inbox", "finance", Some(href), source)]);
+        finance_record(&rows[0], "acme")
+    }
+
+    fn finance_window(slug: &str, record: Option<FinanceRecord>) -> PanelLive {
+        PanelLive::start(
+            finance_link_root,
+            FinanceLinkProps {
+                port: FinPort(Arc::new(FinanceWindowPort)),
+                slug: slug.to_owned(),
+                record,
+            },
+        )
+    }
+
+    struct FinanceWindowPort;
+
+    mod finance_window_port {
+        use super::FinanceWindowPort;
+        use erpx_finance_product_ui::port::*;
+
+        impl FinancePort for FinanceWindowPort {
+            fn access<'a>(&'a self) -> Fut<'a, Access> {
+                Box::pin(async { Ok(Access { read: true, write: true, ..Access::default() }) })
+            }
+
+            fn list_invoices<'a>(&'a self, _: Option<&'a str>) -> Fut<'a, InvoicePage> {
+                Box::pin(async { Err(FinanceError::Unavailable("No invoices".into())) })
+            }
+
+            fn get_invoice<'a>(&'a self, _: &'a str) -> Fut<'a, Option<Invoice>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn get_invoice_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<InvoiceDetail>> {
+                Box::pin(async move {
+                    Ok((id == "i1").then(|| InvoiceDetail {
+                        invoice: Invoice {
+                            id: id.to_owned(),
+                            number: "INV-SHELL-1".into(),
+                            counterparty: "Example".into(),
+                            total_minor: 1200,
+                            currency: "THB".into(),
+                            state: "posted".into(),
+                        },
+                        version: 1,
+                        kind: "receivable".into(),
+                        source_type: "manual".into(),
+                        access: Access { read: true, ..Access::default() },
+                    }))
+                })
+            }
+
+            fn list_journals<'a>(&'a self, _: Option<&'a str>) -> Fut<'a, JournalPage> {
+                Box::pin(async { Err(FinanceError::Unavailable("No journals".into())) })
+            }
+
+            fn get_journal<'a>(&'a self, _: &'a str) -> Fut<'a, Option<Journal>> {
+                Box::pin(async { Ok(None) })
+            }
+        }
+    }
+
+    #[test]
+    fn finance_shell_opens_scoped_bank_and_year_closings() {
+        for (path, expected) in [
+            ("/finance/acme/bank", "Bank reconciliation"),
+            ("/holdings/acme/finance/year-closings", "Fiscal year closings"),
+        ] {
+            let record = finance_link(path, None).expect("finance destination");
+            let window = finance_window("acme", Some(record));
+            assert!(window.text().contains(expected), "{}", window.text());
+        }
+        assert_eq!(finance_link("/finance/other/bank", None), None);
+        assert_eq!(finance_link("/holdings/other/finance/year-closings", None), None);
+    }
+
+    #[test]
+    fn finance_shell_resolves_invoice_sections_before_rendering() {
+        let path = "/holdings/acme/@record/finance/documents/invoices/i1";
+        let resolved = finance_link(&format!("{path}?recordSection=overview"), Some("i1"));
+        assert_eq!(resolved, Some(FinanceRecord::InvoiceSection("i1".into(), "overview")));
+        assert_eq!(finance_link(&format!("{path}/overview"), Some("i1")), resolved);
+        let view = finance_window("acme", resolved);
+        assert!(view.text().contains("INV-SHELL-1"), "{}", view.text());
+        for suffix in ["?recordSection=", "?recordSection=missing", "?recordSection=overview&recordSection=overview", "/overview?recordSection=overview"] {
+            assert_eq!(finance_link(&format!("{path}{suffix}"), Some("i1")), None);
+        }
+        assert_eq!(finance_link(path, Some("other")), None);
+    }
+
+    #[test]
+    fn finance_shell_journal_drafts_are_window_local() {
+        let mut first = finance_window("acme", None);
+        let mut second = finance_window("northstar", None);
+        first.click("Open new journal");
+        second.click("Open new journal");
+        first.send_form("fin-memo", "input", "Original draft");
+        let original = first.text();
+        second.send_form("fin-memo", "input", "Second draft");
+        first.settle();
+        let memo = |window: &PanelLive| {
+            let id = window.tree.field_id("fin-memo");
+            let idx = window.tree.by_id.iter().find_map(|(raw, idx)| {
+                (dioxus::dioxus_vdom::ElementId::from_raw(*raw) == id).then_some(*idx)
+            }).expect("mounted journal");
+            window.tree.attr(idx, "value").unwrap_or_default().to_owned()
+        };
+        assert_eq!(memo(&second), "Second draft");
+        assert_eq!(memo(&first), "Original draft");
+        assert_eq!(first.text(), original);
+        assert!(first.text().contains("acme"));
+        assert!(!first.text().contains("northstar"));
+        assert!(second.text().contains("northstar"));
     }
 
     #[test]
