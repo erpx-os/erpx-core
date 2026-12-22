@@ -1,4 +1,5 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_support_server::public::rfq_request_access::*;
 

@@ -1,4 +1,5 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::canonical_purchase_write::inspect_canonical_purchase_write_boundary;
 use erpx_commercial_server::public::purchase_after::{

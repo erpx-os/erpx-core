@@ -1,5 +1,6 @@
 //! Owner fence identity and snapshot behavior only; no portal authority.
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::{
     portal_purchase::PortalPurchaseFence,

@@ -1,4 +1,5 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::capability_decision::*;
 use erpx_commercial_server::public::purchases::{

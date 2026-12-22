@@ -941,12 +941,8 @@ impl TicketPortalPorts for PgTicketPortal<'_> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
+    use crate::pg_fixture as fixture;
     use super::*;
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, load_migrations, migrate_database,

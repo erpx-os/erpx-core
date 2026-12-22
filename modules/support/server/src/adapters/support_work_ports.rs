@@ -1879,12 +1879,8 @@ impl<'c> PgSessionPorts<'c> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
+    use crate::pg_fixture as fixture;
     use super::*;
     use crate::application::ticket::work as ticket_work;
     use crate::domain::incident::IncidentPermissions;

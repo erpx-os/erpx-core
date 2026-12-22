@@ -1,4 +1,5 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::owner_write::{PgOwnerWrite, execute_owner_write};
 use erpx_commercial_server::public::purchases::*;

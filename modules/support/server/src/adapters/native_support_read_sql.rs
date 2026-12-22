@@ -2426,11 +2426,8 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod service_team_name_tests {
+    use crate::pg_fixture as fixture;
     use super::*;
 
     use erpx_platform_runtime_server::public::postgres::{

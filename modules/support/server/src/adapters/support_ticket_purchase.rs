@@ -1238,12 +1238,8 @@ pub async fn support_metric_history_access_with_mode<
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
+    use crate::pg_fixture as fixture;
     use super::*;
     use crate::adapters::support_ticket_files_facts::{
         PgSupportTicketFilesFacts, SupportTicketFilesActor, SupportTicketSourceVisibilityPort,
