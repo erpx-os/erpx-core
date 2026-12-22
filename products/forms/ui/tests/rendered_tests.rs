@@ -465,22 +465,61 @@ fn public_form_without_a_headline_uses_the_contact_intro() {
 
 #[test]
 fn public_form_retryable_error_shows_try_again_without_fields() {
-    let rec = Rec::new(vec![Ok((503, err_body("UNAVAILABLE", "Down.")))]);
-    let rendered = render(form_root, form_props(rec));
-    assert_has(&rendered, "Down.");
-    assert_has(&rendered, "Try again");
-    assert_lacks(&rendered, "Send request");
-    assert_no_tag(&rendered, "form");
+    let rec = Rec::new(vec![
+        Ok((503, err_body("UNAVAILABLE", "Down."))),
+        Ok((200, ready_body())),
+    ]);
+    let mut live = Live::start(rec.clone());
+    assert!(live.showing("Down."), "{}", live.tree.text_of(0));
+    assert!(live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Loading form…"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Send request"), "{}", live.tree.text_of(0));
+    assert!(
+        live.tree
+            .live()
+            .iter()
+            .all(|idx| live.tree.els[*idx].tag != "form"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.click_button("Try again");
+    assert!(live.showing("Contact"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Approved hi"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Send request"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Down."), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Try again"), "{}", live.tree.text_of(0));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
+    assert_eq!(calls[1].method, "GET");
+    assert_eq!(calls[1].url, FORM_URL);
 }
 
 #[test]
 fn public_form_transport_error_shows_unavailable_and_try_again() {
     let rec = Rec::new(vec![Err("connection refused".into())]);
-    let rendered = render(form_root, form_props(rec));
-    assert_has(&rendered, "Form service is unavailable.");
-    assert_has(&rendered, "Try again");
-    assert_lacks(&rendered, "Send request");
-    assert_no_tag(&rendered, "form");
+    let live = Live::start(rec.clone());
+    assert!(
+        live.showing("Form service is unavailable."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Loading form…"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Send request"), "{}", live.tree.text_of(0));
+    assert!(
+        live.tree
+            .live()
+            .iter()
+            .all(|idx| live.tree.els[*idx].tag != "form"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
 }
 
 #[test]
@@ -499,11 +538,25 @@ fn public_form_denied_error_hides_try_again() {
 #[test]
 fn public_form_not_found_error_hides_try_again() {
     let rec = Rec::new(vec![Ok((404, err_body("NOT_FOUND", "Not found.")))]);
-    let rendered = render(form_root, form_props(rec));
-    assert_has(&rendered, "Not found.");
-    assert_lacks(&rendered, "Try again");
-    assert_lacks(&rendered, "Send request");
-    assert_no_tag(&rendered, "form");
+    let live = Live::start(rec.clone());
+    assert!(live.showing("Not found."), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Loading form…"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Send request"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Contact"), "{}", live.tree.text_of(0));
+    for tag in ["form", "input", "textarea", "button", "img"] {
+        assert!(
+            live.tree
+                .live()
+                .iter()
+                .all(|idx| live.tree.els[*idx].tag != tag),
+            "{tag}"
+        );
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
 }
 
 #[test]
@@ -1824,4 +1877,194 @@ fn exit_next_unauthorized_visitor_denied_load_has_no_submit_path() {
         "{:?}",
         calls.iter().map(|call| call.method.as_str()).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn exit_next_denied_load_shows_terminal_without_retry_form_or_submit() {
+    let rec = Rec::new(vec![
+        Ok((403, err_body("ORIGIN_FORBIDDEN", "Use the form website."))),
+        Ok((200, ready_body())),
+        Ok((201, receipt_body("lead-1"))),
+    ]);
+    let live = Live::start(rec.clone());
+    assert!(
+        live.seen.iter().any(|text| text.contains("Loading form…")),
+        "{:?}",
+        live.seen
+    );
+    assert!(
+        live.showing("Use the form website."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Try again"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Send request"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Contact"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Approved hi"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert!(
+        !live.seen.iter().any(|text| text.contains("Approved hi")),
+        "{:?}",
+        live.seen
+    );
+    let tags: Vec<String> = live
+        .tree
+        .live()
+        .iter()
+        .map(|idx| live.tree.els[*idx].tag.clone())
+        .collect();
+    for tag in ["form", "input", "textarea", "button", "img"] {
+        assert!(!tags.iter().any(|found| found == tag), "{tags:?}");
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
+}
+
+#[test]
+fn exit_next_duplicate_key_receipt_stays_uncertain_and_replays_exact() {
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Ok((
+            201,
+            r#"{"data":{"id":"wrong-1","id":"lead-1","status":"pending"}}"#.to_owned(),
+        )),
+        Ok((201, receipt_body("lead-1"))),
+    ]);
+    let mut live = Live::start(rec.clone());
+    fill(&mut live);
+    live.click_field("frm-consent");
+    live.submit();
+    assert!(
+        live.showing("invalid form response"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("The result is uncertain. Retry sends the exact submitted request."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Retry submitted request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("lead-1"), "{}", live.tree.text_of(0));
+    assert_eq!(rec.calls().len(), 2);
+    live.click_button("Retry submitted request");
+    assert!(live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert!(live.showing("lead-1"), "{}", live.tree.text_of(0));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].method, "POST");
+    assert_eq!(calls[2].url, FORM_URL);
+    assert_eq!(calls[2].body, calls[1].body);
+    assert_eq!(
+        header_of(&calls[2], "idempotency-key"),
+        header_of(&calls[1], "idempotency-key")
+    );
+}
+
+#[test]
+fn exit_next_uncertain_invalid_edit_keeps_frozen_attempt_for_exact_retry() {
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Ok((503, err_body("UNAVAILABLE", "Down."))),
+        Ok((201, receipt_body("lead-1"))),
+    ]);
+    let mut live = Live::start(rec.clone());
+    fill(&mut live);
+    live.click_field("frm-consent");
+    live.submit();
+    assert!(
+        live.showing("The result is uncertain. Retry sends the exact submitted request."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert_eq!(rec.calls().len(), 2);
+    live.type_in("frm-brief", "");
+    live.submit();
+    assert!(
+        live.showing("Brief must be between 3 and 3000 characters."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("The result is uncertain. Retry sends the exact submitted request."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Retry submitted request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Retry the submitted request first."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert_eq!(live.attr("frm-brief", "value").as_deref(), Some(""));
+    assert_eq!(
+        live.attr("frm-brief", "aria-invalid").as_deref(),
+        Some("true")
+    );
+    assert_eq!(rec.calls().len(), 2);
+    live.type_in("frm-brief", "Please help with delivery");
+    live.click_button("Retry submitted request");
+    assert!(
+        live.showing("Your submitted request is awaiting review. Your newer details are still here."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Thank you"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("lead-1"), "{}", live.tree.text_of(0));
+    assert_eq!(
+        live.attr("frm-brief", "value").as_deref(),
+        Some("Please help with delivery")
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].method, "POST");
+    assert_eq!(calls[2].url, FORM_URL);
+    assert_eq!(calls[2].body, calls[1].body);
+    assert_eq!(
+        header_of(&calls[2], "idempotency-key"),
+        header_of(&calls[1], "idempotency-key")
+    );
+}
+
+#[test]
+fn exit_next_forbidden_deep_link_stays_on_requested_form_without_actions() {
+    let rec = Rec::new(vec![
+        Ok((403, err_body("ORIGIN_FORBIDDEN", "Use the form website."))),
+        Ok((200, other_ready_body())),
+    ]);
+    let rendered = render(
+        route_root,
+        route_props(rec.clone(), "forms", "acme", "form-1"),
+    );
+    assert_has(&rendered, "Use the form website.");
+    assert_lacks(&rendered, "Try again");
+    assert_lacks(&rendered, "Contact");
+    assert_lacks(&rendered, "Approved hi");
+    assert_lacks(&rendered, "Pickup");
+    assert_lacks(&rendered, "Pickup hi");
+    assert_lacks(&rendered, "Preview hi");
+    assert_lacks(&rendered, "media-publications");
+    assert_lacks(&rendered, "Send request");
+    assert_lacks(&rendered, "Thank you");
+    assert_no_tag(&rendered, "form");
+    assert_no_tag(&rendered, "input");
+    assert_no_tag(&rendered, "textarea");
+    assert_no_tag(&rendered, "button");
+    assert_no_tag(&rendered, "img");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, FORM_URL);
 }

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use erpx_client::Transport;
-use erpx_client::wire::{data_envelope, error_fields, escape, valid_command_key};
+use erpx_client::wire::{data_envelope, error_fields, escape, json_value, valid_command_key};
 use serde_json::{Value, json};
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -669,7 +669,7 @@ fn parse_presentation(body: &str, want_id: &str) -> Result<Presentation, FormErr
 
 fn parse_receipt(body: &str) -> Result<Receipt, FormError> {
     let root: Value =
-        serde_json::from_str(body).map_err(|_| unavailable("invalid form response"))?;
+        json_value(body).map_err(|_| unavailable("invalid form response"))?;
     let root = root
         .as_object()
         .ok_or_else(|| unavailable("invalid form response"))?;
@@ -1665,6 +1665,25 @@ mod tests {
             );
             assert!(error.retryable(), "{body}");
             assert_eq!(error.message(), message, "{body}");
+        }
+    }
+
+    #[test]
+    fn receipt_rejects_duplicate_keys_instead_of_collapsing_to_a_false_success() {
+        for body in [
+            r#"{"data":{"id":"wrong-1","id":"lead-1","status":"pending"}}"#,
+            r#"{"data":{"id":"lead-1","status":"processing","status":"pending"}}"#,
+            r#"{"data":{"id":"lead-1","status":"pending"},"data":{"id":"lead-1","status":"pending"}}"#,
+            r#"{"data":{"id":"lead-1","status":"pending"},"\u0064ata":{"id":"lead-1","status":"pending"}}"#,
+            r#"{"data":{"id":"lead-1","status":"pending"}} {"data":{"id":"lead-1","status":"pending"}}"#,
+        ] {
+            let error = parse_receipt(body).unwrap_err();
+            assert!(
+                matches!(error, FormError::Unavailable(_)),
+                "{body}: {error:?}"
+            );
+            assert!(error.retryable(), "{body}");
+            assert_eq!(error.message(), "invalid form response", "{body}");
         }
     }
 

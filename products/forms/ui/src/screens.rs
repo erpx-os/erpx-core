@@ -4274,6 +4274,26 @@ mod tests {
     }
 
     #[test]
+    fn live_denied_load_shows_terminal_without_retry_form_or_submit() {
+        let fake = Fake::new(
+            vec![
+                Err(FormError::Denied("Use the form website.".into())),
+                Ok(ready()),
+            ],
+            vec![Ok(receipt())],
+        );
+        let live = live(fake.clone());
+        assert!(live.has("Use the form website."), "{:?}", live.texts);
+        assert!(!live.has("Try again"), "{:?}", live.texts);
+        assert!(!live.has("Send request"), "{:?}", live.texts);
+        assert!(!live.has("Contact"), "{:?}", live.texts);
+        assert!(!live.has("Approved hi"), "{:?}", live.texts);
+        assert!(!live.has("Thank you"), "{:?}", live.texts);
+        assert_eq!(*fake.load_count.lock().unwrap(), 1);
+        assert!(fake.sent().is_empty(), "{:?}", fake.sent());
+    }
+
+    #[test]
     fn live_presentation_invalid_submit_reload_recovers_with_new_version() {
         let mut next = ready();
         next.version = 3;

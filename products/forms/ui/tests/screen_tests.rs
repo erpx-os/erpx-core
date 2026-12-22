@@ -1084,6 +1084,104 @@ fn denied_submit_is_failed_and_a_new_key_may_resubmit() {
 }
 
 #[test]
+fn submit_duplicate_key_receipt_is_uncertain_never_recorded() {
+    let rec = Rec::new(vec![Ok((
+        201,
+        r#"{"data":{"id":"wrong-1","id":"lead-1","status":"pending"}}"#.to_owned(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    let error = port
+        .submit(&config(), 2, &submission(), key)
+        .unwrap_err();
+    assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+    assert!(error.retryable());
+    assert_eq!(error.message(), "invalid form response");
+    let attempt = Attempt {
+        config: config(),
+        form_version: 2,
+        submission: submission(),
+        key: key.into(),
+        edits: 1,
+    };
+    let view = view_for(Some(&attempt), Some(&Err(error.clone())), 1);
+    assert_eq!(view, View::Uncertain(error));
+    assert_eq!(attempt_plan(&view, true), AttemptPlan::Replay);
+    assert_eq!(attempt_plan(&view, false), AttemptPlan::Blocked);
+    assert_eq!(key_of(&rec.calls()[0]), Some(key.to_owned()));
+}
+
+#[test]
+fn exit_next_transport_failed_submit_replays_exact_under_new_actor() {
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    let rec = Rec::new(vec![
+        Err("connection refused".into()),
+        Ok((
+            201,
+            json!({"data":{"id":"lead-1","status":"pending"}}).to_string(),
+        )),
+    ]);
+    let attempt = Attempt {
+        config: config(),
+        form_version: 2,
+        submission: submission(),
+        key: key.into(),
+        edits: 1,
+    };
+    let first = HttpFormPort::new(rec.clone()).with_context_user("user-a");
+    let down = first.submit(&config(), 2, &submission(), key).unwrap_err();
+    assert!(matches!(down, FormError::Unavailable(_)), "{down:?}");
+    assert!(down.retryable());
+    assert_eq!(down.message(), "Form service is unavailable.");
+    let view = view_for(Some(&attempt), Some(&Err(down.clone())), 1);
+    assert_eq!(view, View::Uncertain(down));
+    assert_eq!(attempt_plan(&view, true), AttemptPlan::Replay);
+    assert_eq!(attempt_plan(&view, false), AttemptPlan::Blocked);
+    assert_eq!(
+        held_attempt(&view, Some(&attempt)),
+        Some(attempt.clone())
+    );
+    let retry = HttpFormPort::new(rec.clone()).with_context_user("user-b");
+    let receipt = retry
+        .submit(
+            &attempt.config,
+            attempt.form_version,
+            &attempt.submission,
+            &attempt.key,
+        )
+        .unwrap();
+    assert_eq!(
+        receipt,
+        Receipt {
+            id: "lead-1".into(),
+            status: "pending".into(),
+        }
+    );
+    assert_eq!(
+        view_for(Some(&attempt), Some(&Ok(Some(receipt.clone()))), 1),
+        View::Recorded(receipt, true)
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.method, "POST");
+        assert_eq!(key_of(call), Some(key.to_owned()));
+    }
+    assert_eq!(calls[0].url, calls[1].url);
+    assert_eq!(calls[0].body, calls[1].body);
+    assert!(calls[1].body.contains("Please help with delivery"), "{}", calls[1].body);
+    let users = |call: &Call| -> Vec<String> {
+        call.headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    assert_eq!(users(&calls[0]), vec!["user-a".to_owned()]);
+    assert_eq!(users(&calls[1]), vec!["user-b".to_owned()]);
+}
+
+#[test]
 fn submit_version_bounds_make_no_call() {
     for version in [-1, 9_007_199_254_740_992] {
         let rec = Rec::new(vec![Ok((
