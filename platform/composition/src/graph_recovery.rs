@@ -60,6 +60,13 @@ fn ledger_business(error: LedgerError) -> BusinessError {
     }
 }
 
+fn compensation_blocked() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_RECOVERY_COMPENSATION_BLOCKED",
+        "Resolve unknown action outcomes before planning compensation.",
+    )
+}
+
 fn ok_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 128
@@ -1338,8 +1345,24 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
         }
     }
     let comp_scope = CompensationScope::new(scope.company.as_str(), scope.workflow.as_str())?;
-    let outcome =
-        plan_compensation(state, &comp_scope, expected_revision, GRAPH_RECOVERY_MAX_ACTIONS)?;
+    let outcome = match plan_compensation(
+        state,
+        &comp_scope,
+        expected_revision,
+        GRAPH_RECOVERY_MAX_ACTIONS,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error)
+            if error.code == "GRAPH_COMPENSATION_PLAN_INVALID"
+                && state
+                    .records()
+                    .iter()
+                    .any(|record| record.outcome() == Outcome::Unknown) =>
+        {
+            return Err(compensation_blocked());
+        }
+        Err(error) => return Err(error),
+    };
     let failed_key = outcome.failed_key.clone();
     let blocked: Vec<String> = outcome
         .reviews
@@ -1351,6 +1374,7 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
     let mut executed = Vec::new();
     let mut skipped = Vec::new();
     let mut interrupted = Vec::new();
+    let mut halted = false;
     for command in outcome.commands {
         let intent = CompensationIntent {
             scope: scope.clone(),
@@ -1361,6 +1385,9 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
             compensation_key: command.compensation_key.clone(),
         };
         intent.validate()?;
+        if halted {
+            continue;
+        }
         check_target(state, &failed_key, &command)?;
         match ledger
             .claim(&intent, now)
@@ -1375,7 +1402,10 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
                 executed.push(intent.compensation_key.clone());
             }
             CompensationClaim::Pending => match probe {
-                None => interrupted.push(intent.compensation_key.clone()),
+                None => {
+                    halted = true;
+                    interrupted.push(intent.compensation_key.clone());
+                }
                 Some(probe) => match probe.probe_compensation(&intent)? {
                     ProbeResult::ConfirmedSuccess => {
                         ledger
@@ -1389,6 +1419,7 @@ pub async fn run_compensation<P: CompensationPort, L: CompensationLedger>(
                         executed.push(intent.compensation_key.clone());
                     }
                     ProbeResult::Inconclusive => {
+                        halted = true;
                         interrupted.push(intent.compensation_key.clone());
                     }
                 },
@@ -2180,10 +2211,51 @@ mod tests {
             NOW,
         )
         .await;
-        assert_eq!(
-            error.unwrap_err().code,
-            "GRAPH_RECOVERY_COMPENSATION_BLOCKED"
-        );
+        let error = error.unwrap_err();
+        assert_eq!(error.code, "GRAPH_RECOVERY_COMPENSATION_BLOCKED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert!(port.calls.is_empty());
+        assert!(ledger.done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_after_failure_blocks_durable_compensation_as_invalid_input() {
+        let mut flow = partial();
+        flow.record_attempt("e", "ne", true, 1, Outcome::Unknown)
+            .unwrap();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        let stale = flow.revision() + 1;
+        let error = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            stale,
+            NOW,
+        )
+        .await;
+        assert_eq!(error.unwrap_err().code, "GRAPH_RECOVERY_STALE_REVISION");
+        assert!(port.calls.is_empty());
+        assert!(ledger.done.is_empty());
+        let expected = flow.revision();
+        let error = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "GRAPH_RECOVERY_COMPENSATION_BLOCKED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(flow.revision(), expected);
         assert!(port.calls.is_empty());
         assert!(ledger.done.is_empty());
     }
@@ -2922,6 +2994,62 @@ mod tests {
         assert_eq!(summary.interrupted, ["comp:a"]);
         assert!(!summary.complete);
         assert!(port.calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn interrupted_compensation_halts_remaining_dispatch() {
+        let mut flow = partial();
+        let mut port = ScriptedCompensation::default();
+        let mut ledger = MemoryLedger::default();
+        let pending = CompensationIntent {
+            scope: scope(),
+            owner_id: "owner-cmd-1".into(),
+            failed_key: "d".into(),
+            action_key: "c".into(),
+            node_id: "nc".into(),
+            compensation_key: "comp:c".into(),
+        };
+        ledger.record(&pending, NOW).await.unwrap();
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            None,
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.interrupted, ["comp:c"]);
+        assert!(summary.executed.is_empty());
+        assert!(summary.skipped.is_empty());
+        assert!(!summary.complete);
+        assert!(port.calls.is_empty());
+        assert!(!ledger.done.contains_key("comp:a"));
+        let probe = ScriptedCompensationProbe {
+            outcome: ProbeResult::ConfirmedSuccess,
+            calls: Mutex::new(0),
+        };
+        let expected = flow.revision();
+        let summary = run_compensation(
+            &mut flow,
+            &mut port,
+            Some(&probe),
+            &mut ledger,
+            &scope(),
+            "owner-cmd-1",
+            expected,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.skipped, ["comp:c"]);
+        assert_eq!(summary.executed, ["comp:a"]);
+        assert!(summary.interrupted.is_empty());
+        assert_eq!(port.calls, ["comp:a"]);
     }
 
     #[tokio::test]

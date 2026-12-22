@@ -164,7 +164,23 @@ pub fn plan(
     if state.revision() != expected_revision {
         return Err(stale_revision());
     }
-    let plan = state.build_compensation_plan()?;
+    let plan = match state.build_compensation_plan() {
+        Ok(plan) => plan,
+        Err(error) if error.code == "GRAPH_RECOVERY_COMPENSATION_BLOCKED" => {
+            let prior_unknown = state
+                .first_terminal_failure_index()
+                .is_some_and(|index| {
+                    state.records()[..index]
+                        .iter()
+                        .any(|record| record.outcome() == Outcome::Unknown)
+                });
+            if prior_unknown {
+                return Err(error);
+            }
+            return Err(plan_invalid());
+        }
+        Err(error) => return Err(error),
+    };
     let failed = state.record(plan.failed_key()).ok_or_else(plan_invalid)?;
     if failed.outcome() != Outcome::ConfirmedFailure
         || failed.attempts() < state.policy().max_attempts()
@@ -836,5 +852,23 @@ mod tests {
         assert!(ports.calls.is_empty());
         assert!(ports.done.is_empty());
         assert!(ports.reviews.is_empty());
+    }
+
+    #[tokio::test]
+    async fn prior_unknown_keeps_blocked_code_despite_receipt_unknown() {
+        let mut flow = state(1);
+        flow.record_attempt("a", "na", true, 1, Outcome::ConfirmedSuccess)
+            .unwrap();
+        flow.record_attempt("b", "nb", true, 1, Outcome::Unknown)
+            .unwrap();
+        flow.record_attempt("c", "nc", true, 1, Outcome::ConfirmedFailure)
+            .unwrap();
+        flow.record_attempt("comp:a", "na", true, 1, Outcome::Unknown)
+            .unwrap();
+        let revision = flow.revision();
+        assert_eq!(
+            code(plan(&mut flow, &scope(), revision, 10)),
+            "GRAPH_RECOVERY_COMPENSATION_BLOCKED"
+        );
     }
 }

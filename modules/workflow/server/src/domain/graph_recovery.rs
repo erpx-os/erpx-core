@@ -639,6 +639,12 @@ impl RecoveryState {
         record.outcome == Outcome::ConfirmedFailure && record.attempts >= policy.max_attempts
     }
 
+    pub(crate) fn first_terminal_failure_index(&self) -> Option<usize> {
+        self.records
+            .iter()
+            .position(|record| Self::is_terminal_failure(record, &self.policy))
+    }
+
     pub fn record_attempt(
         &mut self,
         key: &str,
@@ -760,9 +766,7 @@ impl RecoveryState {
 
     pub fn build_compensation_plan(&mut self) -> Result<CompensationPlan, BusinessError> {
         let failed_index = self
-            .records
-            .iter()
-            .position(|record| Self::is_terminal_failure(record, &self.policy))
+            .first_terminal_failure_index()
             .ok_or_else(no_partial_failure)?;
         let prior = &self.records[..failed_index];
         if self
