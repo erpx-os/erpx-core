@@ -1000,12 +1000,9 @@ fn asset_record_renders_detail_and_custody() {
 #[test]
 fn asset_record_missing_shows_not_found() {
     let rendered = render(asset_record_root, props(Fake::sample(), "gone"));
-    assert_has(
-        &rendered,
-        "This record is unavailable in your current work scope.",
-    );
+    assert_has(&rendered, "Asset not found in this workspace");
     assert_has(&rendered, "It may belong to another workspace");
-    assert_lacks(&rendered, "Asset not found");
+    assert_lacks(&rendered, "Retry");
     assert_lacks(&rendered, "machinery");
     assert_lacks(&rendered, "Pump");
     assert_lacks(&rendered, "AST-1");
@@ -2005,9 +2002,13 @@ impl Live {
     }
 
     fn start_financial_list(fake: Fake) -> Self {
+        Self::start_list(financial_list_root, fake)
+    }
+
+    fn start_list(root: fn(RootProps) -> Element, fake: Fake) -> Self {
         install_converter();
         let mut live = Self {
-            dom: VirtualDom::new_with_props(financial_list_root, props(fake, "")),
+            dom: VirtualDom::new_with_props(root, props(fake, "")),
             tree: Tree::new(),
             slot: None,
             seen: Vec::new(),
@@ -2347,4 +2348,23 @@ fn financial_list_rejection_after_previous_selection_clears_stale_detail() {
     assert!(!live.showing("Linked physical records"));
     assert!(!live.seen_since(seen_at, "60 months"));
     assert!(!live.seen_since(seen_at, "1,864.00 THB"));
+}
+
+#[test]
+fn register_row_opens_custody_without_typing_an_id() {
+    let mut live = Live::start_list(asset_list_root, Fake::sample());
+    assert!(!live.showing("Custody and assignment"));
+    live.click_row("AST-1 · Pump");
+    assert!(live.showing("Asset ast1"));
+    assert!(live.showing("Custody and assignment"));
+    assert!(live.showing("Nok"));
+}
+
+#[test]
+fn work_row_opens_history_without_typing_an_id() {
+    let mut live = Live::start_list(work_list_root, Fake::sample());
+    assert!(!live.showing("Opened from register"));
+    live.click_row("Fix pump");
+    assert!(live.showing("Opened from register"));
+    assert!(live.showing("in_progress"));
 }

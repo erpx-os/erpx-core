@@ -36,6 +36,8 @@
 .ast-clear{flex:none}
 .ast-custody{margin-top:16px;border-top:1px solid var(--ui-line,#e6ecf2);padding-top:4px}
 .ast-row:focus-visible,.ast-chip:focus-visible,.ast-btn:focus-visible,.ast-input:focus-visible,.ast-root a:focus-visible{outline:2px solid var(--ui-brand,#1d5fb8);outline-offset:2px}
+.ast-plan-scrim:focus-visible{outline:2px solid var(--ui-brand,#1d5fb8);outline-offset:-4px}
+@media (max-width:566px){.ast-plan-scrim:focus-visible+.ast-plan-overlay{outline:2px solid var(--ui-brand,#1d5fb8);outline-offset:-4px}}
 .ast-assign{margin-top:16px;border-top:1px solid var(--ui-line,#e6ecf2);padding-top:4px}
 .ast-form-label{display:block;font-size:13px;font-weight:650;color:var(--ui-ink-strong,#17202b);margin:12px 0 4px}
 .ast-input{display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:10px 12px;border:1px solid var(--ui-line-strong,#b9cbdf);border-radius:var(--ui-radius-md,8px);font-size:14px;font-family:inherit;color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff);min-height:var(--ui-control-height,44px)}

@@ -5461,24 +5461,45 @@ fn assets_entry(slug: &str, raw: Option<String>) -> AssetsEntry {
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
     let parts: Vec<&str> = path.split('/').collect();
-    let tail: &[&str] =
-        if parts.len() > 4 && parts[1] == "holdings" && parts[3] == "services" && parts[4] == "assets" {
-            if slug.is_empty() || parts[2] != slug {
-                return AssetsEntry::Unavailable;
-            }
-            &parts[5..]
-        } else if parts.len() > 2 && parts[1] == "services" && parts[2] == "assets" {
-            &parts[3..]
-        } else {
-            return AssetsEntry::Nav;
-        };
-    let Some(decoded) = pct_decode(&raw) else {
+    let (scope, path) = match parts.as_slice() {
+        ["", "holdings", owner, rest @ ..] => (Some(*owner), rest),
+        ["", rest @ ..] => (None, rest),
+        _ => return AssetsEntry::Nav,
+    };
+    let slot = path.strip_prefix(&["@record"]);
+    let path = slot.unwrap_or(path);
+    let (kind, tail) = match path {
+        ["services", "assets", rest @ ..] => (None, rest),
+        ["maintenance", "plans", rest @ ..] => (Some("plans"), rest),
+        ["maintenance", rest @ ..] => (Some("maintenance"), rest),
+        ["assets", rest @ ..] => (Some("register"), rest),
+        _ => return AssetsEntry::Nav,
+    };
+    if slug.is_empty() || scope.is_some_and(|owner| owner != slug) {
+        return AssetsEntry::Unavailable;
+    }
+    let canonical = if slot.is_some() {
+        raw.replacen("/@record/", "/", 1)
+    } else {
+        raw.clone()
+    };
+    let Some(decoded) = pct_decode(&canonical) else {
         return AssetsEntry::Unavailable;
     };
     if !crate::front_access::valid_return_path(&raw) || !crate::safe_nav_href(&decoded) {
         return AssetsEntry::Unavailable;
     }
-    assets_tail_entry(tail)
+    let entry = if let Some(kind) = kind {
+        let mut canonical = vec![kind];
+        canonical.extend_from_slice(tail);
+        assets_tail_entry(&canonical)
+    } else {
+        assets_tail_entry(tail)
+    };
+    if slot.is_some() && !matches!(entry, AssetsEntry::Link(_)) {
+        return AssetsEntry::Unavailable;
+    }
+    entry
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -5705,6 +5726,16 @@ fn AssetsAppView(port: AssetPort, slug: String) -> Element {
 }
 
 #[component]
+fn AssetWorkDrawer(port: AssetPort, slug: String, id: String) -> Element {
+    erpx_assets_product_ui::WorkRecord(port.0, slug, id)
+}
+
+#[component]
+fn AssetPlanDrawer(port: AssetPort, slug: String, id: String) -> Element {
+    erpx_assets_product_ui::PlanRecord(port.0, slug, id)
+}
+
+#[component]
 fn AssetsPanel(port: AssetPort, slug: String) -> Element {
     let entry = assets_entry(&slug, assets_raw_route(&slug));
     rsx! {
@@ -5715,36 +5746,29 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
 #[component]
 fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
     let linked_screen = match &entry {
-        AssetsEntry::Link(AssetsLink::Asset(_)) => AssetsScreen::Asset,
-        AssetsEntry::Link(AssetsLink::WorkOrder(_)) => AssetsScreen::WorkOrder,
-        AssetsEntry::Link(AssetsLink::Plan(_)) => AssetsScreen::Plan,
+        AssetsEntry::Link(AssetsLink::Asset(_)) => AssetsScreen::Assets,
+        AssetsEntry::Link(AssetsLink::WorkOrder(_)) => AssetsScreen::WorkOrders,
+        AssetsEntry::Link(AssetsLink::Plan(_)) => AssetsScreen::Plans,
         AssetsEntry::Link(AssetsLink::FinancialAsset(_)) => AssetsScreen::FinancialAsset,
         AssetsEntry::Tab(tab) => *tab,
         AssetsEntry::Nav | AssetsEntry::Unavailable => AssetsScreen::Home,
     };
-    let linked_asset = match &entry {
-        AssetsEntry::Link(AssetsLink::Asset(id)) => Some(id.clone()),
+    let linked_drawer = match &entry {
+        AssetsEntry::Link(link) if linked_screen != AssetsScreen::FinancialAsset => Some(link.clone()),
         _ => None,
     };
-    let linked_work = match &entry {
-        AssetsEntry::Link(AssetsLink::WorkOrder(id)) => Some(id.clone()),
-        _ => None,
-    };
-    let linked_plan = match &entry {
-        AssetsEntry::Link(AssetsLink::Plan(id)) => Some(id.clone()),
-        _ => None,
-    };
+    let mut drawer = use_signal(|| linked_drawer.clone());
     let linked_finance = match &entry {
         AssetsEntry::Link(AssetsLink::FinancialAsset(id)) => Some(id.clone()),
         _ => None,
     };
     let mut screen = use_signal(|| linked_screen);
-    let mut asset_text = use_signal(|| linked_asset.clone().unwrap_or_default());
-    let mut asset_pick = use_signal(|| linked_asset.clone());
-    let mut work_text = use_signal(|| linked_work.clone().unwrap_or_default());
-    let mut work_pick = use_signal(|| linked_work.clone());
-    let mut plan_text = use_signal(|| linked_plan.clone().unwrap_or_default());
-    let mut plan_pick = use_signal(|| linked_plan.clone());
+    let mut asset_text = use_signal(String::new);
+    let mut asset_pick = use_signal(|| None::<String>);
+    let mut work_text = use_signal(String::new);
+    let mut work_pick = use_signal(|| None::<String>);
+    let mut plan_text = use_signal(String::new);
+    let mut plan_pick = use_signal(|| None::<String>);
     let mut finance_text = use_signal(|| linked_finance.clone().unwrap_or_default());
     let mut finance_pick = use_signal(|| linked_finance.clone());
     let mut seen_slug = use_signal(|| slug.clone());
@@ -5755,12 +5779,13 @@ fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
         seen_slug.set(slug.clone());
         seen_entry.set(entry.clone());
         screen.set(linked_screen);
-        asset_text.set(linked_asset.clone().unwrap_or_default());
-        asset_pick.set(linked_asset.clone());
-        work_text.set(linked_work.clone().unwrap_or_default());
-        work_pick.set(linked_work.clone());
-        plan_text.set(linked_plan.clone().unwrap_or_default());
-        plan_pick.set(linked_plan.clone());
+        drawer.set(linked_drawer);
+        asset_text.set(String::new());
+        asset_pick.set(None);
+        work_text.set(String::new());
+        work_pick.set(None);
+        plan_text.set(String::new());
+        plan_pick.set(None);
         finance_text.set(linked_finance.clone().unwrap_or_default());
         finance_pick.set(linked_finance.clone());
     }
@@ -5988,6 +6013,33 @@ fn AssetsView(port: AssetPort, slug: String, entry: AssetsEntry) -> Element {
                 AssetsScreen::App => rsx! {
                     AssetsAppView { port: port.clone(), slug: slug.clone() }
                 },
+            }
+            if let Some(link) = drawer.read().clone() {
+                div { class: "fx-backdrop", onclick: move |_| drawer.set(None) }
+                aside {
+                    class: "fx-drawer", role: "dialog", aria_modal: "true",
+                    aria_label: "Asset records", tabindex: "-1",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            event.stop_propagation();
+                            drawer.set(None);
+                        }
+                    },
+                    div { class: "fx-drawer-head",
+                        button {
+                            r#type: "button", autofocus: true, aria_label: "Close asset drawer",
+                            onclick: move |_| drawer.set(None), "Close"
+                        }
+                    }
+                    div { class: "fx-drawer-body", key: "{slug}-{link:?}",
+                        match link {
+                            AssetsLink::Asset(id) => rsx! { AssetRecordView { port: port.clone(), slug: slug.clone(), id } },
+                            AssetsLink::WorkOrder(id) => rsx! { AssetWorkDrawer { port: port.clone(), slug: slug.clone(), id } },
+                            AssetsLink::Plan(id) => rsx! { AssetPlanDrawer { port: port.clone(), slug: slug.clone(), id } },
+                            AssetsLink::FinancialAsset(_) => rsx! {},
+                        }
+                    }
+                }
             }
         }
     }
@@ -22327,6 +22379,13 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         area: initial_area,
         tiles: tiles_on,
     } = parse_query(&search);
+    let initial_area = initial_area.or_else(|| {
+        let slug = state.read().2.clone();
+        match assets_entry(&slug, assets_raw_route(&slug)) {
+            AssetsEntry::Link(_) | AssetsEntry::Tab(_) => Some("assets".to_owned()),
+            _ => None,
+        }
+    });
     let mut selected = use_signal(|| None::<u64>);
     let want = use_signal(|| initial_task.clone());
     let mut gone = use_signal(|| None::<String>);
@@ -32093,6 +32152,34 @@ mod tests {
             Vec::new(),
             FailTransport,
         )))
+    }
+
+    #[test]
+    fn assets_aliases_and_record_slots_open_the_correct_list_and_dismiss() {
+        for (alias, canonical, tab, heading) in [
+            ("assets", "register", AssetsScreen::Assets, "Asset a1"),
+            ("maintenance", "maintenance", AssetsScreen::WorkOrders, "Work a1"),
+            ("maintenance/plans", "plans", AssetsScreen::Plans, "Plan a1"),
+        ] {
+            let route = |suffix: &str| assets_entry("local", Some(format!("/holdings/local/{suffix}")));
+            assert_eq!(route(alias), AssetsEntry::Tab(tab));
+            let target = route(&format!("services/assets/{canonical}/a1"));
+            assert_eq!(route(&format!("{alias}/a1")), target);
+            assert_eq!(route(&format!("@record/services/assets/{canonical}/a1/overview")), target);
+            assert_eq!(route(&format!("@record/{alias}/a1/overview")), target);
+            assert_eq!(route(&format!("@record/{alias}")), AssetsEntry::Unavailable);
+            assert_eq!(route(&format!("{alias}/a1/bogus")), AssetsEntry::Unavailable);
+            let mut live = PanelLive::start(assets_seeded_root, AssetsSeededRootProps {
+                port: assets_fail_port(), slug: "local".to_owned(), entry: target,
+            });
+            assert!(live.text().contains(heading), "{}", live.text());
+            live.click("Close asset drawer");
+            assert!(!live.text().contains(heading));
+            assert!(!live.text().contains("Assets home"));
+        }
+        for raw in ["/holdings/other/@record/assets/a1", "/holdings/other/maintenance/plans/a1", "/@record/assets/a%2F1"] {
+            assert_eq!(assets_entry("local", Some(raw.to_owned())), AssetsEntry::Unavailable);
+        }
     }
 
     #[test]

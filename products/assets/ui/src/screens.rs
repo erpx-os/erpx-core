@@ -10690,7 +10690,12 @@ fn AssetRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
                         }
                     },
                     View::Ready(Some(_)) => record_unavailable_block(),
-                    View::Ready(None) => record_unavailable_block(),
+                    View::Ready(None) => rsx! {
+                        div { class: "ast-empty", role: "status",
+                            p { class: "ast-empty-title", "Asset not found in this workspace" }
+                            p { class: "ast-muted", "It may belong to another workspace, or it may no longer exist." }
+                        }
+                    },
                 }
             }
         }
