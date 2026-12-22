@@ -2,6 +2,7 @@ use super::graph_revision_postgres::PgGraphRevisionStore;
 use super::graph_run_postgres::{GraphRun, GraphRunScope, PgGraphRunStore};
 use crate::domain::default_workflow::MAX_VERSION;
 use crate::domain::graph_branch::{BranchError, BranchPlan};
+use crate::domain::graph_checkpoint::CheckpointState;
 use crate::domain::graph_condition::{ConditionFieldPolicy, ConditionLimits, ConditionRecord};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
@@ -17,12 +18,13 @@ const BRANCH_BY_KEY_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_k
  FROM workflow_graph_branches WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND branch_key=$5 FOR UPDATE";
 const LOCK_RUN: &str = "SELECT lease_token,lease_fence,lease_until,cursor_seq \
  FROM workflow_graph_runs WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
-const BRANCH_BY_NODE_REVISION: &str = "SELECT company_id,product,workflow,run_key,branch_key,node_id,graph_version,plan,winning_branch,winning_target,winning_priority,winning_fallback,base_revision,lease_fence,created_at,updated_at \
- FROM workflow_graph_branches WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND base_revision=$6 \
- ORDER BY created_at,branch_key LIMIT 1";
+const BRANCH_BY_NODE: &str = "SELECT company_id,product,workflow,run_key,branch_key,node_id,graph_version,plan,winning_branch,winning_target,winning_priority,winning_fallback,base_revision,lease_fence,created_at,updated_at \
+ FROM workflow_graph_branches WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND graph_version=$6 \
+ ORDER BY base_revision DESC,created_at DESC,branch_key ASC LIMIT 1";
 const INSERT_BRANCH: &str = "INSERT INTO workflow_graph_branches(company_id,product,workflow,run_key,branch_key,node_id,graph_version,plan,winning_branch,winning_target,winning_priority,winning_fallback,base_revision,lease_fence,created_at,updated_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) \
  ON CONFLICT(company_id,product,workflow,run_key,branch_key) DO NOTHING";
+const STEP_SEQ_BY_NODE: &str = "SELECT seq FROM workflow_graph_run_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND status='completed'";
 
 fn invalid() -> BusinessError {
     BusinessError::invalid(
@@ -275,6 +277,62 @@ fn same_decision(existing: &GraphBranch, node_id: &str, plan: &BranchPlan) -> bo
     existing.node_id == node_id && existing.plan == *plan
 }
 
+fn receipt_revision(existing: &GraphBranch, expected_revision: u64, current_revision: u64) -> u64 {
+    if expected_revision == current_revision {
+        u64::try_from(existing.base_revision).unwrap_or(expected_revision)
+    } else {
+        expected_revision
+    }
+}
+
+fn same_visit(checkpoint: &CheckpointState, node_id: &str) -> bool {
+    checkpoint.current_node() == Some(node_id) && !checkpoint.is_completed(node_id)
+}
+
+fn new_visit(checkpoint: &CheckpointState, node_id: &str) -> bool {
+    checkpoint.current_node() == Some(node_id) && checkpoint.is_completed(node_id)
+}
+
+fn lap_local(existing: &GraphBranch, start: u64) -> bool {
+    u64::try_from(existing.base_revision).is_ok_and(|base| base >= start)
+}
+
+fn canonical_local(
+    existing: &GraphBranch,
+    checkpoint: &CheckpointState,
+    node_id: &str,
+    visit: Option<u64>,
+) -> bool {
+    !new_visit(checkpoint, node_id) || visit.is_some_and(|start| lap_local(existing, start))
+}
+
+fn stale_lap(existing: &GraphBranch, checkpoint: &CheckpointState, node_id: &str) -> bool {
+    new_visit(checkpoint, node_id) && !lap_local(existing, checkpoint.revision())
+}
+
+fn lap_revision(existing: &GraphBranch, expected: u64, current: u64) -> u64 {
+    let base = u64::try_from(existing.base_revision).unwrap_or(current);
+    if expected == current || expected == base {
+        base
+    } else {
+        expected
+    }
+}
+
+fn receipt_expected(
+    existing: &GraphBranch,
+    expected_revision: u64,
+    current_revision: u64,
+    checkpoint: &CheckpointState,
+    node_id: &str,
+) -> u64 {
+    if same_visit(checkpoint, node_id) {
+        receipt_revision(existing, expected_revision, current_revision)
+    } else {
+        expected_revision
+    }
+}
+
 fn require_owner(run: &LockedRun, owner_token: &str, now: i64) -> Result<(), Error> {
     let held = run.lease_until.is_some_and(|until| until > now);
     if held && run.lease_token.as_deref() == Some(hash_token(owner_token).as_str()) {
@@ -421,25 +479,48 @@ async fn fetch_branch(
     branch_from_row(scope, &row).map(Some)
 }
 
-async fn fetch_branch_by_node_revision(
+async fn fetch_branch_by_node(
     connection: &mut PgConnection,
     scope: &GraphBranchScope,
     node_id: &str,
-    base_revision: i64,
+    graph_version: i64,
 ) -> Result<Option<GraphBranch>, Error> {
-    let row = sqlx::query(BRANCH_BY_NODE_REVISION)
+    let row = sqlx::query(BRANCH_BY_NODE)
         .bind(scope.company.as_str())
         .bind(&scope.product)
         .bind(&scope.workflow)
         .bind(&scope.run_key)
         .bind(node_id)
-        .bind(base_revision)
+        .bind(graph_version)
         .fetch_optional(&mut *connection)
         .await?;
     let Some(row) = row else {
         return Ok(None);
     };
     branch_from_row(scope, &row).map(Some)
+}
+
+async fn fetch_visit_start(
+    connection: &mut PgConnection,
+    scope: &GraphBranchScope,
+    checkpoint: &CheckpointState,
+    node_id: &str,
+) -> Result<Option<u64>, Error> {
+    if !new_visit(checkpoint, node_id) {
+        return Ok(None);
+    }
+    let seq: Option<i64> = sqlx::query_scalar(STEP_SEQ_BY_NODE)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .bind(node_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    if seq.is_none_or(|value| u64::try_from(value).is_err()) {
+        return Err(source_invalid().into());
+    }
+    Ok(Some(checkpoint.revision()))
 }
 
 async fn fetch_run(
@@ -544,8 +625,11 @@ impl PgGraphBranchStore {
             return Err(lease_stale().into());
         }
         require_owner(&locked, owner_token, current)?;
-        let expected_base = i64::try_from(expected_revision).map_err(|_| invalid())?;
+        let checkpoint = &run.checkpoint;
         if let Some(existing) = fetch_branch(connection, scope, branch_key, true).await? {
+            if stale_lap(&existing, checkpoint, node_id) {
+                return Err(revision_conflict().into());
+            }
             replayable(
                 &existing,
                 node_id,
@@ -553,27 +637,49 @@ impl PgGraphBranchStore {
                 run.version,
                 &locked,
                 owner_token,
-                expected_revision,
+                receipt_expected(
+                    &existing,
+                    expected_revision,
+                    checkpoint.revision(),
+                    checkpoint,
+                    node_id,
+                ),
                 current,
             )?;
             return Ok((existing, GraphBranchDecision::Replayed));
         }
         if let Some(existing) =
-            fetch_branch_by_node_revision(connection, scope, node_id, expected_base).await?
+            fetch_branch_by_node(connection, scope, node_id, run.version).await?
         {
-            replayable(
-                &existing,
-                node_id,
-                plan,
-                run.version,
-                &locked,
-                owner_token,
-                expected_revision,
-                current,
-            )?;
-            return Ok((existing, GraphBranchDecision::Replayed));
+            let visit = fetch_visit_start(connection, scope, checkpoint, node_id).await?;
+            if canonical_local(&existing, checkpoint, node_id, visit) {
+                let effective = if new_visit(checkpoint, node_id) {
+                    lap_revision(&existing, expected_revision, checkpoint.revision())
+                } else {
+                    receipt_expected(
+                        &existing,
+                        expected_revision,
+                        checkpoint.revision(),
+                        checkpoint,
+                        node_id,
+                    )
+                };
+                replayable(
+                    &existing,
+                    node_id,
+                    plan,
+                    run.version,
+                    &locked,
+                    owner_token,
+                    effective,
+                    current,
+                )?;
+                return Ok((existing, GraphBranchDecision::Replayed));
+            }
+            if stale_lap(&existing, checkpoint, node_id) {
+                return Err(revision_conflict().into());
+            }
         }
-        let checkpoint = &run.checkpoint;
         if checkpoint.revision() != expected_revision {
             return Err(revision_conflict().into());
         }
@@ -647,6 +753,9 @@ impl PgGraphBranchStore {
         let Some(existing) = fetch_branch(connection, scope, branch_key, true).await? else {
             return Err(source_invalid().into());
         };
+        if stale_lap(&existing, checkpoint, node_id) {
+            return Err(revision_conflict().into());
+        }
         replayable(
             &existing,
             node_id,
@@ -654,7 +763,13 @@ impl PgGraphBranchStore {
             run.version,
             &locked,
             owner_token,
-            expected_revision,
+            receipt_expected(
+                &existing,
+                expected_revision,
+                checkpoint.revision(),
+                checkpoint,
+                node_id,
+            ),
             current,
         )?;
         Ok((existing, GraphBranchDecision::Replayed))
@@ -679,11 +794,20 @@ impl PgGraphBranchStore {
 mod tests {
     use super::*;
     use crate::domain::graph_branch::Branch;
-    use crate::domain::graph_checkpoint::{CheckpointScope, CheckpointState};
+    use crate::domain::graph_checkpoint::{CheckpointScope, CheckpointState, StepArgs};
     use crate::domain::graph_condition::{
-        ComparisonOperator, ConditionValue, GraphCondition, GraphConditionError,
+        ComparisonOperator, ConditionFieldPolicy, ConditionLimits, ConditionValue, GraphCondition,
+        GraphConditionError,
     };
     use crate::domain::graph_document::GraphDocument;
+    use crate::public::graph_revision::{ActivateArgs, GraphRevision, GraphRevisionInsert};
+    use crate::public::graph_run::RunCompleteStepArgs;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+    };
+    use erpx_platform_shared_server::public::UserId;
+    use sqlx::Connection;
+    use std::path::Path;
 
     fn scope() -> GraphBranchScope {
         GraphBranchScope {
@@ -1169,6 +1293,194 @@ mod tests {
     }
 
     #[test]
+    fn receipt_revision_maps_current_to_stored_base() {
+        let branch = decided();
+        assert_eq!(receipt_revision(&branch, 2, 4), 2);
+        assert_eq!(receipt_revision(&branch, 4, 4), 2);
+        assert_eq!(receipt_revision(&branch, 3, 4), 3);
+        assert_eq!(receipt_revision(&branch, 4, 2), 4);
+        assert!(
+            replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                receipt_revision(&branch, 4, 4),
+                100
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                receipt_revision(&branch, 3, 4),
+                100
+            )),
+            "GRAPH_BRANCH_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn visit_gate_requires_cursor_at_node_without_receipt() {
+        let branch = decided();
+        let scope = CheckpointScope::new("company-1", "run-key-1").unwrap();
+        let document = GraphDocument::parse(PIN_DOC).unwrap();
+        let fresh =
+            CheckpointState::for_document(scope.clone(), "approve", 1, &document, "s").unwrap();
+        let leased = fresh.acquire_lease(0, &scope).unwrap();
+        let at_gate = leased
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "s",
+                key: "k-s",
+                output: "out-s",
+                next_node: Some("c"),
+            })
+            .unwrap();
+        assert!(same_visit(&at_gate, "c"));
+        assert!(!new_visit(&at_gate, "c"));
+        assert_eq!(receipt_expected(&branch, 5, 5, &at_gate, "c"), 2);
+        assert_eq!(receipt_expected(&branch, 3, 5, &at_gate, "c"), 3);
+        let past = at_gate
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "c",
+                key: "k-c",
+                output: "out-c",
+                next_node: Some("a"),
+            })
+            .unwrap();
+        assert!(!same_visit(&past, "c"));
+        assert!(!new_visit(&past, "c"));
+        assert_eq!(receipt_expected(&branch, 5, 5, &past, "c"), 5);
+        assert_eq!(receipt_expected(&branch, 2, 5, &past, "c"), 2);
+    }
+
+    #[test]
+    fn revisit_canonical_requires_lap_local_base() {
+        let lap_one = decided();
+        let mut lap_two = decided();
+        lap_two.branch_key = "branch-2".into();
+        lap_two.base_revision = 3;
+        let scope = CheckpointScope::new("company-1", "run-key-1").unwrap();
+        let document = GraphDocument::parse(PIN_DOC).unwrap();
+        let fresh =
+            CheckpointState::for_document(scope.clone(), "approve", 1, &document, "s").unwrap();
+        let leased = fresh.acquire_lease(0, &scope).unwrap();
+        let at_gate = leased
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "s",
+                key: "k-s",
+                output: "out-s",
+                next_node: Some("c"),
+            })
+            .unwrap();
+        assert!(canonical_local(&lap_one, &at_gate, "c", None));
+        let revisited = at_gate
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "c",
+                key: "k-c",
+                output: "out-c",
+                next_node: Some("c"),
+            })
+            .unwrap();
+        assert!(new_visit(&revisited, "c"));
+        assert_eq!(revisited.revision(), 3);
+        assert!(!canonical_local(
+            &lap_one,
+            &revisited,
+            "c",
+            Some(revisited.revision())
+        ));
+        assert!(canonical_local(
+            &lap_two,
+            &revisited,
+            "c",
+            Some(revisited.revision())
+        ));
+        assert!(!lap_local(&lap_one, revisited.revision()));
+        assert!(lap_local(&lap_two, revisited.revision()));
+        assert!(stale_lap(&lap_one, &revisited, "c"));
+        assert!(!stale_lap(&lap_two, &revisited, "c"));
+        assert!(!stale_lap(&lap_one, &at_gate, "c"));
+        assert_eq!(lap_revision(&lap_two, 3, 5), 3);
+        assert_eq!(lap_revision(&lap_two, 5, 5), 3);
+        assert_eq!(lap_revision(&lap_two, 4, 5), 4);
+        assert!(
+            replayable(
+                &lap_two,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                lap_revision(&lap_two, 3, 5),
+                100
+            )
+            .is_ok()
+        );
+        assert!(
+            replayable(
+                &lap_two,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                lap_revision(&lap_two, 5, 5),
+                100
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            code(replayable(
+                &lap_two,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                lap_revision(&lap_two, 4, 5),
+                100
+            )),
+            "GRAPH_BRANCH_REVISION_CONFLICT"
+        );
+        assert!(BRANCH_BY_NODE.contains("ORDER BY base_revision DESC,created_at DESC,branch_key ASC"));
+        assert!(STEP_SEQ_BY_NODE.contains("workflow_graph_run_steps"));
+        assert!(STEP_SEQ_BY_NODE.contains("status='completed'"));
+        assert!(
+            replayable(
+                &lap_two,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                receipt_expected(&lap_two, 3, revisited.revision(), &revisited, "c"),
+                100
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn terminal_replay_requires_live_owner() {
         let branch = decided();
         let cleared = LockedRun {
@@ -1338,5 +1650,569 @@ mod tests {
             )),
             "GRAPH_BRANCH_LEASE_STALE"
         );
+    }
+
+    const OWNER_TOKEN: &str = "owner-1-token-0001";
+
+    fn db_plan() -> BranchPlan {
+        BranchPlan::new(vec![
+            Branch::guarded("b-early", "a", 10, amt_ge(40)).unwrap(),
+            Branch::fallback("b-fb", "e", 0).unwrap(),
+        ])
+        .unwrap()
+    }
+
+    fn db_conflict_plan() -> BranchPlan {
+        BranchPlan::new(vec![
+            Branch::guarded("b-early", "a", 99, amt_ge(40)).unwrap(),
+            Branch::fallback("b-fb", "e", 0).unwrap(),
+        ])
+        .unwrap()
+    }
+
+    async fn now_ms(pool: &DatabasePool) -> i64 {
+        sqlx::query_scalar("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
+    }
+
+    async fn seeded(pool: &DatabasePool) -> u64 {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+        let files = load_migrations(&root, MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+            .await
+            .unwrap();
+        let runs = GraphRunScope {
+            company: CompanyId::new("company-1").unwrap(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-key-1".into(),
+        };
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let company = CompanyId::new("company-1").unwrap();
+            let revisions = PgGraphRevisionStore::new();
+            let revision = GraphRevision {
+                company: company.clone(),
+                product: "finance".into(),
+                workflow: "approve".into(),
+                version: 1,
+                document: GraphDocument::parse(PIN_DOC).unwrap(),
+                created_by: UserId::new("user-1").unwrap(),
+                created_at: 100,
+            };
+            assert_eq!(
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+            revisions
+                .activate(
+                    &mut tx,
+                    ActivateArgs {
+                        company: &company,
+                        product: "finance",
+                        workflow: "approve",
+                        target_version: 1,
+                        expected_pointer: 0,
+                        now: 100,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let now = now_ms(pool).await;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            PgGraphRunStore::new()
+                .start(&mut tx, &runs, "s", now)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let now = now_ms(pool).await;
+        let leased = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let run = PgGraphRunStore::new()
+                .acquire_lease(&mut tx, &runs, OWNER_TOKEN, now, now + 600_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        let now = now_ms(pool).await;
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let stepped = PgGraphRunStore::new()
+            .complete_step(
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &runs,
+                    owner_token: OWNER_TOKEN,
+                    expected_revision: leased.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some("c"),
+                    now,
+                },
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        stepped.checkpoint.revision()
+    }
+
+    #[tokio::test]
+    async fn partial_fork_rollback_leaves_no_branch_orphan() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        crate::pg_fixture::with_database(2, |pool| async move {
+            let revision = seeded(&pool).await;
+            let scope = scope();
+            let record = vec![("amt".to_owned(), ConditionValue::Integer(42))];
+            let policy = ConditionFieldPolicy::new(&["amt"]);
+            let limits = ConditionLimits::default();
+            let now = now_ms(&pool).await;
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let (branch, outcome) = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-1",
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, GraphBranchDecision::Decided);
+                assert_eq!(branch.branch_key, "branch-1");
+                let conflict = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-1",
+                        "c",
+                        &db_conflict_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await;
+                assert_eq!(code(conflict), "GRAPH_BRANCH_CONFLICT");
+                tx.rollback().await.unwrap();
+            }
+            let orphaned = {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let loaded = PgGraphBranchStore::new()
+                    .load(&mut tx, &scope, "branch-1")
+                    .await
+                    .unwrap();
+                tx.rollback().await.unwrap();
+                loaded
+            };
+            assert!(orphaned.is_none());
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM workflow_graph_branches WHERE run_key=$1",
+            )
+            .bind("run-key-1")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(count, 0);
+            let now = now_ms(&pool).await;
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let (_, outcome) = PgGraphBranchStore::new()
+                .decide(
+                    &mut tx,
+                    &scope,
+                    OWNER_TOKEN,
+                    "branch-1",
+                    "c",
+                    &db_plan(),
+                    &record,
+                    &policy,
+                    &limits,
+                    revision,
+                    now,
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, GraphBranchDecision::Decided);
+            tx.commit().await.unwrap();
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM workflow_graph_branches WHERE run_key=$1",
+            )
+            .bind("run-key-1")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(count, 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn split_keys_issue_one_canonical_token_atomically() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        crate::pg_fixture::with_database(2, |pool| async move {
+            let revision = seeded(&pool).await;
+            let scope = scope();
+            let record = vec![("amt".to_owned(), ConditionValue::Integer(42))];
+            let policy = ConditionFieldPolicy::new(&["amt"]);
+            let limits = ConditionLimits::default();
+            let now = now_ms(&pool).await;
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let (first, outcome) = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-1",
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, GraphBranchDecision::Decided);
+                assert_eq!(first.branch_key, "branch-1");
+                assert_eq!(first.winning_branch, "b-early");
+                let (replayed, outcome) = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-2",
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, GraphBranchDecision::Replayed);
+                assert_eq!(replayed, first);
+                tx.rollback().await.unwrap();
+            }
+            for key in ["branch-1", "branch-2"] {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let loaded = PgGraphBranchStore::new()
+                    .load(&mut tx, &scope, key)
+                    .await
+                    .unwrap();
+                tx.rollback().await.unwrap();
+                assert!(loaded.is_none());
+            }
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM workflow_graph_branches WHERE run_key=$1",
+            )
+            .bind("run-key-1")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(count, 0);
+            let now = now_ms(&pool).await;
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let (issued, outcome) = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-2",
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, GraphBranchDecision::Decided);
+                assert_eq!(issued.branch_key, "branch-2");
+                tx.commit().await.unwrap();
+            }
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM workflow_graph_branches WHERE run_key=$1",
+            )
+            .bind("run-key-1")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(count, 1);
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let issued = PgGraphBranchStore::new()
+                .load(&mut tx, &scope, "branch-2")
+                .await
+                .unwrap()
+                .unwrap();
+            let canonical = PgGraphBranchStore::new()
+                .load(&mut tx, &scope, "branch-1")
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            assert_eq!(issued.branch_key, "branch-2");
+            assert!(canonical.is_none());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn released_sibling_replay_keeps_committed_branch() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        crate::pg_fixture::with_database(2, |pool| async move {
+            let revision = seeded(&pool).await;
+            let scope = scope();
+            let runs = scope.run_scope();
+            let record = vec![("amt".to_owned(), ConditionValue::Integer(42))];
+            let policy = ConditionFieldPolicy::new(&["amt"]);
+            let limits = ConditionLimits::default();
+            let now = now_ms(&pool).await;
+            let first = {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let (branch, outcome) = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-1",
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, GraphBranchDecision::Decided);
+                tx.commit().await.unwrap();
+                branch
+            };
+            assert_eq!(first.base_revision, i64::try_from(revision).unwrap());
+            let now = now_ms(&pool).await;
+            let released = {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let run = PgGraphRunStore::new()
+                    .release_lease(&mut tx, &runs, OWNER_TOKEN, now)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                run
+            };
+            assert_eq!(released.checkpoint.revision(), revision + 1);
+            assert_eq!(released.lease_fence, first.lease_fence);
+            let now = now_ms(&pool).await;
+            let acquired = {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let run = PgGraphRunStore::new()
+                    .acquire_lease(&mut tx, &runs, "owner-2-token-0002", now, now + 600_000)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                run
+            };
+            let current = acquired.checkpoint.revision();
+            assert_eq!(current, revision + 2);
+            let now = now_ms(&pool).await;
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            for (key, expected) in [
+                ("branch-2", revision),
+                ("branch-2", current),
+                ("branch-1", current),
+            ] {
+                let (replayed, outcome) = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        "owner-2-token-0002",
+                        key,
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        expected,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, GraphBranchDecision::Replayed);
+                assert_eq!(replayed, first);
+            }
+            tx.commit().await.unwrap();
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM workflow_graph_branches WHERE run_key=$1")
+                    .bind("run-key-1")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(count, 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn completed_condition_step_blocks_current_revision_sibling_replay() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        crate::pg_fixture::with_database(2, |pool| async move {
+            let revision = seeded(&pool).await;
+            let scope = scope();
+            let runs = scope.run_scope();
+            let record = vec![("amt".to_owned(), ConditionValue::Integer(42))];
+            let policy = ConditionFieldPolicy::new(&["amt"]);
+            let limits = ConditionLimits::default();
+            let now = now_ms(&pool).await;
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let (_, outcome) = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-1",
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome, GraphBranchDecision::Decided);
+                tx.commit().await.unwrap();
+            }
+            let now = now_ms(&pool).await;
+            let stepped = {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let run = PgGraphRunStore::new()
+                    .complete_step(
+                        &mut tx,
+                        RunCompleteStepArgs {
+                            scope: &runs,
+                            owner_token: OWNER_TOKEN,
+                            expected_revision: revision,
+                            node_id: "c",
+                            step_key: "k-c",
+                            output: "out-c",
+                            next_node: Some("a"),
+                            now,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                run
+            };
+            assert_eq!(stepped.checkpoint.revision(), revision + 1);
+            assert_eq!(stepped.checkpoint.current_node(), Some("a"));
+            let changed = vec![("amt".to_owned(), ConditionValue::Integer(10))];
+            let now = now_ms(&pool).await;
+            let sibling = {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let result = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-2",
+                        "c",
+                        &db_plan(),
+                        &changed,
+                        &policy,
+                        &limits,
+                        revision + 1,
+                        now,
+                    )
+                    .await;
+                tx.rollback().await.unwrap();
+                result
+            };
+            assert_eq!(code(sibling), "GRAPH_BRANCH_REVISION_CONFLICT");
+            let now = now_ms(&pool).await;
+            let (branch, outcome) = {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let decided = PgGraphBranchStore::new()
+                    .decide(
+                        &mut tx,
+                        &scope,
+                        OWNER_TOKEN,
+                        "branch-1",
+                        "c",
+                        &db_plan(),
+                        &record,
+                        &policy,
+                        &limits,
+                        revision,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                decided
+            };
+            assert_eq!(outcome, GraphBranchDecision::Replayed);
+            assert_eq!(branch.branch_key, "branch-1");
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM workflow_graph_branches WHERE run_key=$1")
+                    .bind("run-key-1")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(count, 1);
+        })
+        .await;
     }
 }

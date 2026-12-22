@@ -924,7 +924,7 @@ pub fn apply_migration(
 
 #[cfg(test)]
 mod tests {
-    use super::super::graph_checkpoint::CheckpointScope;
+    use super::super::graph_checkpoint::{CheckpointScope, StepArgs};
     use super::super::graph_document::{EdgeKind, GraphEdge, GraphNode};
     use super::*;
 
@@ -1034,7 +1034,15 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
             .unwrap()
             .release_lease(2, &scope, 1)
             .unwrap()
@@ -1326,9 +1334,25 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
             .unwrap()
-            .complete_step(2, &scope, 1, "b", "kb", "out-b", Some("appr"))
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "b",
+                key: "kb",
+                output: "out-b",
+                next_node: Some("appr"),
+            })
             .unwrap()
             .release_lease(3, &scope, 1)
             .unwrap();
@@ -1346,11 +1370,35 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
             .unwrap()
-            .complete_step(2, &scope, 1, "b", "kb", "out-b", Some("appr"))
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "b",
+                key: "kb",
+                output: "out-b",
+                next_node: Some("appr"),
+            })
             .unwrap()
-            .complete_step(3, &scope, 1, "appr", "kap", "out-appr", Some("e"))
+            .complete_step(StepArgs {
+                expected_revision: 3,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "appr",
+                key: "kap",
+                output: "out-appr",
+                next_node: Some("e"),
+            })
             .unwrap()
             .release_lease(4, &scope, 1)
             .unwrap();
@@ -1388,7 +1436,15 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("appr"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("appr"),
+            })
             .unwrap()
             .release_lease(2, &scope, 1)
             .unwrap();
@@ -1820,7 +1876,15 @@ mod tests {
                 .unwrap();
         }
         let completed = state
-            .complete_step(state.revision(), &scope, 1, "t", "kt", "out-t", Some("l"))
+            .complete_step(StepArgs {
+                expected_revision: state.revision(),
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "t",
+                key: "kt",
+                output: "out-t",
+                next_node: Some("l"),
+            })
             .unwrap();
         let revision = completed.revision();
         completed.release_lease(revision, &scope, 1).unwrap()
@@ -2062,9 +2126,25 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "c", "kc", "out-c", Some("x"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "c",
+                key: "kc",
+                output: "out-c",
+                next_node: Some("x"),
+            })
             .unwrap()
-            .complete_step(2, &scope, 1, "x", "kx", "out-x", Some("e"))
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "x",
+                key: "kx",
+                output: "out-x",
+                next_node: Some("e"),
+            })
             .unwrap()
             .release_lease(3, &scope, 1)
             .unwrap()
@@ -2111,7 +2191,15 @@ mod tests {
                 .unwrap()
                 .acquire_lease(0, &scope)
                 .unwrap()
-                .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+                .complete_step(StepArgs {
+                    expected_revision: 1,
+                    scope: &scope,
+                    lease_generation: 1,
+                    node_id: "a",
+                    key: "ka",
+                    output: "out-a",
+                    next_node: Some("b"),
+                })
                 .unwrap()
                 .release_lease(2, &scope, 1)
                 .unwrap();
@@ -2125,7 +2213,15 @@ mod tests {
                 .unwrap()
                 .acquire_lease(0, &foreign_scope)
                 .unwrap()
-                .complete_step(1, &foreign_scope, 1, "a", "ka", "out-a", Some("b"))
+                .complete_step(StepArgs {
+                    expected_revision: 1,
+                    scope: &foreign_scope,
+                    lease_generation: 1,
+                    node_id: "a",
+                    key: "ka",
+                    output: "out-a",
+                    next_node: Some("b"),
+                })
                 .unwrap()
                 .release_lease(2, &foreign_scope, 1)
                 .unwrap();
@@ -2147,15 +2243,15 @@ mod tests {
         let leased = migrated.acquire_lease(revision, &scope).unwrap();
         let generation = leased.lease_generation();
         let advanced = leased
-            .complete_step(
-                revision + 1,
-                &scope,
-                generation,
-                "b",
-                "kb",
-                "out-b",
-                Some("appr"),
-            )
+            .complete_step(StepArgs {
+                expected_revision: revision + 1,
+                scope: &scope,
+                lease_generation: generation,
+                node_id: "b",
+                key: "kb",
+                output: "out-b",
+                next_node: Some("appr"),
+            })
             .unwrap()
             .release_lease(revision + 2, &scope, generation)
             .unwrap();
@@ -2222,11 +2318,35 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "s", "ks", "out-s", Some("sp"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "s",
+                key: "ks",
+                output: "out-s",
+                next_node: Some("sp"),
+            })
             .unwrap()
-            .complete_step(2, &scope, 1, "sp", "ksp", "out-sp", Some("a"))
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "sp",
+                key: "ksp",
+                output: "out-sp",
+                next_node: Some("a"),
+            })
             .unwrap()
-            .complete_step(3, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .complete_step(StepArgs {
+                expected_revision: 3,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
             .unwrap()
             .release_lease(4, &scope, 1)
             .unwrap()
@@ -2349,7 +2469,15 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "s", "ks", "out-s", Some("sp"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "s",
+                key: "ks",
+                output: "out-s",
+                next_node: Some("sp"),
+            })
             .unwrap()
             .release_lease(2, &scope, 1)
             .unwrap();
@@ -2438,9 +2566,25 @@ mod tests {
         .unwrap()
         .acquire_lease(0, &scope)
         .unwrap()
-        .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("sf"))
+        .complete_step(StepArgs {
+            expected_revision: 1,
+            scope: &scope,
+            lease_generation: 1,
+            node_id: "a",
+            key: "ka",
+            output: "out-a",
+            next_node: Some("sf"),
+        })
         .unwrap()
-        .complete_step(2, &scope, 1, "sf", "ksf", "out-sf", Some("b"))
+        .complete_step(StepArgs {
+            expected_revision: 2,
+            scope: &scope,
+            lease_generation: 1,
+            node_id: "sf",
+            key: "ksf",
+            output: "out-sf",
+            next_node: Some("b"),
+        })
         .unwrap()
         .release_lease(3, &scope, 1)
         .unwrap()
@@ -2458,7 +2602,15 @@ mod tests {
         .unwrap()
         .acquire_lease(0, &scope)
         .unwrap()
-        .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("sf"))
+        .complete_step(StepArgs {
+            expected_revision: 1,
+            scope: &scope,
+            lease_generation: 1,
+            node_id: "a",
+            key: "ka",
+            output: "out-a",
+            next_node: Some("sf"),
+        })
         .unwrap()
         .release_lease(2, &scope, 1)
         .unwrap()
@@ -2539,7 +2691,15 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "c", "kc", "out-c", Some("b"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "c",
+                key: "kc",
+                output: "out-c",
+                next_node: Some("b"),
+            })
             .unwrap()
             .release_lease(2, &scope, 1)
             .unwrap();
@@ -2658,7 +2818,15 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
             .unwrap()
             .release_lease(2, &scope, 1)
             .unwrap()
@@ -2863,7 +3031,15 @@ mod tests {
             .unwrap()
             .acquire_lease(0, &scope)
             .unwrap()
-            .complete_step(1, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope,
+                lease_generation: 1,
+                node_id: "a",
+                key: "ka",
+                output: "out-a",
+                next_node: Some("b"),
+            })
             .unwrap()
             .release_lease(2, &scope, 1)
             .unwrap();

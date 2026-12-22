@@ -4,7 +4,7 @@ use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -15,6 +15,8 @@ const REVISION_BY_KEY: &str = "SELECT company_id,product,workflow,schema_version
  FROM workflow_graph_revisions WHERE company_id=$1 AND product=$2 AND workflow=$3 AND version=$4";
 const ACTIVE_BY_KEY: &str = "SELECT company_id,product,workflow,version,pointer_version,created_at,updated_at \
  FROM workflow_graph_active WHERE company_id=$1 AND product=$2 AND workflow=$3";
+const ACTIVE_BY_KEY_FOR_UPDATE: &str = "SELECT company_id,product,workflow,version,pointer_version,created_at,updated_at \
+ FROM workflow_graph_active WHERE company_id=$1 AND product=$2 AND workflow=$3 FOR UPDATE";
 const INSERT_ACTIVE: &str = "INSERT INTO workflow_graph_active(company_id,product,workflow,version,pointer_version,created_at,updated_at) \
  VALUES($1,$2,$3,$4,1,$5,$5) ON CONFLICT(company_id,product,workflow) DO NOTHING";
 const SWAP_ACTIVE: &str = "UPDATE workflow_graph_active SET version=$4,pointer_version=pointer_version+1,updated_at=$5 \
@@ -83,7 +85,7 @@ fn valid_version(version: i64) -> bool {
 }
 
 fn next_pointer(expected: i64) -> Result<i64, BusinessError> {
-    if expected >= 1 && expected < MAX_VERSION {
+    if (1..MAX_VERSION).contains(&expected) {
         Ok(expected + 1)
     } else {
         Err(invalid())
@@ -188,6 +190,42 @@ pub enum GraphRevisionInsert {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PgGraphRevisionStore;
 
+pub struct ActivateArgs<'a> {
+    pub company: &'a CompanyId,
+    pub product: &'a str,
+    pub workflow: &'a str,
+    pub target_version: i64,
+    pub expected_pointer: i64,
+    pub now: i64,
+}
+
+struct StoredRevisionArgs<'a> {
+    company: &'a CompanyId,
+    product: &'a str,
+    workflow: &'a str,
+    version: i64,
+    stored_company: &'a str,
+    stored_product: &'a str,
+    stored_workflow: &'a str,
+    schema_version: i64,
+    stored_doc: &'a str,
+    created_by: &'a str,
+    created_at: i64,
+}
+
+struct StoredPointerArgs<'a> {
+    company: &'a CompanyId,
+    product: &'a str,
+    workflow: &'a str,
+    stored_company: &'a str,
+    stored_product: &'a str,
+    stored_workflow: &'a str,
+    version: i64,
+    pointer_version: i64,
+    created_at: i64,
+    updated_at: i64,
+}
+
 impl PgGraphRevisionStore {
     pub const fn new() -> Self {
         Self
@@ -200,6 +238,42 @@ fn stored_document(text: &str) -> Result<GraphDocument, BusinessError> {
 
 fn activatable(stored: Option<GraphRevision>) -> Result<GraphRevision, BusinessError> {
     stored.ok_or_else(not_found)
+}
+
+fn bypassable(document: &GraphDocument, avoid: &str) -> bool {
+    let Some(entry) = document.entry() else {
+        return false;
+    };
+    if entry == avoid {
+        return false;
+    }
+    let mut ends: HashSet<&str> = HashSet::new();
+    for node in &document.nodes {
+        if node.kind == NodeKind::End {
+            ends.insert(node.id.as_str());
+        }
+    }
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &document.edges {
+        next.entry(edge.from.as_str())
+            .or_default()
+            .push(edge.to.as_str());
+    }
+    let mut seen: HashSet<&str> = HashSet::from([entry]);
+    let mut queue: VecDeque<&str> = VecDeque::from([entry]);
+    while let Some(current) = queue.pop_front() {
+        if ends.contains(current) {
+            return true;
+        }
+        if let Some(targets) = next.get(current) {
+            for &target in targets {
+                if target != avoid && seen.insert(target) {
+                    queue.push_back(target);
+                }
+            }
+        }
+    }
+    false
 }
 
 fn activation_compatible(
@@ -224,6 +298,22 @@ fn activation_compatible(
                     return Err(incompatible());
                 }
             }
+        }
+    }
+    if current.entry().is_none() {
+        return Err(incompatible());
+    }
+    let mut guarded: Vec<&str> = Vec::new();
+    for node in &current.nodes {
+        let tightened = node.kind == NodeKind::Task
+            && target.node(&node.id).map(|next| next.kind) == Some(NodeKind::Approval);
+        if node.kind == NodeKind::Approval || started.contains(&node.id) || tightened {
+            guarded.push(node.id.as_str());
+        }
+    }
+    for id in guarded {
+        if bypassable(target, id) && !bypassable(current, id) {
+            return Err(incompatible());
         }
     }
     Ok(())
@@ -264,19 +354,20 @@ fn same_revision(stored: &GraphRevision, proposed: &GraphRevision) -> bool {
         && stored.created_at == proposed.created_at
 }
 
-fn revision_from_stored(
-    company: &CompanyId,
-    product: &str,
-    workflow: &str,
-    version: i64,
-    stored_company: &str,
-    stored_product: &str,
-    stored_workflow: &str,
-    schema_version: i64,
-    stored_doc: &str,
-    created_by: &str,
-    created_at: i64,
-) -> Result<GraphRevision, Error> {
+fn revision_from_stored(args: StoredRevisionArgs<'_>) -> Result<GraphRevision, Error> {
+    let StoredRevisionArgs {
+        company,
+        product,
+        workflow,
+        version,
+        stored_company,
+        stored_product,
+        stored_workflow,
+        schema_version,
+        stored_doc,
+        created_by,
+        created_at,
+    } = args;
     if stored_company != company.as_str()
         || stored_product != product
         || stored_workflow != workflow
@@ -313,33 +404,34 @@ fn revision_from_row(
     let stored_doc: String = row.try_get("graph_doc")?;
     let created_by: String = row.try_get("created_by")?;
     let created_at: i64 = row.try_get("created_at")?;
-    revision_from_stored(
+    revision_from_stored(StoredRevisionArgs {
         company,
         product,
         workflow,
         version,
-        &stored_company,
-        &stored_product,
-        &stored_workflow,
+        stored_company: &stored_company,
+        stored_product: &stored_product,
+        stored_workflow: &stored_workflow,
         schema_version,
-        &stored_doc,
-        &created_by,
+        stored_doc: &stored_doc,
+        created_by: &created_by,
         created_at,
-    )
+    })
 }
 
-fn pointer_from_stored(
-    company: &CompanyId,
-    product: &str,
-    workflow: &str,
-    stored_company: &str,
-    stored_product: &str,
-    stored_workflow: &str,
-    version: i64,
-    pointer_version: i64,
-    created_at: i64,
-    updated_at: i64,
-) -> Result<GraphActivePointer, Error> {
+fn pointer_from_stored(args: StoredPointerArgs<'_>) -> Result<GraphActivePointer, Error> {
+    let StoredPointerArgs {
+        company,
+        product,
+        workflow,
+        stored_company,
+        stored_product,
+        stored_workflow,
+        version,
+        pointer_version,
+        created_at,
+        updated_at,
+    } = args;
     if stored_company != company.as_str()
         || stored_product != product
         || stored_workflow != workflow
@@ -371,18 +463,18 @@ fn pointer_from_row(
     let pointer_version: i64 = row.try_get("pointer_version")?;
     let created_at: i64 = row.try_get("created_at")?;
     let updated_at: i64 = row.try_get("updated_at")?;
-    pointer_from_stored(
+    pointer_from_stored(StoredPointerArgs {
         company,
         product,
         workflow,
-        &stored_company,
-        &stored_product,
-        &stored_workflow,
+        stored_company: &stored_company,
+        stored_product: &stored_product,
+        stored_workflow: &stored_workflow,
         version,
         pointer_version,
         created_at,
         updated_at,
-    )
+    })
 }
 
 impl PgGraphRevisionStore {
@@ -417,7 +509,7 @@ impl PgGraphRevisionStore {
             .fetch_optional(&mut *connection)
             .await?;
         let Some(row) = row else {
-            return Err(source_invalid().into());
+            return Err(conflict().into());
         };
         let existing = revision_from_row(
             &revision.company,
@@ -481,16 +573,42 @@ impl PgGraphRevisionStore {
         pointer_from_row(company, product, workflow, &row).map(Some)
     }
 
-    pub async fn activate(
+    async fn locked_active(
         &self,
         connection: &mut PgConnection,
         company: &CompanyId,
         product: &str,
         workflow: &str,
-        target_version: i64,
-        expected_pointer: i64,
-        now: i64,
+    ) -> Result<Option<GraphActivePointer>, Error> {
+        require_transaction(connection)?;
+        if !valid_id(product) || !valid_id(workflow) {
+            return Err(invalid().into());
+        }
+        let row = sqlx::query(ACTIVE_BY_KEY_FOR_UPDATE)
+            .bind(company.as_str())
+            .bind(product)
+            .bind(workflow)
+            .fetch_optional(&mut *connection)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        pointer_from_row(company, product, workflow, &row).map(Some)
+    }
+
+    pub async fn activate(
+        &self,
+        connection: &mut PgConnection,
+        args: ActivateArgs<'_>,
     ) -> Result<GraphActivePointer, Error> {
+        let ActivateArgs {
+            company,
+            product,
+            workflow,
+            target_version,
+            expected_pointer,
+            now,
+        } = args;
         require_transaction(connection)?;
         if !valid_id(product)
             || !valid_id(workflow)
@@ -503,11 +621,17 @@ impl PgGraphRevisionStore {
         if expected_pointer > 0 {
             next_pointer(expected_pointer)?;
         }
-        let stored = self
-            .revision(connection, company, product, workflow, target_version)
+        let current = self
+            .locked_active(connection, company, product, workflow)
             .await?;
-        let target = activatable(stored)?;
         if expected_pointer == 0 {
+            if current.is_some() {
+                return Err(stale().into());
+            }
+            let stored = self
+                .revision(connection, company, product, workflow, target_version)
+                .await?;
+            let _target = activatable(stored)?;
             let result = sqlx::query(INSERT_ACTIVE)
                 .bind(company.as_str())
                 .bind(product)
@@ -520,24 +644,22 @@ impl PgGraphRevisionStore {
                 return Err(stale().into());
             }
         } else {
-            let Some(current) = self.active(connection, company, product, workflow).await? else {
+            let Some(current) = current else {
                 return Err(stale().into());
             };
             require_pointer(&current, expected_pointer)?;
+            let stored = self
+                .revision(connection, company, product, workflow, target_version)
+                .await?;
+            let target = activatable(stored)?;
             let Some(previous) = self
                 .revision(connection, company, product, workflow, current.version)
                 .await?
             else {
                 return Err(source_invalid().into());
             };
-            let started = started_nodes(
-                connection,
-                company,
-                product,
-                workflow,
-                current.version,
-            )
-            .await?;
+            let started =
+                started_nodes(connection, company, product, workflow, current.version).await?;
             activation_compatible(&previous.document, &target.document, &started)?;
             let result = sqlx::query(SWAP_ACTIVE)
                 .bind(company.as_str())
@@ -562,10 +684,20 @@ impl PgGraphRevisionStore {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::graph_document::{EdgeKind, GraphEdge, GraphNode, NodeKind};
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+    };
     use serde_json::json;
+    use sqlx::postgres::PgPool;
+    use std::path::Path;
+    use super::fixture;
 
     fn company() -> CompanyId {
         CompanyId::new("company-1").unwrap()
@@ -903,6 +1035,60 @@ mod tests {
     }
 
     #[test]
+    fn activation_rejects_edge_bypass_of_approval_and_started() {
+        let current = approval_document();
+        let mut condition = node("c", NodeKind::Condition);
+        condition.config = Some(json!({ "conditionId": "route-1" }));
+        let bypassed = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                condition,
+                node("t", NodeKind::Task),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "t"),
+                edge("e3", "c", "ap"),
+                edge("e4", "t", "e"),
+                edge("e5", "ap", "e"),
+            ],
+        )
+        .unwrap();
+        let error = activation_compatible(&current, &bypassed, &HashSet::new()).unwrap_err();
+        assert_eq!(error.code, "GRAPH_ACTIVE_INCOMPATIBLE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let mut condition = node("c", NodeKind::Condition);
+        condition.config = Some(json!({ "conditionId": "route-1" }));
+        let started_bypass = GraphDocument::new(
+            vec![
+                node("s", NodeKind::Start),
+                condition,
+                node("t", NodeKind::Task),
+                node("ap", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "t"),
+                edge("e3", "c", "ap"),
+                edge("e4", "t", "ap"),
+                edge("e5", "ap", "e"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            activation_compatible(&current, &started_bypass, &HashSet::new()),
+            Ok(())
+        );
+        let started: HashSet<String> = HashSet::from(["t".to_owned()]);
+        let error = activation_compatible(&current, &started_bypass, &started).unwrap_err();
+        assert_eq!(error.code, "GRAPH_ACTIVE_INCOMPATIBLE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
     fn next_pointer_advances_within_bounds_only() {
         assert_eq!(next_pointer(1), Ok(2));
         assert_eq!(next_pointer(MAX_VERSION - 1), Ok(MAX_VERSION));
@@ -916,18 +1102,18 @@ mod tests {
 
     #[test]
     fn stale_second_publisher_cannot_pass_pointer_gate() {
-        let current = pointer_from_stored(
-            &company(),
-            "finance",
-            "approve",
-            "company-1",
-            "finance",
-            "approve",
-            1,
-            1,
-            100,
-            100,
-        )
+        let current = pointer_from_stored(StoredPointerArgs {
+            company: &company(),
+            product: "finance",
+            workflow: "approve",
+            stored_company: "company-1",
+            stored_product: "finance",
+            stored_workflow: "approve",
+            version: 1,
+            pointer_version: 1,
+            created_at: 100,
+            updated_at: 100,
+        })
         .unwrap();
         assert_eq!(require_pointer(&current, 1), Ok(()));
         for expected in [0, 2] {
@@ -935,48 +1121,48 @@ mod tests {
             assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
             assert_eq!(error.kind, FailureKind::Conflict);
         }
-        let newer = pointer_from_stored(
-            &company(),
-            "finance",
-            "approve",
-            "company-1",
-            "finance",
-            "approve",
-            3,
-            3,
-            100,
-            300,
-        )
+        let newer = pointer_from_stored(StoredPointerArgs {
+            company: &company(),
+            product: "finance",
+            workflow: "approve",
+            stored_company: "company-1",
+            stored_product: "finance",
+            stored_workflow: "approve",
+            version: 3,
+            pointer_version: 3,
+            created_at: 100,
+            updated_at: 300,
+        })
         .unwrap();
         let error = require_pointer(&newer, 1).unwrap_err();
         assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
         assert_eq!(error.kind, FailureKind::Conflict);
-        let applied = pointer_from_stored(
-            &company(),
-            "finance",
-            "approve",
-            "company-1",
-            "finance",
-            "approve",
-            2,
-            2,
-            100,
-            200,
-        )
+        let applied = pointer_from_stored(StoredPointerArgs {
+            company: &company(),
+            product: "finance",
+            workflow: "approve",
+            stored_company: "company-1",
+            stored_product: "finance",
+            stored_workflow: "approve",
+            version: 2,
+            pointer_version: 2,
+            created_at: 100,
+            updated_at: 200,
+        })
         .unwrap();
         assert_eq!(applied_pointer(&applied, 2, 1), Ok(()));
-        let inserted = pointer_from_stored(
-            &company(),
-            "finance",
-            "approve",
-            "company-1",
-            "finance",
-            "approve",
-            2,
-            1,
-            100,
-            100,
-        )
+        let inserted = pointer_from_stored(StoredPointerArgs {
+            company: &company(),
+            product: "finance",
+            workflow: "approve",
+            stored_company: "company-1",
+            stored_product: "finance",
+            stored_workflow: "approve",
+            version: 2,
+            pointer_version: 1,
+            created_at: 100,
+            updated_at: 100,
+        })
         .unwrap();
         assert_eq!(applied_pointer(&inserted, 2, 0), Ok(()));
         for (pointer, target, expected) in [(&newer, 2, 1), (&applied, 2, 0), (&current, 2, 1)] {
@@ -989,19 +1175,19 @@ mod tests {
     #[test]
     fn stored_revision_maps_exactly() {
         let doc = serde_json::to_string(&document()).unwrap();
-        let stored = revision_from_stored(
-            &company(),
-            "finance",
-            "approve",
-            2,
-            "company-1",
-            "finance",
-            "approve",
-            1,
-            &doc,
-            "user-1",
-            100,
-        )
+        let stored = revision_from_stored(StoredRevisionArgs {
+            company: &company(),
+            product: "finance",
+            workflow: "approve",
+            version: 2,
+            stored_company: "company-1",
+            stored_product: "finance",
+            stored_workflow: "approve",
+            schema_version: 1,
+            stored_doc: &doc,
+            created_by: "user-1",
+            created_at: 100,
+        })
         .unwrap();
         assert_eq!(stored, revision());
     }
@@ -1015,19 +1201,19 @@ mod tests {
             ("company-1", "finance", "review"),
         ] {
             let error = business(
-                revision_from_stored(
-                    &company(),
-                    "finance",
-                    "approve",
-                    2,
+                revision_from_stored(StoredRevisionArgs {
+                    company: &company(),
+                    product: "finance",
+                    workflow: "approve",
+                    version: 2,
                     stored_company,
                     stored_product,
                     stored_workflow,
-                    1,
-                    &doc,
-                    "user-1",
-                    100,
-                )
+                    schema_version: 1,
+                    stored_doc: &doc,
+                    created_by: "user-1",
+                    created_at: 100,
+                })
                 .unwrap_err(),
             );
             assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID");
@@ -1047,19 +1233,19 @@ mod tests {
             (1, "user-1", 100, &bad_doc),
         ] {
             let error = business(
-                revision_from_stored(
-                    &company(),
-                    "finance",
-                    "approve",
-                    2,
-                    "company-1",
-                    "finance",
-                    "approve",
+                revision_from_stored(StoredRevisionArgs {
+                    company: &company(),
+                    product: "finance",
+                    workflow: "approve",
+                    version: 2,
+                    stored_company: "company-1",
+                    stored_product: "finance",
+                    stored_workflow: "approve",
                     schema_version,
                     stored_doc,
                     created_by,
                     created_at,
-                )
+                })
                 .unwrap_err(),
             );
             assert_eq!(
@@ -1074,19 +1260,19 @@ mod tests {
         let mut bad = document();
         bad.edges.pop();
         let error = business(
-            revision_from_stored(
-                &company(),
-                "finance",
-                "approve",
-                2,
-                "company-1",
-                "finance",
-                "approve",
-                1,
-                &serde_json::to_string(&bad).unwrap(),
-                "user-1",
-                100,
-            )
+            revision_from_stored(StoredRevisionArgs {
+                company: &company(),
+                product: "finance",
+                workflow: "approve",
+                version: 2,
+                stored_company: "company-1",
+                stored_product: "finance",
+                stored_workflow: "approve",
+                schema_version: 1,
+                stored_doc: &serde_json::to_string(&bad).unwrap(),
+                created_by: "user-1",
+                created_at: 100,
+            })
             .unwrap_err(),
         );
         assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID");
@@ -1103,19 +1289,19 @@ mod tests {
         for amount in ["0.1234567890123456789", "1e-400"] {
             let doc = document_with_amount(amount);
             let error = business(
-                revision_from_stored(
-                    &company(),
-                    "finance",
-                    "approve",
-                    2,
-                    "company-1",
-                    "finance",
-                    "approve",
-                    1,
-                    &doc,
-                    "user-1",
-                    100,
-                )
+                revision_from_stored(StoredRevisionArgs {
+                    company: &company(),
+                    product: "finance",
+                    workflow: "approve",
+                    version: 2,
+                    stored_company: "company-1",
+                    stored_product: "finance",
+                    stored_workflow: "approve",
+                    schema_version: 1,
+                    stored_doc: &doc,
+                    created_by: "user-1",
+                    created_at: 100,
+                })
                 .unwrap_err(),
             );
             assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID", "{amount}");
@@ -1126,19 +1312,19 @@ mod tests {
     #[test]
     fn stored_revision_accepts_exact_amount() {
         let doc = document_with_amount("0.1234567890123456");
-        let stored = revision_from_stored(
-            &company(),
-            "finance",
-            "approve",
-            2,
-            "company-1",
-            "finance",
-            "approve",
-            1,
-            &doc,
-            "user-1",
-            100,
-        )
+        let stored = revision_from_stored(StoredRevisionArgs {
+            company: &company(),
+            product: "finance",
+            workflow: "approve",
+            version: 2,
+            stored_company: "company-1",
+            stored_product: "finance",
+            stored_workflow: "approve",
+            schema_version: 1,
+            stored_doc: &doc,
+            created_by: "user-1",
+            created_at: 100,
+        })
         .unwrap();
         assert_eq!(stored.version, 2);
     }
@@ -1154,18 +1340,18 @@ mod tests {
 
     #[test]
     fn pointer_allows_rollback_to_older_version() {
-        let pointer = pointer_from_stored(
-            &company(),
-            "finance",
-            "approve",
-            "company-1",
-            "finance",
-            "approve",
-            1,
-            5,
-            100,
-            200,
-        )
+        let pointer = pointer_from_stored(StoredPointerArgs {
+            company: &company(),
+            product: "finance",
+            workflow: "approve",
+            stored_company: "company-1",
+            stored_product: "finance",
+            stored_workflow: "approve",
+            version: 1,
+            pointer_version: 5,
+            created_at: 100,
+            updated_at: 200,
+        })
         .unwrap();
         assert_eq!(pointer.version, 1);
         assert_eq!(pointer.pointer_version, 5);
@@ -1181,34 +1367,34 @@ mod tests {
             (2, 1, 200, 100),
         ] {
             assert!(
-                pointer_from_stored(
-                    &company(),
-                    "finance",
-                    "approve",
-                    "company-1",
-                    "finance",
-                    "approve",
+                pointer_from_stored(StoredPointerArgs {
+                    company: &company(),
+                    product: "finance",
+                    workflow: "approve",
+                    stored_company: "company-1",
+                    stored_product: "finance",
+                    stored_workflow: "approve",
                     version,
                     pointer_version,
                     created_at,
-                    updated_at,
-                )
+                    updated_at
+                })
                 .is_err()
             );
         }
         let error = business(
-            pointer_from_stored(
-                &company(),
-                "finance",
-                "approve",
-                "company-2",
-                "finance",
-                "approve",
-                2,
-                1,
-                100,
-                100,
-            )
+            pointer_from_stored(StoredPointerArgs {
+                company: &company(),
+                product: "finance",
+                workflow: "approve",
+                stored_company: "company-2",
+                stored_product: "finance",
+                stored_workflow: "approve",
+                version: 2,
+                pointer_version: 1,
+                created_at: 100,
+                updated_at: 100,
+            })
             .unwrap_err(),
         );
         assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID");
@@ -1228,6 +1414,15 @@ mod tests {
         assert!(
             ACTIVE_BY_KEY.contains("WHERE company_id=$1 AND product=$2 AND workflow=$3"),
             "{ACTIVE_BY_KEY}"
+        );
+        assert!(
+            ACTIVE_BY_KEY_FOR_UPDATE
+                .contains("WHERE company_id=$1 AND product=$2 AND workflow=$3"),
+            "{ACTIVE_BY_KEY_FOR_UPDATE}"
+        );
+        assert!(
+            ACTIVE_BY_KEY_FOR_UPDATE.ends_with("FOR UPDATE"),
+            "{ACTIVE_BY_KEY_FOR_UPDATE}"
         );
         assert!(
             INSERT_REVISION.contains("ON CONFLICT(company_id,product,workflow,version) DO NOTHING"),
@@ -1270,6 +1465,488 @@ mod tests {
 
     #[test]
     fn store_constructs_as_default() {
-        assert_eq!(PgGraphRevisionStore::new(), PgGraphRevisionStore::default());
+        assert_eq!(PgGraphRevisionStore::new(), PgGraphRevisionStore);
+    }
+
+    async fn migrate(pool: &DatabasePool) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+        let migrations = load_migrations(root, MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+            .await
+            .unwrap();
+    }
+
+    async fn race_publish(
+        pool: PgPool,
+        revision: GraphRevision,
+        expected_pointer: i64,
+        now: i64,
+    ) -> (GraphRevision, Result<GraphActivePointer, String>) {
+        let store = PgGraphRevisionStore::new();
+        let mut connection = pool.acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let outcome = match store.insert_revision(&mut tx, &revision).await {
+            Ok(_) => {
+                store
+                    .activate(
+                        &mut tx,
+                        ActivateArgs {
+                            company: &revision.company,
+                            product: &revision.product,
+                            workflow: &revision.workflow,
+                            target_version: revision.version,
+                            expected_pointer,
+                            now,
+                        },
+                    )
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(pointer) => {
+                tx.commit().await.unwrap();
+                (revision, Ok(pointer))
+            }
+            Err(error) => {
+                let code = match error {
+                    Error::Business(error) => error.code.to_owned(),
+                    Error::Persistence(_) => "PERSISTENCE".to_owned(),
+                };
+                tx.rollback().await.unwrap();
+                (revision, Err(code))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn conflicting_publication_preserves_winner_revision_and_prior_active() {
+        fixture::with_database(2, |pool| async move {
+            migrate(&pool).await;
+            let tenant = company();
+            let store = PgGraphRevisionStore::new();
+            let make = |version: i64, document: GraphDocument, at: i64| GraphRevision {
+                company: tenant.clone(),
+                product: "finance".into(),
+                workflow: "approve".into(),
+                version,
+                document,
+                created_by: user(),
+                created_at: at,
+            };
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    store
+                        .insert_revision(&mut tx, &make(1, document(), 100))
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Inserted
+                );
+                store
+                    .activate(
+                        &mut tx,
+                        ActivateArgs {
+                            company: &tenant,
+                            product: "finance",
+                            workflow: "approve",
+                            target_version: 1,
+                            expected_pointer: 0,
+                            now: 100,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    store
+                        .insert_revision(&mut tx, &make(4, document(), 400))
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Inserted
+                );
+                let error = business(
+                    store
+                        .activate(
+                            &mut tx,
+                            ActivateArgs {
+                                company: &tenant,
+                                product: "finance",
+                                workflow: "approve",
+                                target_version: 4,
+                                expected_pointer: 9,
+                                now: 400,
+                            },
+                        )
+                        .await
+                        .unwrap_err(),
+                );
+                assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
+                assert_eq!(error.kind, FailureKind::Conflict);
+                tx.rollback().await.unwrap();
+            }
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    store
+                        .revision(&mut tx, &tenant, "finance", "approve", 4)
+                        .await
+                        .unwrap(),
+                    None
+                );
+                assert_eq!(
+                    store
+                        .active(&mut tx, &tenant, "finance", "approve")
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .version,
+                    1
+                );
+                tx.rollback().await.unwrap();
+            }
+            let ours = make(3, document(), 300);
+            let theirs = make(3, approval_document(), 300);
+            let first = tokio::spawn(race_publish(pool.raw().clone(), ours, 1, 300));
+            let second = tokio::spawn(race_publish(pool.raw().clone(), theirs, 1, 300));
+            let results = vec![first.await.unwrap(), second.await.unwrap()];
+            let mut winner: Option<(GraphRevision, GraphActivePointer)> = None;
+            let mut codes = Vec::new();
+            for (revision, outcome) in results {
+                match outcome {
+                    Ok(pointer) => winner = Some((revision, pointer)),
+                    Err(code) => codes.push(code),
+                }
+            }
+            assert_eq!(codes, vec!["GRAPH_REVISION_CONFLICT".to_owned()]);
+            let (winner_revision, winner_pointer) = winner.unwrap();
+            assert_eq!(winner_pointer.version, 3);
+            assert_eq!(winner_pointer.pointer_version, 2);
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            assert_eq!(
+                store
+                    .revision(&mut tx, &tenant, "finance", "approve", 3)
+                    .await
+                    .unwrap(),
+                Some(winner_revision)
+            );
+            assert_eq!(
+                store
+                    .active(&mut tx, &tenant, "finance", "approve")
+                    .await
+                    .unwrap(),
+                Some(winner_pointer)
+            );
+            assert_eq!(
+                store
+                    .revision(&mut tx, &tenant, "finance", "approve", 4)
+                    .await
+                    .unwrap(),
+                None
+            );
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stale_pointer_precedes_missing_and_cross_owner_target() {
+        fixture::with_database(1, |pool| async move {
+            migrate(&pool).await;
+            let tenant = company();
+            let other = CompanyId::new("company-2").unwrap();
+            let store = PgGraphRevisionStore::new();
+            let make = |company: CompanyId, version: i64, at: i64| GraphRevision {
+                company,
+                product: "finance".into(),
+                workflow: "approve".into(),
+                version,
+                document: document(),
+                created_by: user(),
+                created_at: at,
+            };
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    store
+                        .insert_revision(&mut tx, &make(tenant.clone(), 1, 100))
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Inserted
+                );
+                assert_eq!(
+                    store
+                        .insert_revision(&mut tx, &make(tenant.clone(), 2, 200))
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Inserted
+                );
+                assert_eq!(
+                    store
+                        .insert_revision(&mut tx, &make(other.clone(), 7, 100))
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Inserted
+                );
+                store
+                    .activate(
+                        &mut tx,
+                        ActivateArgs {
+                            company: &tenant,
+                            product: "finance",
+                            workflow: "approve",
+                            target_version: 1,
+                            expected_pointer: 0,
+                            now: 100,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+            for (target_version, expected_pointer) in [(99, 9), (7, 9), (99, 0)] {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let error = business(
+                    store
+                        .activate(
+                            &mut tx,
+                            ActivateArgs {
+                                company: &tenant,
+                                product: "finance",
+                                workflow: "approve",
+                                target_version,
+                                expected_pointer,
+                                now: 300,
+                            },
+                        )
+                        .await
+                        .unwrap_err(),
+                );
+                assert_eq!(error.code, "GRAPH_ACTIVE_STALE", "{target_version}");
+                assert_eq!(error.kind, FailureKind::Conflict, "{target_version}");
+                tx.rollback().await.unwrap();
+            }
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let pointer = store
+                    .activate(
+                        &mut tx,
+                        ActivateArgs {
+                            company: &tenant,
+                            product: "finance",
+                            workflow: "approve",
+                            target_version: 2,
+                            expected_pointer: 1,
+                            now: 300,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(pointer.version, 2);
+                assert_eq!(pointer.pointer_version, 2);
+                tx.commit().await.unwrap();
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_publish_and_rollback_guard_pointer_and_payload() {
+        fixture::with_database(2, |pool| async move {
+            migrate(&pool).await;
+            let tenant = company();
+            let store = PgGraphRevisionStore::new();
+            let make = |version: i64, document: GraphDocument, at: i64| GraphRevision {
+                company: tenant.clone(),
+                product: "finance".into(),
+                workflow: "approve".into(),
+                version,
+                document,
+                created_by: user(),
+                created_at: at,
+            };
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    store
+                        .insert_revision(&mut tx, &make(1, document(), 100))
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Inserted
+                );
+                store
+                    .activate(
+                        &mut tx,
+                        ActivateArgs {
+                            company: &tenant,
+                            product: "finance",
+                            workflow: "approve",
+                            target_version: 1,
+                            expected_pointer: 0,
+                            now: 100,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+            let first = tokio::spawn(race_publish(
+                pool.raw().clone(),
+                make(2, document(), 200),
+                1,
+                300,
+            ));
+            let second = tokio::spawn(race_publish(
+                pool.raw().clone(),
+                make(3, document(), 300),
+                1,
+                300,
+            ));
+            let results = vec![first.await.unwrap(), second.await.unwrap()];
+            let mut winner: Option<(GraphRevision, GraphActivePointer)> = None;
+            let mut loser_version = 0;
+            let mut codes = Vec::new();
+            for (revision, outcome) in results {
+                match outcome {
+                    Ok(pointer) => winner = Some((revision, pointer)),
+                    Err(code) => {
+                        loser_version = revision.version;
+                        codes.push(code);
+                    }
+                }
+            }
+            assert_eq!(codes, vec!["GRAPH_ACTIVE_STALE".to_owned()]);
+            let (winner_revision, winner_pointer) = winner.unwrap();
+            assert_eq!(winner_pointer.version, winner_revision.version);
+            assert_eq!(winner_pointer.pointer_version, 2);
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    store
+                        .revision(&mut tx, &tenant, "finance", "approve", loser_version)
+                        .await
+                        .unwrap(),
+                    None
+                );
+                assert_eq!(
+                    store
+                        .active(&mut tx, &tenant, "finance", "approve")
+                        .await
+                        .unwrap(),
+                    Some(winner_pointer.clone())
+                );
+                tx.rollback().await.unwrap();
+            }
+            let first = tokio::spawn(race_publish(
+                pool.raw().clone(),
+                make(1, document(), 100),
+                2,
+                400,
+            ));
+            let second = tokio::spawn(race_publish(
+                pool.raw().clone(),
+                make(1, document(), 100),
+                2,
+                400,
+            ));
+            let results = vec![first.await.unwrap(), second.await.unwrap()];
+            let mut codes = Vec::new();
+            let mut rolled: Option<GraphActivePointer> = None;
+            for (_, outcome) in results {
+                match outcome {
+                    Ok(pointer) => rolled = Some(pointer),
+                    Err(code) => codes.push(code),
+                }
+            }
+            assert_eq!(codes, vec!["GRAPH_ACTIVE_STALE".to_owned()]);
+            let rolled = rolled.unwrap();
+            assert_eq!(rolled.version, 1);
+            assert_eq!(rolled.pointer_version, 3);
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let error = business(
+                    store
+                        .activate(
+                            &mut tx,
+                            ActivateArgs {
+                                company: &tenant,
+                                product: "finance",
+                                workflow: "approve",
+                                target_version: winner_revision.version,
+                                expected_pointer: 2,
+                                now: 500,
+                            },
+                        )
+                        .await
+                        .unwrap_err(),
+                );
+                assert_eq!(error.code, "GRAPH_ACTIVE_STALE");
+                assert_eq!(error.kind, FailureKind::Conflict);
+                tx.rollback().await.unwrap();
+            }
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let mut replacement = winner_revision.clone();
+                replacement.document = approval_document();
+                let error = business(
+                    store
+                        .insert_revision(&mut tx, &replacement)
+                        .await
+                        .unwrap_err(),
+                );
+                assert_eq!(error.code, "GRAPH_REVISION_CONFLICT");
+                assert_eq!(error.kind, FailureKind::Conflict);
+                tx.rollback().await.unwrap();
+            }
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    store
+                        .insert_revision(&mut tx, &winner_revision)
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Replayed
+                );
+                assert_eq!(
+                    store
+                        .revision(
+                            &mut tx,
+                            &tenant,
+                            "finance",
+                            "approve",
+                            winner_revision.version,
+                        )
+                        .await
+                        .unwrap(),
+                    Some(winner_revision)
+                );
+                assert_eq!(
+                    store
+                        .active(&mut tx, &tenant, "finance", "approve")
+                        .await
+                        .unwrap(),
+                    Some(rolled)
+                );
+                tx.rollback().await.unwrap();
+            }
+        })
+        .await;
     }
 }

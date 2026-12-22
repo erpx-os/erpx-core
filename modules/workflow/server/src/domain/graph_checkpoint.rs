@@ -1,5 +1,5 @@
 use super::graph_document::{
-    GraphDocument, NodeKind, SubflowPin, SCHEMA_VERSION as GRAPH_SCHEMA_VERSION,
+    GraphDocument, NodeKind, SCHEMA_VERSION as GRAPH_SCHEMA_VERSION, SubflowPin,
 };
 use super::graph_loop::{LoopOperation, LoopState, LoopStatus};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -86,6 +86,14 @@ fn not_running() -> BusinessError {
     )
 }
 
+fn reconciliation_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED",
+        "Reconcile the in-flight step outcome before resuming this checkpoint.",
+    )
+}
+
 fn loop_unknown() -> BusinessError {
     BusinessError::invalid(
         "GRAPH_CHECKPOINT_LOOP_UNKNOWN",
@@ -163,7 +171,8 @@ fn loop_preserves(prior: &LoopState, next: &LoopState) -> bool {
             }
         }
         LoopStatus::Completed => {
-            next.last_operation() == Some(LoopOperation::Complete)
+            next.iteration() < next.limit()
+                && next.last_operation() == Some(LoopOperation::Complete)
                 && d_rev == d_iter + 1
                 && (d_iter != 0 || next.last_key() != prior.last_key())
         }
@@ -177,9 +186,7 @@ fn loop_new_coherent(entry: &LoopState) -> bool {
             entry.revision() == iteration
                 && match entry.last_operation() {
                     None => iteration == 0 && entry.last_key().is_none(),
-                    Some(LoopOperation::Advance) => {
-                        iteration > 0 && entry.last_key().is_some()
-                    }
+                    Some(LoopOperation::Advance) => iteration > 0 && entry.last_key().is_some(),
                     Some(LoopOperation::Complete) => false,
                 }
         }
@@ -190,7 +197,8 @@ fn loop_new_coherent(entry: &LoopState) -> bool {
                 && entry.last_key().is_some()
         }
         LoopStatus::Completed => {
-            entry.revision() == iteration + 1
+            entry.iteration() < entry.limit()
+                && entry.revision() == iteration + 1
                 && entry.last_operation() == Some(LoopOperation::Complete)
                 && entry.last_key().is_some()
         }
@@ -392,8 +400,29 @@ impl TryFrom<RawCheckpointState> for CheckpointState {
             loops,
             finish_key: raw.finish_key,
         };
-        state.resume()
+        state.validate()?;
+        Ok(state)
     }
+}
+
+pub struct StepArgs<'a> {
+    pub expected_revision: u64,
+    pub scope: &'a CheckpointScope,
+    pub lease_generation: u64,
+    pub node_id: &'a str,
+    pub key: &'a str,
+    pub output: &'a str,
+    pub next_node: Option<&'a str>,
+}
+
+pub struct SubflowStepArgs<'a> {
+    pub expected_revision: u64,
+    pub scope: &'a CheckpointScope,
+    pub lease_generation: u64,
+    pub node_id: &'a str,
+    pub key: &'a str,
+    pub proof: &'a SubflowProof,
+    pub next_node: Option<&'a str>,
 }
 
 impl CheckpointState {
@@ -453,6 +482,12 @@ impl CheckpointState {
 
     pub fn resume(&self) -> Result<Self, BusinessError> {
         self.validate()?;
+        if self.status == CheckpointStatus::Finished {
+            return Err(terminated());
+        }
+        if self.status == CheckpointStatus::Running && self.current_node.is_some() {
+            return Err(reconciliation_required());
+        }
         let mut next = self.clone();
         if next.status == CheckpointStatus::Running {
             next.status = CheckpointStatus::Waiting;
@@ -486,6 +521,9 @@ impl CheckpointState {
                 self.lease_generation >= 1 && self.finish_key.as_deref().is_some_and(valid_id)
             }
         };
+        let pending_ok = self.status == CheckpointStatus::Finished
+            || self.current_node.is_some()
+            || !self.steps.is_empty();
         let steps_ok = self.steps.len() <= MAX_STEPS
             && self.steps.iter().all(|step| {
                 valid_id(&step.node_id) && valid_id(&step.key) && valid_output(&step.output)
@@ -509,7 +547,7 @@ impl CheckpointState {
                 .loops
                 .windows(2)
                 .all(|pair| pair[0].loop_id() < pair[1].loop_id());
-        let current_ok = self.current_node.as_deref().map_or(true, valid_id)
+        let current_ok = self.current_node.as_deref().is_none_or(valid_id)
             && self
                 .steps
                 .iter()
@@ -526,6 +564,7 @@ impl CheckpointState {
         }
         let revision_ok = self.revision >= progress;
         if !coherent
+            || !pending_ok
             || !self.scope.validate()
             || !self.pin.validate()
             || !steps_ok
@@ -673,7 +712,8 @@ impl CheckpointState {
             }
             let status_ok = self.status == prior.status
                 || (prior.status == CheckpointStatus::Running
-                    && self.status == CheckpointStatus::Waiting);
+                    && self.status == CheckpointStatus::Waiting
+                    && prior.current_node.is_none());
             if !status_ok {
                 return false;
             }
@@ -686,16 +726,57 @@ impl CheckpointState {
         }) {
             return false;
         }
-        let mut cost =
-            u64::try_from(self.steps.len().saturating_sub(prior.steps.len()))
-                .unwrap_or(u64::MAX);
-        let Some(mut cost) =
-            cost.checked_add(self.lease_generation - prior.lease_generation)
+        let cost =
+            u64::try_from(self.steps.len().saturating_sub(prior.steps.len())).unwrap_or(u64::MAX);
+        let Some(mut cost) = cost.checked_add(self.lease_generation - prior.lease_generation)
         else {
             return false;
         };
-        let entering_finished = prior.status != CheckpointStatus::Finished
-            && self.status == CheckpointStatus::Finished;
+        let pin_changed = self.pin != prior.pin;
+        let loops_changed = self.loops.len() != prior.loops.len()
+            || prior.loops.iter().any(|entry| {
+                self.loops
+                    .iter()
+                    .find(|next| next.loop_id() == entry.loop_id())
+                    .is_some_and(|next| next != entry)
+            });
+        if prior.status == CheckpointStatus::Waiting
+            && self.lease_generation == prior.lease_generation
+            && (self.steps.len() != prior.steps.len() || loops_changed)
+        {
+            return false;
+        }
+        if pin_changed
+            && prior.status == CheckpointStatus::Running
+            && self.status != CheckpointStatus::Waiting
+            && self.lease_generation == prior.lease_generation
+        {
+            return false;
+        }
+        if pin_changed {
+            let Some(value) = cost.checked_add(1) else {
+                return false;
+            };
+            cost = value;
+        }
+        if self.status == CheckpointStatus::Finished && self.current_node.is_some() {
+            return false;
+        }
+        if self.status != CheckpointStatus::Finished
+            && self.steps.len() == prior.steps.len()
+            && self.current_node != prior.current_node
+        {
+            return false;
+        }
+        if self.status != CheckpointStatus::Finished
+            && let Some(pending) = prior.current_node.as_deref()
+            && self.current_node.as_deref() != Some(pending)
+            && !self.steps.iter().any(|step| step.node_id == pending)
+        {
+            return false;
+        }
+        let entering_finished =
+            prior.status != CheckpointStatus::Finished && self.status == CheckpointStatus::Finished;
         if entering_finished {
             let Some(value) = cost.checked_add(1) else {
                 return false;
@@ -771,7 +852,6 @@ impl CheckpointState {
         state.guard_scope(scope)?;
         if state.status == CheckpointStatus::Waiting
             && lease_generation == state.lease_generation
-            && expected_revision == state.revision
         {
             return Ok(state);
         }
@@ -785,16 +865,16 @@ impl CheckpointState {
         Ok(next)
     }
 
-    pub fn complete_step(
-        &self,
-        expected_revision: u64,
-        scope: &CheckpointScope,
-        lease_generation: u64,
-        node_id: &str,
-        key: &str,
-        output: &str,
-        next_node: Option<&str>,
-    ) -> Result<Self, BusinessError> {
+    pub fn complete_step(&self, args: StepArgs<'_>) -> Result<Self, BusinessError> {
+        let StepArgs {
+            expected_revision,
+            scope,
+            lease_generation,
+            node_id,
+            key,
+            output,
+            next_node,
+        } = args;
         let state = self.checked()?;
         if !valid_id(node_id) || !valid_id(key) {
             return Err(invalid_input());
@@ -845,14 +925,17 @@ impl CheckpointState {
     pub fn complete_step_for(
         &self,
         document: &GraphDocument,
-        expected_revision: u64,
-        scope: &CheckpointScope,
-        lease_generation: u64,
-        node_id: &str,
-        key: &str,
-        output: &str,
-        next_node: Option<&str>,
+        args: StepArgs<'_>,
     ) -> Result<Self, BusinessError> {
+        let StepArgs {
+            expected_revision,
+            scope,
+            lease_generation,
+            node_id,
+            key,
+            output,
+            next_node,
+        } = args;
         self.verify_document(document)?;
         if !valid_id(key) {
             return Err(invalid_input());
@@ -861,10 +944,10 @@ impl CheckpointState {
         if node.kind == NodeKind::Subflow {
             return Err(invalid_input());
         }
-        if let Some(next) = next_node {
-            if document.node(next).is_none() {
-                return Err(invalid_input());
-            }
+        if let Some(next) = next_node
+            && document.node(next).is_none()
+        {
+            return Err(invalid_input());
         }
         match self.steps.iter().find(|step| step.node_id == node_id) {
             Some(receipt) => {
@@ -878,7 +961,7 @@ impl CheckpointState {
                 }
             }
         }
-        self.complete_step(
+        self.complete_step(StepArgs {
             expected_revision,
             scope,
             lease_generation,
@@ -886,20 +969,23 @@ impl CheckpointState {
             key,
             output,
             next_node,
-        )
+        })
     }
 
     pub fn complete_subflow_step(
         &self,
         document: &GraphDocument,
-        expected_revision: u64,
-        scope: &CheckpointScope,
-        lease_generation: u64,
-        node_id: &str,
-        key: &str,
-        proof: &SubflowProof,
-        next_node: Option<&str>,
+        args: SubflowStepArgs<'_>,
     ) -> Result<Self, BusinessError> {
+        let SubflowStepArgs {
+            expected_revision,
+            scope,
+            lease_generation,
+            node_id,
+            key,
+            proof,
+            next_node,
+        } = args;
         self.verify_document(document)?;
         if !valid_id(key) {
             return Err(invalid_input());
@@ -911,10 +997,10 @@ impl CheckpointState {
         if proof.pin() != &expected {
             return Err(pin_mismatch());
         }
-        if let Some(next) = next_node {
-            if document.node(next).is_none() {
-                return Err(invalid_input());
-            }
+        if let Some(next) = next_node
+            && document.node(next).is_none()
+        {
+            return Err(invalid_input());
         }
         let stored = format!("subflow:{}:{}", proof.pin().digest, key);
         match self.steps.iter().find(|step| step.node_id == node_id) {
@@ -929,15 +1015,15 @@ impl CheckpointState {
                 }
             }
         }
-        self.complete_step(
+        self.complete_step(StepArgs {
             expected_revision,
             scope,
             lease_generation,
             node_id,
             key,
-            &stored,
+            output: &stored,
             next_node,
-        )
+        })
     }
 
     pub fn finish(
@@ -1289,7 +1375,15 @@ mod tests {
     #[test]
     fn complete_step_records_output_and_advances_current() {
         let state = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
         assert_eq!(state.status(), CheckpointStatus::Running);
         assert_eq!(state.revision(), 2);
@@ -1308,10 +1402,26 @@ mod tests {
     #[test]
     fn complete_step_replay_same_key_and_output_is_idempotent() {
         let applied = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
         let replayed = applied
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
         assert_eq!(replayed, applied);
         assert_eq!(replayed.revision(), 2);
@@ -1321,18 +1431,50 @@ mod tests {
     #[test]
     fn complete_step_same_node_other_key_or_output_conflicts() {
         let applied = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
         assert_eq!(
-            code(applied.complete_step(2, &scope(), 1, "t", "k2", "done", Some("u"))),
+            code(applied.complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k2",
+                output: "done",
+                next_node: Some("u")
+            })),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
         assert_eq!(
-            code(applied.complete_step(2, &scope(), 1, "t", "k1", "other", Some("u"))),
+            code(applied.complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "other",
+                next_node: Some("u")
+            })),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
         assert_eq!(
-            code(applied.complete_step(2, &scope(), 1, "u", "k1", "done", None)),
+            code(applied.complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k1",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
     }
@@ -1340,27 +1482,75 @@ mod tests {
     #[test]
     fn complete_step_requires_running_current_lease_and_revision() {
         assert_eq!(
-            code(waiting().complete_step(0, &scope(), 0, "t", "k1", "done", None)),
+            code(waiting().complete_step(StepArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                lease_generation: 0,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_NOT_RUNNING"
         );
         assert_eq!(
-            code(running().complete_step(1, &scope(), 9, "t", "k1", "done", None)),
+            code(running().complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 9,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_LEASE_FENCED"
         );
         assert_eq!(
-            code(running().complete_step(1, &foreign_scope(), 1, "t", "k1", "done", None)),
+            code(running().complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &foreign_scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_SCOPE_MISMATCH"
         );
         assert_eq!(
-            code(running().complete_step(0, &scope(), 1, "t", "k1", "done", None)),
+            code(running().complete_step(StepArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
         assert_eq!(
-            code(running().complete_step(1, &scope(), 1, "has space", "k1", "done", None)),
+            code(running().complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "has space",
+                key: "k1",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
         assert_eq!(
-            code(running().complete_step(1, &scope(), 1, "t", "k1", "done", Some("has space"))),
+            code(running().complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("has space")
+            })),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
     }
@@ -1368,10 +1558,26 @@ mod tests {
     #[test]
     fn complete_step_rejects_next_node_already_completed() {
         let state = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
         assert_eq!(
-            code(state.complete_step(2, &scope(), 1, "u", "k2", "done", Some("t"))),
+            code(state.complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "done",
+                next_node: Some("t")
+            })),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
     }
@@ -1379,7 +1585,15 @@ mod tests {
     #[test]
     fn finish_is_terminal_and_replays_with_same_key() {
         let applied = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", None)
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None,
+            })
             .unwrap()
             .finish(2, &scope(), 1, "fin")
             .unwrap();
@@ -1394,7 +1608,15 @@ mod tests {
             "GRAPH_CHECKPOINT_TERMINATED"
         );
         assert_eq!(
-            code(applied.complete_step(3, &scope(), 1, "u", "k2", "done", None)),
+            code(applied.complete_step(StepArgs {
+                expected_revision: 3,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_TERMINATED"
         );
         assert_eq!(
@@ -1427,7 +1649,15 @@ mod tests {
         assert_eq!(reacquired.revision(), 3);
         assert_eq!(reacquired.lease_generation(), 2);
         assert_eq!(
-            code(reacquired.complete_step(3, &scope(), 1, "t", "k1", "done", None)),
+            code(reacquired.complete_step(StepArgs {
+                expected_revision: 3,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_LEASE_FENCED"
         );
         assert_eq!(
@@ -1437,38 +1667,191 @@ mod tests {
     }
 
     #[test]
+    fn release_replay_with_stale_revision_is_idempotent() {
+        let released = running().release_lease(1, &scope(), 1).unwrap();
+        assert_eq!(released.release_lease(1, &scope(), 1).unwrap(), released);
+        assert_eq!(released.release_lease(0, &scope(), 1).unwrap(), released);
+        assert_eq!(
+            code(released.release_lease(1, &scope(), 9)),
+            "GRAPH_CHECKPOINT_LEASE_FENCED"
+        );
+        assert_eq!(
+            code(running().release_lease(9, &scope(), 1)),
+            "GRAPH_CHECKPOINT_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
     fn resume_after_restart_keeps_completed_steps_without_replay() {
         let crashed = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
-        let resumed = crashed.resume().unwrap();
+        assert_eq!(
+            code(crashed.resume()),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        let resumed = crashed.release_lease(2, &scope(), 1).unwrap().resume().unwrap();
         assert_eq!(resumed.status(), CheckpointStatus::Waiting);
-        assert_eq!(resumed.revision(), 2);
+        assert_eq!(resumed.revision(), 3);
         assert_eq!(resumed.lease_generation(), 1);
         assert_eq!(resumed.current_node(), Some("u"));
         assert_eq!(resumed.step_output("t"), Some("done"));
         assert_eq!(resumed.resume().unwrap(), resumed);
-        let reacquired = resumed.acquire_lease(2, &scope()).unwrap();
+        let reacquired = resumed.acquire_lease(3, &scope()).unwrap();
         assert_eq!(reacquired.lease_generation(), 2);
-        assert_eq!(reacquired.revision(), 3);
+        assert_eq!(reacquired.revision(), 4);
         let replayed = reacquired
-            .complete_step(0, &scope(), 2, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 0,
+                scope: &scope(),
+                lease_generation: 2,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
         assert_eq!(replayed, reacquired);
         assert_eq!(replayed.steps().len(), 1);
         let next = replayed
-            .complete_step(3, &scope(), 2, "u", "k2", "done", None)
+            .complete_step(StepArgs {
+                expected_revision: 4,
+                scope: &scope(),
+                lease_generation: 2,
+                node_id: "u",
+                key: "k2",
+                output: "done",
+                next_node: None,
+            })
             .unwrap();
-        assert_eq!(next.revision(), 4);
+        assert_eq!(next.revision(), 5);
         assert_eq!(next.steps().len(), 2);
         assert_eq!(
-            code(reacquired.complete_step(3, &scope(), 1, "u", "k2", "done", None)),
+            code(reacquired.complete_step(StepArgs {
+                expected_revision: 4,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "done",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_LEASE_FENCED"
         );
     }
 
     #[test]
-    fn parse_round_trips_waiting_and_finished_and_normalizes_running() {
+    fn durable_release_then_acquire_retains_resolved_and_denies_unresolved_resume() {
+        let crashed = running()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
+            .unwrap();
+        let released = crashed.release_lease(2, &scope(), 1).unwrap();
+        let durable = CheckpointState::parse(&released.encode().unwrap()).unwrap();
+        assert_eq!(durable, released);
+        assert_eq!(durable.step_output("t"), Some("done"));
+        assert_eq!(durable.current_node(), Some("u"));
+        let reacquired = durable.acquire_lease(3, &scope()).unwrap();
+        assert_eq!(reacquired.status(), CheckpointStatus::Running);
+        assert_eq!(reacquired.revision(), 4);
+        assert_eq!(reacquired.lease_generation(), 2);
+        assert_eq!(reacquired.steps().len(), 1);
+        assert_eq!(reacquired.step_output("t"), Some("done"));
+        assert_eq!(reacquired.current_node(), Some("u"));
+        assert!(released.preserves_history_of(&crashed));
+        assert!(reacquired.preserves_history_of(&crashed));
+        assert!(reacquired.preserves_history_of(&released));
+        assert_eq!(
+            code(reacquired.resume()),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        assert_eq!(
+            code(reacquired.resume_for(&document())),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        let settled = running()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None,
+            })
+            .unwrap();
+        let settled_released = settled.release_lease(2, &scope(), 1).unwrap();
+        let settled_durable =
+            CheckpointState::parse(&settled_released.encode().unwrap()).unwrap();
+        assert_eq!(settled_durable, settled_released);
+        let settled_reacquired = settled_durable.acquire_lease(3, &scope()).unwrap();
+        assert_eq!(settled_reacquired.step_output("t"), Some("done"));
+        assert_eq!(settled_reacquired.current_node(), None);
+        let settled_resumed = settled_reacquired.resume().unwrap();
+        assert_eq!(settled_resumed.status(), CheckpointStatus::Waiting);
+        assert_eq!(settled_resumed.step_output("t"), Some("done"));
+        assert!(settled_reacquired.preserves_history_of(&settled));
+        assert!(settled_resumed.preserves_history_of(&settled));
+    }
+
+    #[test]
+    fn resume_rejects_pending_step_until_outcome_reconciled() {
+        assert_eq!(
+            code(running().resume()),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        assert_eq!(
+            code(running().resume_for(&document())),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        let persisted = CheckpointState::parse(&running().encode().unwrap()).unwrap();
+        assert_eq!(persisted, running());
+        assert_eq!(persisted.status(), CheckpointStatus::Running);
+        assert_eq!(
+            code(persisted.resume()),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
+        assert_eq!(
+            persisted.release_lease(1, &scope(), 1).unwrap().status(),
+            CheckpointStatus::Waiting
+        );
+        let mut demoted = running();
+        demoted.status = CheckpointStatus::Waiting;
+        assert!(!demoted.preserves_history_of(&running()));
+        let settled = running()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None,
+            })
+            .unwrap();
+        assert_eq!(settled.resume().unwrap().status(), CheckpointStatus::Waiting);
+        let released = running().release_lease(1, &scope(), 1).unwrap();
+        assert_eq!(released.resume().unwrap(), released);
+        assert_eq!(waiting().resume().unwrap(), waiting());
+    }
+
+    #[test]
+    fn parse_round_trips_waiting_and_finished_and_preserves_running() {
         let waiting_state = waiting()
             .acquire_lease(0, &scope())
             .unwrap()
@@ -1483,10 +1866,26 @@ mod tests {
             CheckpointState::parse(&finished.encode().unwrap()).unwrap(),
             finished
         );
-        let parsed = CheckpointState::parse(&running().encode().unwrap()).unwrap();
-        assert_eq!(parsed.status(), CheckpointStatus::Waiting);
-        assert_eq!(parsed, running().resume().unwrap());
-        assert_eq!(parsed.revision(), 1);
+        assert_eq!(
+            CheckpointState::parse(&running().encode().unwrap()).unwrap(),
+            running()
+        );
+        let idle = running()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None,
+            })
+            .unwrap();
+        let parsed = CheckpointState::parse(&idle.encode().unwrap()).unwrap();
+        assert_eq!(parsed.status(), CheckpointStatus::Running);
+        assert_eq!(parsed, idle);
+        assert_eq!(parsed.resume().unwrap(), idle.resume().unwrap());
+        assert_eq!(parsed.revision(), 2);
         assert_eq!(parsed.lease_generation(), 1);
     }
 
@@ -1617,16 +2016,40 @@ mod tests {
     fn complete_step_rejects_oversized_and_nul_output() {
         let oversized = "x".repeat(MAX_OUTPUT_CHARS + 1);
         assert_eq!(
-            code(running().complete_step(1, &scope(), 1, "t", "k1", &oversized, None)),
+            code(running().complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: &oversized,
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_OUTPUT_INVALID"
         );
         assert_eq!(
-            code(running().complete_step(1, &scope(), 1, "t", "k1", "a\0b", None)),
+            code(running().complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "a\0b",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_OUTPUT_INVALID"
         );
         let exact = "x".repeat(MAX_OUTPUT_CHARS);
         let state = running()
-            .complete_step(1, &scope(), 1, "t", "k1", &exact, None)
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: &exact,
+                next_node: None,
+            })
             .unwrap();
         assert_eq!(state.step_output("t").unwrap().len(), MAX_OUTPUT_CHARS);
     }
@@ -1637,20 +2060,28 @@ mod tests {
         let mut state = running();
         for index in 0..16 {
             state = state
-                .complete_step(
-                    state.revision(),
-                    &scope(),
-                    1,
-                    &format!("n{index:02}"),
-                    &format!("k{index}"),
-                    &block,
-                    Some("z"),
-                )
+                .complete_step(StepArgs {
+                    expected_revision: state.revision(),
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: &format!("n{index:02}"),
+                    key: &format!("k{index}"),
+                    output: &block,
+                    next_node: Some("z"),
+                })
                 .unwrap();
         }
         assert_eq!(state.steps().len(), 16);
         assert_eq!(
-            code(state.complete_step(17, &scope(), 1, "n16", "k16", &block, None)),
+            code(state.complete_step(StepArgs {
+                expected_revision: 17,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "n16",
+                key: "k16",
+                output: &block,
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_OUTPUT_INVALID"
         );
     }
@@ -1660,19 +2091,27 @@ mod tests {
         let mut state = running();
         for index in 0..MAX_STEPS {
             state = state
-                .complete_step(
-                    state.revision(),
-                    &scope(),
-                    1,
-                    &format!("n{index:03}"),
-                    &format!("k{index}"),
-                    "",
-                    None,
-                )
+                .complete_step(StepArgs {
+                    expected_revision: state.revision(),
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: &format!("n{index:03}"),
+                    key: &format!("k{index}"),
+                    output: "",
+                    next_node: None,
+                })
                 .unwrap();
         }
         assert_eq!(
-            code(state.complete_step(513, &scope(), 1, "z9", "k-last", "", None)),
+            code(state.complete_step(StepArgs {
+                expected_revision: 513,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "z9",
+                key: "k-last",
+                output: "",
+                next_node: None
+            })),
             "GRAPH_CHECKPOINT_LIMIT_INVALID"
         );
     }
@@ -1787,7 +2226,8 @@ mod tests {
             .unwrap()
             .advance_loop(2, &scope(), 1, "loop-1", "a1")
             .unwrap();
-        let parsed = CheckpointState::parse(&stepped.encode().unwrap()).unwrap();
+        let released = stepped.release_lease(3, &scope(), 1).unwrap();
+        let parsed = CheckpointState::parse(&released.encode().unwrap()).unwrap();
         assert_eq!(parsed.status(), CheckpointStatus::Waiting);
         assert_eq!(parsed.loop_state("loop-1").unwrap().iteration(), 1);
         assert_eq!(parsed.loop_state("loop-1").unwrap().remaining(), 2);
@@ -1814,9 +2254,18 @@ mod tests {
     #[test]
     fn unicode_output_round_trips_through_persisted_state() {
         let state = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "héllo→✓", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "héllo→✓",
+                next_node: Some("u"),
+            })
             .unwrap();
-        let parsed = CheckpointState::parse(&state.encode().unwrap()).unwrap();
+        let released = state.release_lease(2, &scope(), 1).unwrap();
+        let parsed = CheckpointState::parse(&released.encode().unwrap()).unwrap();
         assert_eq!(parsed.status(), CheckpointStatus::Waiting);
         assert_eq!(parsed.step_output("t"), Some("héllo→✓"));
         assert_eq!(parsed.current_node(), Some("u"));
@@ -1825,48 +2274,98 @@ mod tests {
     #[test]
     fn parse_unsorted_migrated_receipts_keep_replay_identity_and_history() {
         let mut state = running()
-            .complete_step(1, &scope(), 1, "u", "k2", "out-u", Some("t"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "out-u",
+                next_node: Some("t"),
+            })
             .unwrap();
         state = state
-            .complete_step(2, &scope(), 1, "t", "k1", "out-t", Some("v"))
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "out-t",
+                next_node: Some("v"),
+            })
             .unwrap();
-        let canonical = state.resume().unwrap();
+        let canonical = state.release_lease(3, &scope(), 1).unwrap();
         let mut value: serde_json::Value =
-            serde_json::from_str(&state.encode().unwrap()).unwrap();
+            serde_json::from_str(&canonical.encode().unwrap()).unwrap();
         value["steps"].as_array_mut().unwrap().reverse();
         let parsed = CheckpointState::parse(&value.to_string()).unwrap();
         assert_eq!(parsed, canonical);
         assert_eq!(parsed.encode().unwrap(), canonical.encode().unwrap());
         assert_eq!(parsed.steps().len(), 2);
-        assert!(canonical
-            .steps()
-            .iter()
-            .all(|step| parsed.steps().contains(step)));
+        assert!(
+            canonical
+                .steps()
+                .iter()
+                .all(|step| parsed.steps().contains(step))
+        );
         assert_eq!(parsed.steps()[0].node_id(), "t");
         assert_eq!(parsed.steps()[0].key(), "k1");
         assert_eq!(parsed.steps()[0].output(), "out-t");
         assert_eq!(parsed.steps()[1].node_id(), "u");
         assert_eq!(parsed.steps()[1].key(), "k2");
         assert_eq!(parsed.steps()[1].output(), "out-u");
-        let leased = parsed.acquire_lease(3, &scope()).unwrap();
+        let leased = parsed.acquire_lease(4, &scope()).unwrap();
         assert_eq!(
             leased
-                .complete_step(0, &scope(), 2, "t", "k1", "out-t", Some("v"))
+                .complete_step(StepArgs {
+                    expected_revision: 0,
+                    scope: &scope(),
+                    lease_generation: 2,
+                    node_id: "t",
+                    key: "k1",
+                    output: "out-t",
+                    next_node: Some("v")
+                })
                 .unwrap(),
             leased
         );
         assert_eq!(
             leased
-                .complete_step(0, &scope(), 2, "u", "k2", "out-u", Some("t"))
+                .complete_step(StepArgs {
+                    expected_revision: 0,
+                    scope: &scope(),
+                    lease_generation: 2,
+                    node_id: "u",
+                    key: "k2",
+                    output: "out-u",
+                    next_node: Some("t")
+                })
                 .unwrap(),
             leased
         );
         assert_eq!(
-            code(leased.complete_step(4, &scope(), 2, "t", "k1", "tampered", Some("v"))),
+            code(leased.complete_step(StepArgs {
+                expected_revision: 5,
+                scope: &scope(),
+                lease_generation: 2,
+                node_id: "t",
+                key: "k1",
+                output: "tampered",
+                next_node: Some("v")
+            })),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
         assert_eq!(
-            code(leased.complete_step(4, &scope(), 2, "u", "k1", "out-u", Some("t"))),
+            code(leased.complete_step(StepArgs {
+                expected_revision: 5,
+                scope: &scope(),
+                lease_generation: 2,
+                node_id: "u",
+                key: "k1",
+                output: "out-u",
+                next_node: Some("t")
+            })),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
         let mut duplicated = value;
@@ -1946,7 +2445,16 @@ mod tests {
         let state = subflow_running();
         assert_eq!(
             code(state.complete_step_for(
-                &document, 1, &scope(), 1, "sub", "k1", "done", Some("e")
+                &document,
+                StepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    output: "done",
+                    next_node: Some("e")
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
@@ -1956,7 +2464,18 @@ mod tests {
         );
         let proof = subflow_proof(&document, "done");
         let done = state
-            .complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
+            .complete_subflow_step(
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("e"),
+                },
+            )
             .unwrap();
         assert_eq!(done.revision(), 2);
         assert_eq!(done.current_node(), Some("e"));
@@ -1965,8 +2484,19 @@ mod tests {
         assert_eq!(done.step_output("sub"), Some(stored.as_str()));
         assert_ne!(done.step_output("sub"), Some("done"));
         assert_eq!(
-            done.complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
-                .unwrap(),
+            done.complete_subflow_step(
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("e")
+                }
+            )
+            .unwrap(),
             done
         );
         let finished = done.finish_for(&document, 2, &scope(), 1, "fin").unwrap();
@@ -1981,13 +2511,31 @@ mod tests {
         let proof = subflow_proof(&document, "done");
         assert_eq!(
             code(state.complete_subflow_step(
-                &document, 1, &scope(), 1, "e", "k1", &proof, None
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "e",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: None
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
         assert_eq!(
             code(state.complete_subflow_step(
-                &document, 1, &scope(), 1, "ghost", "k1", &proof, None
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "ghost",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: None
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
@@ -1998,7 +2546,16 @@ mod tests {
             .unwrap();
         assert_eq!(
             code(elsewhere.complete_subflow_step(
-                &document, 1, &scope(), 1, "sub", "k1", &proof, None
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: None
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
@@ -2006,13 +2563,31 @@ mod tests {
         changed.schema_version = GRAPH_SCHEMA_VERSION + 1;
         assert_eq!(
             code(state.complete_subflow_step(
-                &changed, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+                &changed,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("e")
+                }
             )),
             "GRAPH_CHECKPOINT_PIN_MISMATCH"
         );
         assert_eq!(
             code(state.complete_step_for(
-                &changed, 1, &scope(), 1, "sub", "k1", "done", Some("e")
+                &changed,
+                StepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    output: "done",
+                    next_node: Some("e")
+                }
             )),
             "GRAPH_CHECKPOINT_PIN_MISMATCH"
         );
@@ -2044,7 +2619,16 @@ mod tests {
             let proof = SubflowProof::new(drifted, "done").unwrap();
             assert_eq!(
                 code(state.complete_subflow_step(
-                    &document, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+                    &document,
+                    SubflowStepArgs {
+                        expected_revision: 1,
+                        scope: &scope(),
+                        lease_generation: 1,
+                        node_id: "sub",
+                        key: "k1",
+                        proof: &proof,
+                        next_node: Some("e")
+                    }
                 )),
                 "GRAPH_CHECKPOINT_PIN_MISMATCH"
             );
@@ -2057,13 +2641,22 @@ mod tests {
             .find(|node| node.id == "sub")
             .unwrap()
             .config = Some(serde_json::json!({
-                "workflowId": "w-child",
-                "version": 1,
-                "digest": "b".repeat(64),
-            }));
+            "workflowId": "w-child",
+            "version": 1,
+            "digest": "b".repeat(64),
+        }));
         assert_eq!(
             code(state.complete_subflow_step(
-                &drifted_document, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+                &drifted_document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("e")
+                }
             )),
             "GRAPH_CHECKPOINT_PIN_MISMATCH"
         );
@@ -2076,7 +2669,16 @@ mod tests {
             .config = None;
         assert_eq!(
             code(state.complete_subflow_step(
-                &unpinned, 1, &scope(), 1, "sub", "k1", &proof, Some("e")
+                &unpinned,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("e")
+                }
             )),
             "GRAPH_CHECKPOINT_PIN_MISMATCH"
         );
@@ -2089,35 +2691,93 @@ mod tests {
         let state = running();
         assert_eq!(
             code(state.complete_step_for(
-                &document, 1, &scope(), 1, "e", "k1", "done", None
+                &document,
+                StepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "e",
+                    key: "k1",
+                    output: "done",
+                    next_node: None
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
         assert_eq!(
             code(state.complete_step_for(
-                &document, 1, &scope(), 1, "ghost", "k1", "done", None
+                &document,
+                StepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "ghost",
+                    key: "k1",
+                    output: "done",
+                    next_node: None
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
         assert_eq!(
             code(state.complete_step_for(
-                &document, 1, &scope(), 1, "t", "k1", "done", Some("ghost")
+                &document,
+                StepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "t",
+                    key: "k1",
+                    output: "done",
+                    next_node: Some("ghost")
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
         let done = state
-            .complete_step_for(&document, 1, &scope(), 1, "t", "k1", "done", Some("e"))
+            .complete_step_for(
+                &document,
+                StepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "t",
+                    key: "k1",
+                    output: "done",
+                    next_node: Some("e"),
+                },
+            )
             .unwrap();
         assert_eq!(done.revision(), 2);
         assert_eq!(done.current_node(), Some("e"));
         assert_eq!(
-            done.complete_step_for(&document, 1, &scope(), 1, "t", "k1", "done", Some("e"))
-                .unwrap(),
+            done.complete_step_for(
+                &document,
+                StepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "t",
+                    key: "k1",
+                    output: "done",
+                    next_node: Some("e")
+                }
+            )
+            .unwrap(),
             done
         );
         assert_eq!(
             code(done.complete_step_for(
-                &document, 2, &scope(), 1, "t", "k2", "done", Some("e")
+                &document,
+                StepArgs {
+                    expected_revision: 2,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "t",
+                    key: "k2",
+                    output: "done",
+                    next_node: Some("e")
+                }
             )),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
@@ -2129,22 +2789,62 @@ mod tests {
         let state = subflow_running();
         let proof = subflow_proof(&document, "done");
         let done = state
-            .complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
+            .complete_subflow_step(
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("e"),
+                },
+            )
             .unwrap();
         assert_eq!(
-            done.complete_subflow_step(&document, 1, &scope(), 1, "sub", "k1", &proof, Some("e"))
-                .unwrap(),
+            done.complete_subflow_step(
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 1,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("e")
+                }
+            )
+            .unwrap(),
             done
         );
         assert_eq!(
             code(done.complete_subflow_step(
-                &document, 2, &scope(), 1, "sub", "k2", &proof, Some("e")
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 2,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k2",
+                    proof: &proof,
+                    next_node: Some("e")
+                }
             )),
             "GRAPH_CHECKPOINT_REVISION_CONFLICT"
         );
         assert_eq!(
             code(done.complete_subflow_step(
-                &document, 2, &scope(), 1, "sub", "k1", &proof, Some("ghost")
+                &document,
+                SubflowStepArgs {
+                    expected_revision: 2,
+                    scope: &scope(),
+                    lease_generation: 1,
+                    node_id: "sub",
+                    key: "k1",
+                    proof: &proof,
+                    next_node: Some("ghost")
+                }
             )),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
@@ -2158,24 +2858,50 @@ mod tests {
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
         let ghost_current = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("ghost"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("ghost"),
+            })
             .unwrap();
         assert_eq!(
             code(ghost_current.finish_for(&document, 2, &scope(), 1, "fin")),
             "GRAPH_CHECKPOINT_INPUT_INVALID"
         );
         let at_end = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("e"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("e"),
+            })
             .unwrap();
         let finished = at_end.finish_for(&document, 2, &scope(), 1, "fin").unwrap();
         assert!(finished.is_finished());
         let cleared = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", None)
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: None,
+            })
             .unwrap();
-        assert!(cleared
-            .finish_for(&document, 2, &scope(), 1, "fin")
-            .unwrap()
-            .is_finished());
+        assert!(
+            cleared
+                .finish_for(&document, 2, &scope(), 1, "fin")
+                .unwrap()
+                .is_finished()
+        );
     }
 
     #[test]
@@ -2204,16 +2930,24 @@ mod tests {
     #[test]
     fn restore_rejects_revision_below_recorded_progress() {
         let applied = running()
-            .complete_step(1, &scope(), 1, "t", "k1", "done", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "done",
+                next_node: Some("u"),
+            })
             .unwrap();
         assert_eq!(applied.revision(), 2);
-        applied.resume().unwrap();
+        assert_eq!(
+            code(applied.resume()),
+            "GRAPH_CHECKPOINT_RECONCILIATION_REQUIRED"
+        );
         let mut rolled_back = applied.clone();
         rolled_back.revision = 0;
-        assert_eq!(
-            code(rolled_back.resume()),
-            "GRAPH_CHECKPOINT_STATE_INVALID"
-        );
+        assert_eq!(code(rolled_back.resume()), "GRAPH_CHECKPOINT_STATE_INVALID");
         let tampered = applied
             .encode()
             .unwrap()
@@ -2235,23 +2969,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn restore_rejects_missing_pending_node_without_completed_step() {
+        let waiting_missing = waiting()
+            .encode()
+            .unwrap()
+            .replace("\"currentNode\":\"t\"", "\"currentNode\":null");
+        assert_eq!(
+            code(CheckpointState::parse(&waiting_missing)),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+        let running_missing = running()
+            .encode()
+            .unwrap()
+            .replace("\"currentNode\":\"t\"", "\"currentNode\":null");
+        assert_eq!(
+            code(CheckpointState::parse(&running_missing)),
+            "GRAPH_CHECKPOINT_STATE_INVALID"
+        );
+        let mut missing = waiting();
+        missing.current_node = None;
+        assert_eq!(code(missing.resume()), "GRAPH_CHECKPOINT_STATE_INVALID");
+    }
+
     fn history_pair() -> (CheckpointState, CheckpointState) {
         let prior = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
         let mut next = prior
-            .complete_step(2, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "o1",
+                next_node: Some("u"),
+            })
             .unwrap();
         next = next.advance_loop(3, &scope(), 1, "loop-1", "lk1").unwrap();
         next = next.add_loop(4, &scope(), 1, "loop-2", 2).unwrap();
         next = next.advance_loop(5, &scope(), 1, "loop-2", "lk2").unwrap();
         next = next
-            .complete_step(6, &scope(), 1, "u", "k2", "o2", Some("e"))
+            .complete_step(StepArgs {
+                expected_revision: 6,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "o2",
+                next_node: Some("e"),
+            })
             .unwrap();
         (prior, next)
     }
 
     fn tampered(state: &CheckpointState, edit: impl Fn(&mut serde_json::Value)) -> CheckpointState {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&state.encode().unwrap()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&state.encode().unwrap()).unwrap();
+        if state.status() == CheckpointStatus::Running && state.current_node().is_some() {
+            value["status"] = serde_json::Value::from("waiting");
+        }
         edit(&mut value);
         CheckpointState::parse(&value.to_string()).unwrap()
     }
@@ -2262,7 +3037,7 @@ mod tests {
         assert!(next.preserves_history_of(&prior));
         assert!(prior.preserves_history_of(&prior));
         assert!(!prior.preserves_history_of(&next));
-        let resumed = next.resume().unwrap();
+        let resumed = next.release_lease(7, &scope(), 1).unwrap().resume().unwrap();
         assert!(resumed.preserves_history_of(&prior));
     }
 
@@ -2275,7 +3050,15 @@ mod tests {
         });
         let leased = migrated.acquire_lease(3, &scope()).unwrap();
         let next = leased
-            .complete_step(4, &scope(), 2, "t", "k1", "o1", Some("e"))
+            .complete_step(StepArgs {
+                expected_revision: 4,
+                scope: &scope(),
+                lease_generation: 2,
+                node_id: "t",
+                key: "k1",
+                output: "o1",
+                next_node: Some("e"),
+            })
             .unwrap();
         assert_eq!(next.pin().graph_revision(), 8);
         assert!(next.preserves_history_of(&prior));
@@ -2286,13 +3069,29 @@ mod tests {
         let prior = running()
             .add_loop(1, &scope(), 1, "loop-1", 3)
             .unwrap()
-            .complete_step(2, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 2,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "o1",
+                next_node: Some("u"),
+            })
             .unwrap();
         let mut next = prior.advance_loop(3, &scope(), 1, "loop-1", "lk1").unwrap();
         next = next.add_loop(4, &scope(), 1, "loop-2", 2).unwrap();
         next = next.advance_loop(5, &scope(), 1, "loop-2", "lk2").unwrap();
         next = next
-            .complete_step(6, &scope(), 1, "u", "k2", "o2", Some("e"))
+            .complete_step(StepArgs {
+                expected_revision: 6,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "o2",
+                next_node: Some("e"),
+            })
             .unwrap();
         let dropped_step = tampered(&next, |value| {
             value["steps"]
@@ -2351,9 +3150,10 @@ mod tests {
         assert!(!low_next.preserves_history_of(&high_prior));
         let same_revision_step = tampered(&prior, |value| {
             value["currentNode"] = serde_json::Value::from("u");
-            value["steps"].as_array_mut().unwrap().push(
-                serde_json::json!({"nodeId": "t", "key": "k1", "output": "o1"}),
-            );
+            value["steps"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"nodeId": "t", "key": "k1", "output": "o1"}));
         });
         assert!(!same_revision_step.preserves_history_of(&prior));
     }
@@ -2362,7 +3162,9 @@ mod tests {
     fn preserves_history_accepts_loop_completion_and_exhaustion_only() {
         let added = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
         let active = added.advance_loop(2, &scope(), 1, "loop-1", "lk1").unwrap();
-        let completed = active.complete_loop(3, &scope(), 1, "loop-1", "lk2").unwrap();
+        let completed = active
+            .complete_loop(3, &scope(), 1, "loop-1", "lk2")
+            .unwrap();
         assert!(completed.preserves_history_of(&active));
         assert!(completed.preserves_history_of(&completed));
         let mutated_completed = tampered(&completed, |value| {
@@ -2390,10 +3192,7 @@ mod tests {
     fn preserves_history_finished_prior_requires_exact_state() {
         let (prior, next) = {
             let pair = history_pair();
-            let finished = pair
-                .1
-                .finish(7, &scope(), 1, "fin")
-                .unwrap();
+            let finished = pair.1.finish(7, &scope(), 1, "fin").unwrap();
             (pair.0, finished)
         };
         assert!(next.preserves_history_of(&prior));
@@ -2409,7 +3208,15 @@ mod tests {
         let prior = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
         let stepped = prior.advance_loop(2, &scope(), 1, "loop-1", "lk1").unwrap();
         let next = stepped
-            .complete_step(3, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 3,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "o1",
+                next_node: Some("u"),
+            })
             .unwrap();
         assert!(next.preserves_history_of(&prior));
         let released = next.release_lease(4, &scope(), 1).unwrap();
@@ -2423,7 +3230,13 @@ mod tests {
         let mut grown = base.add_loop(1, &scope(), 1, "loop-9", 9).unwrap();
         for index in 0..5 {
             grown = grown
-                .advance_loop(grown.revision(), &scope(), 1, "loop-9", &format!("k{index}"))
+                .advance_loop(
+                    grown.revision(),
+                    &scope(),
+                    1,
+                    "loop-9",
+                    &format!("k{index}"),
+                )
                 .unwrap();
         }
         assert!(grown.preserves_history_of(&base));
@@ -2434,7 +3247,15 @@ mod tests {
         let prior = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
         let stepped = prior.advance_loop(2, &scope(), 1, "loop-1", "lk1").unwrap();
         let next = stepped
-            .complete_step(3, &scope(), 1, "t", "k1", "o1", Some("u"))
+            .complete_step(StepArgs {
+                expected_revision: 3,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "o1",
+                next_node: Some("u"),
+            })
             .unwrap();
         let double_spent = tampered(&next, |value| {
             value["revision"] = serde_json::Value::from(3);
@@ -2448,9 +3269,7 @@ mod tests {
             value["revision"] = serde_json::Value::from(3);
         });
         assert!(!loop_jump.preserves_history_of(&prior));
-        let two_loops = prior
-            .add_loop(2, &scope(), 1, "loop-2", 3)
-            .unwrap();
+        let two_loops = prior.add_loop(2, &scope(), 1, "loop-2", 3).unwrap();
         let both_advanced = tampered(&two_loops, |value| {
             for entry in value["loops"].as_array_mut().unwrap().iter_mut() {
                 entry["iteration"] = serde_json::Value::from(1);
@@ -2466,19 +3285,23 @@ mod tests {
             value["revision"] = serde_json::Value::from(1);
         });
         assert!(!leased.preserves_history_of(&waiting()));
-        let forged_new = tampered(&running(), |value| {
-            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
+        let forged_new =
+            tampered(&running(), |value| {
+                value["loops"].as_array_mut().unwrap().push(serde_json::json!({
                 "version": 1, "loopId": "loop-9", "iteration": 5, "limit": 9,
                 "revision": 5, "status": "active", "lastKey": "k9", "lastOperation": "advance"
             }));
-            value["revision"] = serde_json::Value::from(6);
-        });
+                value["revision"] = serde_json::Value::from(6);
+            });
         assert!(!forged_new.preserves_history_of(&running()));
         let forged_same_revision = tampered(&prior, |value| {
-            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
-                "version": 1, "loopId": "loop-2", "iteration": 0, "limit": 3,
-                "revision": 0, "status": "active", "lastKey": null, "lastOperation": null
-            }));
+            value["loops"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "version": 1, "loopId": "loop-2", "iteration": 0, "limit": 3,
+                    "revision": 0, "status": "active", "lastKey": null, "lastOperation": null
+                }));
         });
         assert!(!forged_same_revision.preserves_history_of(&prior));
         let mut forged_finished = waiting();
@@ -2498,18 +3321,24 @@ mod tests {
         forged_running.revision = 3;
         assert!(!forged_running.preserves_history_of(&waiting_lease));
         let forged_completed = tampered(&running(), |value| {
-            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
-                "version": 1, "loopId": "loop-9", "iteration": 0, "limit": 3,
-                "revision": 0, "status": "completed", "lastKey": null, "lastOperation": null
-            }));
+            value["loops"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "version": 1, "loopId": "loop-9", "iteration": 0, "limit": 3,
+                    "revision": 0, "status": "completed", "lastKey": null, "lastOperation": null
+                }));
             value["revision"] = serde_json::Value::from(2);
         });
         assert!(!forged_completed.preserves_history_of(&running()));
         let forged_exhausted = tampered(&running(), |value| {
-            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
-                "version": 1, "loopId": "loop-9", "iteration": 0, "limit": 3,
-                "revision": 0, "status": "exhausted", "lastKey": null, "lastOperation": null
-            }));
+            value["loops"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "version": 1, "loopId": "loop-9", "iteration": 0, "limit": 3,
+                    "revision": 0, "status": "exhausted", "lastKey": null, "lastOperation": null
+                }));
             value["revision"] = serde_json::Value::from(2);
         });
         assert!(!forged_exhausted.preserves_history_of(&running()));
@@ -2525,5 +3354,144 @@ mod tests {
             .complete_loop(2, &scope(), 1, "loop-9", "ck1")
             .unwrap();
         assert!(legit_completed.preserves_history_of(&running()));
+    }
+
+    #[test]
+    fn preserves_history_rejects_current_forgery_without_new_step() {
+        let base = running().add_loop(1, &scope(), 1, "loop-1", 3).unwrap();
+        let forged_current = tampered(&base, |value| {
+            value["currentNode"] = serde_json::Value::from("u");
+            value["revision"] = serde_json::Value::from(3);
+        });
+        assert!(!forged_current.preserves_history_of(&base));
+        let legit_finished = waiting()
+            .acquire_lease(0, &scope())
+            .unwrap()
+            .finish(1, &scope(), 1, "fin")
+            .unwrap();
+        assert!(legit_finished.preserves_history_of(&waiting()));
+        let forged_finished = tampered(&legit_finished, |value| {
+            value["currentNode"] = serde_json::Value::from("t");
+        });
+        assert!(!forged_finished.preserves_history_of(&waiting()));
+    }
+
+    #[test]
+    fn preserves_history_rejects_terminal_revival_and_sessionless_effects() {
+        let finished = running().finish(1, &scope(), 1, "fin").unwrap();
+        let mut revived = finished.clone();
+        revived.status = CheckpointStatus::Waiting;
+        revived.finish_key = None;
+        revived.current_node = Some("u".to_owned());
+        assert!(!revived.preserves_history_of(&finished));
+        let mut revived_running = revived.clone();
+        revived_running.status = CheckpointStatus::Running;
+        revived_running.lease_generation = 2;
+        revived_running.revision = 3;
+        assert!(!revived_running.preserves_history_of(&finished));
+        assert!(finished.preserves_history_of(&finished));
+
+        let mut forged_step = waiting();
+        forged_step.steps = vec![receipt("t", "k1", "o1")];
+        forged_step.current_node = Some("u".to_owned());
+        forged_step.revision = 1;
+        assert!(!forged_step.preserves_history_of(&waiting()));
+        let legit = waiting()
+            .acquire_lease(0, &scope())
+            .unwrap()
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "o1",
+                next_node: Some("u"),
+            })
+            .unwrap()
+            .release_lease(2, &scope(), 1)
+            .unwrap();
+        assert!(legit.preserves_history_of(&waiting()));
+
+        let mut forged_pin = running();
+        forged_pin.pin.graph_revision = 8;
+        forged_pin.revision = 2;
+        assert!(!forged_pin.preserves_history_of(&running()));
+
+        let added = running().add_loop(1, &scope(), 1, "loop-1", 1).unwrap();
+        let completed_at_limit = tampered(&added, |value| {
+            value["loops"][0]["iteration"] = serde_json::Value::from(1);
+            value["loops"][0]["revision"] = serde_json::Value::from(2);
+            value["loops"][0]["status"] = serde_json::Value::from("completed");
+            value["loops"][0]["lastKey"] = serde_json::Value::from("ck1");
+            value["loops"][0]["lastOperation"] = serde_json::Value::from("complete");
+            value["revision"] = serde_json::Value::from(4);
+        });
+        assert!(!completed_at_limit.preserves_history_of(&added));
+        let forged_new_completed = tampered(&running(), |value| {
+            value["loops"].as_array_mut().unwrap().push(serde_json::json!({
+                "version": 1, "loopId": "loop-9", "iteration": 1, "limit": 1,
+                "revision": 2, "status": "completed", "lastKey": "ck9",
+                "lastOperation": "complete"
+            }));
+            value["revision"] = serde_json::Value::from(4);
+        });
+        assert!(!forged_new_completed.preserves_history_of(&running()));
+    }
+
+    #[test]
+    fn resume_rejects_finished_terminal_checkpoint() {
+        let finished = running().finish(1, &scope(), 1, "fin").unwrap();
+        assert_eq!(code(finished.resume()), "GRAPH_CHECKPOINT_TERMINATED");
+        assert_eq!(
+            code(finished.resume_for(&document())),
+            "GRAPH_CHECKPOINT_TERMINATED"
+        );
+        let parsed = CheckpointState::parse(&finished.encode().unwrap()).unwrap();
+        assert_eq!(code(parsed.resume()), "GRAPH_CHECKPOINT_TERMINATED");
+    }
+
+    #[test]
+    fn preserves_history_rejects_cursor_skip_past_pending_node() {
+        let prior = running();
+        let skipped = prior
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "o2",
+                next_node: Some("v"),
+            })
+            .unwrap();
+        assert_eq!(skipped.current_node(), Some("v"));
+        assert!(!skipped.preserves_history_of(&prior));
+        let settled_skipped = prior
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "u",
+                key: "k2",
+                output: "o2",
+                next_node: None,
+            })
+            .unwrap();
+        assert!(!settled_skipped.preserves_history_of(&prior));
+        let legit = prior
+            .complete_step(StepArgs {
+                expected_revision: 1,
+                scope: &scope(),
+                lease_generation: 1,
+                node_id: "t",
+                key: "k1",
+                output: "o1",
+                next_node: Some("u"),
+            })
+            .unwrap();
+        assert!(legit.preserves_history_of(&prior));
+        let finished = prior.finish(1, &scope(), 1, "fin").unwrap();
+        assert!(finished.preserves_history_of(&prior));
     }
 }

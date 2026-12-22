@@ -5,22 +5,25 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, UserId};
 use erpx_workflow_server::public::graph::GraphDocument;
+
 use erpx_workflow_server::public::graph_branch::{
     Branch, BranchPlan, ComparisonOperator, ConditionFieldPolicy, ConditionLimits, ConditionValue,
     GraphBranch, GraphBranchDecision, GraphBranchScope, GraphCondition, PgGraphBranchStore,
-};
-use erpx_workflow_server::public::graph_migration::{
-    GraphMigrationPersist, GraphMigrationScope, PgGraphMigrationStore, plan_migration,
-};
-use erpx_workflow_server::public::graph_revision::{
-    GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
 use erpx_workflow_server::public::graph_join::{
     GraphBranchStep, GraphBranchStepAppend, GraphJoin, GraphJoinFork, GraphJoinReceive,
     GraphJoinScope, PgGraphJoinStore,
 };
+use erpx_workflow_server::public::graph_migration::{
+    GraphMigrationPersist, GraphMigrationScope, PgGraphMigrationStore, plan_migration,
+};
+use erpx_workflow_server::public::graph_revision::ActivateArgs;
+use erpx_workflow_server::public::graph_revision::{
+    GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
+};
+use erpx_workflow_server::public::graph_run::RunCompleteStepArgs;
 use erpx_workflow_server::public::graph_run::{
-    GraphRun, GraphRunScope, PgGraphRunStore, branch_key,
+    CheckpointStatus, GraphRun, GraphRunScope, PgGraphRunStore, branch_key,
 };
 use sqlx::Connection;
 use std::path::Path;
@@ -148,14 +151,21 @@ async fn prepare(pool: &DatabasePool, run_key: &str) -> (GraphBranchScope, u64) 
             created_at: 100,
         };
         assert_eq!(
-            revisions
-                .insert_revision(&mut *tx, &revision)
-                .await
-                .unwrap(),
+            revisions.insert_revision(&mut tx, &revision).await.unwrap(),
             GraphRevisionInsert::Inserted
         );
         revisions
-            .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+            .activate(
+                &mut tx,
+                ActivateArgs {
+                    company: &company,
+                    product: "finance",
+                    workflow: "approve",
+                    target_version: 1,
+                    expected_pointer: 0,
+                    now: 100,
+                },
+            )
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -165,7 +175,7 @@ async fn prepare(pool: &DatabasePool, run_key: &str) -> (GraphBranchScope, u64) 
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         PgGraphRunStore::new()
-            .start(&mut *tx, &runs, "s", now)
+            .start(&mut tx, &runs, "s", now)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -175,7 +185,7 @@ async fn prepare(pool: &DatabasePool, run_key: &str) -> (GraphBranchScope, u64) 
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .acquire_lease(&mut *tx, &runs, OWNER, now, now + 600_000)
+            .acquire_lease(&mut tx, &runs, OWNER, now, now + 600_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -187,15 +197,17 @@ async fn prepare(pool: &DatabasePool, run_key: &str) -> (GraphBranchScope, u64) 
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
             .complete_step(
-                &mut *tx,
-                &runs,
-                OWNER,
-                leased.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some(NODE),
-                now,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &runs,
+                    owner_token: OWNER,
+                    expected_revision: leased.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some(NODE),
+                    now,
+                },
             )
             .await
             .unwrap();
@@ -221,7 +233,7 @@ async fn decide_attempt(
     let mut tx = connection.begin().await.unwrap();
     let result = PgGraphBranchStore::new()
         .decide(
-            &mut *tx,
+            &mut tx,
             scope,
             owner,
             branch_key,
@@ -254,7 +266,7 @@ async fn load_branch(
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let loaded = PgGraphBranchStore::new()
-        .load(&mut *tx, scope, branch_key)
+        .load(&mut tx, scope, branch_key)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -293,6 +305,36 @@ fn error_code<T: std::fmt::Debug>(result: Result<T, Error>) -> &'static str {
     }
 }
 
+async fn assert_running_rejected(
+    pool: &DatabasePool,
+    runs: &GraphRunScope,
+    before: &GraphRun,
+    old: &GraphDocument,
+    new: &GraphDocument,
+    revision: u64,
+    key: &str,
+) {
+    let checkpoint = &before.checkpoint;
+    assert_eq!(checkpoint.status(), CheckpointStatus::Running);
+    assert!(checkpoint.current_node().is_some());
+    match plan_migration(checkpoint, old, new, revision, key) {
+        Ok(_) => panic!("unexpected migration plan for unresolved checkpoint"),
+        Err(error) => assert_eq!(error.code, "GRAPH_MIGRATION_PENDING"),
+    }
+    let persisted = load_run(pool, runs).await;
+    assert_eq!(persisted.version, before.version);
+    assert_eq!(persisted.checkpoint.status(), CheckpointStatus::Running);
+    assert_eq!(persisted.checkpoint.revision(), checkpoint.revision());
+    assert_eq!(
+        persisted.checkpoint.current_node(),
+        checkpoint.current_node()
+    );
+    assert_eq!(
+        persisted.checkpoint.pin().graph_revision(),
+        checkpoint.pin().graph_revision()
+    );
+}
+
 #[tokio::test]
 async fn decide_persists_and_rehydrates_without_reevaluating() {
     fixture::with_database(2, |pool| async move {
@@ -318,7 +360,7 @@ async fn decide_persists_and_rehydrates_without_reevaluating() {
         assert_eq!(decided.winning_priority, 10);
         assert!(!decided.winning_fallback);
         assert_eq!(decided.base_revision, revision as i64);
-        assert_eq!(decided.lease_fence, 2);
+        assert_eq!(decided.lease_fence, 1);
         assert_eq!(decided.graph_version, 1);
         assert_eq!(decided.plan, standard_plan());
         let rehydrated = load_branch(&pool, &scope, KEY).await.unwrap();
@@ -549,7 +591,7 @@ async fn permissions_scope_lease_and_revision_are_always_checked() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             PgGraphRunStore::new()
-                .release_lease(&mut *tx, &run_scope(&scope), OWNER, now + 3_000)
+                .release_lease(&mut tx, &run_scope(&scope), OWNER, now + 3_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -584,7 +626,7 @@ async fn rollback_never_persists() {
             let mut tx = connection.begin().await.unwrap();
             PgGraphBranchStore::new()
                 .decide(
-                    &mut *tx,
+                    &mut tx,
                     &scope,
                     OWNER,
                     KEY,
@@ -641,7 +683,7 @@ async fn concurrent_decide_same_key_exactly_once() {
                 let mut tx = connection.begin().await.unwrap();
                 let result = PgGraphBranchStore::new()
                     .decide(
-                        &mut *tx,
+                        &mut tx,
                         &scope,
                         OWNER,
                         KEY,
@@ -711,15 +753,22 @@ async fn prepare_migrated(pool: &DatabasePool, run_key: &str) -> (GraphBranchSco
                 created_at: 100,
             };
             assert_eq!(
-                revisions
-                    .insert_revision(&mut *tx, &revision)
-                    .await
-                    .unwrap(),
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
         }
         revisions
-            .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+            .activate(
+                &mut tx,
+                ActivateArgs {
+                    company: &company,
+                    product: "finance",
+                    workflow: "approve",
+                    target_version: 1,
+                    expected_pointer: 0,
+                    now: 100,
+                },
+            )
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -729,7 +778,7 @@ async fn prepare_migrated(pool: &DatabasePool, run_key: &str) -> (GraphBranchSco
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         PgGraphRunStore::new()
-            .start(&mut *tx, &runs, "s", now)
+            .start(&mut tx, &runs, "s", now)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -739,7 +788,7 @@ async fn prepare_migrated(pool: &DatabasePool, run_key: &str) -> (GraphBranchSco
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .acquire_lease(&mut *tx, &runs, OWNER, now, now + 600_000)
+            .acquire_lease(&mut tx, &runs, OWNER, now, now + 600_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -751,44 +800,53 @@ async fn prepare_migrated(pool: &DatabasePool, run_key: &str) -> (GraphBranchSco
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
             .complete_step(
-                &mut *tx,
-                &runs,
-                OWNER,
-                leased.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some(NODE),
-                now,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &runs,
+                    owner_token: OWNER,
+                    expected_revision: leased.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some(NODE),
+                    now,
+                },
             )
             .await
             .unwrap();
         tx.commit().await.unwrap();
         run
     };
+    let old_doc = GraphDocument::parse(DOC).unwrap();
+    let new_doc = GraphDocument::parse(DOC_V2).unwrap();
+    let before = load_run(pool, &runs).await;
+    assert_eq!(before.checkpoint.revision(), stepped.checkpoint.revision());
+    assert_running_rejected(pool, &runs, &before, &old_doc, &new_doc, 2, "mig-1").await;
     let now = db_now(pool).await;
     let released = {
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .release_lease(&mut *tx, &runs, OWNER, now)
+            .release_lease(&mut tx, &runs, OWNER, now)
             .await
             .unwrap();
         tx.commit().await.unwrap();
         run
     };
+    assert_eq!(released.checkpoint.status(), CheckpointStatus::Waiting);
     assert_eq!(
-        stepped.checkpoint.revision(),
+        released.checkpoint.revision(),
+        stepped.checkpoint.revision() + 1
+    );
+    assert_eq!(released.checkpoint.current_node(), Some(NODE));
+    let persisted = load_run(pool, &runs).await;
+    assert_eq!(persisted.checkpoint.status(), CheckpointStatus::Waiting);
+    assert_eq!(
+        persisted.checkpoint.revision(),
         released.checkpoint.revision()
     );
-    let plan = plan_migration(
-        &released.checkpoint,
-        &GraphDocument::parse(DOC).unwrap(),
-        &GraphDocument::parse(DOC_V2).unwrap(),
-        2,
-        "mig-1",
-    )
-    .unwrap();
+    assert_eq!(persisted.checkpoint.current_node(), Some(NODE));
+    let plan = plan_migration(&persisted.checkpoint, &old_doc, &new_doc, 2, "mig-1").unwrap();
     let migration_scope = GraphMigrationScope {
         company: company.clone(),
         product: "finance".to_owned(),
@@ -801,7 +859,7 @@ async fn prepare_migrated(pool: &DatabasePool, run_key: &str) -> (GraphBranchSco
         let mut tx = connection.begin().await.unwrap();
         let (_, persisted) = PgGraphMigrationStore::new()
             .migrate(
-                &mut *tx,
+                &mut tx,
                 &migration_scope,
                 &plan,
                 &UserId::new("user-1").unwrap(),
@@ -816,7 +874,7 @@ async fn prepare_migrated(pool: &DatabasePool, run_key: &str) -> (GraphBranchSco
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .load(&mut *tx, &runs)
+            .load(&mut tx, &runs)
             .await
             .unwrap()
             .unwrap();
@@ -830,7 +888,7 @@ async fn prepare_migrated(pool: &DatabasePool, run_key: &str) -> (GraphBranchSco
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .acquire_lease(&mut *tx, &runs, OWNER, now, now + 600_000)
+            .acquire_lease(&mut tx, &runs, OWNER, now, now + 600_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -903,15 +961,17 @@ async fn replay_after_progress_and_lease_transfer() {
             let mut tx = connection.begin().await.unwrap();
             PgGraphRunStore::new()
                 .complete_step(
-                    &mut *tx,
-                    &runs,
-                    OWNER,
-                    revision,
-                    NODE,
-                    "k-c",
-                    "out-c",
-                    Some("a"),
-                    db_now(&pool).await,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &runs,
+                        owner_token: OWNER,
+                        expected_revision: revision,
+                        node_id: NODE,
+                        step_key: "k-c",
+                        output: "out-c",
+                        next_node: Some("a"),
+                        now: db_now(&pool).await,
+                    },
                 )
                 .await
                 .unwrap();
@@ -936,7 +996,7 @@ async fn replay_after_progress_and_lease_transfer() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             PgGraphRunStore::new()
-                .release_lease(&mut *tx, &runs, OWNER, db_now(&pool).await)
+                .release_lease(&mut tx, &runs, OWNER, db_now(&pool).await)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -946,7 +1006,7 @@ async fn replay_after_progress_and_lease_transfer() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             PgGraphRunStore::new()
-                .acquire_lease(&mut *tx, &runs, OTHER, now, now + 600_000)
+                .acquire_lease(&mut tx, &runs, OTHER, now, now + 600_000)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1007,7 +1067,10 @@ async fn replay_after_progress_and_lease_transfer() {
             db_now(&pool).await,
         )
         .await;
-        assert_eq!(error_code(former_stale_revision), "GRAPH_BRANCH_LEASE_STALE");
+        assert_eq!(
+            error_code(former_stale_revision),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
         let (replayed, outcome) = decide_attempt(
             &pool,
             &scope,
@@ -1117,7 +1180,7 @@ async fn replay_after_completion() {
             let mut tx = connection.begin().await.unwrap();
             let finished = PgGraphRunStore::new()
                 .finish(
-                    &mut *tx,
+                    &mut tx,
                     &runs,
                     OWNER,
                     revision,
@@ -1393,7 +1456,7 @@ async fn terminal_altered_key_replay_is_denied_without_new_row() {
             let mut tx = connection.begin().await.unwrap();
             let finished = PgGraphRunStore::new()
                 .finish(
-                    &mut *tx,
+                    &mut tx,
                     &runs,
                     OWNER,
                     revision,
@@ -1557,7 +1620,7 @@ async fn prepare_migrated_after_decide(
         };
         assert_eq!(
             PgGraphRevisionStore::new()
-                .insert_revision(&mut *tx, &revision)
+                .insert_revision(&mut tx, &revision)
                 .await
                 .unwrap(),
             GraphRevisionInsert::Inserted
@@ -1582,26 +1645,33 @@ async fn prepare_migrated_after_decide(
     .unwrap();
     assert_eq!(outcome, GraphBranchDecision::Decided);
     assert_eq!(decided.graph_version, 1);
+    let old_doc = GraphDocument::parse(DOC).unwrap();
+    let new_doc = GraphDocument::parse(DOC_V2).unwrap();
+    let before = load_run(pool, &runs).await;
+    assert_eq!(before.checkpoint.revision(), old_revision);
+    assert_running_rejected(pool, &runs, &before, &old_doc, &new_doc, 2, "mig-1").await;
     let now = db_now(pool).await;
     let released = {
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .release_lease(&mut *tx, &runs, OWNER, now)
+            .release_lease(&mut tx, &runs, OWNER, now)
             .await
             .unwrap();
         tx.commit().await.unwrap();
         run
     };
-    assert_eq!(released.checkpoint.revision(), old_revision);
-    let plan = plan_migration(
-        &released.checkpoint,
-        &GraphDocument::parse(DOC).unwrap(),
-        &GraphDocument::parse(DOC_V2).unwrap(),
-        2,
-        "mig-1",
-    )
-    .unwrap();
+    assert_eq!(released.checkpoint.status(), CheckpointStatus::Waiting);
+    assert_eq!(released.checkpoint.revision(), old_revision + 1);
+    assert_eq!(released.checkpoint.current_node(), Some(NODE));
+    let persisted = load_run(pool, &runs).await;
+    assert_eq!(persisted.checkpoint.status(), CheckpointStatus::Waiting);
+    assert_eq!(
+        persisted.checkpoint.revision(),
+        released.checkpoint.revision()
+    );
+    assert_eq!(persisted.checkpoint.current_node(), Some(NODE));
+    let plan = plan_migration(&persisted.checkpoint, &old_doc, &new_doc, 2, "mig-1").unwrap();
     let migration_scope = GraphMigrationScope {
         company: company.clone(),
         product: scope.product.clone(),
@@ -1614,7 +1684,7 @@ async fn prepare_migrated_after_decide(
         let mut tx = connection.begin().await.unwrap();
         let (_, persisted) = PgGraphMigrationStore::new()
             .migrate(
-                &mut *tx,
+                &mut tx,
                 &migration_scope,
                 &plan,
                 &UserId::new("user-1").unwrap(),
@@ -1629,7 +1699,7 @@ async fn prepare_migrated_after_decide(
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .load(&mut *tx, &runs)
+            .load(&mut tx, &runs)
             .await
             .unwrap()
             .unwrap();
@@ -1643,7 +1713,7 @@ async fn prepare_migrated_after_decide(
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .acquire_lease(&mut *tx, &runs, OWNER, now, now + 600_000)
+            .acquire_lease(&mut tx, &runs, OWNER, now, now + 600_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1747,10 +1817,7 @@ async fn replay_after_graph_version_change_is_rejected_without_new_row() {
             1
         );
         assert_eq!(load_branch(&pool, &scope, KEY).await.unwrap(), decided);
-        assert_eq!(
-            load_branch(&pool, &scope, "branch-3").await.unwrap(),
-            fresh
-        );
+        assert_eq!(load_branch(&pool, &scope, "branch-3").await.unwrap(), fresh);
     })
     .await;
 }
@@ -1782,14 +1849,21 @@ async fn prepare_company(
             created_at: 100,
         };
         assert_eq!(
-            revisions
-                .insert_revision(&mut *tx, &revision)
-                .await
-                .unwrap(),
+            revisions.insert_revision(&mut tx, &revision).await.unwrap(),
             GraphRevisionInsert::Inserted
         );
         revisions
-            .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+            .activate(
+                &mut tx,
+                ActivateArgs {
+                    company: &company,
+                    product: "finance",
+                    workflow: "approve",
+                    target_version: 1,
+                    expected_pointer: 0,
+                    now: 100,
+                },
+            )
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1799,7 +1873,7 @@ async fn prepare_company(
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         PgGraphRunStore::new()
-            .start(&mut *tx, &runs, "s", now)
+            .start(&mut tx, &runs, "s", now)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1809,7 +1883,7 @@ async fn prepare_company(
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .acquire_lease(&mut *tx, &runs, OWNER, now, now + 600_000)
+            .acquire_lease(&mut tx, &runs, OWNER, now, now + 600_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1821,15 +1895,17 @@ async fn prepare_company(
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
             .complete_step(
-                &mut *tx,
-                &runs,
-                OWNER,
-                leased.checkpoint.revision(),
-                "s",
-                "k-s",
-                "out-s",
-                Some(NODE),
-                now,
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &runs,
+                    owner_token: OWNER,
+                    expected_revision: leased.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some(NODE),
+                    now,
+                },
             )
             .await
             .unwrap();
@@ -1844,8 +1920,7 @@ async fn same_branch_key_is_isolated_across_foreign_scope() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
         let (scope, revision) = prepare(&pool, "run-1").await;
-        let (foreign, foreign_revision) =
-            prepare_company(&pool, "company-2", "run-1").await;
+        let (foreign, foreign_revision) = prepare_company(&pool, "company-2", "run-1").await;
         let now = db_now(&pool).await;
         let (decided, outcome) = decide_attempt(
             &pool,
@@ -1940,6 +2015,105 @@ async fn durable_restart_replays_committed_branch_with_different_input() {
 }
 
 #[tokio::test]
+async fn resume_committed_branch_after_lease_transfer_with_changed_input_advances_committed_successor() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, revision) = prepare(&pool, "run-1").await;
+        let runs = run_scope(&scope);
+        let now = db_now(&pool).await;
+        let (decided, outcome) = decide_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            KEY,
+            NODE,
+            &standard_plan(),
+            42,
+            revision,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchDecision::Decided);
+        assert_eq!(decided.winning_branch, "b-early");
+        assert_eq!(decided.winning_target, "a");
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            PgGraphRunStore::new()
+                .release_lease(&mut tx, &runs, OWNER, db_now(&pool).await)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let now = db_now(&pool).await;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            PgGraphRunStore::new()
+                .acquire_lease(&mut tx, &runs, OTHER, now, now + 600_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let parked = load_run(&pool, &runs).await;
+        assert_eq!(parked.checkpoint.current_node(), Some(NODE));
+        let advance_revision = parked.checkpoint.revision();
+        assert_ne!(advance_revision, revision);
+        let (resumed, outcome) = decide_attempt(
+            &pool,
+            &scope,
+            OTHER,
+            KEY,
+            NODE,
+            &standard_plan(),
+            1,
+            revision,
+            db_now(&pool).await,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchDecision::Replayed);
+        assert_eq!(resumed, decided);
+        assert_eq!(resumed.winning_branch, "b-early");
+        assert_eq!(resumed.winning_target, "a");
+        assert!(!resumed.winning_fallback);
+        assert_eq!(branch_count(&pool, "run-1").await, 1);
+        assert_eq!(
+            canonical_count(&pool, "run-1", NODE, revision as i64).await,
+            1
+        );
+        let advanced = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let run = PgGraphRunStore::new()
+                .complete_step(
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &runs,
+                        owner_token: OTHER,
+                        expected_revision: advance_revision,
+                        node_id: NODE,
+                        step_key: "k-c",
+                        output: "out-c",
+                        next_node: Some(resumed.winning_target.as_str()),
+                        now: db_now(&pool).await,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(advanced.checkpoint.current_node(), Some("a"));
+        assert_ne!(advanced.checkpoint.revision(), advance_revision);
+        assert_eq!(branch_count(&pool, "run-1").await, 1);
+        assert_eq!(load_branch(&pool, &scope, KEY).await.unwrap(), decided);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn complete_step_rejects_foreign_non_edge_target_from_condition() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
@@ -1950,15 +2124,17 @@ async fn complete_step_rejects_foreign_non_edge_target_from_condition() {
             let mut tx = connection.begin().await.unwrap();
             let result = PgGraphRunStore::new()
                 .complete_step(
-                    &mut *tx,
-                    &runs,
-                    OWNER,
-                    revision,
-                    NODE,
-                    "k-foreign",
-                    "out-foreign",
-                    Some("e"),
-                    db_now(&pool).await,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &runs,
+                        owner_token: OWNER,
+                        expected_revision: revision,
+                        node_id: NODE,
+                        step_key: "k-foreign",
+                        output: "out-foreign",
+                        next_node: Some("e"),
+                        now: db_now(&pool).await,
+                    },
                 )
                 .await;
             tx.rollback().await.unwrap();
@@ -1968,7 +2144,7 @@ async fn complete_step_rejects_foreign_non_edge_target_from_condition() {
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection.begin().await.unwrap();
             let run = PgGraphRunStore::new()
-                .load(&mut *tx, &runs)
+                .load(&mut tx, &runs)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1982,15 +2158,17 @@ async fn complete_step_rejects_foreign_non_edge_target_from_condition() {
             let mut tx = connection.begin().await.unwrap();
             let run = PgGraphRunStore::new()
                 .complete_step(
-                    &mut *tx,
-                    &runs,
-                    OWNER,
-                    revision,
-                    NODE,
-                    "k-c",
-                    "out-c",
-                    Some("a"),
-                    db_now(&pool).await,
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &runs,
+                        owner_token: OWNER,
+                        expected_revision: revision,
+                        node_id: NODE,
+                        step_key: "k-c",
+                        output: "out-c",
+                        next_node: Some("a"),
+                        now: db_now(&pool).await,
+                    },
                 )
                 .await
                 .unwrap();
@@ -2033,7 +2211,7 @@ async fn fork_attempt(
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let result = PgGraphJoinStore::new()
-        .fork(&mut *tx, scope, OWNER, branches, now)
+        .fork(&mut tx, scope, OWNER, branches, now)
         .await;
     match result {
         Ok(value) => {
@@ -2058,7 +2236,7 @@ async fn receive_attempt(
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let result = PgGraphJoinStore::new()
-        .receive(&mut *tx, scope, OWNER, expected_revision, branch, key, now)
+        .receive(&mut tx, scope, OWNER, expected_revision, branch, key, now)
         .await;
     match result {
         Ok(value) => {
@@ -2087,7 +2265,7 @@ async fn append_attempt(
     let mut tx = connection.begin().await.unwrap();
     let result = PgGraphJoinStore::new()
         .append_branch_step(
-            &mut *tx,
+            &mut tx,
             scope,
             OWNER,
             branch_id,
@@ -2114,37 +2292,60 @@ async fn append_attempt(
 async fn load_join(pool: &DatabasePool, scope: &GraphJoinScope) -> Option<GraphJoin> {
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
-    let loaded = PgGraphJoinStore::new()
-        .load(&mut *tx, scope)
-        .await
-        .unwrap();
+    let loaded = PgGraphJoinStore::new().load(&mut tx, scope).await.unwrap();
     tx.rollback().await.unwrap();
     loaded
 }
 
+async fn load_join_attempt(
+    pool: &DatabasePool,
+    scope: &GraphJoinScope,
+) -> Result<Option<GraphJoin>, Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let loaded = PgGraphJoinStore::new().load(&mut tx, scope).await;
+    tx.rollback().await.unwrap();
+    loaded
+}
+
+struct StepAttemptArgs<'a> {
+    runs: &'a GraphRunScope,
+    expected_revision: u64,
+    node_id: &'a str,
+    step_key: &'a str,
+    output: &'a str,
+    next_node: Option<&'a str>,
+    now: i64,
+}
+
 async fn complete_step_attempt(
     pool: &DatabasePool,
-    runs: &GraphRunScope,
-    expected_revision: u64,
-    node_id: &str,
-    step_key: &str,
-    output: &str,
-    next_node: Option<&str>,
-    now: i64,
+    args: StepAttemptArgs<'_>,
 ) -> Result<GraphRun, Error> {
+    let StepAttemptArgs {
+        runs,
+        expected_revision,
+        node_id,
+        step_key,
+        output,
+        next_node,
+        now,
+    } = args;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let result = PgGraphRunStore::new()
         .complete_step(
-            &mut *tx,
-            runs,
-            OWNER,
-            expected_revision,
-            node_id,
-            step_key,
-            output,
-            next_node,
-            now,
+            &mut tx,
+            RunCompleteStepArgs {
+                scope: runs,
+                owner_token: OWNER,
+                expected_revision,
+                node_id,
+                step_key,
+                output,
+                next_node,
+                now,
+            },
         )
         .await;
     match result {
@@ -2163,7 +2364,7 @@ async fn load_run(pool: &DatabasePool, runs: &GraphRunScope) -> GraphRun {
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
     let loaded = PgGraphRunStore::new()
-        .load(&mut *tx, runs)
+        .load(&mut tx, runs)
         .await
         .unwrap()
         .unwrap();
@@ -2197,15 +2398,22 @@ async fn prepare_join_at_split(pool: &DatabasePool, run_key: &str) -> (GraphRunS
                 created_at: 100,
             };
             assert_eq!(
-                revisions
-                    .insert_revision(&mut *tx, &revision)
-                    .await
-                    .unwrap(),
+                revisions.insert_revision(&mut tx, &revision).await.unwrap(),
                 GraphRevisionInsert::Inserted
             );
         }
         revisions
-            .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+            .activate(
+                &mut tx,
+                ActivateArgs {
+                    company: &company,
+                    product: "finance",
+                    workflow: "approve",
+                    target_version: 1,
+                    expected_pointer: 0,
+                    now: 100,
+                },
+            )
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -2215,7 +2423,7 @@ async fn prepare_join_at_split(pool: &DatabasePool, run_key: &str) -> (GraphRunS
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         PgGraphRunStore::new()
-            .start(&mut *tx, &runs, "s", now)
+            .start(&mut tx, &runs, "s", now)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -2225,7 +2433,7 @@ async fn prepare_join_at_split(pool: &DatabasePool, run_key: &str) -> (GraphRunS
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .acquire_lease(&mut *tx, &runs, OWNER, now, now + 600_000)
+            .acquire_lease(&mut tx, &runs, OWNER, now, now + 600_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -2234,13 +2442,15 @@ async fn prepare_join_at_split(pool: &DatabasePool, run_key: &str) -> (GraphRunS
     let now = db_now(pool).await;
     let stepped = complete_step_attempt(
         pool,
-        &runs,
-        leased.checkpoint.revision(),
-        "s",
-        "k-s",
-        "out-s",
-        Some("p"),
-        now,
+        StepAttemptArgs {
+            runs: &runs,
+            expected_revision: leased.checkpoint.revision(),
+            node_id: "s",
+            step_key: "k-s",
+            output: "out-s",
+            next_node: Some("p"),
+            now,
+        },
     )
     .await
     .unwrap();
@@ -2248,31 +2458,34 @@ async fn prepare_join_at_split(pool: &DatabasePool, run_key: &str) -> (GraphRunS
     (runs, stepped.checkpoint.revision())
 }
 
-async fn release_and_migrate_join(
-    pool: &DatabasePool,
-    runs: &GraphRunScope,
-    run_key: &str,
-) -> u64 {
+async fn release_and_migrate_join(pool: &DatabasePool, runs: &GraphRunScope, run_key: &str) -> u64 {
+    let old_doc = GraphDocument::parse(JOIN_DOC_V1).unwrap();
+    let new_doc = GraphDocument::parse(JOIN_DOC_V2).unwrap();
+    let before = load_run(pool, runs).await;
+    assert_running_rejected(pool, runs, &before, &old_doc, &new_doc, 2, "mig-1").await;
+    let before_revision = before.checkpoint.revision();
     let now = db_now(pool).await;
     let released = {
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .release_lease(&mut *tx, runs, OWNER, now)
+            .release_lease(&mut tx, runs, OWNER, now)
             .await
             .unwrap();
         tx.commit().await.unwrap();
         run
     };
+    assert_eq!(released.checkpoint.status(), CheckpointStatus::Waiting);
+    assert_eq!(released.checkpoint.revision(), before_revision + 1);
     assert_eq!(released.checkpoint.current_node(), Some("p"));
-    let plan = plan_migration(
-        &released.checkpoint,
-        &GraphDocument::parse(JOIN_DOC_V1).unwrap(),
-        &GraphDocument::parse(JOIN_DOC_V2).unwrap(),
-        2,
-        "mig-1",
-    )
-    .unwrap();
+    let persisted = load_run(pool, runs).await;
+    assert_eq!(persisted.checkpoint.status(), CheckpointStatus::Waiting);
+    assert_eq!(
+        persisted.checkpoint.revision(),
+        released.checkpoint.revision()
+    );
+    assert_eq!(persisted.checkpoint.current_node(), Some("p"));
+    let plan = plan_migration(&persisted.checkpoint, &old_doc, &new_doc, 2, "mig-1").unwrap();
     let migration_scope = GraphMigrationScope {
         company: CompanyId::new("company-1").unwrap(),
         product: "finance".to_owned(),
@@ -2285,7 +2498,7 @@ async fn release_and_migrate_join(
         let mut tx = connection.begin().await.unwrap();
         let (_, persisted) = PgGraphMigrationStore::new()
             .migrate(
-                &mut *tx,
+                &mut tx,
                 &migration_scope,
                 &plan,
                 &UserId::new("user-1").unwrap(),
@@ -2305,7 +2518,7 @@ async fn release_and_migrate_join(
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
         let run = PgGraphRunStore::new()
-            .acquire_lease(&mut *tx, runs, OWNER, now, now + 600_000)
+            .acquire_lease(&mut tx, runs, OWNER, now, now + 600_000)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -2321,12 +2534,12 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
         let (runs, revision) = prepare_join_at_split(&pool, "run-1").await;
         let first = join_scope("run-1", 0);
         let now = db_now(&pool).await;
-        let (forked, outcome) = fork_attempt(&pool, &first, &["b", "a"], now)
-            .await
-            .unwrap();
+        let (forked, outcome) = fork_attempt(&pool, &first, &["b", "a"], now).await.unwrap();
         assert_eq!(outcome, GraphJoinFork::Forked);
         assert_eq!(forked.revision, 0);
         assert_eq!(forked.state.expected(), ["a", "b"]);
+        let token_a0 = forked.state.token("a");
+        let token_b0 = forked.state.token("b");
         for (branch, step_key) in [("a", "k-a1"), ("b", "k-b1")] {
             let (step, outcome) = append_attempt(
                 &pool,
@@ -2349,7 +2562,7 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
             &first,
             0,
             "a",
-            &branch_key(&runs, "j", 0, "a"),
+            &token_a0,
             db_now(&pool).await,
         )
         .await
@@ -2361,7 +2574,7 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
             &first,
             1,
             "b",
-            &branch_key(&runs, "j", 0, "b"),
+            &token_b0,
             db_now(&pool).await,
         )
         .await
@@ -2370,24 +2583,27 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
         assert!(joined.state.is_joined());
         assert_eq!(joined.revision, 2);
         assert_eq!(joined.state.receipts().len(), 2);
-        for branch in ["a", "b"] {
-            assert!(joined.state.receipts().iter().any(|receipt| {
-                receipt.branch() == branch
-                    && receipt.key() == branch_key(&runs, "j", 0, branch)
-            }));
+        for (branch, token) in [("a", &token_a0), ("b", &token_b0)] {
+            assert!(joined
+                .state
+                .receipts()
+                .iter()
+                .any(|receipt| receipt.branch() == branch && receipt.key() == token.as_str()));
         }
         assert_eq!(run_step_count(&pool, "run-1").await, 1);
         let new_revision = release_and_migrate_join(&pool, &runs, "run-1").await;
         assert_ne!(new_revision, revision);
         let stale = complete_step_attempt(
             &pool,
-            &runs,
-            new_revision,
-            "p",
-            "k-p-stale",
-            "split:j:0",
-            Some("j"),
-            db_now(&pool).await,
+            StepAttemptArgs {
+                runs: &runs,
+                expected_revision: new_revision,
+                node_id: "p",
+                step_key: "k-p-stale",
+                output: "split:j:0",
+                next_node: Some("j"),
+                now: db_now(&pool).await,
+            },
         )
         .await;
         assert_eq!(error_code(stale), "GRAPH_JOIN_STEP_INVALID");
@@ -2406,6 +2622,8 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
             .unwrap();
         assert_eq!(outcome, GraphJoinFork::Forked);
         assert_eq!(forked.state.expected(), ["a", "b"]);
+        let token_a1 = forked.state.token("a");
+        let token_b1 = forked.state.token("b");
         let (step, outcome) = append_attempt(
             &pool,
             &second,
@@ -2453,7 +2671,7 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
             &second,
             0,
             "a",
-            &branch_key(&runs, "j", 1, "a"),
+            &token_a1,
             db_now(&pool).await,
         )
         .await
@@ -2465,7 +2683,7 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
             &second,
             1,
             "b",
-            &branch_key(&runs, "j", 1, "b"),
+            &token_b1,
             db_now(&pool).await,
         )
         .await
@@ -2475,13 +2693,15 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
         assert_eq!(joined.revision, 2);
         let advanced = complete_step_attempt(
             &pool,
-            &runs,
-            new_revision,
-            "p",
-            "k-p",
-            "split:j:1",
-            Some("j"),
-            db_now(&pool).await,
+            StepAttemptArgs {
+                runs: &runs,
+                expected_revision: new_revision,
+                node_id: "p",
+                step_key: "k-p",
+                output: "split:j:1",
+                next_node: Some("j"),
+                now: db_now(&pool).await,
+            },
         )
         .await
         .unwrap();
@@ -2489,13 +2709,15 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
         let joined_output = format!("joined:j:1:{}", joined.revision);
         let finished_step = complete_step_attempt(
             &pool,
-            &runs,
-            advanced.checkpoint.revision(),
-            "j",
-            "k-j",
-            &joined_output,
-            Some("e"),
-            db_now(&pool).await,
+            StepAttemptArgs {
+                runs: &runs,
+                expected_revision: advanced.checkpoint.revision(),
+                node_id: "j",
+                step_key: "k-j",
+                output: &joined_output,
+                next_node: Some("e"),
+                now: db_now(&pool).await,
+            },
         )
         .await
         .unwrap();
@@ -2512,7 +2734,7 @@ async fn complete_step_rejects_stale_join_history_after_version_change() {
 }
 
 #[tokio::test]
-async fn complete_step_rejects_forged_join_header_as_run_invalid_after_version_change() {
+async fn forged_wrong_iteration_receipt_rejected_at_join_load() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
         let (runs, revision) = prepare_join_at_split(&pool, "run-1").await;
@@ -2522,6 +2744,8 @@ async fn complete_step_rejects_forged_join_header_as_run_invalid_after_version_c
             .unwrap();
         assert_eq!(outcome, GraphJoinFork::Forked);
         assert_eq!(forked.revision, 0);
+        let token_a0 = forked.state.token("a");
+        let token_b0 = forked.state.token("b");
         for (branch, step_key) in [("a", "k-a1"), ("b", "k-b1")] {
             let (_, outcome) = append_attempt(
                 &pool,
@@ -2542,15 +2766,17 @@ async fn complete_step_rejects_forged_join_header_as_run_invalid_after_version_c
             &first,
             0,
             "a",
-            &branch_key(&runs, "j", 0, "a"),
+            &token_a0,
             db_now(&pool).await,
         )
         .await
         .unwrap();
         assert_eq!(outcome, GraphJoinReceive::Recorded);
         assert_eq!(recorded.revision, 1);
+        let instance = recorded.state.receipts()[0].instance().to_owned();
         let forged_key = branch_key(&runs, "j", 1, "b");
         assert_ne!(forged_key, branch_key(&runs, "j", 0, "b"));
+        assert_ne!(forged_key, token_b0);
         let state_text: String = sqlx::query_scalar(
             "SELECT state::text FROM workflow_graph_joins \
              WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
@@ -2563,8 +2789,8 @@ async fn complete_step_rejects_forged_join_header_as_run_invalid_after_version_c
         state["status"] = serde_json::Value::String("joined".to_owned());
         state["revision"] = serde_json::json!(2);
         state["receipts"] = serde_json::json!([
-            {"branch": "a", "key": branch_key(&runs, "j", 0, "a")},
-            {"branch": "b", "key": forged_key.clone()}
+            {"branch": "a", "key": token_a0.clone(), "instance": instance.clone()},
+            {"branch": "b", "key": forged_key.clone(), "instance": instance}
         ]);
         let updated = sqlx::query(
             "UPDATE workflow_graph_joins \
@@ -2578,52 +2804,34 @@ async fn complete_step_rejects_forged_join_header_as_run_invalid_after_version_c
         .await
         .unwrap();
         assert_eq!(updated.rows_affected(), 1);
-        let forged = load_join(&pool, &first).await.unwrap();
-        assert_eq!(forged.status, "joined");
-        assert_eq!(forged.revision, 2);
-        assert!(forged.state.is_joined());
-        assert_eq!(forged.state.receipts().len(), 2);
-        assert!(forged
-            .state
-            .receipts()
-            .iter()
-            .any(|receipt| receipt.branch() == "b" && receipt.key() == forged_key.as_str()));
-        let new_revision = release_and_migrate_join(&pool, &runs, "run-1").await;
-        assert_ne!(new_revision, revision);
-        assert_eq!(run_step_count(&pool, "run-1").await, 1);
-        let result = complete_step_attempt(
-            &pool,
-            &runs,
-            new_revision,
-            "p",
-            "k-p-forged",
-            "split:j:0",
-            Some("j"),
-            db_now(&pool).await,
+        let forged_load = load_join_attempt(&pool, &first).await;
+        assert_eq!(error_code(forged_load), "GRAPH_JOIN_SOURCE_INVALID");
+        let stored_text: String = sqlx::query_scalar(
+            "SELECT state::text FROM workflow_graph_joins \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+             AND run_key='run-1' AND node_id='j' AND iteration=0",
         )
-        .await;
-        assert_eq!(error_code(result), "GRAPH_RUN_INVALID");
-        let loaded = load_run(&pool, &runs).await;
-        assert_eq!(loaded.checkpoint.current_node(), Some("p"));
-        assert_eq!(loaded.checkpoint.revision(), new_revision);
-        assert_eq!(loaded.checkpoint.pin().graph_revision(), 2);
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(stored_text.contains(&forged_key));
         assert_eq!(run_step_count(&pool, "run-1").await, 1);
         assert_eq!(branch_step_count(&pool, "run-1", 0, "a").await, 1);
         assert_eq!(branch_step_count(&pool, "run-1", 0, "b").await, 1);
-        let after = load_join(&pool, &first).await.unwrap();
-        assert_eq!(after.status, forged.status);
-        assert_eq!(after.revision, forged.revision);
-        assert_eq!(after.state.receipts().len(), forged.state.receipts().len());
-        assert!(after
-            .state
-            .receipts()
-            .iter()
-            .any(|receipt| receipt.branch() == "b" && receipt.key() == forged_key.as_str()));
+        let loaded = load_run(&pool, &runs).await;
+        assert_eq!(loaded.checkpoint.current_node(), Some("p"));
+        assert_eq!(loaded.checkpoint.revision(), revision);
+        assert_eq!(loaded.checkpoint.pin().graph_revision(), 1);
     })
     .await;
 }
 
-async fn branch_step_count(pool: &DatabasePool, run_key: &str, iteration: i64, branch_id: &str) -> i64 {
+async fn branch_step_count(
+    pool: &DatabasePool,
+    run_key: &str,
+    iteration: i64,
+    branch_id: &str,
+) -> i64 {
     sqlx::query_scalar(
         "SELECT count(*) FROM workflow_graph_branch_steps WHERE run_key=$1 AND iteration=$2 AND branch_id=$3",
     )
@@ -2635,22 +2843,28 @@ async fn branch_step_count(pool: &DatabasePool, run_key: &str, iteration: i64, b
     .unwrap()
 }
 
+async fn join_count(pool: &DatabasePool, run_key: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM workflow_graph_joins WHERE run_key=$1")
+        .bind(run_key)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn sibling_identical_step_keys_replay_and_cross_split_epoch_without_partial_mutation() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
         let (runs, revision) = prepare_join_at_split(&pool, "run-1").await;
         let first = join_scope("run-1", 0);
-        let key_a0 = branch_key(&runs, "j", 0, "a");
-        let key_b0 = branch_key(&runs, "j", 0, "b");
-        let key_a1 = branch_key(&runs, "j", 1, "a");
-        let key_b1 = branch_key(&runs, "j", 1, "b");
         let (forked, outcome) = fork_attempt(&pool, &first, &["b", "a"], db_now(&pool).await)
             .await
             .unwrap();
         assert_eq!(outcome, GraphJoinFork::Forked);
         assert_eq!(forked.revision, 0);
         assert_eq!(forked.state.expected(), ["a", "b"]);
+        let key_a0 = forked.state.token("a");
+        let key_b0 = forked.state.token("b");
         let (step_a, outcome) = append_attempt(
             &pool,
             &first,
@@ -2754,22 +2968,41 @@ async fn sibling_identical_step_keys_replay_and_cross_split_epoch_without_partia
             db_now(&pool).await,
         )
         .await;
-        assert_eq!(error_code(stale_append), "GRAPH_JOIN_STEP_INVALID");
+        assert_eq!(error_code(stale_append), "GRAPH_JOIN_EPOCH_STALE");
+        let stale_exact_replay = append_attempt(
+            &pool,
+            &first,
+            "a",
+            0,
+            "k-shared",
+            "a",
+            Some("j"),
+            db_now(&pool).await,
+        )
+        .await;
+        assert_eq!(error_code(stale_exact_replay), "GRAPH_JOIN_BRANCH_RECEIVED");
         let stale_sibling =
             receive_attempt(&pool, &first, 2, "b", &key_a0, db_now(&pool).await).await;
         assert_eq!(error_code(stale_sibling), "GRAPH_JOIN_REVISION_CONFLICT");
-        let stale_replay =
-            receive_attempt(&pool, &first, 2, "a", &key_a0, db_now(&pool).await).await;
-        assert_eq!(error_code(stale_replay), "GRAPH_JOIN_STEP_INVALID");
+        let (stale_replay, outcome) =
+            receive_attempt(&pool, &first, 2, "a", &key_a0, db_now(&pool).await)
+                .await
+                .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Replayed);
+        assert_eq!(stale_replay.revision, 2);
+        assert!(stale_replay.state.is_joined());
+        assert_eq!(stale_replay.state.receipts().len(), 2);
         let stale_split = complete_step_attempt(
             &pool,
-            &runs,
-            new_revision,
-            "p",
-            "k-p-old",
-            "split:j:0",
-            Some("j"),
-            db_now(&pool).await,
+            StepAttemptArgs {
+                runs: &runs,
+                expected_revision: new_revision,
+                node_id: "p",
+                step_key: "k-p-old",
+                output: "split:j:0",
+                next_node: Some("j"),
+                now: db_now(&pool).await,
+            },
         )
         .await;
         assert_eq!(error_code(stale_split), "GRAPH_JOIN_STEP_INVALID");
@@ -2790,6 +3023,8 @@ async fn sibling_identical_step_keys_replay_and_cross_split_epoch_without_partia
             .unwrap();
         assert_eq!(outcome, GraphJoinFork::Forked);
         assert_eq!(forked.state.expected(), ["a", "b"]);
+        let key_a1 = forked.state.token("a");
+        let key_b1 = forked.state.token("b");
         let (step_a1, outcome) = append_attempt(
             &pool,
             &second,
@@ -2871,13 +3106,15 @@ async fn sibling_identical_step_keys_replay_and_cross_split_epoch_without_partia
         assert_eq!(joined.revision, 2);
         let advanced = complete_step_attempt(
             &pool,
-            &runs,
-            new_revision,
-            "p",
-            "k-p",
-            "split:j:1",
-            Some("j"),
-            db_now(&pool).await,
+            StepAttemptArgs {
+                runs: &runs,
+                expected_revision: new_revision,
+                node_id: "p",
+                step_key: "k-p",
+                output: "split:j:1",
+                next_node: Some("j"),
+                now: db_now(&pool).await,
+            },
         )
         .await
         .unwrap();
@@ -2885,13 +3122,15 @@ async fn sibling_identical_step_keys_replay_and_cross_split_epoch_without_partia
         let joined_output = format!("joined:j:1:{}", joined.revision);
         let finished_step = complete_step_attempt(
             &pool,
-            &runs,
-            advanced.checkpoint.revision(),
-            "j",
-            "k-j",
-            &joined_output,
-            Some("e"),
-            db_now(&pool).await,
+            StepAttemptArgs {
+                runs: &runs,
+                expected_revision: advanced.checkpoint.revision(),
+                node_id: "j",
+                step_key: "k-j",
+                output: &joined_output,
+                next_node: Some("e"),
+                now: db_now(&pool).await,
+            },
         )
         .await
         .unwrap();
@@ -2901,6 +3140,161 @@ async fn sibling_identical_step_keys_replay_and_cross_split_epoch_without_partia
         assert_eq!(branch_step_count(&pool, "run-1", 0, "b").await, 1);
         assert_eq!(branch_step_count(&pool, "run-1", 1, "a").await, 2);
         assert_eq!(branch_step_count(&pool, "run-1", 1, "b").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_duplicate_split_rollback_leaves_no_extra_branch_tokens() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        let (runs, revision) = prepare_join_at_split(&pool, "run-1").await;
+        let first = join_scope("run-1", 0);
+        let now = db_now(&pool).await;
+        let raw = pool.raw().clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let rolled_raw = raw.clone();
+        let rolled_scope = first.clone();
+        let rolled = tokio::spawn(async move {
+            let mut connection = rolled_raw.acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let forked = PgGraphJoinStore::new()
+                .fork(&mut tx, &rolled_scope, OWNER, &["b", "a"], now)
+                .await
+                .unwrap();
+            started_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            tx.rollback().await.unwrap();
+            forked
+        });
+        started_rx.await.unwrap();
+        let committed_raw = raw.clone();
+        let committed_scope = first.clone();
+        let committed = tokio::spawn(async move {
+            let mut connection = committed_raw.acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let forked = PgGraphJoinStore::new()
+                .fork(&mut tx, &committed_scope, OWNER, &["b", "a"], now)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            forked
+        });
+        release_tx.send(()).unwrap();
+        let (rolled_join, rolled_outcome) = rolled.await.unwrap();
+        let (committed_join, committed_outcome) = committed.await.unwrap();
+        assert_eq!(rolled_outcome, GraphJoinFork::Forked);
+        assert_eq!(committed_outcome, GraphJoinFork::Forked);
+        assert_eq!(rolled_join, committed_join);
+        assert_eq!(committed_join.state.expected(), ["a", "b"]);
+        assert_eq!(join_count(&pool, "run-1").await, 1);
+        assert_eq!(load_join(&pool, &first).await.unwrap(), committed_join);
+        assert_eq!(branch_step_count(&pool, "run-1", 0, "a").await, 0);
+        assert_eq!(branch_step_count(&pool, "run-1", 0, "b").await, 0);
+        for branch in ["a", "b"] {
+            let (_, outcome) = append_attempt(
+                &pool,
+                &first,
+                branch,
+                0,
+                &format!("k-{branch}1"),
+                branch,
+                Some("j"),
+                db_now(&pool).await,
+            )
+            .await
+            .unwrap();
+            assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        }
+        let key_a = committed_join.state.token("a");
+        let (recorded, outcome) =
+            receive_attempt(&pool, &first, 0, "a", &key_a, db_now(&pool).await)
+                .await
+                .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(recorded.revision, 1);
+        let key_b = committed_join.state.token("b");
+        let (joined, outcome) =
+            receive_attempt(&pool, &first, 1, "b", &key_b, db_now(&pool).await)
+                .await
+                .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert_eq!(joined.revision, 2);
+        assert!(joined.state.is_joined());
+        assert_eq!(run_step_count(&pool, "run-1").await, 1);
+        let split_now = db_now(&pool).await;
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let rolled_raw = raw.clone();
+        let rolled_runs = runs.clone();
+        let rolled = tokio::spawn(async move {
+            let mut connection = rolled_raw.acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let advanced = PgGraphRunStore::new()
+                .complete_step(
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &rolled_runs,
+                        owner_token: OWNER,
+                        expected_revision: revision,
+                        node_id: "p",
+                        step_key: "k-p",
+                        output: "split:j:0",
+                        next_node: Some("j"),
+                        now: split_now,
+                    },
+                )
+                .await
+                .unwrap();
+            started_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            tx.rollback().await.unwrap();
+            advanced
+        });
+        started_rx.await.unwrap();
+        let committed_raw = raw.clone();
+        let committed_runs = runs.clone();
+        let committed = tokio::spawn(async move {
+            let mut connection = committed_raw.acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let advanced = PgGraphRunStore::new()
+                .complete_step(
+                    &mut tx,
+                    RunCompleteStepArgs {
+                        scope: &committed_runs,
+                        owner_token: OWNER,
+                        expected_revision: revision,
+                        node_id: "p",
+                        step_key: "k-p",
+                        output: "split:j:0",
+                        next_node: Some("j"),
+                        now: split_now,
+                    },
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            advanced
+        });
+        release_tx.send(()).unwrap();
+        let rolled_run = rolled.await.unwrap();
+        let committed_run = committed.await.unwrap();
+        assert_eq!(rolled_run.checkpoint.current_node(), Some("j"));
+        assert_eq!(rolled_run.checkpoint.revision(), committed_run.checkpoint.revision());
+        assert_ne!(committed_run.checkpoint.revision(), revision);
+        assert_eq!(join_count(&pool, "run-1").await, 1);
+        assert_eq!(branch_step_count(&pool, "run-1", 0, "a").await, 1);
+        assert_eq!(branch_step_count(&pool, "run-1", 0, "b").await, 1);
+        assert_eq!(run_step_count(&pool, "run-1").await, 2);
+        let stored_join = load_join(&pool, &first).await.unwrap();
+        assert_eq!(stored_join.status, "joined");
+        assert_eq!(stored_join.revision, 2);
+        assert_eq!(stored_join.state.receipts().len(), 2);
+        let stored = load_run(&pool, &runs).await;
+        assert_eq!(stored.checkpoint.current_node(), Some("j"));
+        assert_eq!(stored.checkpoint.revision(), committed_run.checkpoint.revision());
+        assert_eq!(stored.checkpoint.pin().graph_revision(), 1);
     })
     .await;
 }

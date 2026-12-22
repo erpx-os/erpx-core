@@ -1,4 +1,4 @@
-use super::graph_checkpoint::{CheckpointScope, CheckpointState, GraphPin};
+use super::graph_checkpoint::{CheckpointScope, CheckpointState, GraphPin, StepArgs};
 use super::graph_document::SCHEMA_VERSION as GRAPH_SCHEMA_VERSION;
 use super::task_decision::{MAX_REASON, TaskDecisionAuthority};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -667,26 +667,26 @@ impl ApprovalState {
             return Err(not_decided());
         }
         if checkpoint.is_completed(state.scope.node_id()) {
-            return checkpoint.complete_step(
+            return checkpoint.complete_step(StepArgs {
                 expected_revision,
                 scope,
                 lease_generation,
-                state.scope.node_id(),
+                node_id: state.scope.node_id(),
                 key,
-                "approved",
+                output: "approved",
                 next_node,
-            );
+            });
         }
         state.verify_checkpoint(checkpoint)?;
-        checkpoint.complete_step(
+        checkpoint.complete_step(StepArgs {
             expected_revision,
             scope,
             lease_generation,
-            state.scope.node_id(),
+            node_id: state.scope.node_id(),
             key,
-            "approved",
+            output: "approved",
             next_node,
-        )
+        })
     }
 }
 
