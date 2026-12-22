@@ -1,4 +1,14 @@
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{mpsc, Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 
 use erpx_client::{
     ClientProbe, Context, Counts, HttpError, HttpInbox, InboxPort, Preference, Section,
@@ -452,6 +462,116 @@ fn complete_status_error_leaves_item_open() {
     assert!(!inbox.items()[0].done);
 }
 
+#[test]
+fn owner_rejected_completion_after_load_never_appears_accepted() {
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![
+            status(404, "NOT_FOUND", "notification not found"),
+            receipt("n-1"),
+        ],
+    ));
+    inbox.refresh().unwrap();
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 2,
+            done: 0,
+            total_known: Some(2),
+        }
+    );
+
+    assert_eq!(
+        inbox.complete(1),
+        Err("http 404 NOT_FOUND: notification not found".to_string())
+    );
+
+    assert!(!inbox.items()[0].done);
+    assert!(!inbox.items()[1].done);
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 2,
+            done: 0,
+            total_known: Some(2),
+        }
+    );
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert!(inbox.is_pending(1));
+    assert!(!inbox.is_pending(2));
+
+    assert_eq!(inbox.retry_pending(1), Ok(()));
+
+    assert!(inbox.items()[0].done);
+    assert!(!inbox.items()[1].done);
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 1,
+            done: 1,
+            total_known: Some(2),
+        }
+    );
+    assert!(inbox.pending_completions().is_empty());
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(key_of(&calls[1]), "erpx-client-n-1");
+    assert_eq!(key_of(&calls[2]), "erpx-client-n-1");
+}
+
+#[test]
+fn mismatched_completion_receipt_after_load_never_appears_accepted() {
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![receipt("n-2"), receipt("n-1")],
+    ));
+    inbox.refresh().unwrap();
+    assert_eq!(inbox.items().len(), 2);
+
+    assert_eq!(
+        inbox.complete(1),
+        Err("malformed response: state receipt id n-2 does not match n-1".to_string())
+    );
+
+    assert!(!inbox.items()[0].done);
+    assert!(!inbox.items()[1].done);
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 2,
+            done: 0,
+            total_known: Some(2),
+        }
+    );
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert!(inbox.is_pending(1));
+    assert!(!inbox.is_pending(2));
+
+    assert_eq!(inbox.retry_pending(1), Ok(()));
+
+    assert!(inbox.items()[0].done);
+    assert!(!inbox.items()[1].done);
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 1,
+            done: 1,
+            total_known: Some(2),
+        }
+    );
+    assert!(inbox.pending_completions().is_empty());
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(key_of(&calls[1]), "erpx-client-n-1");
+    assert_eq!(key_of(&calls[2]), "erpx-client-n-1");
+}
+
 #[cfg(target_arch = "wasm32")]
 #[test]
 fn browser_is_a_transport() {
@@ -550,7 +670,7 @@ fn load_more_appends_pages_with_stable_ids_and_escaped_cursor() {
 #[test]
 fn load_more_dedupes_seen_and_repeated_wire_ids() {
     let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
-    let second = r#"{"data":{"items":[{"id":"n-2","category":"work","message":"Two stale copy","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three copy","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-4","category":"work","message":"Four","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let second = r#"{"data":{"items":[{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-4","category":"work","message":"Four","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
     let mut inbox = inbox(Mock::new(vec![ok(first), ok(second)], vec![]));
     inbox.refresh().unwrap();
 
@@ -565,6 +685,127 @@ fn load_more_dedupes_seen_and_repeated_wire_ids() {
     assert_eq!(inbox.wire_id(3), Some("n-3"));
     assert_eq!(inbox.wire_id(4), Some("n-4"));
     assert_eq!(inbox.counts().total_known, Some(4));
+}
+
+#[test]
+fn refresh_keeps_single_copy_of_identical_duplicate_in_page() {
+    let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":1710000100,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(page)], vec![]));
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(inbox.items()[0].title, "One");
+    assert_eq!(inbox.wire_id(1), Some("n-1"));
+    assert_eq!(inbox.wire_id(2), Some("n-2"));
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 1,
+            done: 1,
+            total_known: Some(2),
+        }
+    );
+}
+
+#[test]
+fn refresh_rejects_contradictory_duplicate_in_page_and_keeps_loaded_items() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+    let conflicting = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three copy","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-3","hasMore":true}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(first), ok(conflicting)], vec![]));
+    inbox.refresh().unwrap();
+
+    let error = inbox.refresh().unwrap_err();
+
+    assert!(matches!(error, HttpError::Malformed(_)), "{error:?}");
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(inbox.items()[0].title, "One");
+    assert_eq!(inbox.items()[1].title, "Two");
+    assert_eq!(inbox.wire_id(1), Some("n-1"));
+    assert_eq!(inbox.wire_id(2), Some("n-2"));
+    assert_eq!(inbox.wire_id(3), None);
+    assert_eq!(inbox.next_cursor(), Some("cur-2"));
+    assert!(inbox.has_more());
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 2,
+            done: 0,
+            total_known: None,
+        }
+    );
+}
+
+#[test]
+fn load_more_rejects_contradictory_duplicate_in_page_without_mutating_loaded_items() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+    let conflicting = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three","readAt":1710000100,"archivedAt":null,"sourceType":"work"},{"id":"n-4","category":"work","message":"Four","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(first), ok(conflicting)], vec![]));
+    inbox.refresh().unwrap();
+
+    let error = inbox.load_more().unwrap_err();
+
+    assert!(matches!(error, HttpError::Malformed(_)), "{error:?}");
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(inbox.items()[0].title, "One");
+    assert_eq!(inbox.items()[1].title, "Two");
+    assert!(!inbox.items()[1].done);
+    assert_eq!(inbox.wire_id(3), None);
+    assert_eq!(inbox.wire_id(4), None);
+    assert_eq!(inbox.next_cursor(), Some("cur-2"));
+    assert!(inbox.has_more());
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 2,
+            done: 0,
+            total_known: None,
+        }
+    );
+}
+
+#[test]
+fn load_more_rejects_contradictory_duplicate_across_pages_without_mutating_loaded_items() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+    let conflicting = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two changed","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-4","category":"work","message":"Four","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(first), ok(conflicting)], vec![]));
+    inbox.refresh().unwrap();
+
+    let error = inbox.load_more().unwrap_err();
+
+    assert!(matches!(error, HttpError::Malformed(_)), "{error:?}");
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(inbox.items()[0].title, "One");
+    assert_eq!(inbox.items()[1].title, "Two");
+    assert_eq!(inbox.wire_id(2), Some("n-2"));
+    assert_eq!(inbox.wire_id(3), None);
+    assert_eq!(inbox.wire_id(4), None);
+    assert_eq!(inbox.next_cursor(), Some("cur-2"));
+    assert!(inbox.has_more());
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 2,
+            done: 0,
+            total_known: None,
+        }
+    );
 }
 
 #[test]
@@ -951,6 +1192,61 @@ fn last_checked_updates_only_on_successful_refresh() {
 }
 
 #[test]
+fn refresh_read_retries_under_changed_permission_and_never_returns_previous_window() {
+    let changed_page = r#"{"data":{"items":[{"id":"n-9","category":"work","message":"Records only row","readAt":null,"archivedAt":null,"sourceType":"records"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![
+            ok(PAGE),
+            status(409, "WORK_CONTEXT_CHANGED", "work context changed"),
+            ok(CHANGED_PERMISSION_CONTEXT),
+            ok(changed_page),
+        ],
+        vec![],
+    ));
+    inbox.refresh().unwrap();
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.wire_id(1), Some("n-1"));
+    assert_eq!(inbox.wire_id(2), Some("n-2"));
+    assert!(inbox.has_more());
+
+    inbox.refresh().unwrap();
+
+    assert!(!inbox.context_conflict());
+    assert_eq!(
+        inbox.work_context().map(|work| work.permissions()),
+        Some(["records.read".to_owned()].as_slice())
+    );
+    assert_eq!(inbox.items().len(), 1);
+    assert_eq!(inbox.items()[0].title, "Records only row");
+    assert_eq!(inbox.wire_id(1), Some("n-9"));
+    assert_eq!(inbox.wire_id(2), None);
+    assert!(!inbox.has_more());
+    assert_eq!(inbox.counts().loaded, 1);
+    assert_eq!(posts(inbox.transport()), 0);
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|call| call.method == "GET"));
+    assert_eq!(
+        context_headers(&calls[1])
+            .iter()
+            .find(|(name, _)| name == "x-erpx-context-revision")
+            .map(|(_, value)| value.as_str()),
+        Some("42")
+    );
+    assert_eq!(
+        calls[3].url,
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+    );
+    assert_eq!(
+        context_headers(&calls[3])
+            .iter()
+            .find(|(name, _)| name == "x-erpx-context-revision")
+            .map(|(_, value)| value.as_str()),
+        Some("43")
+    );
+}
+
+#[test]
 fn held_context_stamps_the_complete_set_on_refresh() {
     let mut inbox = inbox_with_context(Mock::new(vec![ok(PAGE)], vec![]));
 
@@ -1252,6 +1548,8 @@ fn fetch_context_404_falls_back_to_current() {
 }
 
 const VALID_CONTEXT_REV43: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":43,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[],"hrAppointmentVersion":null,"emergencyUntil":null,"freshUntil":null},"modules":["people_payroll","collaboration"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"records","label":"Records"}]}}}"#;
+
+const CHANGED_PERMISSION_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["records"],"scopeKind":"holding","scopeNodeId":null,"label":"Records","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":43,"expiresAt":1893456000},"context":{"iam":{"roleRevision":10,"identityVersion":4,"permissions":["records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["records"],"beta":false,"expiresAt":1893456000}}}"#;
 
 #[test]
 fn refresh_context_fetch_sends_no_stale_stamp_and_held_updates() {
@@ -2070,4 +2368,385 @@ fn rollover_to_expired_context_blocks_stale_writes_and_isolates_parallel_inbox()
     }
     assert!(inbox.items().is_empty());
     assert_eq!(posts(inbox.transport()), 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const LOOP_OK: u8 = 0;
+
+#[cfg(not(target_arch = "wasm32"))]
+const LOOP_STALE: u8 = 1;
+
+#[cfg(not(target_arch = "wasm32"))]
+const LOOP_STALL: u8 = 2;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Loopback {
+    timeout: Duration,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unchunk(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let Some(split) = rest.find("\r\n") else {
+            break;
+        };
+        let size = usize::from_str_radix(rest[..split].trim(), 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        let Some(chunk) = rest.get(split + 2..split + 2 + size) else {
+            break;
+        };
+        out.push_str(chunk);
+        rest = &rest[split + 2 + size..];
+        if let Some(stripped) = rest.strip_prefix("\r\n") {
+            rest = stripped;
+        }
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Loopback {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<TransportResponse, String> {
+        let rest = url
+            .strip_prefix("http://")
+            .ok_or_else(|| "loopback transport requires http".to_owned())?;
+        let (authority, path) = match rest.find('/') {
+            Some(index) => (&rest[..index], &rest[index..]),
+            None => (rest, "/"),
+        };
+        let port: u16 = authority
+            .strip_prefix("127.0.0.1:")
+            .ok_or_else(|| "loopback transport requires 127.0.0.1".to_owned())?
+            .parse()
+            .map_err(|_| "loopback transport port is invalid".to_owned())?;
+        let addr: SocketAddr = format!("127.0.0.1:{port}")
+            .parse::<SocketAddr>()
+            .map_err(|error| error.to_string())?;
+        let mut stream =
+            TcpStream::connect_timeout(&addr, self.timeout).map_err(|error| error.to_string())?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .map_err(|error| error.to_string())?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .map_err(|error| error.to_string())?;
+        let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            if name.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']) {
+                return Err("loopback transport header is invalid".into());
+            }
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if let Some(body) = body {
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        request.push_str("\r\n");
+        if let Some(body) = body {
+            request.push_str(body);
+        }
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let mut raw = Vec::new();
+        Read::by_ref(&mut stream)
+            .take(1_048_576)
+            .read_to_end(&mut raw)
+            .map_err(|error| error.to_string())?;
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let Some(split) = text.find("\r\n\r\n") else {
+            return Err("loopback transport response is malformed".into());
+        };
+        let head = &text[..split];
+        let Some(status) = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse::<u16>().ok())
+        else {
+            return Err("loopback transport response is malformed".into());
+        };
+        let mut decoded = text[split + 4..].to_owned();
+        if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+            decoded = unchunk(&decoded);
+        }
+        Ok(TransportResponse {
+            status,
+            body: decoded,
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Transport for Loopback {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.send("GET", url, headers, None)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("POST", url, headers, Some(body))
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("PATCH", url, headers, Some(body))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_head(stream: &mut TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                buf.extend_from_slice(&chunk[..count]);
+                if buf.windows(4).any(|window| window == b"\r\n\r\n") || buf.len() > 65_536 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn serve(stream: &mut TcpStream, mode: &Arc<AtomicU8>, seen: &Arc<Mutex<Vec<String>>>) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let head = read_head(stream);
+    let mut parts = head.lines().next().unwrap_or_default().split_whitespace();
+    let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    if method.is_empty() || target.is_empty() {
+        return;
+    }
+    seen.lock().unwrap().push(format!("{method} {target}"));
+    if mode.load(Ordering::SeqCst) == LOOP_STALL {
+        std::thread::sleep(Duration::from_millis(1_500));
+        return;
+    }
+    let path = target.split('?').next().unwrap_or_default();
+    let (status, body) = if method == "POST" || method == "PATCH" {
+        (
+            500,
+            r#"{"error":{"code":"UNEXPECTED_MUTATION","message":"mutation reached loopback listener"}}"#
+                .to_owned(),
+        )
+    } else if path == "/api/health" {
+        let body = if mode.load(Ordering::SeqCst) == LOOP_STALE {
+            health_client(1, 1, 9, 1, 3, true).unwrap().body
+        } else {
+            HEALTH_OK.to_owned()
+        };
+        (200, body)
+    } else if path.ends_with("/inbox/notifications") {
+        (200, OPEN_PAGE.to_owned())
+    } else {
+        (
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.to_owned(),
+        )
+    };
+    let reason = if status == 200 { "OK" } else { "Error" };
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Srv {
+    port: u16,
+    mode: Arc<AtomicU8>,
+    seen: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    done: mpsc::Receiver<()>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Srv {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mode = Arc::new(AtomicU8::new(LOOP_OK));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sender, done) = mpsc::channel();
+        let thread_mode = Arc::clone(&mode);
+        let thread_seen = Arc::clone(&seen);
+        let thread_stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !thread_stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => serve(&mut stream, &thread_mode, &thread_seen),
+                    Err(_) => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+            let _ = sender.send(());
+        });
+        Self {
+            port,
+            mode,
+            seen,
+            stop,
+            done,
+        }
+    }
+
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn set(&self, mode: u8) {
+        self.mode.store(mode, Ordering::SeqCst);
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn halt(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("loopback server shutdown timed out");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn mutations(seen: &[String]) -> usize {
+    seen.iter()
+        .filter(|line| line.starts_with("POST ") || line.starts_with("PATCH "))
+        .count()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn loopback_unsupported_schema_blocks_complete_and_preference_without_mutations() {
+    let srv = Srv::start();
+    let mut inbox = HttpInbox::new(
+        srv.base(),
+        "local",
+        Vec::new(),
+        Loopback {
+            timeout: Duration::from_secs(2),
+        },
+    )
+    .with_context(context());
+    inbox.refresh().unwrap();
+    assert_eq!(inbox.items().len(), 2);
+    assert!(inbox.writes_allowed());
+    let checked = inbox.last_checked();
+
+    srv.set(LOOP_STALE);
+
+    assert_eq!(
+        inbox.refresh(),
+        Err(HttpError::Blocked(
+            "server schema 9 outside supported range 1..3".into()
+        ))
+    );
+    assert_eq!(
+        inbox.probe().map(|probe| probe.reason.as_str()),
+        Some("server schema 9 outside supported range 1..3")
+    );
+    assert!(!inbox.writes_allowed());
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.last_checked(), checked);
+    assert_eq!(
+        inbox.complete(1),
+        Err("writes blocked: server schema 9 outside supported range 1..3".to_string())
+    );
+    assert_eq!(
+        inbox.save_preference(Some("finance"), 0),
+        Err(HttpError::Blocked(
+            "server schema 9 outside supported range 1..3".into()
+        ))
+    );
+    assert!(!inbox.items()[0].done);
+    assert!(inbox.pending_completions().is_empty());
+    assert_eq!(inbox.preference(), None);
+
+    let seen = srv.seen();
+    assert_eq!(mutations(&seen), 0, "{seen:?}");
+    assert_eq!(
+        seen.iter().filter(|line| line.contains("/inbox/notifications")).count(),
+        1,
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().all(|line| line.starts_with("GET ")),
+        "{seen:?}"
+    );
+
+    let port = srv.port;
+    srv.halt();
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn loopback_stalling_health_probe_times_out_without_business_fetch() {
+    let srv = Srv::start();
+    srv.set(LOOP_STALL);
+    let mut inbox = HttpInbox::new(
+        srv.base(),
+        "local",
+        Vec::new(),
+        Loopback {
+            timeout: Duration::from_millis(300),
+        },
+    )
+    .with_context(context());
+
+    let start = Instant::now();
+    let error = inbox.refresh().unwrap_err();
+
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        matches!(&error, HttpError::Blocked(reason) if reason.starts_with("server unavailable:")),
+        "{error:?}"
+    );
+    assert!(inbox.items().is_empty());
+    assert!(!inbox.writes_allowed());
+
+    let seen = srv.seen();
+    assert_eq!(mutations(&seen), 0, "{seen:?}");
+    assert!(
+        seen.iter().all(|line| line.starts_with("GET /api/health")),
+        "{seen:?}"
+    );
+
+    let port = srv.port;
+    srv.halt();
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
 }

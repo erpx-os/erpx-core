@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::wire::{error_fields, escape};
+use crate::wire::{error_fields, escape, inbox_data};
 use crate::{
     ApiMatch, Context, Counts, HEADER_NAMES, InboxPort, Item, Preference, Section, SessionPort,
     WorkContext, negotiate_server_api,
@@ -277,6 +277,7 @@ pub struct HttpInbox<T: Transport> {
     transport: T,
     items: Vec<Item>,
     wire_ids: Vec<String>,
+    wire_raws: Vec<serde_json::Value>,
     next_cursor: Option<String>,
     has_more: bool,
     loaded_once: bool,
@@ -310,6 +311,7 @@ impl<T: Transport> HttpInbox<T> {
             transport,
             items: Vec::new(),
             wire_ids: Vec::new(),
+            wire_raws: Vec::new(),
             next_cursor: None,
             has_more: false,
             loaded_once: false,
@@ -788,6 +790,7 @@ impl<T: Transport> HttpInbox<T> {
     fn clear_loaded(&mut self) {
         self.items = Vec::new();
         self.wire_ids = Vec::new();
+        self.wire_raws = Vec::new();
         self.next_cursor = None;
         self.has_more = false;
         self.loaded_once = false;
@@ -868,12 +871,30 @@ impl<T: Transport> HttpInbox<T> {
         let receipt = root
             .get("data")
             .ok_or_else(|| HttpError::Malformed("missing data envelope".into()))?;
-        if let Some(receipt_id) = receipt.get("id").and_then(Json::as_str)
-            && receipt_id != wire_id
-        {
-            return Err(HttpError::Malformed(format!(
-                "state receipt id {receipt_id} does not match {wire_id}"
-            )));
+        match receipt.get("id").and_then(Json::as_str) {
+            Some(receipt_id) if receipt_id == wire_id => {}
+            Some(receipt_id) => {
+                return Err(HttpError::Malformed(format!(
+                    "state receipt id {receipt_id} does not match {wire_id}"
+                )));
+            }
+            None => {
+                return Err(HttpError::Malformed("invalid state receipt id".into()));
+            }
+        }
+        if !matches!(
+            receipt.get("readAt"),
+            Some(Json::Num(value)) if value.is_finite() && value.fract() == 0.0
+        ) {
+            return Err(HttpError::Malformed("invalid readAt in state receipt".into()));
+        }
+        let archived_ok = match receipt.get("archivedAt") {
+            Some(Json::Null) => true,
+            Some(Json::Num(value)) => value.is_finite() && value.fract() == 0.0,
+            _ => false,
+        };
+        if !archived_ok {
+            return Err(HttpError::Malformed("invalid archivedAt in state receipt".into()));
         }
         self.expired = false;
         Ok(())
@@ -1033,10 +1054,26 @@ impl<T: Transport> HttpInbox<T> {
             .get(&url, &self.send_headers(&[]))
             .map_err(HttpError::Transport)?;
         ensure_ok(&response)?;
-        parse_page(&response.body)
+        let (company, branch) = match &self.context {
+            Some(context) => (Some(context.company()), context.branch()),
+            None => (None, None),
+        };
+        parse_page(&response.body, company, branch)
     }
 
-    fn append(&mut self, page: WirePage) -> usize {
+    fn append(&mut self, page: WirePage) -> Result<usize, HttpError> {
+        for wire in &page.items {
+            let contradictory = self
+                .wire_ids
+                .iter()
+                .position(|id| id == &wire.id)
+                .is_some_and(|index| self.wire_raws[index] != wire.raw);
+            if contradictory {
+                return Err(HttpError::Malformed(
+                    "inbox contradictory duplicate item id".into(),
+                ));
+            }
+        }
         let mut added = 0;
         for wire in page.items {
             if self.wire_ids.iter().any(|id| id == &wire.id) {
@@ -1052,13 +1089,14 @@ impl<T: Transport> HttpInbox<T> {
                 created_at: wire.created_at,
             });
             self.wire_ids.push(wire.id.clone());
+            self.wire_raws.push(wire.raw);
             added += 1;
         }
         self.next_cursor = page.next_cursor;
         self.has_more = page.has_more;
         self.loaded_once = true;
         self.items_stamp = self.held_stamp();
-        added
+        Ok(added)
     }
 
     pub fn refresh(&mut self) -> Result<(), HttpError> {
@@ -1079,7 +1117,8 @@ impl<T: Transport> HttpInbox<T> {
         self.expired = false;
         self.items = Vec::new();
         self.wire_ids = Vec::new();
-        self.append(page);
+        self.wire_raws = Vec::new();
+        self.append(page)?;
         self.last_checked = crate::trusted_max(self.last_checked, crate::now_ms());
         Ok(())
     }
@@ -1111,13 +1150,20 @@ impl<T: Transport> HttpInbox<T> {
         if !needs_fetch {
             return Ok(0);
         }
+        if self.items_stamp != self.held_stamp() {
+            self.clear_loaded();
+            let page = self.fetch_fresh(None)?;
+            self.expired = false;
+            return Ok(self.append(page)?);
+        }
         let cursor = match self.next_cursor.as_deref() {
             Some(cursor) if !cursor.is_empty() => cursor.to_owned(),
             _ => return Err(HttpError::Invalid("next cursor is missing".into())),
         };
         let page = self.fetch_fresh(Some(&cursor))?;
+        let added = self.append(page)?;
         self.expired = false;
-        Ok(self.append(page))
+        Ok(added)
     }
 }
 
@@ -1537,6 +1583,7 @@ struct WireItem {
     href: Option<String>,
     source_id: Option<String>,
     created_at: Option<i64>,
+    raw: serde_json::Value,
 }
 
 struct WirePage {
@@ -1771,57 +1818,74 @@ fn quoted(value: &str) -> String {
     out
 }
 
-fn parse_page(body: &str) -> Result<WirePage, HttpError> {
-    let root = parse_json(body)?;
-    let data = root
-        .get("data")
-        .ok_or_else(|| HttpError::Malformed("missing data envelope".into()))?;
+fn int_value(value: &serde_json::Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|number| number.is_finite() && number.fract() == 0.0)
+            .map(|number| number as i64)
+    })
+}
+
+fn parse_page(
+    body: &str,
+    company: Option<&str>,
+    branch: Option<&str>,
+) -> Result<WirePage, HttpError> {
+    let data = inbox_data(body, company, branch).map_err(HttpError::Malformed)?;
     let raw_items = data
         .get("items")
-        .and_then(Json::as_arr)
+        .and_then(serde_json::Value::as_array)
         .ok_or_else(|| HttpError::Malformed("missing items array".into()))?;
     let mut items = Vec::new();
     for raw in raw_items {
         let id = raw
             .get("id")
-            .and_then(Json::as_str)
+            .and_then(serde_json::Value::as_str)
             .ok_or_else(|| HttpError::Malformed("item missing id".into()))?
             .to_owned();
         let message = raw
             .get("message")
-            .and_then(Json::as_str)
+            .and_then(serde_json::Value::as_str)
             .ok_or_else(|| HttpError::Malformed("item missing message".into()))?
             .to_owned();
         items.push(WireItem {
             id,
             category: raw
                 .get("category")
-                .and_then(Json::as_str)
+                .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
             message,
             source_type: raw
                 .get("sourceType")
-                .and_then(Json::as_str)
+                .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            read_at: raw.get("readAt").and_then(Json::as_i64),
-            archived_at: raw.get("archivedAt").and_then(Json::as_i64),
-            href: raw.get("href").and_then(Json::as_str).map(str::to_owned),
+            read_at: raw.get("readAt").and_then(int_value),
+            archived_at: raw.get("archivedAt").and_then(int_value),
+            href: raw
+                .get("href")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             source_id: raw
                 .get("sourceId")
-                .and_then(Json::as_str)
+                .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
-            created_at: raw.get("createdAt").and_then(Json::as_i64),
+            created_at: raw.get("createdAt").and_then(int_value),
+            raw: raw.clone(),
         });
     }
     Ok(WirePage {
         items,
         next_cursor: data
             .get("nextCursor")
-            .and_then(Json::as_str)
+            .and_then(serde_json::Value::as_str)
             .map(str::to_owned),
-        has_more: data.get("hasMore").and_then(Json::as_bool).unwrap_or(false),
+        has_more: data
+            .get("hasMore")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -2737,6 +2801,118 @@ mod tests {
         assert!(calls.borrow()[8].ends_with("/notifications?limit=100"));
     }
 
+    #[test]
+    fn load_more_after_window_switch_discards_stale_cursor_and_fetches_first_page() {
+        const PAGE_A_MORE: &str = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":"c1","hasMore":true}}"#;
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A_MORE),
+            ok(HEALTH),
+            ok(PAGE_B),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.has_more());
+
+        inbox.context = crate::Context::new("co-b", "as-b", 11, 2, None, None);
+        assert_eq!(inbox.load_more().unwrap(), 1);
+
+        assert_eq!(inbox.items().len(), 1);
+        assert_eq!(inbox.items()[0].title, "B row");
+        assert_eq!(inbox.held_stamp(), Some(("co-b".to_owned(), "as-b".to_owned())));
+        assert!(!calls.borrow().iter().any(|url| url.contains("cursor=c1")));
+        assert!(calls.borrow()[5].ends_with("/notifications?limit=100"));
+    }
+
+    #[test]
+    fn refresh_rejects_scope_mismatch_and_contradictory_page_without_mutation() {
+        let bad_company = r#"{"data":{"companyId":"co-b","items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":null,"hasMore":false}}"#;
+        let bad_branch = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a","branchSlug":"north"}],"nextCursor":null,"hasMore":false}}"#;
+        let contradictory = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"},{"id":"n-a","category":"work","message":"Other","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":null,"hasMore":false}}"#;
+        let (seq, _calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            ok(bad_company),
+            ok(HEALTH),
+            ok(bad_branch),
+            ok(HEALTH),
+            ok(contradictory),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 1);
+
+        for want in [
+            "inbox company mismatch",
+            "inbox branch mismatch",
+            "inbox contradictory duplicate item id",
+        ] {
+            let error = inbox.refresh().unwrap_err();
+            assert!(error.to_string().contains(want), "{error}");
+            assert_eq!(inbox.items().len(), 1);
+            assert_eq!(inbox.items()[0].title, "A row");
+            assert_eq!(inbox.wire_id(1), Some("n-a"));
+        }
+    }
+
+    #[test]
+    fn load_more_rejects_contradictory_duplicate_across_pages_without_mutation() {
+        const PAGE_A_MORE: &str = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":"c1","hasMore":true}}"#;
+        let contradictory = r#"{"data":{"items":[{"id":"n-c","category":"work","message":"C row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-c"},{"id":"n-a","category":"work","message":"Other","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":"c2","hasMore":false}}"#;
+        let (seq, _calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A_MORE),
+            ok(HEALTH),
+            ok(contradictory),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.has_more());
+
+        let error = inbox.load_more().unwrap_err();
+        assert!(
+            error.to_string().contains("inbox contradictory duplicate item id"),
+            "{error}"
+        );
+        assert_eq!(inbox.items().len(), 1);
+        assert_eq!(inbox.items()[0].title, "A row");
+        assert_eq!(inbox.next_cursor(), Some("c1"));
+        assert!(inbox.has_more());
+    }
+
+    #[test]
+    fn load_more_preserves_exact_duplicate_across_pages() {
+        const PAGE_A_MORE: &str = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":"c1","hasMore":true}}"#;
+        let exact = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"},{"id":"n-b","category":"work","message":"B row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-b"}],"nextCursor":null,"hasMore":false}}"#;
+        let (seq, _calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A_MORE),
+            ok(HEALTH),
+            ok(exact),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+
+        assert_eq!(inbox.load_more().unwrap(), 1);
+        assert_eq!(inbox.items().len(), 2);
+        assert_eq!(inbox.items()[0].title, "A row");
+        assert_eq!(inbox.items()[1].title, "B row");
+        assert!(!inbox.has_more());
+    }
+
     fn health(api_min: i64, api_max: i64, writes: bool) -> TransportResponse {
         ok(&format!(
             r#"{{"client":{{"apiMin":{api_min},"apiMax":{api_max},"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":{writes}}}}}"#
@@ -3115,7 +3291,7 @@ mod tests {
     #[test]
     fn notification_id_segment_cannot_inject_path_or_query() {
         let page = r#"{"data":{"items":[{"id":"n/a?b%+","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
-        let receipt = r#"{"data":{"id":"n/a?b%+"}}"#;
+        let receipt = r#"{"data":{"id":"n/a?b%+","readAt":1710000200,"archivedAt":null}}"#;
         let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(page), ok(HEALTH), ok(receipt)]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
             .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
@@ -3125,6 +3301,43 @@ mod tests {
             calls.borrow()[3],
             "https://acme.example.test/api/v1/holdings/acme/inbox/notifications/n%2Fa%3Fb%25%2B/state"
         );
+    }
+
+    #[test]
+    fn rejected_and_malformed_receipts_never_mark_done() {
+        let cases: Vec<TransportResponse> = vec![
+            TransportResponse {
+                status: 403,
+                body: r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#.to_owned(),
+            },
+            ok(r#"{"data":{"readAt":1710000200,"archivedAt":null}}"#),
+            ok(r#"{"data":{"id":7,"readAt":1710000200,"archivedAt":null}}"#),
+            ok(r#"{"data":{"id":"n-a","archivedAt":null}}"#),
+            ok(r#"{"data":{"id":"n-a","readAt":null,"archivedAt":null}}"#),
+            ok(r#"{"data":{"id":"n-a","readAt":1710000200.5,"archivedAt":null}}"#),
+            ok(r#"{"data":{"id":"n-a","readAt":"soon","archivedAt":null}}"#),
+            ok(r#"{"data":{"id":"n-a","readAt":1710000200}}"#),
+            ok(r#"{"data":{"id":"n-a","readAt":1710000200,"archivedAt":"soon"}}"#),
+            ok(r#"{"data":"n-a"}"#),
+        ];
+        for case in cases {
+            let (seq, _calls) = Seq::new(vec![ok(HEALTH), ok(PAGE_A), ok(HEALTH), case]);
+            let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+                .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+            inbox.refresh().unwrap();
+
+            assert!(inbox.complete(1).is_err());
+            assert!(!inbox.items()[0].done);
+            assert_eq!(inbox.pending_completions(), vec![1]);
+
+            inbox.transport.queue.borrow_mut().extend([
+                ok(HEALTH),
+                ok(r#"{"data":{"id":"n-a","readAt":1710000200,"archivedAt":null}}"#),
+            ]);
+            assert_eq!(inbox.retry_pending(1), Ok(()));
+            assert!(inbox.items()[0].done);
+            assert!(inbox.pending_completions().is_empty());
+        }
     }
 
     struct Spy {
@@ -3479,7 +3692,7 @@ mod tests {
     #[test]
     fn completion_posts_origin_derived_from_base() {
         let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
-        let receipt = r#"{"data":{"id":"n-1"}}"#;
+        let receipt = r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#;
         let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(page), ok(HEALTH), ok(receipt)]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
             .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
@@ -3682,13 +3895,13 @@ mod tests {
             ok(HEALTH),
             ok(PAGE_A),
             ok(HEALTH),
-            ok(r#"{"data":{"id":"n-a"}}"#),
+            ok(r#"{"data":{"id":"n-a","readAt":1710000200,"archivedAt":null}}"#),
         ]);
         let (spy_b, seen_b) = Spy::new(vec![
             ok(HEALTH),
             ok(PAGE_B),
             ok(HEALTH),
-            ok(r#"{"data":{"id":"n-b"}}"#),
+            ok(r#"{"data":{"id":"n-b","readAt":1710000200,"archivedAt":null}}"#),
         ]);
         let mut a = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy_a)
             .with_context(Context::new("co-a", "as-a", 7, 3, Some("hq".to_owned()), None).unwrap());
@@ -3786,7 +3999,7 @@ mod tests {
                 body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
             },
             ok(HEALTH),
-            ok(r#"{"data":{"id":"n-a"}}"#),
+            ok(r#"{"data":{"id":"n-a","readAt":1710000200,"archivedAt":null}}"#),
         ]);
         let (spy_b, seen_b) = Spy::new(vec![ok(HEALTH), ok(PAGE_B)]);
         let mut a = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy_a)
@@ -4265,7 +4478,7 @@ mod tests {
             Err("connection refused".to_owned()),
             Err("connection refused".to_owned()),
             Ok(ok(HEALTH)),
-            Ok(ok(r#"{"data":{"id":"n-a"}}"#)),
+            Ok(ok(r#"{"data":{"id":"n-a","readAt":1710000200,"archivedAt":null}}"#)),
         ]);
         let calls = rec.calls.clone();
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), rec);
@@ -4786,7 +4999,7 @@ mod tests {
             Err("connection refused".to_owned()),
             Err("connection refused".to_owned()),
             Ok(ok(HEALTH)),
-            Ok(ok(r#"{"data":{"id":"n-a"}}"#)),
+            Ok(ok(r#"{"data":{"id":"n-a","readAt":1710000200,"archivedAt":null}}"#)),
         ]);
         let calls = rec.calls.clone();
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), rec);

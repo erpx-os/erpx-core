@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
@@ -166,6 +166,62 @@ pub fn data_envelope(body: &str) -> Result<Value, String> {
         .ok_or_else(|| "missing data envelope".to_owned())
 }
 
+fn scope_field(
+    value: &Value,
+    field: &str,
+    want: Option<&str>,
+    label: &str,
+) -> Result<(), String> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(got)) if !got.is_empty() => {
+            match want.filter(|want| !want.is_empty()) {
+                Some(want) if want != got => Err(format!("inbox {label} mismatch")),
+                _ => Ok(()),
+            }
+        }
+        Some(_) => Err(format!("inbox {label} mismatch")),
+    }
+}
+
+pub fn inbox_data(
+    body: &str,
+    company: Option<&str>,
+    branch: Option<&str>,
+) -> Result<Value, String> {
+    let data = data_envelope(body)?;
+    let Some(page) = data.as_object() else {
+        return Err("inbox page is not an object".to_owned());
+    };
+    scope_field(&data, "companyId", company, "company")?;
+    scope_field(&data, "branchSlug", branch, "branch")?;
+    if let Some(items) = page.get("items") {
+        let Some(items) = items.as_array() else {
+            return Err("inbox items is not an array".to_owned());
+        };
+        let mut seen: HashMap<&str, &Value> = HashMap::new();
+        for item in items {
+            if !item.is_object() {
+                return Err("inbox item is not an object".to_owned());
+            }
+            scope_field(item, "companyId", company, "company")?;
+            scope_field(item, "branchSlug", branch, "branch")?;
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                match seen.get(id) {
+                    Some(first) if *first != item => {
+                        return Err("inbox contradictory duplicate item id".to_owned());
+                    }
+                    Some(_) => {}
+                    None => {
+                        seen.insert(id, item);
+                    }
+                }
+            }
+        }
+    }
+    Ok(data)
+}
+
 pub(crate) fn stale_record_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("x-erpx-context-record")
 }
@@ -221,7 +277,7 @@ pub fn error_fields(body: &str) -> (Option<String>, Option<String>) {
 mod tests {
     use super::{
         command_key, cursor_suffix, data_envelope, error_code, error_fields, error_message, escape,
-        json_value, public_headers, stale_record_header, text_of, valid_command_key,
+        inbox_data, json_value, public_headers, stale_record_header, text_of, valid_command_key,
     };
     use serde_json::json;
 
@@ -598,5 +654,79 @@ mod tests {
                 ("Authorization".to_owned(), "Bearer fresh".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn inbox_data_accepts_unscoped_and_matching_pages() {
+        let page = r#"{"data":{"items":[{"id":"n-1","message":"One"}],"nextCursor":null,"hasMore":false}}"#;
+        assert!(inbox_data(page, Some("co-a"), Some("hq")).is_ok());
+        assert!(inbox_data(page, None, None).is_ok());
+        let scoped = r#"{"data":{"companyId":"co-a","branchSlug":"hq","items":[{"id":"n-1","companyId":"co-a","branchSlug":"hq"}]}}"#;
+        assert_eq!(
+            inbox_data(scoped, Some("co-a"), Some("hq")).unwrap(),
+            json!({"companyId":"co-a","branchSlug":"hq","items":[{"id":"n-1","companyId":"co-a","branchSlug":"hq"}]})
+        );
+        assert!(inbox_data(scoped, None, None).is_ok());
+        let null_branch = r#"{"data":{"companyId":"co-a","branchSlug":null,"items":[{"id":"n-1","branchSlug":null}]}}"#;
+        assert!(inbox_data(null_branch, Some("co-a"), Some("hq")).is_ok());
+    }
+
+    #[test]
+    fn inbox_data_rejects_mismatched_company_or_branch() {
+        for body in [
+            r#"{"data":{"companyId":"co-b","items":[]}}"#,
+            r#"{"data":{"branchSlug":"north","items":[]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","companyId":"co-b"}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","branchSlug":"north"}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","companyId":"co-a"},{"id":"n-2","branchSlug":"north"}]}}"#,
+        ] {
+            assert!(inbox_data(body, Some("co-a"), Some("hq")).is_err(), "{body}");
+        }
+        assert_eq!(
+            inbox_data(r#"{"data":{"companyId":"co-b","items":[]}}"#, Some("co-a"), None),
+            Err("inbox company mismatch".to_owned())
+        );
+        assert_eq!(
+            inbox_data(r#"{"data":{"branchSlug":"north","items":[]}}"#, None, Some("hq")),
+            Err("inbox branch mismatch".to_owned())
+        );
+    }
+
+    #[test]
+    fn inbox_data_rejects_malformed_asserted_scope() {
+        for body in [
+            r#"{"data":{"companyId":7,"items":[]}}"#,
+            r#"{"data":{"companyId":"","items":[]}}"#,
+            r#"{"data":{"branchSlug":true,"items":[]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","companyId":null,"branchSlug":""}]}}"#,
+            r#"{"data":{"items":{}}}"#,
+            r#"{"data":{"items":["n-1"]}}"#,
+            r#"{"data":[1,2]}"#,
+            r#"{"data":{"companyId":"co-a","companyId":"co-b","items":[]}}"#,
+        ] {
+            assert!(inbox_data(body, Some("co-a"), Some("hq")).is_err(), "{body}");
+            assert!(inbox_data(body, None, None).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn inbox_data_rejects_contradictory_duplicate_ids() {
+        for body in [
+            r#"{"data":{"items":[{"id":"n-1","message":"One"},{"id":"n-1","message":"Other"}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","message":"One","readAt":null},{"id":"n-1","message":"One","readAt":7}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","companyId":"co-a"},{"id":"n-2"},{"id":"n-1","branchSlug":"hq"}]}}"#,
+            r#"{"data":{"items":[{"id":"n-1","message":"One"},{"id":"\u006e-1","message":"Other"}]}}"#,
+        ] {
+            assert_eq!(
+                inbox_data(body, Some("co-a"), Some("hq")),
+                Err("inbox contradictory duplicate item id".to_owned()),
+                "{body}"
+            );
+            assert!(inbox_data(body, None, None).is_err(), "{body}");
+        }
+        let identical = r#"{"data":{"items":[{"id":"n-1","message":"One"},{"id":"n-1","message":"One"}]}}"#;
+        assert!(inbox_data(identical, Some("co-a"), Some("hq")).is_ok());
+        let distinct = r#"{"data":{"items":[{"id":"n-1","message":"One"},{"id":"n-2","message":"One"}]}}"#;
+        assert!(inbox_data(distinct, Some("co-a"), Some("hq")).is_ok());
     }
 }
