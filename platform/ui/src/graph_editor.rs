@@ -2335,6 +2335,7 @@ pub fn GraphEditor(
 ) -> Element {
     let mut state = use_signal(|| GraphEditorState::new(document.clone(), can_edit, preview_width));
     let mut seen = use_signal(|| (document.clone(), can_edit, preview_width));
+    let mut simulating = use_signal(|| false);
     let mut xy_drag = use_signal(|| None::<GraphDrag>);
     let mut reorder_drag = use_signal(|| None::<String>);
     let props_changed = {
@@ -2361,6 +2362,7 @@ pub fn GraphEditor(
             }
         }
         if synced || locked {
+            simulating.set(false);
             xy_drag.set(None);
             reorder_drag.set(None);
         }
@@ -2394,6 +2396,7 @@ pub fn GraphEditor(
     });
     let snapshot = state.read();
     let editable = snapshot.can_edit();
+    let simulation = (editable && *simulating.read()).then(|| snapshot.document().clone());
     let breakpoint = snapshot.breakpoint();
     let width = snapshot.width();
     let pending = snapshot.has_pending();
@@ -2516,6 +2519,15 @@ pub fn GraphEditor(
                 }
             },
             div { class: "graph-editor-bar",
+                if editable {
+                    button {
+                        r#type: "button",
+                        class: "fx-btn fx-btn-ghost",
+                        aria_expanded: if simulation.is_some() { "true" } else { "false" },
+                        onclick: move |_| simulating.toggle(),
+                        if simulation.is_some() { "Close simulation" } else { "Simulate graph" }
+                    }
+                }
                 span { class: "fx-muted", "Preview" }
                 for breakpoint_item in [
                     GraphBreakpoint::Compact,
@@ -2881,6 +2893,12 @@ pub fn GraphEditor(
                         edge_row(edge.clone(), is_selected, editable, pending, state, on_change.clone())
                     }
                 }
+            }
+        }
+        if let Some(projected) = simulation {
+            crate::graph_debugger::GraphDebugger {
+                document: projected,
+                input: crate::graph_debugger::DebugInput::default(),
             }
         }
     }
@@ -5259,6 +5277,40 @@ mod tests {
         assert!(editor.document().node("node-1").is_none());
         assert!(editor.redo());
         assert!(editor.document().node("node-1").is_some());
+    }
+
+    #[test]
+    fn graph_debugger_editor_steps_on_projection_and_drops_trace_on_revocation() {
+        let held = held();
+        let mut live = Live::start(
+            editor_root,
+            EditorRootProps {
+                held: held.clone(),
+                initial: EditorPayload {
+                    document: first(),
+                    can_edit: true,
+                    preview_width: 1600,
+                },
+            },
+            held,
+        );
+        assert!(!live.text().contains("Simulation debugger"));
+        live.click("Simulate graph");
+        live.click("Step");
+        assert!(live.text().contains("Step 1 of 256"), "{}", live.text());
+        live.click("Close simulation");
+        live.click("Simulate graph");
+        assert!(live.text().contains("Step 0 of 256"));
+        live.click("Continue");
+        assert!(live.text().contains("Status: Finished"), "{}", live.text());
+        live.set(EditorPayload {
+            document: first(),
+            can_edit: false,
+            preview_width: 1600,
+        });
+        assert!(!live.text().contains("Simulate graph"));
+        assert!(!live.text().contains("Simulation debugger"));
+        assert!(!live.text().contains("Status: Finished"));
     }
 
     #[test]

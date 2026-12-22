@@ -68,6 +68,7 @@ pub mod graph;
 pub mod graph_action;
 pub mod graph_revision;
 pub mod graph_run;
+pub mod graph_simulation;
 pub mod graph_migration;
 pub mod graph_recovery;
 pub mod graph_timer;

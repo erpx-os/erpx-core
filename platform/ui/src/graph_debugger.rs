@@ -139,6 +139,7 @@ pub enum DebugStatus {
     Paused,
     Finished,
     Stopped,
+    Failed,
 }
 
 impl DebugStatus {
@@ -148,6 +149,7 @@ impl DebugStatus {
             Self::Paused => "Paused at breakpoint",
             Self::Finished => "Finished",
             Self::Stopped => "Stopped at loop bound",
+            Self::Failed => "Failed",
         }
     }
 }
@@ -321,12 +323,34 @@ fn check_parallel(
     Ok((splits, joins, join_split))
 }
 
+fn validate_debug(
+    document: &GraphDocumentView,
+    input: &DebugInput,
+) -> Result<
+    (
+        HashMap<String, Vec<(String, String)>>,
+        HashMap<String, Vec<String>>,
+        HashMap<String, String>,
+    ),
+    GraphDebugError,
+> {
+    validate_graph(document).map_err(GraphDebugError::InvalidGraph)?;
+    let parallel = check_parallel(document)?;
+    DebugLimits::new(input.limits().max_steps, input.limits().max_loop_iterations)?;
+    check_choices(document, input)?;
+    if !document
+        .nodes
+        .iter()
+        .any(|node| node.kind == GraphNodeKind::Start)
+    {
+        return Err(GraphDebugError::Stuck(String::new()));
+    }
+    Ok(parallel)
+}
+
 impl GraphDebugState {
     pub fn new(document: GraphDocumentView, input: DebugInput) -> Result<Self, GraphDebugError> {
-        validate_graph(&document).map_err(GraphDebugError::InvalidGraph)?;
-        let (splits, joins, join_split) = check_parallel(&document)?;
-        DebugLimits::new(input.limits().max_steps, input.limits().max_loop_iterations)?;
-        check_choices(&document, &input)?;
+        let (splits, joins, join_split) = validate_debug(&document, &input)?;
         let start = document
             .nodes
             .iter()
@@ -374,6 +398,8 @@ impl GraphDebugState {
             DebugStatus::Finished
         } else if self.stopped {
             DebugStatus::Stopped
+        } else if self.error.is_some() {
+            DebugStatus::Failed
         } else if self.paused {
             DebugStatus::Paused
         } else {
@@ -440,6 +466,7 @@ impl GraphDebugState {
         !self.finished
             && !self.stopped
             && !self.paused
+            && self.error.is_none()
             && self.steps < self.input.limits().max_steps
     }
 
@@ -448,7 +475,12 @@ impl GraphDebugState {
     }
 
     pub fn can_reset(&self) -> bool {
-        self.steps > 0 || !self.trace.is_empty() || self.paused || self.finished || self.stopped
+        self.steps > 0
+            || !self.trace.is_empty()
+            || self.paused
+            || self.finished
+            || self.stopped
+            || self.error.is_some()
     }
 
     pub fn set_breakpoint(&mut self, node: &str) -> Result<(), GraphDebugError> {
@@ -483,16 +515,13 @@ impl GraphDebugState {
     }
 
     pub fn reset(&mut self) {
-        let Some(start) = self
+        self.current = self
             .document
             .nodes
             .iter()
             .find(|node| node.kind == GraphNodeKind::Start)
             .map(|node| node.id.clone())
-        else {
-            return;
-        };
-        self.current = start;
+            .unwrap_or_default();
         self.via_edge = None;
         self.visits.clear();
         self.trace.clear();
@@ -501,18 +530,31 @@ impl GraphDebugState {
         self.skip_breakpoint = false;
         self.finished = false;
         self.stopped = false;
-        self.error = None;
         self.pending.clear();
         self.arrivals.clear();
         self.join_edges.clear();
         self.branch = None;
+        match validate_debug(&self.document, &self.input) {
+            Ok((splits, joins, join_split)) => {
+                self.splits = splits;
+                self.joins = joins;
+                self.join_split = join_split;
+                self.error = None;
+            }
+            Err(error) => {
+                self.splits.clear();
+                self.joins.clear();
+                self.join_split.clear();
+                self.error = Some(error);
+            }
+        }
     }
 
     pub fn sync(&mut self, document: GraphDocumentView, input: DebugInput) -> bool {
         if document == self.document && input == self.input {
             return false;
         }
-        match GraphDebugState::new(document.clone(), input) {
+        match GraphDebugState::new(document.clone(), input.clone()) {
             Ok(fresh) => {
                 let kept: BTreeSet<String> = self
                     .breakpoints
@@ -525,10 +567,20 @@ impl GraphDebugState {
                 true
             }
             Err(error) => {
+                let kept: BTreeSet<String> = self
+                    .breakpoints
+                    .iter()
+                    .filter(|id| document.node(id).is_some())
+                    .cloned()
+                    .collect();
+                self.document = document;
+                self.input = input;
+                self.splits.clear();
+                self.joins.clear();
+                self.join_split.clear();
                 self.reset();
                 self.error = Some(error);
-                self.breakpoints
-                    .retain(|id| document.node(id).is_some());
+                self.breakpoints = kept;
                 false
             }
         }
@@ -606,6 +658,9 @@ impl GraphDebugState {
             self.error = None;
             let node = self.current.clone();
             return Ok(self.outcome(&node, true, false));
+        }
+        if let Some(error) = self.error.clone() {
+            return Err(error);
         }
         if self.breakpoints.contains(&self.current) && !self.skip_breakpoint {
             self.paused = true;
@@ -1713,6 +1768,121 @@ mod tests {
     }
 
     #[test]
+    fn failed_execution_stops_single_step_until_reset() {
+        let mut state = debug(branch_condition(), DebugInput::default());
+        assert_eq!(state.run(100), Err(GraphDebugError::Stuck("c".to_owned())));
+        let trace = state.trace().to_vec();
+        assert_eq!(state.status(), DebugStatus::Failed);
+        assert!(!state.can_step());
+        assert!(state.can_reset());
+        assert_eq!(state.step(), Err(GraphDebugError::Stuck("c".to_owned())));
+        assert_eq!(state.trace(), trace.as_slice());
+        assert_eq!(state.steps(), 2);
+        state.reset();
+        assert!(state.can_step());
+        assert_eq!(state.step().unwrap().node(), "s");
+    }
+
+    #[test]
+    fn sync_to_an_invalid_projection_cannot_step_the_stale_run() {
+        let mut state = debug(chain(), DebugInput::default());
+        state.step().unwrap();
+        let mut invalid = chain();
+        invalid.nodes.retain(|node| node.id != "e");
+        assert!(!state.sync(invalid, DebugInput::default()));
+        assert!(!state.can_step());
+        assert!(state.can_reset());
+        assert_eq!(
+            state.step(),
+            Err(GraphDebugError::InvalidGraph(
+                GraphValidationError::MissingEnd
+            ))
+        );
+        assert_eq!(state.steps(), 0);
+        assert!(state.trace().is_empty());
+    }
+
+    #[test]
+    fn reset_does_not_resurrect_an_invalid_synced_document() {
+        let mut state = debug(chain(), DebugInput::default());
+        state.step().unwrap();
+        let mut invalid = chain();
+        invalid.nodes.retain(|node| node.id != "e");
+        assert!(!state.sync(invalid, DebugInput::default()));
+        state.reset();
+        assert!(!state.can_step());
+        assert_eq!(state.status(), DebugStatus::Failed);
+        assert_eq!(
+            state.error(),
+            Some(&GraphDebugError::InvalidGraph(
+                GraphValidationError::MissingEnd
+            ))
+        );
+        assert_eq!(
+            state.step(),
+            Err(GraphDebugError::InvalidGraph(
+                GraphValidationError::MissingEnd
+            ))
+        );
+        assert_eq!(state.steps(), 0);
+        assert!(state.trace().is_empty());
+    }
+
+    #[test]
+    fn sync_to_an_invalid_revision_drops_prior_sensitive_values_and_step_state() {
+        let mut prior = branched();
+        for node in &mut prior.nodes {
+            node.label = Some("hidden-prior-label".to_owned());
+        }
+        for node in prior
+            .nodes
+            .iter_mut()
+            .filter(|node| node.kind == GraphNodeKind::Task)
+        {
+            node.config = Some("{\"tokenField\":\"hidden-prior-token\"}".to_owned());
+        }
+        let prior_input = DebugInput::new(
+            vec![("c".to_owned(), "e3".to_owned())],
+            DebugLimits::default(),
+        )
+        .unwrap();
+        let mut state = debug(prior, prior_input);
+        state.step().unwrap();
+        state.step().unwrap();
+        assert_eq!(state.steps(), 2);
+        state.set_breakpoint("a").unwrap();
+        state.set_breakpoint("c").unwrap();
+        let mut invalid = chain();
+        invalid.nodes.retain(|node| node.id != "e");
+        assert!(!state.sync(invalid.clone(), DebugInput::default()));
+        assert_eq!(state.document(), &invalid);
+        assert_eq!(state.input(), &DebugInput::default());
+        assert_eq!(state.steps(), 0);
+        assert!(state.trace().is_empty());
+        assert_eq!(state.visits_of("s"), 0);
+        assert_eq!(state.visits_of("c"), 0);
+        assert_eq!(state.current_node(), Some("s"));
+        assert!(state.has_breakpoint("a"));
+        assert!(!state.has_breakpoint("c"));
+        assert!(state.splits.is_empty());
+        assert!(state.joins.is_empty());
+        assert!(state.join_split.is_empty());
+        let retained = format!("{:?}", state);
+        assert!(!retained.contains("hidden-prior-label"), "{retained}");
+        assert!(!retained.contains("hidden-prior-token"), "{retained}");
+        assert!(!retained.contains("tokenField"), "{retained}");
+        let mut no_start = chain();
+        no_start.nodes.retain(|node| node.id != "s");
+        assert!(state.sync(chain(), DebugInput::default()));
+        state.step().unwrap();
+        assert!(!state.sync(no_start.clone(), DebugInput::default()));
+        assert_eq!(state.document(), &no_start);
+        assert_eq!(state.steps(), 0);
+        assert!(state.trace().is_empty());
+        assert_eq!(state.visits_of("s"), 0);
+    }
+
+    #[test]
     fn run_stops_at_the_requested_count_and_at_breakpoints() {
         let mut state = debug(chain(), DebugInput::default());
         assert_eq!(state.run(2).unwrap(), DebugStatus::Running);
@@ -1897,6 +2067,26 @@ mod tests {
         assert!(text.contains("Status: Stopped at loop bound"), "{text}");
         assert!(!text.contains("Publish"), "{text}");
         assert!(!text.contains("Execute"), "{text}");
+    }
+
+    #[test]
+    fn debugger_step_stops_on_failed_execution_until_reset() {
+        let mut live = live_debug(branch_condition(), DebugInput::default());
+        live.click("Continue");
+        let text = live.text();
+        assert!(text.contains("Stopped at c with no outgoing connection."), "{text}");
+        assert!(text.contains("Status: Failed"), "{text}");
+        assert!(!text.contains("Status: Running"), "{text}");
+        assert!(text.contains("Failed: c"), "{text}");
+        assert!(live.button_disabled("Step"), "{text}");
+        assert!(live.button_disabled("Continue"), "{text}");
+        assert!(!live.button_disabled("Reset"), "{text}");
+        live.click("Reset");
+        let text = live.text();
+        assert!(text.contains("Status: Running"), "{text}");
+        assert!(text.contains("Step 0 of 256"), "{text}");
+        assert!(!text.contains("Failed: c"), "{text}");
+        assert!(!live.button_disabled("Step"), "{text}");
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_NODES: usize = 512;
 pub const MAX_TOKENS: usize = 64;
 pub const MAX_STEPS: u64 = 100_000;
+pub const MAX_TRACE_EVENTS: usize = (MAX_STEPS as usize) * 4 + 4;
 pub const MAX_ID_CHARS: usize = 128;
 pub const MAX_SUBFLOW_DEPTH: usize = 16;
 const SIM_TENANT: &str = "sim";
@@ -54,6 +55,13 @@ fn pin_invalid() -> BusinessError {
     BusinessError::invalid(
         "GRAPH_SIMULATION_SUBFLOW_PIN_INVALID",
         "Provide a pinned subflow workflow, nonzero version, and 64-character lowercase hex digest.",
+    )
+}
+
+fn unknown_action() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SIMULATION_ACTION_UNKNOWN",
+        "Provide a known simulated action before executing this task.",
     )
 }
 
@@ -194,6 +202,8 @@ pub struct SimNode {
     plan: Option<BranchPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pin: Option<SimSubflowPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<String>,
 }
 
 fn node_id(id: &str) -> Result<String, BusinessError> {
@@ -221,6 +231,7 @@ impl SimNode {
             limit: None,
             plan: None,
             pin: None,
+            action: None,
         })
     }
 
@@ -237,6 +248,13 @@ impl SimNode {
     pub fn task(id: &str, next: &str) -> Result<Self, BusinessError> {
         let mut node = Self::build(Kind::Task, id)?;
         node.next = Some(node_ref(next)?);
+        Ok(node)
+    }
+
+    pub fn action_task(id: &str, next: &str, action: &str) -> Result<Self, BusinessError> {
+        let mut node = Self::build(Kind::Task, id)?;
+        node.next = Some(node_ref(next)?);
+        node.action = Some(node_id(action)?);
         Ok(node)
     }
 
@@ -325,6 +343,10 @@ impl SimNode {
 
     pub fn pin(&self) -> Option<&SimSubflowPin> {
         self.pin.as_ref()
+    }
+
+    pub fn action(&self) -> Option<&str> {
+        self.action.as_deref()
     }
 }
 
@@ -425,6 +447,11 @@ impl SimGraph {
                     if node.next.is_none() {
                         return Err(invalid());
                     }
+                    if let Some(action) = &node.action {
+                        if node.kind != Kind::Task || !valid_id(action) {
+                            return Err(invalid());
+                        }
+                    }
                 }
                 Kind::Condition => {
                     let plan = node.plan.as_ref().ok_or_else(invalid)?;
@@ -479,12 +506,12 @@ impl SimGraph {
                     return Err(invalid());
                 }
             }
-            if node.kind == Kind::Condition {
-                if let Some(plan) = &node.plan {
-                    for branch in plan.branches() {
-                        if self.node(branch.target()).is_none() {
-                            return Err(invalid());
-                        }
+            if node.kind == Kind::Condition
+                && let Some(plan) = &node.plan
+            {
+                for branch in plan.branches() {
+                    if self.node(branch.target()).is_none() {
+                        return Err(invalid());
                     }
                 }
             }
@@ -591,6 +618,8 @@ impl Token {
     }
 }
 
+type Scope = (String, u32, String);
+
 pub struct Simulator {
     graph: SimGraph,
     record: Vec<(String, ConditionValue)>,
@@ -611,6 +640,11 @@ pub struct Simulator {
     subflow_depth: usize,
     finished: bool,
     last_node: Option<String>,
+    known_actions: BTreeSet<String>,
+    scope: Scope,
+    scoped: BTreeSet<(Scope, String)>,
+    bp_node: Option<String>,
+    saved: BTreeMap<(u64, String, String, u32, String), Box<Simulator>>,
 }
 
 impl Simulator {
@@ -649,6 +683,11 @@ impl Simulator {
             subflow_depth: 0,
             finished: false,
             last_node: None,
+            known_actions: BTreeSet::new(),
+            scope: (String::new(), 0, String::new()),
+            scoped: BTreeSet::new(),
+            bp_node: None,
+            saved: BTreeMap::new(),
         };
         sim.tokens.push(Token::new(1, start));
         Ok(sim)
@@ -712,9 +751,19 @@ impl Simulator {
     }
 
     pub fn subflow_waiting_node(&self) -> Option<&str> {
-        self.subflow_waiting
-            .as_ref()
-            .map(|(_, node)| node.as_str())
+        self.subflow_waiting.as_ref().map(|(_, node)| node.as_str())
+    }
+
+    pub fn register_action(&mut self, action: &str) -> Result<(), BusinessError> {
+        if !valid_id(action) {
+            return Err(invalid());
+        }
+        self.known_actions.insert(action.to_owned());
+        Ok(())
+    }
+
+    pub fn knows_action(&self, action: &str) -> bool {
+        self.known_actions.contains(action)
     }
 
     pub fn add_subflow_fixture(&mut self, fixture: SubflowFixture) -> Result<(), BusinessError> {
@@ -733,21 +782,39 @@ impl Simulator {
     }
 
     pub fn set_breakpoint(&mut self, node: &str) -> Result<(), BusinessError> {
-        if !valid_id(node) || self.graph.node(node).is_none() {
+        if !valid_id(node) {
+            return Err(invalid());
+        }
+        let mut scopes: Vec<Scope> = Vec::new();
+        if self.graph.node(node).is_some() {
+            scopes.push(self.scope.clone());
+        } else {
+            for fixture in self.fixtures.values() {
+                if fixture.graph.node(node).is_some() {
+                    scopes.push(fixture.pin.key());
+                }
+            }
+        }
+        if scopes.is_empty() {
             return Err(invalid());
         }
         if self.breakpoints.len() >= MAX_NODES && !self.breakpoints.contains(node) {
             return Err(limit_invalid());
         }
         self.breakpoints.insert(node.to_owned());
+        for scope in scopes {
+            self.scoped.insert((scope, node.to_owned()));
+        }
         Ok(())
     }
 
     pub fn clear_breakpoint(&mut self, node: &str) -> bool {
+        self.scoped.retain(|(_, id)| id.as_str() != node);
         self.breakpoints.remove(node)
     }
 
     pub fn clear_breakpoints(&mut self) {
+        self.scoped.clear();
         self.breakpoints.clear();
     }
 
@@ -755,6 +822,7 @@ impl Simulator {
         if let Some(paused) = self.paused.take() {
             self.skip_breakpoint = Some(paused);
         }
+        self.bp_node = None;
         self.subflow_waiting = None;
     }
 
@@ -801,18 +869,24 @@ impl Simulator {
             return Ok(self.outcome(node, true));
         }
         if let Some((_, node)) = &self.subflow_waiting {
-            return Ok(self.outcome(node, false));
+            return Ok(self.outcome(node, self.bp_node.is_some()));
+        }
+        if self.trace.len() + 2 > MAX_TRACE_EVENTS {
+            return Err(limit_invalid());
         }
         let token = self.tokens.first().cloned().ok_or_else(invalid)?;
         let node = self.graph.node(&token.node).cloned().ok_or_else(invalid)?;
         let skip = self.skip_breakpoint.clone();
-        let skipping =
-            matches!(&skip, Some((id, node)) if *id == token.id && *node == token.node);
+        let skipping = matches!(&skip, Some((id, node)) if *id == token.id && *node == token.node);
         if matches!(&skip, Some((id, node)) if *id == token.id && *node != token.node) {
             self.skip_breakpoint = None;
         }
-        if self.breakpoints.contains(&token.node) && !skipping {
+        let at_bp = self
+            .scoped
+            .contains(&(self.scope.clone(), token.node.clone()));
+        if at_bp && !skipping {
             self.paused = Some((token.id, token.node.clone()));
+            self.bp_node = Some(token.node.clone());
             self.trace.push(TraceEvent::BreakpointHit {
                 node: token.node.clone(),
             });
@@ -821,6 +895,12 @@ impl Simulator {
         }
         match node.kind {
             Kind::Start | Kind::Task => {
+                if node.kind == Kind::Task
+                    && let Some(action) = &node.action
+                    && !self.known_actions.contains(action)
+                {
+                    return Err(unknown_action());
+                }
                 let next = node.next.clone().ok_or_else(invalid)?;
                 self.bump()?;
                 self.tokens[0].node = next;
@@ -916,11 +996,7 @@ impl Simulator {
     }
 
     fn step_join(&mut self, token: &Token, node: &SimNode) -> Result<StepOutcome, BusinessError> {
-        let (join_id, activation, branch) = token
-            .stack
-            .last()
-            .cloned()
-            .ok_or_else(invalid)?;
+        let (join_id, activation, branch) = token.stack.last().cloned().ok_or_else(invalid)?;
         if join_id != node.id {
             return Err(invalid());
         }
@@ -1036,7 +1112,11 @@ impl Simulator {
         self.last_node = Some(node_id.to_owned());
     }
 
-    fn step_subflow(&mut self, token: &Token, node: &SimNode) -> Result<StepOutcome, BusinessError> {
+    fn step_subflow(
+        &mut self,
+        token: &Token,
+        node: &SimNode,
+    ) -> Result<StepOutcome, BusinessError> {
         let next = node.next.clone().ok_or_else(invalid)?;
         let pin = node.pin.clone().ok_or_else(pin_invalid)?;
         pin.validate()?;
@@ -1044,6 +1124,7 @@ impl Simulator {
             return Err(limit_invalid());
         }
         let Some(fixture) = self.fixtures.get(&pin.key()).cloned() else {
+            self.bp_node = None;
             self.pause_subflow(token.id, &node.id, &pin);
             return Ok(self.outcome(&node.id, false));
         };
@@ -1055,43 +1136,91 @@ impl Simulator {
             return Err(budget_exhausted());
         }
         let child_budget = remaining - 1;
-        let mut child = Simulator::new(
-            fixture.graph.clone(),
-            self.record.clone(),
-            self.policy.clone(),
-            self.limits.clone(),
-            child_budget,
-        )?;
-        child.subflow_depth = self.subflow_depth + 1;
+        let key = (
+            token.id,
+            node.id.clone(),
+            pin.workflow_id.clone(),
+            pin.version,
+            pin.digest.clone(),
+        );
+        let (mut child, base, restored) = match self.saved.remove(&key) {
+            Some(saved) => {
+                let mut child = *saved;
+                child.resume();
+                let base = child.steps();
+                (child, base, true)
+            }
+            None => {
+                let mut child = Simulator::new(
+                    fixture.graph.clone(),
+                    self.record.clone(),
+                    self.policy.clone(),
+                    self.limits,
+                    child_budget,
+                )?;
+                child.subflow_depth = self.subflow_depth + 1;
+                (child, 0, false)
+            }
+        };
+        child.scope = pin.key();
+        child.known_actions.clone_from(&self.known_actions);
         for entry in self.fixtures.values().cloned().collect::<Vec<_>>() {
-            child.add_subflow_fixture(entry)?;
+            child.fixtures.entry(entry.pin.key()).or_insert(entry);
         }
+        let mut scopes: BTreeSet<Scope> = child.fixtures.keys().cloned().collect();
+        scopes.insert(child.scope.clone());
+        child.scoped = self
+            .scoped
+            .iter()
+            .filter(|(scope, _)| scopes.contains(scope))
+            .cloned()
+            .collect();
+        child.breakpoints =
+            child.scoped.iter().map(|(_, node)| node.clone()).collect();
+        child.max_steps = base.checked_add(child_budget).ok_or_else(overflow)?;
         let status = match child.run(child_budget) {
             Ok(status) => status,
             Err(error) => {
-                self.steps = self
-                    .steps
-                    .checked_add(child.steps())
-                    .ok_or_else(overflow)?;
+                let delta = child.steps().checked_sub(base).ok_or_else(overflow)?;
+                self.steps = self.steps.checked_add(delta).ok_or_else(overflow)?;
+                if restored {
+                    self.saved.insert(key, Box::new(child));
+                }
                 return Err(error);
             }
         };
-        let spent = child.steps();
+        let delta = child.steps().checked_sub(base).ok_or_else(overflow)?;
         if status != Status::Finished {
-            let total = self.steps.checked_add(spent).ok_or_else(overflow)?;
+            let total = self.steps.checked_add(delta).ok_or_else(overflow)?;
             if total > self.max_steps {
+                if restored {
+                    self.saved.insert(key, Box::new(child));
+                }
                 return Err(budget_exhausted());
             }
             self.steps = total;
+            if let Some(child_node) = child.bp_node.clone() {
+                self.bp_node = Some(child_node.clone());
+                self.subflow_waiting = Some((token.id, node.id.clone()));
+                self.trace.push(TraceEvent::BreakpointHit { node: child_node });
+                self.last_node = Some(node.id.clone());
+                self.saved.insert(key, Box::new(child));
+                return Ok(self.outcome(&node.id, true));
+            }
+            self.bp_node = None;
+            if restored {
+                self.saved.insert(key, Box::new(child));
+            }
             self.pause_subflow(token.id, &node.id, &pin);
             return Ok(self.outcome(&node.id, false));
         }
-        let advance = spent.checked_add(1).ok_or_else(overflow)?;
+        let advance = delta.checked_add(1).ok_or_else(overflow)?;
         let total = self.steps.checked_add(advance).ok_or_else(overflow)?;
         if total > self.max_steps {
             return Err(budget_exhausted());
         }
         self.steps = total;
+        self.bp_node = None;
         self.tokens[0].node = next;
         self.rotate_front();
         self.trace.push(TraceEvent::Executed {
@@ -1117,11 +1246,12 @@ impl Simulator {
             if self.status() != Status::Running {
                 break;
             }
+            let before = self.steps;
             let outcome = self.step()?;
             if outcome.is_breakpoint() {
                 break;
             }
-            done += 1;
+            done = done.saturating_add(self.steps.saturating_sub(before));
         }
         Ok(self.status())
     }
@@ -1384,10 +1514,7 @@ mod tests {
         ])
         .unwrap();
         let mut partial = sim(graph.clone(), 0, 5);
-        assert_eq!(
-            code(partial.run(100)),
-            "GRAPH_SIMULATION_BUDGET_EXHAUSTED"
-        );
+        assert_eq!(code(partial.run(100)), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
         assert_eq!(partial.steps(), 5);
         assert_eq!(partial.status(), Status::Running);
         assert!(!partial.is_finished());
@@ -1527,8 +1654,10 @@ mod tests {
 
     #[test]
     fn oversized_record_is_rejected() {
-        let mut limits = ConditionLimits::default();
-        limits.max_record_fields = 0;
+        let limits = ConditionLimits {
+            max_record_fields: 0,
+            ..ConditionLimits::default()
+        };
         let result = Simulator::new(branch_graph(), record(1), policy(), limits, 10);
         assert_eq!(code(result), "GRAPH_SIMULATION_LIMIT_INVALID");
     }
@@ -1761,7 +1890,9 @@ mod tests {
             approved
                 .trace()
                 .iter()
-                .filter(|event| matches!(event, TraceEvent::Executed { node } if node.as_str() == "ok"))
+                .filter(
+                    |event| matches!(event, TraceEvent::Executed { node } if node.as_str() == "ok")
+                )
                 .count(),
             1
         );
@@ -1848,9 +1979,7 @@ mod tests {
         sim.add_subflow_fixture(SubflowFixture::new(pin.clone(), child_graph).unwrap())
             .unwrap();
         assert_eq!(
-            code(sim.add_subflow_fixture(
-                SubflowFixture::new(pin.clone(), graph.clone()).unwrap()
-            )),
+            code(sim.add_subflow_fixture(SubflowFixture::new(pin.clone(), graph.clone()).unwrap())),
             "GRAPH_SIMULATION_INVALID"
         );
         sim.resume();
@@ -1984,6 +2113,464 @@ mod tests {
                 ))
                 .count(),
             0
+        );
+    }
+
+    #[test]
+    fn run_slice_counts_subflow_steps_and_resume_preserves_budget() {
+        let pin = SimSubflowPin::new("child", 2, &"a".repeat(64)).unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "ct").unwrap(),
+            SimNode::task("ct", "ce").unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph.clone(), 0, 100);
+        sim.add_subflow_fixture(SubflowFixture::new(pin.clone(), child_graph.clone()).unwrap())
+            .unwrap();
+        sim.set_breakpoint("e").unwrap();
+        sim.step().unwrap();
+        assert_eq!(sim.steps(), 1);
+        assert_eq!(sim.run(2).unwrap(), Status::Running);
+        assert_eq!(sim.steps(), 5);
+        assert_eq!(sim.pending(), ["e"]);
+        assert_eq!(sim.run(10).unwrap(), Status::Paused);
+        assert_eq!(sim.steps(), 5);
+        assert_eq!(events(&sim, "breakpoint"), 1);
+        sim.step().unwrap();
+        assert_eq!(sim.steps(), 5);
+        sim.resume();
+        assert_eq!(sim.steps(), 5);
+        assert_eq!(sim.max_steps(), 100);
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(sim.steps(), 6);
+        assert!(sim.pending().is_empty());
+        let mut straight = self::sim(graph, 0, 100);
+        straight
+            .add_subflow_fixture(SubflowFixture::new(pin, child_graph).unwrap())
+            .unwrap();
+        assert_eq!(straight.run(100).unwrap(), Status::Finished);
+        assert_eq!(straight.steps(), sim.steps());
+        let trace: Vec<TraceEvent> = sim
+            .trace()
+            .iter()
+            .filter(|event| !matches!(event, TraceEvent::BreakpointHit { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(trace, straight.trace());
+    }
+
+    #[test]
+    fn unknown_action_fails_closed_until_registered() {
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "t").unwrap(),
+            SimNode::action_task("t", "e", "charge.card").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(graph.node("t").and_then(SimNode::action), Some("charge.card"));
+        let mut sim = sim(graph, 0, 100);
+        sim.step().unwrap();
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_ACTION_UNKNOWN");
+        assert_eq!(sim.steps(), 1);
+        assert_eq!(sim.pending(), ["t"]);
+        assert_eq!(sim.trace().len(), 1);
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_ACTION_UNKNOWN");
+        assert_eq!(sim.steps(), 1);
+        assert!(!sim.knows_action("charge.card"));
+        sim.register_action("charge.card").unwrap();
+        assert!(sim.knows_action("charge.card"));
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(events(&sim, "finished"), 1);
+        assert_eq!(
+            code(SimNode::action_task("t", "e", "bad action")),
+            "GRAPH_SIMULATION_INVALID"
+        );
+    }
+
+    #[test]
+    fn unknown_action_inside_subflow_fixture_fails_closed_until_registered_on_parent() {
+        let pin = SimSubflowPin::new("child", 1, &"c".repeat(64)).unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "ct").unwrap(),
+            SimNode::action_task("ct", "ce", "charge.card").unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 0, 100);
+        sim.add_subflow_fixture(SubflowFixture::new(pin, child_graph).unwrap())
+            .unwrap();
+        sim.step().unwrap();
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_ACTION_UNKNOWN");
+        assert_eq!(sim.steps(), 2);
+        assert_eq!(sim.pending(), ["sub"]);
+        assert_eq!(sim.trace().len(), 1);
+        assert_eq!(sim.status(), Status::Running);
+        assert_eq!(sim.subflow_waiting_node(), None);
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_ACTION_UNKNOWN");
+        assert_eq!(sim.steps(), 3);
+        assert_eq!(sim.pending(), ["sub"]);
+        assert_eq!(sim.trace().len(), 1);
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::SubflowCompleted { .. }))
+                .count(),
+            0
+        );
+        sim.register_action("charge.card").unwrap();
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(sim.steps(), 8);
+        assert!(sim.pending().is_empty());
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::SubflowCompleted { steps, .. } if *steps == 3))
+                .count(),
+            1
+        );
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::Executed { .. }))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn parallel_replay_is_identical_under_permuted_construction() {
+        fn graph(reverse: bool) -> SimGraph {
+            let branches = if reverse {
+                vec![
+                    Branch::fallback("b-retry", "retry", 0).unwrap(),
+                    Branch::guarded("b-approve", "ok", 10, guard("amt", 40)).unwrap(),
+                ]
+            } else {
+                vec![
+                    Branch::guarded("b-approve", "ok", 10, guard("amt", 40)).unwrap(),
+                    Branch::fallback("b-retry", "retry", 0).unwrap(),
+                ]
+            };
+            let targets: [&str; 2] = if reverse {
+                ["inv", "fin"]
+            } else {
+                ["fin", "inv"]
+            };
+            let mut nodes = vec![
+                SimNode::start("s", "sp").unwrap(),
+                SimNode::split("sp", &targets, "j").unwrap(),
+                SimNode::task("fin", "j").unwrap(),
+                SimNode::task("inv", "j").unwrap(),
+                SimNode::join("j", "c").unwrap(),
+                SimNode::cond("c", BranchPlan::new(branches).unwrap()).unwrap(),
+                SimNode::task("ok", "e").unwrap(),
+                SimNode::task("retry", "e").unwrap(),
+                SimNode::end("e").unwrap(),
+            ];
+            if reverse {
+                nodes.reverse();
+            }
+            SimGraph::new(nodes).unwrap()
+        }
+
+        fn run(reverse: bool) -> Simulator {
+            let mut record = vec![
+                ("amt".to_string(), ConditionValue::Integer(42)),
+                ("note".to_string(), ConditionValue::Text("x".to_string())),
+            ];
+            if reverse {
+                record.reverse();
+            }
+            let mut sim = Simulator::new(
+                graph(reverse),
+                record,
+                ConditionFieldPolicy::new(&["amt", "note"]),
+                ConditionLimits::default(),
+                100,
+            )
+            .unwrap();
+            assert_eq!(sim.run(100).unwrap(), Status::Finished);
+            sim
+        }
+
+        let first = run(false);
+        let second = run(true);
+        assert_eq!(first.trace(), second.trace());
+        assert_eq!(first.steps(), second.steps());
+        assert_eq!(first.pending(), second.pending());
+        assert_eq!(first.status(), second.status());
+        assert_eq!(chosen(&first), chosen(&second));
+        assert_eq!(
+            chosen(&first),
+            vec![("b-approve".to_string(), "ok".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn trace_growth_stays_within_bound_on_breakpoint_cycle() {
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "a").unwrap(),
+            SimNode::task("a", "b").unwrap(),
+            SimNode::task("b", "a").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 0, MAX_STEPS);
+        sim.set_breakpoint("a").unwrap();
+        let mut hits = 0usize;
+        loop {
+            match sim.run(100) {
+                Ok(Status::Paused) => {
+                    hits += 1;
+                    sim.resume();
+                }
+                Ok(Status::Running) => {}
+                Ok(Status::Finished) => break,
+                Err(error) => {
+                    assert_eq!(error.code, "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+                    break;
+                }
+            }
+            assert!(sim.trace().len() <= MAX_TRACE_EVENTS);
+        }
+        assert_eq!(sim.steps(), MAX_STEPS);
+        assert!(sim.trace().len() <= MAX_TRACE_EVENTS);
+        assert!(hits > 0);
+        let len = sim.trace().len();
+        assert_eq!(code(sim.step()), "GRAPH_SIMULATION_BUDGET_EXHAUSTED");
+        assert_eq!(sim.trace().len(), len);
+    }
+
+    #[test]
+    fn breakpoint_inside_nested_subflow_pauses_before_action_and_resume_skips_once() {
+        let pin = SimSubflowPin::new("child", 1, &"c".repeat(64)).unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "ct").unwrap(),
+            SimNode::action_task("ct", "ce", "charge.card").unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 0, 100);
+        sim.register_action("charge.card").unwrap();
+        sim.add_subflow_fixture(SubflowFixture::new(pin, child_graph).unwrap())
+            .unwrap();
+        sim.set_breakpoint("ct").unwrap();
+        sim.step().unwrap();
+        let hit = sim.step().unwrap();
+        assert!(hit.is_breakpoint());
+        assert_eq!(sim.status(), Status::Paused);
+        assert_eq!(sim.steps(), 2);
+        assert_eq!(sim.pending(), ["sub"]);
+        assert_eq!(sim.paused_node(), Some("sub"));
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    TraceEvent::BreakpointHit { node } if node.as_str() == "ct"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::SubflowCompleted { .. }))
+                .count(),
+            0
+        );
+        sim.step().unwrap();
+        assert_eq!(sim.steps(), 2);
+        sim.resume();
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(sim.steps(), 6);
+        assert!(sim.pending().is_empty());
+        assert_eq!(events(&sim, "breakpoint"), 1);
+        assert_eq!(events(&sim, "finished"), 1);
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter_map(|event| match event {
+                    TraceEvent::SubflowCompleted { steps, .. } => Some(*steps),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [3]
+        );
+    }
+
+    #[test]
+    fn two_breakpoints_inside_one_subflow_each_pause_once() {
+        let pin = SimSubflowPin::new("child", 1, &"c".repeat(64)).unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "c1").unwrap(),
+            SimNode::task("c1", "c2").unwrap(),
+            SimNode::task("c2", "ce").unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph.clone(), 0, 100);
+        sim.add_subflow_fixture(SubflowFixture::new(pin.clone(), child_graph.clone()).unwrap())
+            .unwrap();
+        sim.set_breakpoint("c1").unwrap();
+        sim.set_breakpoint("c2").unwrap();
+        sim.step().unwrap();
+        let first = sim.step().unwrap();
+        assert!(first.is_breakpoint());
+        assert_eq!(sim.steps(), 2);
+        sim.resume();
+        let second = sim.step().unwrap();
+        assert!(second.is_breakpoint());
+        assert_eq!(sim.steps(), 3);
+        assert_eq!(events(&sim, "breakpoint"), 2);
+        sim.resume();
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(sim.steps(), 7);
+        assert_eq!(events(&sim, "breakpoint"), 2);
+        let mut straight = self::sim(graph, 0, 100);
+        straight
+            .add_subflow_fixture(SubflowFixture::new(pin, child_graph).unwrap())
+            .unwrap();
+        assert_eq!(straight.run(100).unwrap(), Status::Finished);
+        assert_eq!(straight.steps(), sim.steps());
+        let trace: Vec<TraceEvent> = sim
+            .trace()
+            .iter()
+            .filter(|event| !matches!(event, TraceEvent::BreakpointHit { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(trace, straight.trace());
+    }
+
+    #[test]
+    fn shared_id_breakpoint_scoped_to_owning_graph() {
+        let pin = SimSubflowPin::new("child", 1, &"d".repeat(64)).unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "x", pin.clone()).unwrap(),
+            SimNode::task("x", "e").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "ct").unwrap(),
+            SimNode::task("ct", "e").unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 0, 100);
+        sim.add_subflow_fixture(SubflowFixture::new(pin, child_graph).unwrap())
+            .unwrap();
+        sim.set_breakpoint("e").unwrap();
+        sim.step().unwrap();
+        assert_eq!(sim.run(10).unwrap(), Status::Paused);
+        assert_eq!(sim.steps(), 6);
+        assert_eq!(sim.pending(), ["e"]);
+        assert_eq!(events(&sim, "breakpoint"), 1);
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::SubflowCompleted { .. }))
+                .count(),
+            1
+        );
+        sim.resume();
+        assert_eq!(sim.run(10).unwrap(), Status::Finished);
+        assert_eq!(sim.steps(), 7);
+        assert_eq!(events(&sim, "breakpoint"), 1);
+    }
+
+    #[test]
+    fn breakpoint_inside_grandchild_subflow_resume_reaches_completion() {
+        let child_pin = SimSubflowPin::new("child", 1, &"a".repeat(64)).unwrap();
+        let grand_pin = SimSubflowPin::new("grandchild", 1, &"b".repeat(64)).unwrap();
+        let grand_graph = SimGraph::new(vec![
+            SimNode::start("gs", "gt").unwrap(),
+            SimNode::action_task("gt", "ge", "charge.card").unwrap(),
+            SimNode::end("ge").unwrap(),
+        ])
+        .unwrap();
+        let child_graph = SimGraph::new(vec![
+            SimNode::start("cs", "csub").unwrap(),
+            SimNode::subflow("csub", "ce", grand_pin.clone()).unwrap(),
+            SimNode::end("ce").unwrap(),
+        ])
+        .unwrap();
+        let graph = SimGraph::new(vec![
+            SimNode::start("s", "sub").unwrap(),
+            SimNode::subflow("sub", "e", child_pin.clone()).unwrap(),
+            SimNode::end("e").unwrap(),
+        ])
+        .unwrap();
+        let mut sim = sim(graph, 0, 100);
+        sim.register_action("charge.card").unwrap();
+        sim.add_subflow_fixture(SubflowFixture::new(child_pin, child_graph).unwrap())
+            .unwrap();
+        sim.add_subflow_fixture(SubflowFixture::new(grand_pin, grand_graph).unwrap())
+            .unwrap();
+        sim.set_breakpoint("gt").unwrap();
+        sim.step().unwrap();
+        let paused = sim.step().unwrap();
+        assert!(paused.is_breakpoint());
+        assert_eq!(paused.status(), Status::Paused);
+        assert_eq!(sim.steps(), 3);
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    TraceEvent::BreakpointHit { node } if node.as_str() == "gt"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(sim.pending(), ["sub"]);
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter(|event| matches!(event, TraceEvent::SubflowCompleted { .. }))
+                .count(),
+            0
+        );
+        sim.resume();
+        assert_eq!(sim.run(50).unwrap(), Status::Finished);
+        assert_eq!(sim.steps(), 9);
+        assert_eq!(events(&sim, "breakpoint"), 1);
+        assert!(sim.pending().is_empty());
+        assert_eq!(
+            sim.trace()
+                .iter()
+                .filter_map(|event| match event {
+                    TraceEvent::SubflowCompleted { steps, .. } => Some(*steps),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [6]
         );
     }
 }
