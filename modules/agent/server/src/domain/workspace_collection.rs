@@ -560,14 +560,16 @@ pub fn migrate_record(
             }
         }
     }
-    Ok(CollectionRecord {
+    let migrated = CollectionRecord {
         company_id: to.company_id.clone(),
         menu_id: to.id.clone(),
         collection: to.storage.collection.clone(),
         version: to.version,
         values,
         preserved,
-    })
+    };
+    check_record(&migrated, to, approved)?;
+    Ok(migrated)
 }
 
 pub fn rollback_record(
@@ -1204,6 +1206,26 @@ mod tests {
                 .unwrap_err()
                 .code,
             "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+    }
+
+    #[test]
+    fn migrate_rejects_record_exceeding_preserved_cap_after_removal() {
+        let stored = base();
+        let mut record = record_of(&stored);
+        for index in 0..100 {
+            record
+                .preserved
+                .insert(format!("legacy_{index}"), json!(index));
+        }
+        check_record(&record, &stored, &approved()).unwrap();
+        let mut candidate = rev(2);
+        candidate.fields.retain(|item| item.name != "reviewed");
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
         );
     }
 

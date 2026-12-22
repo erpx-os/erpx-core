@@ -1104,7 +1104,30 @@ pub fn workspace_generation_request(
     projected: &ProjectedSchema,
     rows: &[SyntheticRow],
 ) -> Value {
-    let mut projected = projected.clone();
+    let keep: BTreeSet<&str> = projected.fields.iter().map(|field| field.name.as_str()).collect();
+    let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
+    let mut projected = match project_schema(
+        &input.source_menu,
+        &approved,
+        &input.field_access,
+        input.money_read,
+    ) {
+        Ok(expected) => {
+            let fields = expected
+                .fields
+                .into_iter()
+                .filter(|field| keep.contains(field.name.as_str()))
+                .collect();
+            ProjectedSchema {
+                fields,
+                field_types: expected.field_types,
+            }
+        }
+        Err(_) => ProjectedSchema {
+            fields: Vec::new(),
+            field_types: Vec::new(),
+        },
+    };
     for field in &mut projected.fields {
         field.default = None;
         field.audience.clear();
@@ -2823,6 +2846,86 @@ mod tests {
         let forged_messages =
             workspace_generation_messages(&crafted, &clean, &forged_rows);
         assert_eq!(user_payload(&forged_messages)["syntheticRows"], json!([]));
+    }
+
+    #[test]
+    fn request_builder_drops_fields_outside_approved_projection() {
+        let crafted = input();
+        let approved =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let clean = project_schema(
+            &crafted.source_menu,
+            &approved,
+            &crafted.field_access,
+            crafted.money_read,
+        )
+        .unwrap();
+        let mut forged = clean.clone();
+        forged.fields[0].label = "PRODUCTION-SECRET-918273".to_owned();
+        forged.fields[0].default = Some(json!("PRODUCTION-SECRET-918273"));
+        forged.fields.push(MenuField {
+            name: "secret_note".to_owned(),
+            label: "Locked Secret Label".to_owned(),
+            kind: MenuFieldKind::Text,
+            required: false,
+            validation: Some(MenuFieldRule {
+                min_length: None,
+                max_length: None,
+                min_value: Some(918273),
+                max_value: None,
+            }),
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.secret".to_owned(),
+        });
+        let exact_rows = synthetic_rows(&clean.fields, 1).unwrap();
+        let request = workspace_generation_request(&crafted, &forged, &exact_rows);
+        let text = request.to_string();
+        for forbidden in [
+            "secret_note",
+            "Locked Secret Label",
+            "shift.secret",
+            "PRODUCTION-SECRET-918273",
+            "918273",
+        ] {
+            assert!(!text.contains(forbidden), "{forbidden} in {text}");
+        }
+        let names: Vec<&str> = request["projectedSchema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["note", "hours"]);
+        assert_eq!(request["projectedSchema"]["fields"][0]["label"], json!("Note"));
+        assert_eq!(
+            request["syntheticRows"],
+            serde_json::to_value(&exact_rows).unwrap()
+        );
+        let messages = workspace_generation_messages(&crafted, &forged, &exact_rows);
+        assert_eq!(
+            user_payload(&messages)["projectedSchema"],
+            request["projectedSchema"]
+        );
+        let mut subset = clean.clone();
+        subset.fields.retain(|field| field.name == "note");
+        let subset_request = workspace_generation_request(&crafted, &subset, &[]);
+        let subset_names: Vec<&str> = subset_request["projectedSchema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(subset_names, ["note"]);
+        assert_eq!(
+            subset_request["projectedSchema"]["fieldTypes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -1299,6 +1299,47 @@ mod tests {
     }
 
     #[test]
+    fn forged_widened_overclaim_is_left_to_caller_without_expansion() {
+        let assessment = assess(&document(1), &document(2));
+        assert!(!assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = true;
+        let applied = apply_decision(&assessment, &forged).unwrap();
+        assert!(!applied.assessment.requires_reapproval);
+        assert_eq!(applied.decision, MenuHumanDecision::PublishApproved);
+        let mut denied = assessment.decide(MenuHumanDecision::PublishDenied, None);
+        denied.widened_permissions = true;
+        let applied = apply_decision(&assessment, &denied).unwrap();
+        assert!(!applied.assessment.requires_reapproval);
+        assert_eq!(applied.decision, MenuHumanDecision::PublishDenied);
+    }
+
+    #[test]
+    fn unwidened_denied_and_pending_skip_reapproval_guard() {
+        let wide = menu(
+            2,
+            MenuDefinitionState::Draft,
+            vec!["managers".to_owned(), "auditors".to_owned()],
+        );
+        let assessment =
+            assess_workspace_revision(&document(1), &document(2), &published_menu(), &wide)
+                .unwrap();
+        assert!(assessment.requires_reapproval);
+        let mut denied = assessment.decide(MenuHumanDecision::PublishDenied, None);
+        denied.widened_permissions = false;
+        assert!(apply_decision(&assessment, &denied).is_ok());
+        let mut pending = assessment.decide(MenuHumanDecision::Pending, None);
+        pending.widened_permissions = false;
+        assert!(apply_decision(&assessment, &pending).is_ok());
+        let mut approved = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        approved.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &approved).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    #[test]
     fn changed_content_without_version_advance_needs_organization_review() {
         let mut candidate = document(1);
         candidate.pages[0].title = "Overview".to_owned();
