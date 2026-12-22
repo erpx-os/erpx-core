@@ -4,15 +4,18 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Access, AccountRef, AccountingProfile, AccountingProfilePrepareInput,
-    AccountingProfileWorkspace, AccrualAccount, AccrualRun, AccrualSchedule, AccrualScheduleInput,
+    AccountingProfileWorkspace, AccrualAccount, AccrualRun, AccrualRunDetail,
+    AccrualRunDetailOutcome, AccrualSchedule, AccrualScheduleInput,
     AccrualWorkspace, ApprovedRefund, AssetBook, AssetPolicy, AssetPolicyBookInput,
-    AssetPolicyPrepareInput, AssetPolicyReversalInput, AssetPolicyRun, AssetPolicyRunInput,
-    AssetPolicyWorkspace, AssetRef, BankPage, BankTransaction, BookAdjustment, CalcDetail,
+    AssetPolicyDetail, AssetPolicyDetailOutcome, AssetPolicyPrepareInput,
+    AssetPolicyReversalInput, AssetPolicyRun, AssetPolicyRunDetail,
+    AssetPolicyRunDetailOutcome, AssetPolicyRunInput,
+    AssetPolicyWorkspace, AssetRef, BankMatch, BankPage, BankTransaction, BookAdjustment, CalcDetail,
     CalcLabel, CalcRun, DecidedAssetPolicy, DecidedAssetPolicyRun, DecidedCalc, EngineWorkspace,
     BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookMapping, BookRule,
     BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef, CreatedAccrual,
     CreatedDimension, CreatedExpense, CreatedJournal, CreatedPayment, CreatedPeriod, DecidedAccrual,
-    ExpenseCreateInput,
+    ExpenseCreateInput, ExpensePage, ExpenseRow,
     DecidedBookAdjustment,
     DecidedBookRule, DecidedDueDraft, DecidedFixedAsset, DecidedFixedDisposal, DecidedPayment,
     DecidedYearClosing, DimensionCreateInput,
@@ -20,23 +23,27 @@ use crate::port::{
     EditedJournal, DepreciatedFixedAsset, FinancialReport, FixedAsset, FixedAssetActivateInput,
     FixedAssetCreateInput, FixedAssetDepreciateInput, FixedAssetDetail, FixedAssetDisposal,
     FixedAssetDisposalInput, FixedAssetEditInput, FixedAssetPage, PreparedFixedDisposal,
-    DecidedInstrument, DecidedTax, ExportedTaxPackage, InstrumentAccount, InstrumentEdition,
+    DecidedInstrument, DecidedTax, ExportedTaxPackage, ConsolidationEliminationDetail,
+    ConsolidationEliminationDetailOutcome, GroupEdition, GroupFinanceWorkspace,
+    GroupEditionSourceJournalOutcome, InstrumentAccount, IntercompanyTransaction,
+    InstrumentEdition,
     InstrumentPrepareInput, PreparedTaxCorrection, PreparedTaxEntry, PreparedTaxPackage,
     TaxCandidate, TaxCorrection, TaxCorrectionDetail, TaxCorrectionPrepareInput,
     TaxEntry, TaxEntryDetail, TaxEntryPrepareInput, TaxFilingInput, TaxPackage, Today,
-    TodayAttention, TrialBalanceRow,
+    TodayAttention, TodayTeam, TodayTeamItem, TrialBalanceRow,
     BusinessBill, BusinessBillCorrectionInput, BusinessBillInput, BusinessBillRevisionInput,
     BusinessBillingFields, BusinessContract, BusinessContractPrepareInput,
     ContractCorrection, DecidedBillingCorrection, PreparedBillingCorrection,
     BusinessContractWorkspace, BusinessRecognition, ContractAccount, ContractChart,
-    ContractObligationInput, ContractParty, ContractPeriod, ContractPricing,
+    ContractMilestoneInput, ContractObligationInput, ContractParty, ContractPeriod,
+    ContractPricing,
     DecidedBusinessContract, PreparedBusinessBill, PreparedBusinessContract,
     CreatedSalesInvoice, IssuedSalesReceipt, SalesAccountRef, SalesChartRef,
     SalesDefaultsDecideInput, SalesDefaultsEdition, SalesDefaultsOutcome,
     SalesDefaultsPrepareInput, SalesDefaultsWorkspaceData, SalesInvoiceCreateInput,
     SalesInvoiceLineInput, SalesInvoiceListData, SalesInvoiceRow, SalesListFilters,
     SalesMoneyRow, SalesReceiptAllocation, SalesReceiptDetail,
-    SalesReceiptExportData, StatementPackage, SupplierBatchPage,
+    SalesReceiptExportData, StatementPackage, StatementSourceRecord, SupplierBatchPage,
     CashForecast, CashForecastMonth, CollectionCase, CollectionInvoice, CollectionPage,
     CollectionPrepareInput,
     CollectionReviseInput, CollectionWorkspace, DecidedCollection, PreparedCollection,
@@ -74,12 +81,13 @@ use crate::port::{
     validate_accrual_create, validate_accrual_decision, validate_adjustment_decision,
     validate_adjustment_reverse, validate_approve, validate_book_adjustment_prepare,
     validate_calc_decision,
+    group_source_edition_id, group_source_record_of, group_source_record_section,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
     validate_expense_create, validate_payment_create,
     collection_decision_key,
     collection_prepare_key, collection_revise_key,
     validate_collection_decision, validate_collection_prepare, validate_collection_revise,
-    BankAutomationTxn, BankAutomationWorkspace, BankCashLine, BankCsvImportInput,
+    BankAutomationTxn, BankAutomationWorkspace, BankCashLine, BankCsvImportInput, BankCsvMapping,
     BankCsvMappingInput, BankMatchGroup, BankMatchGroupBank, BankMatchGroupInput,
     BankMatchGroupLine, BankMatchSuggestion, CreatedBankCsvMapping,
     DecidedBankMatchGroup, ImportedBankCsv, ProposedBankMatchGroup, bank_csv_import_key,
@@ -169,7 +177,31 @@ pub fn money(minor: i64, currency: &str) -> String {
     }
 }
 
+pub fn money128(minor: i128, currency: &str) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let abs = minor.unsigned_abs();
+    let whole = grouped128(abs / 100);
+    let text = format!("{sign}{whole}.{:02}", abs % 100);
+    if currency.trim().is_empty() {
+        text
+    } else {
+        format!("{text} {currency}")
+    }
+}
+
 fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn grouped128(value: u128) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, ch) in digits.chars().enumerate() {
@@ -277,10 +309,17 @@ pub fn chartless(error: &FinanceError) -> bool {
     matches!(error, FinanceError::Conflict(message) if message == "Create a chart of accounts first.")
 }
 
-fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
+fn tile<T>(value: View<T>, quiet: bool, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
-        View::Fail(error) => ("!".to_owned(), error_line(error)),
+        View::Fail(error) => (
+            "!".to_owned(),
+            if quiet {
+                String::new()
+            } else {
+                error_line(error)
+            },
+        ),
         View::Ready(page) => {
             let (count, more) = of(page);
             let caption = if more {
@@ -291,6 +330,26 @@ fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String)
             (count.to_string(), caption.to_owned())
         }
     }
+}
+
+fn home_failure(errors: &[Option<&FinanceError>]) -> Option<FinanceError> {
+    let mut first = None;
+    let mut retry = None;
+    for opt in errors.iter().copied() {
+        let Some(error) = opt else {
+            continue;
+        };
+        if first.is_none() {
+            first = Some(error);
+        }
+        if *error == FinanceError::Unauthorized {
+            return Some(error.clone());
+        }
+        if retry.is_none() && retryable(error) {
+            retry = Some(error);
+        }
+    }
+    retry.or(first).map(|error| error.clone())
 }
 
 fn head(title: &str, slug: &str) -> Element {
@@ -389,6 +448,284 @@ pub fn void_note(detail: &InvoiceDetail) -> Option<String> {
     } else {
         None
     }
+}
+
+pub fn invoice_is(detail: &InvoiceDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.invoice.id == id
+}
+
+pub fn invoice_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this invoice.".to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotelFinanceHotel {
+    pub id: String,
+    pub name: String,
+    pub business_date: String,
+    pub currency: String,
+    pub receivable: Option<i64>,
+    pub advance: Option<i64>,
+    pub deposit: Option<i64>,
+    pub ledger_receivable: i64,
+    pub ledger_advance: i64,
+    pub ledger_deposit: i64,
+    pub online_refund_payable: i64,
+    pub online_unallocated: i64,
+    pub ledger_refund_payable: i64,
+    pub ledger_unallocated: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotelTransferReview {
+    pub id: String,
+    pub reference: String,
+    pub state: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub guest_account_id: String,
+    pub recorded_by: String,
+    pub finance_payment_id: Option<String>,
+    pub bank_transaction_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotelFinanceException {
+    pub id: String,
+    pub guest_account_id: String,
+    pub description: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotelFinanceDocument {
+    pub id: String,
+    pub guest_account_id: String,
+    pub kind: String,
+    pub finance_id: Option<String>,
+    pub finance_kind: String,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HotelFinanceOverview {
+    pub hotels: Vec<HotelFinanceHotel>,
+    pub reviews: Vec<HotelTransferReview>,
+    pub exceptions: Vec<HotelFinanceException>,
+    pub documents: Vec<HotelFinanceDocument>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotelReconRow {
+    pub account: &'static str,
+    pub label: &'static str,
+    pub pms_minor: i64,
+    pub gl_minor: i64,
+    pub difference_minor: i64,
+}
+
+pub fn hotel_account_label(account: &str) -> &'static str {
+    match account {
+        "receivable" => "Receivables",
+        "advance" => "Advances",
+        "deposit" => "Security deposits",
+        "refundPayable" => "Refunds payable",
+        "unallocated" => "Unallocated guest receipts",
+        _ => "",
+    }
+}
+
+fn hotel_recon_row(
+    account: &'static str,
+    pms_minor: i64,
+    gl_minor: i64,
+) -> HotelReconRow {
+    HotelReconRow {
+        account,
+        label: hotel_account_label(account),
+        pms_minor,
+        gl_minor,
+        difference_minor: pms_minor.saturating_sub(gl_minor),
+    }
+}
+
+pub fn hotel_rows(hotel: &HotelFinanceHotel) -> Vec<HotelReconRow> {
+    vec![
+        hotel_recon_row(
+            "receivable",
+            hotel.receivable.unwrap_or(0),
+            hotel.ledger_receivable,
+        ),
+        hotel_recon_row("advance", hotel.advance.unwrap_or(0), hotel.ledger_advance),
+        hotel_recon_row("deposit", hotel.deposit.unwrap_or(0), hotel.ledger_deposit),
+        hotel_recon_row(
+            "refundPayable",
+            hotel.online_refund_payable,
+            hotel.ledger_refund_payable,
+        ),
+        hotel_recon_row(
+            "unallocated",
+            hotel.online_unallocated,
+            hotel.ledger_unallocated,
+        ),
+    ]
+}
+
+pub fn hotel_dates_differ(hotels: &[HotelFinanceHotel]) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    for hotel in hotels {
+        let date = hotel.business_date.as_str();
+        if !seen.contains(&date) {
+            seen.push(date);
+        }
+    }
+    seen.len() > 1
+}
+
+pub fn hotel_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view hotel source reconciliation.".to_owned())
+    }
+}
+
+pub fn hotel_document_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view hotel documents.".to_owned())
+    }
+}
+
+pub const HOSPITALITY_SETTINGS_UNAVAILABLE: &str =
+    "Hotel accounting settings are not available on this connection yet.";
+
+pub fn hospitality_settings_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view hotel accounting settings.".to_owned())
+    }
+}
+
+pub fn hospitality_settings_write_note(access: &Access) -> Option<String> {
+    if !access.can_write() {
+        Some("Preparing hotel posting accounts needs the finance.write permission.".to_owned())
+    } else if !access.can_approve() {
+        Some("A different reviewer with the finance.approve permission approves the prepared settings.".to_owned())
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotelIndex {
+    Accounts,
+    Documents,
+}
+
+impl HotelIndex {
+    pub fn path(self) -> &'static str {
+        match self {
+            HotelIndex::Accounts => "finance/accounting/hotels/accounts",
+            HotelIndex::Documents => "finance/accounting/hotels/documents",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            HotelIndex::Accounts => "Accounts",
+            HotelIndex::Documents => "Documents",
+        }
+    }
+
+    pub fn tab(self) -> FinanceTab {
+        FinanceTab::Journals
+    }
+}
+
+pub fn hotel_index(path: &str) -> Option<HotelIndex> {
+    let path = path.trim();
+    if path.contains('#') {
+        return None;
+    }
+    let path = path.split('?').next().unwrap_or("");
+    match path.strip_prefix('/').unwrap_or(path) {
+        "finance/accounting/hotels/accounts" => Some(HotelIndex::Accounts),
+        "finance/accounting/hotels/documents" => Some(HotelIndex::Documents),
+        _ => None,
+    }
+}
+
+pub fn hotel_index_open(index: HotelIndex) -> TodayOpen {
+    TodayOpen {
+        tab: index.tab(),
+        filter: TodayFilter::All,
+        create: false,
+    }
+}
+
+pub fn hotel_document_id(path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.contains('#') {
+        return None;
+    }
+    let path = path.split('?').next().unwrap_or("");
+    let id = path
+        .strip_prefix('/')
+        .unwrap_or(path)
+        .strip_prefix("finance/accounting/hotels/documents/")?;
+    if id.is_empty()
+        || id.contains('/')
+        || id == "."
+        || id == ".."
+        || id.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(id.to_owned())
+}
+
+fn hotel_same_user(current: Option<&str>, recorded_by: &str) -> bool {
+    current.is_some_and(|viewer| viewer == recorded_by)
+}
+
+pub fn can_verify_hotel_transfer(
+    review: &HotelTransferReview,
+    access: &Access,
+    current_user: Option<&str>,
+) -> bool {
+    review.state == "pending"
+        && access.can_approve()
+        && !hotel_same_user(current_user, &review.recorded_by)
+}
+
+pub fn hotel_transfer_verify_note(
+    review: &HotelTransferReview,
+    access: &Access,
+    current_user: Option<&str>,
+) -> Option<String> {
+    if review.state != "pending" {
+        None
+    } else if !access.can_approve() {
+        Some("The selected assignment requires finance.approve.".to_owned())
+    } else if hotel_same_user(current_user, &review.recorded_by) {
+        Some("A different person must verify this transfer.".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn hotel_document_tail(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    let start = chars.len().saturating_sub(8);
+    chars[start..].iter().collect()
 }
 
 pub fn void_notice(voided: &Voided) -> String {
@@ -1366,6 +1703,177 @@ pub fn txn_note(txn: &BankTransaction) -> Option<String> {
     }
 }
 
+pub fn bank_transaction_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this bank transaction.".to_owned())
+    }
+}
+
+pub fn bank_transaction_for<'a>(found: &'a BankMatch, id: &str) -> Option<&'a BankTransaction> {
+    if found.selected.id == id {
+        Some(&found.selected)
+    } else {
+        None
+    }
+}
+
+pub fn bank_profile_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this bank profile.".to_owned())
+    }
+}
+
+pub fn bank_profile_for<'a>(
+    ws: &'a BankAutomationWorkspace,
+    id: &str,
+) -> Option<&'a BankCsvMapping> {
+    if id.is_empty() {
+        None
+    } else {
+        ws.mappings.iter().find(|mapping| mapping.id == id)
+    }
+}
+
+pub fn bank_statement_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this bank statement.".to_owned())
+    }
+}
+
+pub fn bank_automation_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view bank match data.".to_owned())
+    }
+}
+
+pub fn bank_automation_scope_visible(
+    denied_note: &Option<String>,
+    error: Option<&FinanceError>,
+    waiting: bool,
+) -> bool {
+    denied_note.is_none()
+        && !waiting
+        && !matches!(
+            error,
+            Some(FinanceError::Unauthorized | FinanceError::Forbidden(_))
+        )
+}
+
+pub fn bank_statement_rows<'a>(page: &'a BankPage, id: &str) -> Vec<&'a BankTransaction> {
+    if id.is_empty() {
+        Vec::new()
+    } else {
+        page.items
+            .iter()
+            .filter(|txn| !txn.statement_number.is_empty() && txn.statement_number == id)
+            .collect()
+    }
+}
+
+const BANK_PAGE_MAX: usize = 100;
+
+pub async fn all_bank_transactions(
+    port: &dyn FinancePort,
+) -> Result<BankPage, FinanceError> {
+    let mut page = port.list_bank_transactions(None).await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = 1usize;
+    while pages < BANK_PAGE_MAX {
+        let Some(cursor) = page
+            .next_cursor
+            .clone()
+            .filter(|value| !value.is_empty())
+        else {
+            break;
+        };
+        if !seen.insert(cursor.clone()) {
+            return Err(FinanceError::Unavailable(
+                "bank transaction pagination cycle".to_owned(),
+            ));
+        }
+        let next = port.list_bank_transactions(Some(&cursor)).await?;
+        page.access = next.access.clone();
+        page.items.extend(next.items);
+        page.next_cursor = next.next_cursor;
+        pages += 1;
+    }
+    if page
+        .next_cursor
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+    {
+        return Err(FinanceError::Unavailable(
+            "bank transaction pagination incomplete".to_owned(),
+        ));
+    }
+    page.next_cursor = None;
+    Ok(page)
+}
+
+fn bank_profile_detail(mapping: &BankCsvMapping) -> Element {
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Name" } dd { "{mapping.name}" } }
+            div { class: "fin-field", dt { "Mapping ID" } dd { "{mapping.id}" } }
+        }
+    }
+}
+
+pub fn bank_transaction_matched_line(txn: &BankTransaction) -> String {
+    match (txn.matched_type.as_deref(), txn.matched_id.as_deref()) {
+        (Some(kind), Some(matched_id)) => format!("{kind} · {matched_id}"),
+        _ => "—".to_owned(),
+    }
+}
+
+pub fn bank_candidate_line(txn: &BankTransaction, candidate: &PaymentCandidate) -> String {
+    match candidate_block(txn, candidate) {
+        Some(block) => block,
+        None => join_bits(&[&candidate.kind, &candidate.payment_date]),
+    }
+}
+
+pub fn bank_candidate_amount(candidate: &PaymentCandidate) -> String {
+    match candidate_signed_minor(candidate) {
+        Some(minor) => money(minor, &candidate.currency),
+        None => money(candidate.amount_minor, &candidate.currency),
+    }
+}
+
+fn bank_transaction_detail(txn: &BankTransaction) -> Element {
+    let external = if txn.external_id.trim().is_empty() {
+        "—".to_owned()
+    } else {
+        txn.external_id.clone()
+    };
+    let version = if txn.version >= 1 {
+        txn.version.to_string()
+    } else {
+        "Not returned".to_owned()
+    };
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "External ID" } dd { "{external}" } }
+            div { class: "fin-field", dt { "Description" } dd { "{txn.description}" } }
+            div { class: "fin-field", dt { "Transaction date" } dd { "{txn.transaction_date}" } }
+            div { class: "fin-field", dt { "Amount" } dd { "{money(txn.amount_minor, &txn.currency)}" } }
+            div { class: "fin-field", dt { "Match status" } dd { "{txn.match_status}" } }
+            div { class: "fin-field", dt { "Matched" } dd { "{bank_transaction_matched_line(txn)}" } }
+            div { class: "fin-field", dt { "Bank account" } dd { "{txn.bank_account}" } }
+            div { class: "fin-field", dt { "Statement" } dd { "{txn.statement_number}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{version}" } }
+        }
+    }
+}
+
 pub fn candidate_signed_minor(candidate: &PaymentCandidate) -> Option<i64> {
     if candidate.kind == "receipt" {
         Some(candidate.amount_minor)
@@ -1487,6 +1995,14 @@ pub fn refund_row(refund: &Refund) -> Row {
 
 pub fn refund_rows(page: &RefundPage) -> Vec<Row> {
     page.items.iter().map(refund_row).collect()
+}
+
+pub fn refund_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this refund.".to_owned())
+    }
 }
 
 pub fn approve_basis(detail: &RefundDetail) -> Option<i64> {
@@ -2368,6 +2884,13 @@ pub fn payment_rows(page: &PaymentPage) -> Vec<Row> {
     page.items.iter().map(payment_row).collect()
 }
 
+pub fn payment_list_rows(page: &PaymentPage) -> (Vec<Row>, Option<String>) {
+    match payment_denied_note(&page.access) {
+        Some(note) => (Vec::new(), Some(note)),
+        None => (payment_rows(page), None),
+    }
+}
+
 pub fn mapping_count(workspace: &BookWorkspace, rule_id: &str) -> usize {
     workspace
         .mappings
@@ -2438,20 +2961,50 @@ pub fn book_decide_basis(rule: &BookRule) -> Option<i64> {
     Some(version)
 }
 
-pub fn can_decide_book(rule: &BookRule, access: &Access) -> bool {
-    book_decide_basis(rule).is_some() && access.can_approve()
+fn book_same_user(current: Option<&str>, who: &str) -> bool {
+    matches!(current, Some(user) if !user.is_empty() && !who.trim().is_empty() && user == who)
 }
 
-pub fn book_decide_note(rule: &BookRule, access: &Access) -> Option<String> {
-    if can_decide_book(rule, access) {
+fn book_different_user(current: Option<&str>, who: &str) -> bool {
+    matches!(current, Some(user) if !user.trim().is_empty() && !who.trim().is_empty() && user != who)
+}
+
+pub fn can_decide_book(
+    rule: &BookRule,
+    access: &Access,
+    current_user_id: Option<&str>,
+) -> bool {
+    book_decide_basis(rule).is_some()
+        && access.can_approve()
+        && book_different_user(current_user_id, &rule.prepared_by)
+}
+
+pub fn book_decide_note(
+    rule: &BookRule,
+    access: &Access,
+    current_user_id: Option<&str>,
+) -> Option<String> {
+    if can_decide_book(rule, access, current_user_id) {
         None
     } else if rule.status == "approved" {
         Some("This book rule is already approved and active.".to_owned())
     } else if rule.status == "rejected" {
         Some("This book rule was rejected.".to_owned())
+    } else if rule.status == "draft" && book_same_user(current_user_id, &rule.prepared_by) {
+        Some(
+            "You prepared this book rule, so another reviewer must decide it. The server refuses self-review."
+                .to_owned(),
+        )
     } else if rule.status == "draft" && !access.can_approve() {
         Some(
             "Your role can view this book rule but cannot decide it. Deciding needs the finance.approve permission."
+                .to_owned(),
+        )
+    } else if rule.status == "draft"
+        && !book_different_user(current_user_id, &rule.prepared_by)
+    {
+        Some(
+            "Your user identity is unavailable here, so this book rule cannot be decided. Reload the page, then try again."
                 .to_owned(),
         )
     } else if rule.status == "draft" {
@@ -2474,11 +3027,12 @@ pub struct BookDecisionDraft {
 pub fn build_book_decision(
     rule: &BookRule,
     access: &Access,
+    current_user_id: Option<&str>,
     approve: bool,
     reason: &str,
 ) -> Result<BookDecisionDraft, String> {
-    if !can_decide_book(rule, access) {
-        return Err(book_decide_note(rule, access)
+    if !can_decide_book(rule, access, current_user_id) {
+        return Err(book_decide_note(rule, access, current_user_id)
             .unwrap_or_else(|| "Refresh the book rule, then decide it again.".to_owned()));
     }
     let version = book_decide_basis(rule)
@@ -4858,6 +5412,45 @@ pub fn today_rows(today: &Today) -> Vec<Row> {
     today.attention.iter().map(today_row).collect()
 }
 
+pub fn today_team_visible(item: &TodayTeamItem) -> bool {
+    item.queue != "completed"
+        && (item.relationships.iter().any(|value| value == "team")
+            || item.category.as_deref() == Some("setup"))
+}
+
+pub fn today_team_row(item: &TodayTeamItem) -> Row {
+    let kind = item.kind.replace('_', " ");
+    let queue = item.queue.replace('_', " ");
+    Row {
+        id: item.id.clone(),
+        title: format!("{kind} {}", item.id),
+        sub: join_bits(&[
+            &queue,
+            item.action_kind.as_deref().unwrap_or(""),
+            item.setup_reason.as_deref().unwrap_or(""),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn today_team_rows(team: &TodayTeam) -> Vec<Row> {
+    team.items
+        .iter()
+        .filter(|item| today_team_visible(item))
+        .map(today_team_row)
+        .collect()
+}
+
+pub fn today_team_unavailable_line(team: &TodayTeam) -> Option<&'static str> {
+    if team.unavailable_sources.is_empty() {
+        None
+    } else {
+        Some(
+            "Some work sources are temporarily unavailable. These counts may be incomplete. Open the owning page to continue or refresh this view.",
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TodayFilter {
     All,
@@ -4977,6 +5570,31 @@ pub fn today_open(item: &TodayAttention) -> Option<TodayOpen> {
         }),
         "close" if pairs.is_empty() => Some(TodayOpen {
             tab: FinanceTab::Periods,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        "" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Home,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        "accounting" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Journals,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        "cash" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Payments,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        "documents" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Sales,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        "setup" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Setup,
             filter: TodayFilter::All,
             create: false,
         }),
@@ -5556,6 +6174,88 @@ pub fn confirm_tax_correction_decide(
         return Err("Confirmation mismatch: the correction status or version differs.".into());
     }
     Ok(())
+}
+
+pub fn tax_correction_entry_kind(source_type: &str) -> &'static str {
+    if source_type == "invoice" {
+        "Original document"
+    } else {
+        "Return linked to original"
+    }
+}
+
+pub struct TaxCorrectionPairLine {
+    pub label: String,
+    pub previous: String,
+    pub replacement: String,
+}
+
+pub fn tax_bps_percent(bps: i64) -> String {
+    let sign = if bps < 0 { "-" } else { "" };
+    let value = bps.unsigned_abs();
+    let whole = value / 100;
+    let rest = value % 100;
+    if rest == 0 {
+        format!("{sign}{whole}")
+    } else if rest % 10 == 0 {
+        format!("{sign}{whole}.{}", rest / 10)
+    } else {
+        format!("{sign}{whole}.{rest:02}")
+    }
+}
+
+pub fn tax_correction_pair_lines(
+    previous: &TaxEntry,
+    replacement: &TaxEntry,
+) -> Vec<TaxCorrectionPairLine> {
+    let mut lines = vec![
+        TaxCorrectionPairLine {
+            label: "Document reference".to_owned(),
+            previous: previous.document_reference.clone(),
+            replacement: replacement.document_reference.clone(),
+        },
+        TaxCorrectionPairLine {
+            label: "Tax-point date".to_owned(),
+            previous: previous.tax_point_date.clone(),
+            replacement: replacement.tax_point_date.clone(),
+        },
+        TaxCorrectionPairLine {
+            label: "Claim month".to_owned(),
+            previous: previous.claim_month.clone(),
+            replacement: replacement.claim_month.clone(),
+        },
+        TaxCorrectionPairLine {
+            label: "VAT treatment".to_owned(),
+            previous: tax_treatment_label(&previous.treatment).to_owned(),
+            replacement: tax_treatment_label(&replacement.treatment).to_owned(),
+        },
+        TaxCorrectionPairLine {
+            label: "Taxable amount (THB)".to_owned(),
+            previous: thb(previous.taxable_minor),
+            replacement: thb(replacement.taxable_minor),
+        },
+        TaxCorrectionPairLine {
+            label: "VAT (THB)".to_owned(),
+            previous: thb(previous.tax_minor),
+            replacement: thb(replacement.tax_minor),
+        },
+    ];
+    if replacement.direction == "input" {
+        lines.push(TaxCorrectionPairLine {
+            label: "Deductible input VAT (THB)".to_owned(),
+            previous: format!(
+                "{} ({}%)",
+                thb(previous.deductible_minor),
+                tax_bps_percent(previous.deductible_bps)
+            ),
+            replacement: format!(
+                "{} ({}%)",
+                thb(replacement.deductible_minor),
+                tax_bps_percent(replacement.deductible_bps)
+            ),
+        });
+    }
+    lines
 }
 
 pub fn tax_reconciliation_ready(workspace: &TaxWorkspace) -> bool {
@@ -7285,6 +7985,17 @@ pub fn profile_write_note(access: &Access) -> Option<String> {
                 .to_owned(),
         )
     }
+}
+
+pub fn profile_prepare_shown(workspace: &AccountingProfileWorkspace) -> bool {
+    !workspace
+        .profiles
+        .iter()
+        .any(|profile| profile.status == "approved")
+}
+
+pub fn profile_can_prepare(workspace: &AccountingProfileWorkspace) -> bool {
+    workspace.access.can_write() && profile_prepare_shown(workspace)
 }
 
 pub fn profile_decide_basis(
@@ -9045,6 +9756,7 @@ pub fn pay_approve_basis(detail: &PaymentDetail) -> Option<i64> {
 
 pub fn can_approve_payment(detail: &PaymentDetail) -> bool {
     pay_approve_basis(detail).is_some()
+        && detail.access.read
         && detail.access.can_write()
         && detail.access.can_approve()
 }
@@ -9064,7 +9776,9 @@ pub fn pay_approve_note(detail: &PaymentDetail) -> Option<String> {
                 .to_owned(),
         )
     } else if matches!(detail.payment.status.as_str(), "draft" | "in_review")
-        && (!detail.access.can_write() || !detail.access.can_approve())
+        && (!detail.access.read
+            || !detail.access.can_write()
+            || !detail.access.can_approve())
     {
         Some(
             "Your role can view this payment but cannot approve it. Approving needs the finance.write and finance.approve permissions."
@@ -9104,7 +9818,7 @@ pub fn pay_release_basis(detail: &PaymentDetail) -> Option<i64> {
 }
 
 pub fn can_release_payment(detail: &PaymentDetail) -> bool {
-    pay_release_basis(detail).is_some() && detail.access.can_pay()
+    pay_release_basis(detail).is_some() && detail.access.read && detail.access.can_pay()
 }
 
 pub fn pay_release_note(detail: &PaymentDetail) -> Option<String> {
@@ -9132,7 +9846,9 @@ pub fn pay_release_note(detail: &PaymentDetail) -> Option<String> {
             "Assign a bank ledger account before release. This payment has no bank account, so the server will refuse release."
                 .to_owned(),
         )
-    } else if detail.payment.status == "approved" && !detail.access.can_pay() {
+    } else if detail.payment.status == "approved"
+        && (!detail.access.read || !detail.access.can_pay())
+    {
         Some(
             "Your role can view this payment but cannot release it. Releasing needs the finance.write and finance.pay permissions."
                 .to_owned(),
@@ -9244,6 +9960,14 @@ pub fn payment_link_label(value: &Option<String>) -> String {
         .clone()
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "None".to_owned())
+}
+
+pub fn payment_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this payment.".to_owned())
+    }
 }
 
 pub fn pay_create_note(access: &Access) -> Option<String> {
@@ -11102,6 +11826,13 @@ fn JournalCorrectionForm(
         tick.set(next_tick);
         failed.set(None);
     });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
     let add_line = Callback::new(move |_: ()| {
         let held_now = prepared.read().clone();
         let failed_now = failed.read().clone();
@@ -11396,7 +12127,7 @@ fn JournalCorrectionForm(
                                     if uncertain {
                                         p { class: "fin-muted", "{uncertain_edit_line(current)}" }
                                     } else {
-                                        p { class: "fin-muted", "The server rejected this correction, so the draft is unchanged. Try again resends exactly this correction under the same reference; editing any field discards it." }
+                                        p { class: "fin-muted", "The server rejected this correction, so the draft is unchanged. Try again resends exactly this correction under the same reference; editing any field discards it. Refresh the journal if its version or your permission changed." }
                                     }
                                     div { class: "fin-void-actions",
                                         button {
@@ -11404,6 +12135,12 @@ fn JournalCorrectionForm(
                                             disabled: busy,
                                             onclick: move |_| submit_cb.call(()),
                                             "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh journal"
                                         }
                                     }
                                 }
@@ -11685,6 +12422,13 @@ fn JournalReversalForm(
         tick.set(next_tick);
         failed.set(None);
     });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Reverse this posted journal" }
@@ -11801,7 +12545,7 @@ fn JournalReversalForm(
                                 if uncertain {
                                     p { class: "fin-muted", "{uncertain_reverse_line(current)}" }
                                 } else {
-                                    p { class: "fin-muted", "The server rejected this reversal, so the journal is unchanged. Try again resends exactly this reversal under the same reference; editing any field discards it." }
+                                    p { class: "fin-muted", "The server rejected this reversal, so the journal is unchanged. Try again resends exactly this reversal under the same reference; editing any field discards it. Refresh the journal if its version or your permission changed." }
                                 }
                                 div { class: "fin-void-actions",
                                     button {
@@ -11809,6 +12553,12 @@ fn JournalReversalForm(
                                         disabled: busy,
                                         onclick: move |_| submit_cb.call(()),
                                         "Try again"
+                                    }
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        disabled: busy,
+                                        onclick: move |_| refresh_cb.call(()),
+                                        "Refresh journal"
                                     }
                                 }
                             }
@@ -12410,15 +13160,29 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
     let can_prepare = enter_can_prepare(prepared_now.is_none(), receipt_now.is_none(), busy);
     let more_busy = more_req.read().is_some();
     let list_got = list_res.read();
-    let (first_items, first_cursor, list_error, list_waiting): (
+    let (first_items, first_cursor, list_error, list_waiting, list_denied): (
         Vec<BankTransaction>,
         Option<String>,
         Option<FinanceError>,
         bool,
+        Option<String>,
     ) = match view((*list_got).as_ref()) {
-        View::Ready(page) => (page.items.clone(), page.next_cursor.clone(), None, false),
-        View::Fail(error) => (Vec::new(), None, Some(error.clone()), false),
-        View::Wait => (Vec::new(), None, None, true),
+        View::Ready(page) => {
+            let note = bank_transaction_denied_note(&page.access);
+            if note.is_some() {
+                (Vec::new(), None, None, false, note)
+            } else {
+                (
+                    page.items.clone(),
+                    page.next_cursor.clone(),
+                    None,
+                    false,
+                    None,
+                )
+            }
+        }
+        View::Fail(error) => (Vec::new(), None, Some(error.clone()), false, None),
+        View::Wait => (Vec::new(), None, None, true, None),
     };
     let cursor_now = page_cursor.read().clone().or(first_cursor);
     let more_now = more_items.read().clone();
@@ -12545,11 +13309,15 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
         tick.set(next_tick);
         failed.set(None);
     });
-    let all_rows: Vec<Row> = first_items
-        .iter()
-        .chain(more_now.iter())
-        .map(bank_row)
-        .collect();
+    let all_rows: Vec<Row> = if list_denied.is_some() {
+        Vec::new()
+    } else {
+        first_items
+            .iter()
+            .chain(more_now.iter())
+            .map(bank_row)
+            .collect()
+    };
     rsx! {
         div {
             section { class: "fin-card", aria_label: "Bank reconciliation",
@@ -12561,7 +13329,10 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !list_waiting && list_error.is_none() && all_rows.is_empty() {
+                if let Some(note) = &list_denied {
+                    p { class: "fin-error", role: "alert", "{note}" }
+                }
+                if !list_waiting && list_error.is_none() && list_denied.is_none() && all_rows.is_empty() {
                     div { class: "fin-empty",
                         p { class: "fin-empty-title", "No unmatched bank rows" }
                         p { class: "fin-muted", "Unmatched statement rows will appear here as soon as they arrive." }
@@ -12594,7 +13365,7 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
                         }
                     }
                 }
-                if cursor_now.is_some() || more_busy {
+                if list_denied.is_none() && (cursor_now.is_some() || more_busy) {
                     div { class: "fin-void-actions",
                         button {
                             class: "fin-btn fin-btn-ghost",
@@ -12656,6 +13427,8 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
                             });
                             if wrong {
                                 rsx! { p { class: "fin-muted", "Loading…" } }
+                            } else if let Some(note) = bank_transaction_denied_note(&found.access) {
+                                rsx! { p { class: "fin-error", role: "alert", "{note}" } }
                             } else {
                                 rsx! {
                                     dl { class: "fin-fields",
@@ -13292,6 +14065,7 @@ pub fn can_issue_sales_receipt(detail: &PaymentDetail) -> bool {
             .journal_id
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty())
+        && detail.access.read
         && detail.access.can_write()
 }
 
@@ -16343,29 +17117,69 @@ fn FinanceHomeBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         async move { p.list_payments().await }
     });
     let got_invoices = invoices.read();
-    let (inv_value, inv_caption) = tile(view((*got_invoices).as_ref()), |page: &InvoicePage| {
-        (page.items.len(), page.next_cursor.is_some())
-    });
     let got_journals = journals.read();
+    let got_refunds = refunds.read();
+    let got_payments = payments.read();
+    let inv_fail = match view((*got_invoices).as_ref()) {
+        View::Fail(error) => Some(error),
+        _ => None,
+    };
+    let jou_fail = match view((*got_journals).as_ref()) {
+        View::Fail(error) if !chartless(error) => Some(error),
+        _ => None,
+    };
+    let ref_fail = match view((*got_refunds).as_ref()) {
+        View::Fail(error) => Some(error),
+        _ => None,
+    };
+    let pay_fail = match view((*got_payments).as_ref()) {
+        View::Fail(error) => Some(error),
+        _ => None,
+    };
+    let home_fail = home_failure(&[inv_fail, jou_fail, ref_fail, pay_fail]);
+    let quiet = home_fail.is_some();
+    let home_ready = home_fail.is_none()
+        && matches!(view((*got_invoices).as_ref()), View::Ready(_))
+        && (matches!(view((*got_journals).as_ref()), View::Ready(_))
+            || matches!(view((*got_journals).as_ref()), View::Fail(error) if chartless(error)))
+        && matches!(view((*got_refunds).as_ref()), View::Ready(_))
+        && matches!(view((*got_payments).as_ref()), View::Ready(_));
+    let (inv_value, inv_caption) =
+        tile(view((*got_invoices).as_ref()), quiet, |page: &InvoicePage| {
+            (page.items.len(), page.next_cursor.is_some())
+        });
     let jou_view = view((*got_journals).as_ref());
     let (jou_value, jou_caption) = match &jou_view {
         View::Fail(error) if chartless(error) => ("0".to_owned(), "First page".to_owned()),
-        _ => tile(jou_view, |page: &JournalPage| {
+        _ => tile(jou_view, quiet, |page: &JournalPage| {
             (page.items.len(), page.next_cursor.is_some())
         }),
     };
-    let got_refunds = refunds.read();
-    let (ref_value, ref_caption) = tile(view((*got_refunds).as_ref()), |page: &RefundPage| {
-        (page.items.len(), false)
-    });
-    let got_payments = payments.read();
-    let (pay_value, pay_caption) = tile(view((*got_payments).as_ref()), |page: &PaymentPage| {
-        (page.items.len(), false)
+    let (ref_value, ref_caption) =
+        tile(view((*got_refunds).as_ref()), quiet, |page: &RefundPage| {
+            (page.items.len(), false)
+        });
+    let (pay_value, pay_caption) =
+        tile(view((*got_payments).as_ref()), quiet, |page: &PaymentPage| {
+            (page.items.len(), false)
+        });
+    let retry_home = Callback::new(move |_: ()| {
+        let mut r = invoices;
+        r.restart();
+        let mut r = journals;
+        r.restart();
+        let mut r = refunds;
+        r.restart();
+        let mut r = payments;
+        r.restart();
     });
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
             {head("Finance home", &holding_slug)}
+            if let Some(error) = &home_fail {
+                {fail_block(error, retry_home)}
+            }
             section { class: "fin-tiles", aria_label: "Finance summary",
                 div { class: "fin-tile",
                     span { class: "fin-tile-label", "Invoices" }
@@ -16388,7 +17202,9 @@ fn FinanceHomeBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     span { class: "fin-tile-caption", "{pay_caption}" }
                 }
             }
-            BankReconcileView { port: BankPort(port.clone()) }
+            if home_ready {
+                BankReconcileView { port: BankPort(port.clone()) }
+            }
         }
     }
 }
@@ -16651,11 +17467,17 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
                         None => rsx! { p { class: "fin-muted", "Loading…" } },
                         Some(Err(error)) => fail_block(error, retry_record),
                         Some(Ok(Some(detail))) => rsx! {
-                            if detail.invoice.id == *id {
-                                {invoice_detail(detail)}
-                                InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
-                            } else {
-                                p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                            match (detail.invoice.id == *id, invoice_denied_note(&detail.access)) {
+                                (false, _) => rsx! {
+                                    p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                                },
+                                (true, Some(note)) => rsx! {
+                                    p { class: "fin-error", role: "alert", "{note}" }
+                                },
+                                (true, None) => rsx! {
+                                    {invoice_detail(detail)}
+                                    InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                },
                             }
                         },
                         Some(Ok(None)) => not_found("Invoice not found"),
@@ -16687,7 +17509,7 @@ fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let want = want.trim().to_owned();
         async move {
             if want.is_empty() {
                 Ok(None)
@@ -16713,9 +17535,17 @@ fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        {invoice_detail(detail)}
-                        InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
+                    View::Ready(Some(detail)) => match (invoice_is(detail, &id), invoice_denied_note(&detail.access)) {
+                        (false, _) => rsx! {
+                            p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                        },
+                        (true, Some(note)) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        (true, None) => rsx! {
+                            div { key: "{detail.invoice.id}",
+                                {invoice_detail(detail)}
+                                InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
+                            }
+                        },
                     },
                     View::Ready(None) => not_found("Invoice not found"),
                 }
@@ -16726,9 +17556,14 @@ fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
 
 pub fn record_section(section: Option<&str>) -> Option<&'static str> {
     match section {
-        None | Some("") | Some("overview") => Some("overview"),
+        None | Some("overview") => Some("overview"),
         Some(_) => None,
     }
+}
+
+#[allow(non_snake_case)]
+pub fn EmptyRecordPane() -> Element {
+    rsx! {}
 }
 
 #[allow(non_snake_case)]
@@ -17041,10 +17876,16 @@ fn JournalListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
                         None => rsx! { p { class: "fin-muted", "Loading…" } },
                         Some(Err(error)) => fail_block(error, retry_record),
                         Some(Ok(Some(detail))) => rsx! {
-                            if detail.journal.id == *id {
-                                div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } }
-                            } else {
-                                p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                            match (detail.journal.id == *id, journal_denied_note(&detail.access)) {
+                                (false, _) => rsx! {
+                                    p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                                },
+                                (true, Some(note)) => rsx! {
+                                    p { class: "fin-error", role: "alert", "{note}" }
+                                },
+                                (true, None) => rsx! {
+                                    div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } }
+                                },
                             }
                         },
                         Some(Ok(None)) => not_found("Journal not found"),
@@ -17082,6 +17923,19 @@ fn JournalCreateBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
     }
 }
 
+pub fn journal_is(detail: &JournalDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.journal.id == id
+}
+
+pub fn journal_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this journal.".to_owned())
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
@@ -17099,20 +17953,27 @@ fn JournalRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Ele
 
 #[allow(non_snake_case)]
 fn JournalRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope_now = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    let mut live_scope = use_signal(|| scope_now.clone());
+    if *live_scope.read() != scope_now {
+        live_scope.set(scope_now.clone());
+    }
     let first = port.clone();
-    let want = id.clone();
+    let want = id.trim().to_owned();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
+            let stamp = live_scope.read().clone();
             if want.is_empty() {
-                Ok(None)
+                (stamp, Ok(None))
             } else {
-                p.get_journal_detail(&want).await
+                (stamp, p.get_journal_detail(&want).await)
             }
         }
     });
     let got = record.read();
+    let current = fresh(&*got, &scope_now);
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -17126,10 +17987,16 @@ fn JournalRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
             style { "{CSS}" }
             {head("Journal", &holding_slug)}
             section { class: "fin-card", aria_label: "Journal record",
-                match view((*got).as_ref()) {
+                match view(current) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
+                    View::Ready(Some(detail)) => match (journal_is(detail, &id), journal_denied_note(&detail.access)) {
+                        (false, _) => rsx! {
+                            p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                        },
+                        (true, Some(note)) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        (true, None) => rsx! { div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } } },
+                    },
                     View::Ready(None) => not_found("Journal not found"),
                 }
             }
@@ -17187,6 +18054,221 @@ pub fn JournalRecordPaneSection(
         }
     } else {
         JournalRecordPane(port, holding_slug, id)
+    }
+}
+
+#[cfg(test)]
+mod journal_record_id_tests {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    struct JournalFake {
+        seen: Arc<Mutex<Vec<String>>>,
+        read: bool,
+    }
+
+    impl FinancePort for JournalFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_journal_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> crate::port::Fut<'a, Option<JournalDetail>> {
+            let seen = self.seen.clone();
+            let read = self.read;
+            Box::pin(async move {
+                seen.lock().expect("seen").push(id.to_owned());
+                if id != "j1" {
+                    return Ok(None);
+                }
+                Ok(Some(JournalDetail {
+                    journal: Journal {
+                        id: "j1".to_owned(),
+                        number: "JV-901".to_owned(),
+                        memo: "Opening balance".to_owned(),
+                        total_minor: 100_000,
+                        currency: "THB".to_owned(),
+                        state: "posted".to_owned(),
+                    },
+                    lines: vec![JournalLine {
+                        account_id: "acct-cash".to_owned(),
+                        account_code: "1000".to_owned(),
+                        account_name: "Cash".to_owned(),
+                        description: "Cash in".to_owned(),
+                        debit_minor: 100_000,
+                        credit_minor: 0,
+                    }],
+                    debit_total: 100_000,
+                    credit_total: 0,
+                    version: Some(2),
+                    chart_id: Some("chart1".to_owned()),
+                    period_id: Some("period1".to_owned()),
+                    entry_date: Some("2026-01-15".to_owned()),
+                    source_type: Some("manual".to_owned()),
+                    source_id: None,
+                    is_opening: Some(false),
+                    fx_rate_micros: Some(1_000_000),
+                    access: Access {
+                        read,
+                        write: true,
+                        approve: true,
+                        pay: false,
+                        role: None,
+                    },
+                }))
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        id: String,
+        section: Option<String>,
+        pane: bool,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        if props.pane {
+            JournalRecordPaneSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                props.id,
+                props.section,
+            )
+        } else {
+            JournalRecordSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                props.id,
+                props.section,
+            )
+        }
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_journal(id: &str, pane: bool, read: bool) -> (Vec<String>, Vec<String>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(JournalFake {
+            seen: seen.clone(),
+            read,
+        });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                id: id.to_owned(),
+                section: Some("overview".to_owned()),
+                pane,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        let calls = seen.lock().expect("seen").clone();
+        (texts, calls)
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn journal_record_trims_id_and_loads() {
+        for pane in [false, true] {
+            let (texts, seen) = render_journal(" j1 ", pane, true);
+            assert!(has(&texts, "JV-901"), "{texts:?}");
+            assert!(has(&texts, "Opening balance"), "{texts:?}");
+            assert!(!has(&texts, "Journal not found"), "{texts:?}");
+            assert_eq!(seen, vec!["j1".to_owned()], "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn journal_record_blank_id_not_found_without_load() {
+        for pane in [false, true] {
+            for id in ["", " "] {
+                let (texts, seen) = render_journal(id, pane, true);
+                assert!(has(&texts, "Journal not found"), "{texts:?}");
+                assert!(!has(&texts, "JV-901"), "{texts:?}");
+                assert!(seen.is_empty(), "{seen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn journal_record_denied_envelope_hides_data() {
+        for pane in [false, true] {
+            let (texts, seen) = render_journal("j1", pane, false);
+            assert!(
+                has(&texts, "Your role cannot view this journal."),
+                "{texts:?}"
+            );
+            assert!(!has(&texts, "JV-901"), "{texts:?}");
+            assert!(!has(&texts, "Opening balance"), "{texts:?}");
+            assert!(!has(&texts, "Journal not found"), "{texts:?}");
+            assert_eq!(seen, vec!["j1".to_owned()], "{texts:?}");
+        }
     }
 }
 
@@ -17251,10 +18333,13 @@ fn RefundListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (refund_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, denied) = match view((*got).as_ref()) {
+        View::Ready(page) => match refund_denied_note(&page.access) {
+            Some(note) => (Vec::new(), None, Some(note)),
+            None => (refund_rows(page), None, None),
+        },
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -17285,7 +18370,10 @@ fn RefundListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if let Some(note) = &denied {
+                    p { class: "fin-error", role: "alert", "{note}" }
+                }
+                if !waiting && list_error.is_none() && denied.is_none() && rows.is_empty() {
                     div { class: "fin-empty",
                         p { class: "fin-empty-title", "No refunds yet" }
                         p { class: "fin-muted", "Refund obligations will appear here as soon as they arrive." }
@@ -17314,13 +18402,25 @@ fn RefundListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                         None => rsx! { p { class: "fin-muted", "Loading…" } },
                         Some(Err(error)) => fail_block(error, retry_record),
                         Some(Ok(Some(detail))) => rsx! {
-                            if detail.refund.id == *id {
-                                div { key: "{detail.refund.id}",
-                                    {refund_detail(detail)}
-                                    RefundApproveView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
-                                }
-                            } else {
-                                p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                            match (detail.refund.id == *id, refund_denied_note(&detail.access)) {
+                                (false, _) => rsx! {
+                                    p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                                },
+                                (true, Some(note)) => rsx! {
+                                    p { class: "fin-error", role: "alert", "{note}" }
+                                },
+                                (true, None) => rsx! {
+                                    div { key: "{detail.refund.id}",
+                                        {refund_detail(detail)}
+                                        RefundApproveView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                        RefundPrepareView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                        for instruction in detail.instructions.clone() {
+                                            RefundExportView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
+                                            RefundConfirmView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
+                                            RefundExceptionView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
+                                        }
+                                    }
+                                },
                             }
                         },
                         Some(Ok(None)) => not_found("Refund not found"),
@@ -17378,17 +18478,22 @@ fn RefundRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        div { key: "{detail.refund.id}",
-                            {refund_detail(detail)}
-                            RefundApproveView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
-                            RefundPrepareView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
-                            for instruction in detail.instructions.clone() {
-                                RefundExportView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
-                                RefundConfirmView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
-                                RefundExceptionView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
+                    View::Ready(Some(detail)) => match refund_denied_note(&detail.access) {
+                        Some(note) => rsx! {
+                            p { class: "fin-error", role: "alert", "{note}" }
+                        },
+                        None => rsx! {
+                            div { key: "{detail.refund.id}",
+                                {refund_detail(detail)}
+                                RefundApproveView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                RefundPrepareView { port: RefundPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                for instruction in detail.instructions.clone() {
+                                    RefundExportView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
+                                    RefundConfirmView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
+                                    RefundExceptionView { port: RefundPort(port.clone()), detail: detail.clone(), instruction: instruction.clone(), done: refreshed }
+                                }
                             }
-                        }
+                        },
                     },
                     View::Ready(None) => not_found("Refund not found"),
                 }
@@ -17451,6 +18556,391 @@ pub fn RefundRecordPaneSection(
 }
 
 #[allow(non_snake_case)]
+pub fn BankTransactionRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            BankTransactionRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn BankTransactionRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    BankTransactionRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn BankTransactionRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                match p.get_bank_match(&want).await {
+                    Ok(found) => Ok(Some(found)),
+                    Err(FinanceError::NotFound) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Bank transaction", &holding_slug)}
+            section { class: "fin-card", aria_label: "Bank transaction record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(found)) => match (
+                        bank_transaction_for(found, &id),
+                        bank_transaction_denied_note(&found.access),
+                    ) {
+                        (_, Some(note)) => rsx! {
+                            p { class: "fin-error", role: "alert", "{note}" }
+                        },
+                        (None, None) => not_found("Bank transaction not found"),
+                        (Some(txn), None) => rsx! {
+                            div { key: "{txn.id}",
+                                {bank_transaction_detail(txn)}
+                                if let Some(note) = txn_note(txn) {
+                                    p { class: "fin-muted", "{note}" }
+                                }
+                                if let Some(note) = reconcile_perm_note(&found.access) {
+                                    p { class: "fin-muted", "{note}" }
+                                }
+                                if can_reconcile_txn(txn) {
+                                    h3 { class: "fin-h2", "Payment candidates" }
+                                    if found.payments.is_empty() {
+                                        p { class: "fin-muted", "No released payments were returned for this bank row." }
+                                    }
+                                    div { class: "fin-rows",
+                                        for candidate in found.payments.clone() {
+                                            div { key: "{candidate.id}", class: "fin-row",
+                                                span {
+                                                    span { class: "fin-row-title", "{candidate.number}" }
+                                                    span { class: "fin-row-sub", "{bank_candidate_line(txn, &candidate)}" }
+                                                }
+                                                span { class: "fin-row-amount", "{bank_candidate_amount(&candidate)}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    },
+                    View::Ready(None) => not_found("Bank transaction not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankTransactionRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Bank transaction", &holding_slug)}
+                section { class: "fin-card", aria_label: "Bank transaction record",
+                    {not_found("Bank transaction not found")}
+                }
+            }
+        }
+    } else {
+        BankTransactionRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankTransactionRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    BankTransactionRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn BankTransactionRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Bank transaction", &holding_slug)}
+                section { class: "fin-card", aria_label: "Bank transaction record",
+                    {not_found("Bank transaction not found")}
+                }
+            }
+        }
+    } else {
+        BankTransactionRecordPane(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankProfileRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            BankProfileRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn BankProfileRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    BankProfileRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn BankProfileRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_bank_automation_workspace(None, None, None, None, None, None)
+                    .await
+                    .map(Some)
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Bank profile", &holding_slug)}
+            section { class: "fin-card", aria_label: "Bank profile record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(ws)) => match (
+                        bank_profile_for(&ws, &id),
+                        bank_profile_denied_note(&ws.access),
+                    ) {
+                        (_, Some(note)) => rsx! {
+                            p { class: "fin-error", role: "alert", "{note}" }
+                        },
+                        (None, None) => not_found("Bank profile not found"),
+                        (Some(mapping), None) => rsx! {
+                            div { key: "{mapping.id}",
+                                {bank_profile_detail(mapping)}
+                            }
+                        },
+                    },
+                    View::Ready(None) => not_found("Bank profile not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankProfileRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Bank profile", &holding_slug)}
+                section { class: "fin-card", aria_label: "Bank profile record",
+                    {not_found("Bank profile not found")}
+                }
+            }
+        }
+    } else {
+        BankProfileRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankProfileRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    BankProfileRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn BankProfileRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Bank profile", &holding_slug)}
+                section { class: "fin-card", aria_label: "Bank profile record",
+                    {not_found("Bank profile not found")}
+                }
+            }
+        }
+    } else {
+        BankProfileRecordPane(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankStatementRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            BankStatementRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn BankStatementRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    BankStatementRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn BankStatementRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                all_bank_transactions(&*p).await.map(Some)
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Bank statement", &holding_slug)}
+            section { class: "fin-card", aria_label: "Bank statement record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(page)) => {
+                        let rows: Vec<BankTransaction> =
+                            bank_statement_rows(&page, &id).into_iter().cloned().collect();
+                        match (rows.is_empty(), bank_statement_denied_note(&page.access)) {
+                            (_, Some(note)) => rsx! {
+                                p { class: "fin-error", role: "alert", "{note}" }
+                            },
+                            (true, None) => not_found("Bank statement not found"),
+                            (false, None) => rsx! {
+                                div { key: "{id}",
+                                    for txn in rows.clone() {
+                                        div { key: "{txn.id}",
+                                            {bank_transaction_detail(&txn)}
+                                        }
+                                    }
+                                }
+                            },
+                        }
+                    },
+                    View::Ready(None) => not_found("Bank statement not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankStatementRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Bank statement", &holding_slug)}
+                section { class: "fin-card", aria_label: "Bank statement record",
+                    {not_found("Bank statement not found")}
+                }
+            }
+        }
+    } else {
+        BankStatementRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankStatementRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    BankStatementRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn BankStatementRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Bank statement", &holding_slug)}
+                section { class: "fin-card", aria_label: "Bank statement record",
+                    {not_found("Bank statement not found")}
+                }
+            }
+        }
+    } else {
+        BankStatementRecordPane(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn PaymentList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
     rsx! {
@@ -17489,14 +18979,17 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         async move { p.list_invoices(None).await }
     });
     let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
-        View::Ready(page) => (payment_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let (rows, list_error, denied) = match view((*got).as_ref()) {
+        View::Ready(page) => {
+            let (rows, denied) = payment_list_rows(page);
+            (rows, None, denied)
+        }
+        View::Fail(error) => (Vec::new(), Some(error.clone()), None),
+        View::Wait => (Vec::new(), None, None),
     };
     let page_data: Option<PaymentPage> = match view((*got).as_ref()) {
-        View::Ready(page) => Some(page.clone()),
-        View::Fail(_) | View::Wait => None,
+        View::Ready(page) if denied.is_none() => Some(page.clone()),
+        View::Ready(_) | View::Fail(_) | View::Wait => None,
     };
     let invoice_items: Vec<Invoice> = match view((*invoices.read()).as_ref()) {
         View::Ready(page) => page.items.clone(),
@@ -17531,7 +19024,10 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if let Some(note) = &denied {
+                    p { class: "fin-error", role: "alert", "{note}" }
+                }
+                if !waiting && list_error.is_none() && denied.is_none() && rows.is_empty() {
                     div { class: "fin-empty",
                         p { class: "fin-empty-title", "No payments yet" }
                         p { class: "fin-muted", "Controlled payments and receipts will appear here as soon as they arrive." }
@@ -17561,10 +19057,17 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                         Some(Err(error)) => fail_block(error, retry_record),
                         Some(Ok(Some(detail))) => rsx! {
                             if detail.payment.id == *id {
-                                div { key: "{detail.payment.id}",
-                                    {payment_detail(detail)}
-                                    PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
-                                    SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                match payment_denied_note(&detail.access) {
+                                    Some(note) => rsx! {
+                                        p { class: "fin-error", role: "alert", "{note}" }
+                                    },
+                                    None => rsx! {
+                                        div { key: "{detail.payment.id}",
+                                            {payment_detail(detail)}
+                                            PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                            SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                        }
+                                    },
                                 }
                             } else {
                                 p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
@@ -17631,12 +19134,17 @@ fn PaymentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        div { key: "{detail.payment.id}",
-                            {payment_detail(detail)}
-                            PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
-                            SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
-                        }
+                    View::Ready(Some(detail)) => match payment_denied_note(&detail.access) {
+                        Some(note) => rsx! {
+                            p { class: "fin-error", role: "alert", "{note}" }
+                        },
+                        None => rsx! {
+                            div { key: "{detail.payment.id}",
+                                {payment_detail(detail)}
+                                PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+                                SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+                            }
+                        },
                     },
                     View::Ready(None) => not_found("Payment not found"),
                 }
@@ -17695,6 +19203,193 @@ pub fn PaymentRecordPaneSection(
         }
     } else {
         PaymentRecordPane(port, holding_slug, id)
+    }
+}
+
+pub fn expense_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this expense.".to_owned())
+    }
+}
+
+pub fn expense_row_of<'a>(page: &'a ExpensePage, id: &str) -> Option<&'a ExpenseRow> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    page.items.iter().find(|row| row.id == id)
+}
+
+pub fn expense_total_text(row: &ExpenseRow) -> String {
+    row.total_minor()
+        .map(minor_text)
+        .unwrap_or_else(|| "—".to_owned())
+}
+
+#[allow(non_snake_case)]
+fn expense_detail(row: &ExpenseRow) -> Element {
+    let merchant = row.merchant.clone().unwrap_or_default();
+    let reference = row.receipt_reference.clone().unwrap_or_default();
+    let date = row.expense_date.clone().unwrap_or_default();
+    let currency = row.currency.clone().unwrap_or_default();
+    let net = match row.amount_minor {
+        Some(minor) if currency.is_empty() => minor_text(minor),
+        Some(minor) => format!("{} {currency}", minor_text(minor)),
+        None => "—".to_owned(),
+    };
+    let total = match row.total_minor() {
+        Some(minor) if currency.is_empty() => minor_text(minor),
+        Some(minor) => format!("{} {currency}", minor_text(minor)),
+        None => "—".to_owned(),
+    };
+    rsx! {
+        div { class: "fin-detail",
+            dl { class: "fin-fields",
+                div { class: "fin-field", dt { "Merchant" } dd { "{merchant}" } }
+                div { class: "fin-field", dt { "Claimant" } dd { "{row.claimant_name}" } }
+                div { class: "fin-field", dt { "Status" } dd { "{row.status}" } }
+                div { class: "fin-field", dt { "Expense date" } dd { "{date}" } }
+                div { class: "fin-field", dt { "Receipt reference" } dd { "{reference}" } }
+                div { class: "fin-field", dt { "Business purpose" } dd { "{row.business_purpose}" } }
+                div { class: "fin-field", dt { "Net amount" } dd { "{net}" } }
+                div { class: "fin-field", dt { "Recoverable tax" } dd { "{minor_text(row.tax_minor)} {currency}" } }
+                div { class: "fin-field", dt { "Claim total" } dd { "{total}" } }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ExpenseRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            ExpenseRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn ExpenseRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    ExpenseRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn ExpenseRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope_now = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    let mut live_scope = use_signal(|| scope_now.clone());
+    if *live_scope.read() != scope_now {
+        live_scope.set(scope_now.clone());
+    }
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.trim().to_owned();
+        async move {
+            let stamp = live_scope.read().clone();
+            if want.is_empty() {
+                (stamp, Ok(None))
+            } else {
+                (
+                    stamp,
+                    match p.list_expenses().await {
+                        Ok(page) => {
+                            let row = expense_row_of(&page, &want).cloned();
+                            Ok(Some((page.access, row)))
+                        }
+                        Err(error) => Err(error),
+                    },
+                )
+            }
+        }
+    });
+    let got = record.read();
+    let current = fresh(&*got, &scope_now);
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Expense", &holding_slug)}
+            section { class: "fin-card", aria_label: "Expense record",
+                match view(current) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading\u{2026}" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some((access, found))) => match expense_denied_note(access) {
+                        Some(note) => rsx! {
+                            p { class: "fin-error", role: "alert", "{note}" }
+                        },
+                        None => match found {
+                            Some(row) => rsx! {
+                                div { key: "{row.id}",
+                                    {expense_detail(row)}
+                                }
+                            },
+                            None => not_found("Expense not found"),
+                        },
+                    },
+                    View::Ready(None) => not_found("Expense not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ExpenseRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Expense", &holding_slug)}
+                section { class: "fin-card", aria_label: "Expense record",
+                    {not_found("Expense not found")}
+                }
+            }
+        }
+    } else {
+        ExpenseRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ExpenseRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    ExpenseRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn ExpenseRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Expense", &holding_slug)}
+                section { class: "fin-card", aria_label: "Expense record",
+                    {not_found("Expense not found")}
+                }
+            }
+        }
+    } else {
+        ExpenseRecordPane(port, holding_slug, id)
     }
 }
 
@@ -18706,12 +20401,13 @@ fn BookDecisionView(
     port: Arc<dyn FinancePort>,
     rule: BookRule,
     access: Access,
+    current_user_id: Option<String>,
     done: Callback<()>,
 ) -> Element {
-    if can_decide_book(&rule, &access) {
-        BookDecisionForm(port, rule, access, done)
+    if can_decide_book(&rule, &access, current_user_id.as_deref()) {
+        BookDecisionForm(port, rule, access, current_user_id, done)
     } else {
-        match book_decide_note(&rule, &access) {
+        match book_decide_note(&rule, &access, current_user_id.as_deref()) {
             Some(note) => rsx! {
                 div { class: "fin-void",
                     p { class: "fin-muted", "{note}" }
@@ -18727,6 +20423,7 @@ fn BookDecisionForm(
     port: Arc<dyn FinancePort>,
     rule: BookRule,
     access: Access,
+    current_user_id: Option<String>,
     done: Callback<()>,
 ) -> Element {
     let rule_id = rule.id.clone();
@@ -18819,6 +20516,7 @@ fn BookDecisionForm(
     });
     let rule_prepare = rule.clone();
     let access_prepare = access.clone();
+    let current_prepare = current_user_id.clone();
     let prepare_cb = Callback::new(move |approve: bool| {
         if attempt.read().is_some() {
             return;
@@ -18834,6 +20532,7 @@ fn BookDecisionForm(
         match build_book_decision(
             &rule_prepare,
             &access_prepare,
+            current_prepare.as_deref(),
             approve,
             &reason_in.read().clone(),
         ) {
@@ -19181,7 +20880,7 @@ fn BookMappingsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
                                     Some(found) => rsx! {
                                         h2 { class: "fin-h2", "Book rule {found.primary_name} → {found.secondary_name}" }
                                         div { {book_rule_detail(book, found)} }
-                                        {BookDecisionView(port.clone(), found.clone(), book.access.clone(), done)}
+                                        {BookDecisionView(port.clone(), found.clone(), book.access.clone(), book.current_user_id.clone(), done)}
                                     },
                                     None => not_found("Book rule not found"),
                                 }
@@ -22847,6 +24546,7 @@ fn AccrualScheduleRecordBody(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let want = id.trim().to_owned();
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
@@ -22865,26 +24565,38 @@ fn AccrualScheduleRecordBody(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(ws) => match ws.schedules.iter().find(|item| item.id == id) {
-                        Some(item) => {
-                            let runs = accrual_runs_for(ws, &item.id);
-                            rsx! {
-                                div { key: "{item.id}",
-                                    h2 { class: "fin-h2", "{item.description}" }
-                                    div { {accrual_schedule_detail(item, ws)} }
-                                    if runs.is_empty() {
-                                        p { class: "fin-muted", "No runs yet for this schedule." }
-                                    }
-                                    for run in runs {
-                                        div { key: "{run.id}", class: "fin-void",
-                                            p { class: "fin-void-title", "Accrual run {run.period_start} to {run.period_end}" }
-                                            div { {accrual_run_detail(run)} }
+                    View::Ready(ws) => match accrual_schedule_denied_note(&ws.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => {
+                            let mut found = ws
+                                .schedules
+                                .iter()
+                                .filter(|item| accrual_schedule_is(item, &want));
+                            match (found.next(), found.next()) {
+                                (Some(item), None) => {
+                                    let runs = accrual_runs_for(ws, &item.id);
+                                    rsx! {
+                                        div { key: "{item.id}",
+                                            h2 { class: "fin-h2", "{item.description}" }
+                                            div { {accrual_schedule_detail(item, ws)} }
+                                            if runs.is_empty() {
+                                                p { class: "fin-muted", "No runs yet for this schedule." }
+                                            }
+                                            for run in runs {
+                                                div { key: "{run.id}", class: "fin-void",
+                                                    p { class: "fin-void-title", "Accrual run {run.period_start} to {run.period_end}" }
+                                                    div { {accrual_run_detail(run)} }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                (Some(_), Some(_)) => rsx! {
+                                    p { class: "fin-error", role: "alert", "{accrual_schedule_duplicate_note()}" }
+                                },
+                                _ => not_found("Accrual schedule not found"),
                             }
                         }
-                        None => not_found("Accrual schedule not found"),
                     },
                 }
             }
@@ -22914,6 +24626,40 @@ pub fn AccrualScheduleRecordSection(
     }
 }
 
+pub fn accrual_schedule_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this accrual schedule.".to_owned())
+    }
+}
+
+pub fn accrual_schedule_is(schedule: &AccrualSchedule, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && schedule.id == id
+}
+
+pub fn accrual_schedule_duplicate_note() -> &'static str {
+    "Accrual schedule data is inconsistent and could not be shown."
+}
+
+pub fn accrual_run_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this accrual run.".to_owned())
+    }
+}
+
+pub fn accrual_run_is(detail: &AccrualRunDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.run.id == id
+}
+
+pub fn accrual_run_duplicate_note() -> &'static str {
+    "Accrual run data is inconsistent and could not be shown."
+}
+
 #[allow(non_snake_case)]
 pub fn AccrualRunRecord(
     port: Arc<dyn FinancePort>,
@@ -22939,14 +24685,23 @@ fn AccrualRunRecordBody(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let want = id.trim().to_owned();
     let first = port.clone();
-    let workspace_res = use_resource(move || {
+    let want_detail = want.clone();
+    let record = use_resource(move || {
         let p = first.clone();
-        async move { p.get_accrual_workspace().await }
+        let want = want_detail.clone();
+        async move {
+            if want.is_empty() {
+                Ok(AccrualRunDetailOutcome::Missing)
+            } else {
+                p.get_accrual_run_detail(&want).await
+            }
+        }
     });
-    let got = workspace_res.read();
+    let got = record.read();
     let retry = Callback::new(move |_: ()| {
-        let mut r = workspace_res;
+        let mut r = record;
         r.restart();
     });
     rsx! {
@@ -22957,14 +24712,23 @@ fn AccrualRunRecordBody(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(ws) => match ws.runs.iter().find(|run| run.id == id) {
-                        Some(run) => rsx! {
-                            div { key: "{run.id}",
-                                h2 { class: "fin-h2", "Accrual run {run.period_start} to {run.period_end}" }
-                                div { {accrual_run_detail(run)} }
-                            }
+                    View::Ready(outcome) => match outcome {
+                        AccrualRunDetailOutcome::Found(detail) if accrual_run_is(detail, &want) => match accrual_run_denied_note(&detail.access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => rsx! {
+                                div { key: "{detail.run.id}",
+                                    h2 { class: "fin-h2", "Accrual run {detail.run.period_start} to {detail.run.period_end}" }
+                                    div { {accrual_run_detail(&detail.run)} }
+                                }
+                            },
                         },
-                        None => not_found("Accrual run not found"),
+                        AccrualRunDetailOutcome::Denied => rsx! {
+                            p { class: "fin-error", role: "alert", "Your role cannot view this accrual run." }
+                        },
+                        AccrualRunDetailOutcome::Duplicate => rsx! {
+                            p { class: "fin-error", role: "alert", "{accrual_run_duplicate_note()}" }
+                        },
+                        _ => not_found("Accrual run not found"),
                     },
                 }
             }
@@ -22994,6 +24758,695 @@ pub fn AccrualRunRecordSection(
     }
 }
 
+pub fn consolidation_elimination_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this consolidation elimination.".to_owned())
+    }
+}
+
+pub fn consolidation_elimination_is(detail: &ConsolidationEliminationDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.elimination.id == id
+}
+
+pub fn consolidation_elimination_duplicate_note() -> &'static str {
+    "Consolidation elimination data is inconsistent and could not be shown."
+}
+
+fn consolidation_elimination_detail(detail: &ConsolidationEliminationDetail) -> Element {
+    let elimination = &detail.elimination;
+    let account_label = |id: &str| {
+        detail
+            .accounts
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| format!("{} {}", item.code, item.name))
+            .unwrap_or_else(|| id.to_owned())
+    };
+    let approved_by = if elimination.approved_by.trim().is_empty() {
+        "—"
+    } else {
+        elimination.approved_by.as_str()
+    };
+    let posted_by = if elimination.posted_by.trim().is_empty() {
+        "—"
+    } else {
+        elimination.posted_by.as_str()
+    };
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Description" } dd { "{elimination.description}" } }
+            div { class: "fin-field", dt { "Amount" } dd { "{money(elimination.amount_minor, &detail.run.presentation_currency)}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{elimination.status}" } }
+            div { class: "fin-field", dt { "Debit account" } dd { "{account_label(&elimination.debit_account_id)}" } }
+            div { class: "fin-field", dt { "Credit account" } dd { "{account_label(&elimination.credit_account_id)}" } }
+            div { class: "fin-field", dt { "Source transaction" } dd { "{elimination.source_transaction_id}" } }
+            div { class: "fin-field", dt { "Consolidation journal" } dd { "{elimination.consolidation_journal_id}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{elimination.version}" } }
+            div { class: "fin-field", dt { "Approved by" } dd { "{approved_by}" } }
+            div { class: "fin-field", dt { "Posted by" } dd { "{posted_by}" } }
+            div { class: "fin-field", dt { "Run" } dd { "{detail.run.as_of_date} · {detail.run.presentation_currency}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ConsolidationEliminationRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            ConsolidationEliminationRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn ConsolidationEliminationRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    ConsolidationEliminationRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn ConsolidationEliminationRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let want = id.trim().to_owned();
+    let first = port.clone();
+    let want_detail = want.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want_detail.clone();
+        async move {
+            if want.is_empty() {
+                Ok(ConsolidationEliminationDetailOutcome::Missing)
+            } else {
+                p.get_consolidation_elimination_detail(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Consolidation elimination", &holding_slug)}
+            section { class: "fin-card", aria_label: "Consolidation elimination record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(outcome) => match outcome {
+                        ConsolidationEliminationDetailOutcome::Found(detail) if consolidation_elimination_is(detail, &want) => match consolidation_elimination_denied_note(&detail.access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => rsx! {
+                                div { key: "{detail.elimination.id}",
+                                    h2 { class: "fin-h2", "Consolidation elimination {detail.elimination.id}" }
+                                    div { {consolidation_elimination_detail(detail)} }
+                                }
+                            },
+                        },
+                        ConsolidationEliminationDetailOutcome::Denied => rsx! {
+                            p { class: "fin-error", role: "alert", "Your role cannot view this consolidation elimination." }
+                        },
+                        ConsolidationEliminationDetailOutcome::Duplicate => rsx! {
+                            p { class: "fin-error", role: "alert", "{consolidation_elimination_duplicate_note()}" }
+                        },
+                        _ => not_found("Consolidation elimination not found"),
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ConsolidationEliminationRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Consolidation elimination", &holding_slug)}
+                section { class: "fin-card", aria_label: "Consolidation elimination record",
+                    {not_found("Consolidation elimination not found")}
+                }
+            }
+        }
+    } else {
+        ConsolidationEliminationRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ConsolidationEliminationRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    ConsolidationEliminationRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn ConsolidationEliminationRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Consolidation elimination", &holding_slug)}
+                section { class: "fin-card", aria_label: "Consolidation elimination record",
+                    {not_found("Consolidation elimination not found")}
+                }
+            }
+        }
+    } else {
+        ConsolidationEliminationRecordPane(port, holding_slug, id)
+    }
+}
+
+pub fn finance_recognition_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this finance recognition.".to_owned())
+    }
+}
+
+pub fn finance_recognition_for<'a>(
+    workspace: &'a BusinessContractWorkspace,
+    id: &str,
+) -> Option<&'a BusinessRecognition> {
+    let want = id.trim();
+    if !workspace.access.read || want.is_empty() {
+        return None;
+    }
+    workspace.recognitions.iter().find(|item| item.id == want)
+}
+
+fn finance_recognition_detail(
+    recognition: &BusinessRecognition,
+    workspace: &BusinessContractWorkspace,
+) -> Element {
+    let account = workspace
+        .accounts
+        .iter()
+        .find(|item| item.id == recognition.account_id);
+    let account_label = account
+        .map(|item| format!("{} {}", item.code, item.name))
+        .unwrap_or_else(|| recognition.account_id.clone());
+    let currency = account.map(|item| item.currency.clone()).unwrap_or_default();
+    let period = workspace
+        .periods
+        .iter()
+        .find(|item| item.id == recognition.period_id)
+        .map(|item| format!("{} ({} to {})", item.name, item.start_date, item.end_date))
+        .unwrap_or_else(|| recognition.period_id.clone());
+    let reviewed = recognition
+        .reviewed_by
+        .as_deref()
+        .filter(|item| !item.trim().is_empty())
+        .unwrap_or("—");
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Item" } dd { "{recognition.item_key}" } }
+            div { class: "fin-field", dt { "Account" } dd { "{account_label}" } }
+            div { class: "fin-field", dt { "Amount" } dd { "{money(recognition.amount_minor, &currency)}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{recognition.status}" } }
+            div { class: "fin-field", dt { "Entry date" } dd { "{recognition.entry_date}" } }
+            div { class: "fin-field", dt { "Due date" } dd { "{recognition.due_date}" } }
+            div { class: "fin-field", dt { "Period" } dd { "{period}" } }
+            div { class: "fin-field", dt { "Billing run" } dd { "{recognition.billing_run_id}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{recognition.version}" } }
+            div { class: "fin-field", dt { "Prepared by" } dd { "{recognition.prepared_by}" } }
+            div { class: "fin-field", dt { "Reviewed by" } dd { "{reviewed}" } }
+            div { class: "fin-field", dt { "Reason" } dd { "{recognition.reason}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceRecognitionRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            FinanceRecognitionRecordView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn FinanceRecognitionRecordView(port: AppPort, holding_slug: String, id: String) -> Element {
+    FinanceRecognitionRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn FinanceRecognitionRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_business_contract_workspace().await }
+    });
+    let got = workspace_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Finance recognition", &holding_slug)}
+            section { class: "fin-card", aria_label: "Finance recognition record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(ws) => match finance_recognition_denied_note(&ws.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match finance_recognition_for(ws, &id) {
+                            Some(recognition) => rsx! {
+                                div { key: "{recognition.id}",
+                                    h2 { class: "fin-h2", "Recognition {recognition.item_key}" }
+                                    div { {finance_recognition_detail(recognition, ws)} }
+                                }
+                            },
+                            None => not_found("Finance recognition not found"),
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceRecognitionRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Finance recognition", &holding_slug)}
+                section { class: "fin-card", aria_label: "Finance recognition record",
+                    {not_found("Finance recognition not found")}
+                }
+            }
+        }
+    } else {
+        FinanceRecognitionRecord(port, holding_slug, id)
+    }
+}
+
+pub fn finance_obligation_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this finance obligation.".to_owned())
+    }
+}
+
+pub fn finance_obligation_bill<'a>(
+    workspace: &'a BusinessContractWorkspace,
+    id: &str,
+) -> Option<&'a BusinessBill> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    workspace.bills.iter().find(|item| item.id == id)
+}
+
+pub fn finance_obligation_items(contract: &BusinessContract) -> Vec<ContractObligationInput> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contract.content_json) else {
+        return Vec::new();
+    };
+    let Some(items) = value.get("obligations").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let key = item.get("key")?.as_str()?.trim();
+            if key.is_empty() {
+                return None;
+            }
+            let milestones = item
+                .get("milestones")
+                .and_then(serde_json::Value::as_array)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|entry| {
+                            Some(ContractMilestoneInput {
+                                date: entry.get("date")?.as_str()?.to_owned(),
+                                weight: entry.get("weight")?.as_i64()?,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(ContractObligationInput {
+                key: key.to_owned(),
+                name: item
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                standalone_price: item
+                    .get("standalonePrice")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                revenue_account_id: item
+                    .get("revenueAccountId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                mode: item
+                    .get("mode")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                milestones,
+            })
+        })
+        .collect()
+}
+
+pub fn finance_obligation_detail_items(
+    bill: &BusinessBill,
+    workspace: &BusinessContractWorkspace,
+    item: Option<&str>,
+) -> Option<Vec<ContractObligationInput>> {
+    let contract = workspace
+        .contracts
+        .iter()
+        .find(|entry| entry.id == bill.contract_id);
+    let items = contract.map(finance_obligation_items).unwrap_or_default();
+    match item {
+        None => Some(items),
+        Some(key) => {
+            let found: Vec<ContractObligationInput> =
+                items.into_iter().filter(|entry| entry.key == key).collect();
+            if found.is_empty() {
+                None
+            } else {
+                Some(found)
+            }
+        }
+    }
+}
+
+fn finance_obligation_detail(
+    bill: &BusinessBill,
+    workspace: &BusinessContractWorkspace,
+    items: &[ContractObligationInput],
+) -> Element {
+    let contract = workspace
+        .contracts
+        .iter()
+        .find(|item| item.id == bill.contract_id);
+    let contract_label = contract
+        .map(|item| format!("{} · {}", item.number, item.name))
+        .unwrap_or_else(|| bill.contract_id.clone());
+    let recognitions: Vec<&BusinessRecognition> = workspace
+        .recognitions
+        .iter()
+        .filter(|item| item.billing_run_id == bill.id)
+        .collect();
+    let currency = contract.map(|item| item.currency.clone()).unwrap_or_default();
+    let item_lines: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let account = workspace
+                .accounts
+                .iter()
+                .find(|account| account.id == item.revenue_account_id)
+                .map(|account| format!("{} {}", account.code, account.name))
+                .unwrap_or_else(|| item.revenue_account_id.clone());
+            let milestones = if item.milestones.is_empty() {
+                String::new()
+            } else {
+                format!(" · {} milestones", item.milestones.len())
+            };
+            format!(
+                "{} · {} · {} · standalone {} · revenue {}{}",
+                item.key, item.name, item.mode, item.standalone_price, account, milestones
+            )
+        })
+        .collect();
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Billing key" } dd { "{bill.billing_key}" } }
+            div { class: "fin-field", dt { "Contract" } dd { "{contract_label}" } }
+            div { class: "fin-field", dt { "Service" } dd { "{bill.service_from} to {bill.service_to}" } }
+            div { class: "fin-field", dt { "Total" } dd { "{bill.total} {currency}" } }
+            div { class: "fin-field", dt { "Edition" } dd { "{bill.bill_edition}" } }
+        }
+        h3 { class: "fin-h2", "Obligations" }
+        if item_lines.is_empty() {
+            p { class: "fin-muted", "No obligations returned for this billing plan." }
+        }
+        for line in &item_lines {
+            p { class: "fin-muted", key: "{line}", "{line}" }
+        }
+        h3 { class: "fin-h2", "Recognitions" }
+        if recognitions.is_empty() {
+            p { class: "fin-muted", "No recognitions for this billing run." }
+        }
+        for recognition in &recognitions {
+            p { class: "fin-muted", key: "{recognition.id}", "{contract_recognition_row(recognition, workspace)}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            FinanceObligationRecordView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn FinanceObligationRecordView(port: AppPort, holding_slug: String, id: String) -> Element {
+    FinanceObligationRecordBody(port.0, holding_slug, id, None)
+}
+
+#[component]
+fn FinanceObligationRecordWithItemBodyView(
+    port: AppPort,
+    holding_slug: String,
+    id: String,
+    item: String,
+) -> Element {
+    FinanceObligationRecordBody(port.0, holding_slug, id, Some(item))
+}
+
+#[allow(non_snake_case)]
+fn FinanceObligationRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    item: Option<String>,
+) -> Element {
+    let first = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_business_contract_workspace().await }
+    });
+    let got = workspace_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Finance obligation", &holding_slug)}
+            section { class: "fin-card", aria_label: "Finance obligation record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(ws) => match finance_obligation_denied_note(&ws.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match finance_obligation_bill(ws, &id) {
+                            Some(bill) => match finance_obligation_detail_items(bill, ws, item.as_deref()) {
+                                Some(items) => rsx! {
+                                    div { key: "{bill.id}",
+                                        h2 { class: "fin-h2", "Finance obligation {bill.billing_key}" }
+                                        div { {finance_obligation_detail(bill, ws, &items)} }
+                                    }
+                                },
+                                None => not_found("Finance obligation not found"),
+                            },
+                            None => not_found("Finance obligation not found"),
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Finance obligation", &holding_slug)}
+                section { class: "fin-card", aria_label: "Finance obligation record",
+                    {not_found("Finance obligation not found")}
+                }
+            }
+        }
+    } else {
+        FinanceObligationRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    FinanceObligationRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Finance obligation", &holding_slug)}
+                section { class: "fin-card", aria_label: "Finance obligation record",
+                    {not_found("Finance obligation not found")}
+                }
+            }
+        }
+    } else {
+        FinanceObligationRecordPane(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecordWithItem(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    item: String,
+) -> Element {
+    let key = format!("{}\u{1f}{}", id, item);
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &key);
+    rsx! {
+        div { key: "{scope}",
+            FinanceObligationRecordWithItemBodyView { port: AppPort(port), holding_slug: holding_slug, id: id, item: item }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecordSectionWithItem(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    item: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Finance obligation", &holding_slug)}
+                section { class: "fin-card", aria_label: "Finance obligation record",
+                    {not_found("Finance obligation not found")}
+                }
+            }
+        }
+    } else {
+        FinanceObligationRecordWithItem(port, holding_slug, id, item)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecordPaneWithItem(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    item: String,
+) -> Element {
+    FinanceObligationRecordWithItem(port, holding_slug, id, item)
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceObligationRecordPaneSectionWithItem(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    item: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Finance obligation", &holding_slug)}
+                section { class: "fin-card", aria_label: "Finance obligation record",
+                    {not_found("Finance obligation not found")}
+                }
+            }
+        }
+    } else {
+        FinanceObligationRecordPaneWithItem(port, holding_slug, id, item)
+    }
+}
+
 pub const AGING_BUCKET_UNAVAILABLE: &str = "Aging bucket detail is not available on this connection. Nothing was loaded \u{2014} open this bucket from the workspace app.";
 
 pub fn aging_bucket_denied_note(access: &Access) -> Option<String> {
@@ -23001,6 +25454,13 @@ pub fn aging_bucket_denied_note(access: &Access) -> Option<String> {
         None
     } else {
         Some("Your role cannot view aging buckets.".to_owned())
+    }
+}
+
+pub fn aging_bucket_id(id: &str) -> Option<&str> {
+    match id {
+        "current" | "1-30" | "31-60" | "61-90" | "90+" => Some(id),
+        _ => None,
     }
 }
 
@@ -23043,7 +25503,10 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
                         h2 { class: "fin-h2", "Aging bucket {id}" }
                         match aging_bucket_denied_note(access) {
                             Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
-                            None => rsx! { p { class: "fin-error", role: "alert", "{AGING_BUCKET_UNAVAILABLE}" } },
+                            None => match aging_bucket_id(&id) {
+                                Some(_) => rsx! { p { class: "fin-error", role: "alert", "{AGING_BUCKET_UNAVAILABLE}" } },
+                                None => not_found("Aging bucket not found"),
+                            },
                         }
                     },
                 }
@@ -23105,6 +25568,499 @@ pub fn AgingBucketRecordPaneSection(
     }
 }
 
+pub fn finance_report_row_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this report row.".to_owned())
+    }
+}
+
+pub fn finance_report_row_for<'a>(
+    report: &'a FinancialReport,
+    id: &str,
+) -> Option<&'a TrialBalanceRow> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    report.trial_balance.iter().find(|row| row.code == id)
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceReportRowRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            FinanceReportRowRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn FinanceReportRowRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    FinanceReportRowRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn FinanceReportRowRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_financial_report(None, None, None, None).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Report row", &holding_slug)}
+            section { class: "fin-card", aria_label: "Report row record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(report) => match finance_report_row_denied_note(&report.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match finance_report_row_for(report, &id) {
+                            Some(row) => rsx! {
+                                h2 { class: "fin-h2", "Report row {row.code}" }
+                                p { class: "fin-muted", "{report_dates_line(report)}" }
+                                dl { class: "fin-fields",
+                                    div { class: "fin-field", dt { "Code" } dd { "{row.code}" } }
+                                    div { class: "fin-field", dt { "Name" } dd { "{row.name}" } }
+                                    div { class: "fin-field", dt { "Category" } dd { "{row.category}" } }
+                                    div { class: "fin-field", dt { "Debit" } dd { "{money(row.debit_minor, \"\")}" } }
+                                    div { class: "fin-field", dt { "Credit" } dd { "{money(row.credit_minor, \"\")}" } }
+                                    div { class: "fin-field", dt { "Balance" } dd { "{money(row.balance_minor, \"\")}" } }
+                                }
+                            },
+                            None => not_found("Report row not found"),
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceReportRowRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Report row", &holding_slug)}
+                section { class: "fin-card", aria_label: "Report row record",
+                    {not_found("Report row not found")}
+                }
+            }
+        }
+    } else {
+        FinanceReportRowRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceReportRowRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    FinanceReportRowRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceReportRowRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Report row", &holding_slug)}
+                section { class: "fin-card", aria_label: "Report row record",
+                    {not_found("Report row not found")}
+                }
+            }
+        }
+    } else {
+        FinanceReportRowRecordPane(port, holding_slug, id)
+    }
+}
+
+pub fn finance_account_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this chart account.".to_owned())
+    }
+}
+
+pub fn finance_account_for<'a>(accounts: &'a [AccountRef], id: &str) -> Option<&'a AccountRef> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    accounts.iter().find(|account| account.id == id)
+}
+
+pub fn finance_account_chart_found(charts: &[ChartRef], chart_id: &str) -> bool {
+    let chart_id = chart_id.trim();
+    !chart_id.is_empty() && charts.iter().any(|chart| chart.id == chart_id)
+}
+
+pub fn finance_account_trial_for<'a>(
+    report: &'a FinancialReport,
+    id: &str,
+) -> Option<&'a TrialBalanceRow> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    report.trial_balance.iter().find(|row| row.id == id)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinanceAccountDetail {
+    pub account: AccountRef,
+    pub chart: ChartRef,
+    pub trial: Option<TrialBalanceRow>,
+    pub access: Access,
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceAccountRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            FinanceAccountRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn FinanceAccountRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    FinanceAccountRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn FinanceAccountRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.trim().to_owned();
+        async move {
+            if want.is_empty() {
+                return Ok(None);
+            }
+            let charts = p.list_charts().await?;
+            for chart in &charts {
+                let report = p
+                    .get_financial_report(Some(&chart.id), None, None, None)
+                    .await?;
+                if finance_account_denied_note(&report.access).is_some() {
+                    continue;
+                }
+                let accounts = p.list_accounts(&chart.id).await?;
+                if let Some(account) = finance_account_for(&accounts, &want) {
+                    if !finance_account_chart_found(&charts, &chart.id) {
+                        return Ok(None);
+                    }
+                    let trial = finance_account_trial_for(&report, &want).cloned();
+                    return Ok(Some(FinanceAccountDetail {
+                        account: account.clone(),
+                        chart: chart.clone(),
+                        trial,
+                        access: report.access,
+                    }));
+                }
+            }
+            Ok(None)
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Chart account", &holding_slug)}
+            section { class: "fin-card", aria_label: "Chart account record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(detail)) => match finance_account_denied_note(&detail.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => {
+                            let currency = detail
+                                .account
+                                .currency
+                                .as_deref()
+                                .filter(|value| !value.trim().is_empty())
+                                .unwrap_or(&detail.chart.base_currency);
+                            rsx! {
+                                h2 { class: "fin-h2", "{detail.account.code} · {detail.account.name}" }
+                                dl { class: "fin-fields",
+                                    div { class: "fin-field", dt { "Code" } dd { "{detail.account.code}" } }
+                                    div { class: "fin-field", dt { "Name" } dd { "{detail.account.name}" } }
+                                    div { class: "fin-field", dt { "Status" } dd { "{detail.account.status}" } }
+                                    div { class: "fin-field", dt { "Currency" } dd { "{currency}" } }
+                                    div { class: "fin-field", dt { "Ledger" } dd { "{detail.chart.name} · {detail.chart.base_currency}" } }
+                                    if let Some(row) = &detail.trial {
+                                        div { class: "fin-field", dt { "Category" } dd { "{row.category}" } }
+                                        div { class: "fin-field", dt { "Debit" } dd { "{money(row.debit_minor, \"\")}" } }
+                                        div { class: "fin-field", dt { "Credit" } dd { "{money(row.credit_minor, \"\")}" } }
+                                        div { class: "fin-field", dt { "Balance" } dd { "{money(row.balance_minor, \"\")}" } }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready(None) => not_found("Chart account not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceAccountRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Chart account", &holding_slug)}
+                section { class: "fin-card", aria_label: "Chart account record",
+                    {not_found("Chart account not found")}
+                }
+            }
+        }
+    } else {
+        FinanceAccountRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceAccountRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    FinanceAccountRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceAccountRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Chart account", &holding_slug)}
+                section { class: "fin-card", aria_label: "Chart account record",
+                    {not_found("Chart account not found")}
+                }
+            }
+        }
+    } else {
+        FinanceAccountRecordPane(port, holding_slug, id)
+    }
+}
+
+pub fn calculation_run_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this calculation run.".to_owned())
+    }
+}
+
+pub fn calculation_run_is(detail: &CalcDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.run.id == id
+}
+
+#[allow(non_snake_case)]
+pub fn CalculationRunRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            CalculationRunRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn CalculationRunRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    CalculationRunRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn CalculationRunRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let want = id.trim().to_owned();
+    let first = port.clone();
+    let want_detail = want.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want_detail.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_calc_detail(&want).await
+            }
+        }
+    });
+    let second = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = second.clone();
+        async move { p.get_engine_workspace().await }
+    });
+    let got = record.read();
+    let labels = {
+        let workspace_got = workspace_res.read();
+        match (*workspace_got).as_ref() {
+            Some(Ok(workspace)) => workspace.labels.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut w = workspace_res;
+        w.restart();
+    });
+    let refreshed = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut w = workspace_res;
+        w.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Calculation run", &holding_slug)}
+            section { class: "fin-card", aria_label: "Calculation run record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(found) => match found {
+                        Some(detail) if calculation_run_is(detail, &want) => rsx! {
+                            div { key: "{detail.run.id}",
+                                h2 { class: "fin-h2", "Calculation {detail.run.id}" }
+                                match calculation_run_denied_note(&detail.access) {
+                                    Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                                    None => rsx! {
+                                        div { {calc_detail(detail, &labels)} }
+                                        {CalcDecideView(port.clone(), detail.clone(), labels.clone(), refreshed)}
+                                    },
+                                }
+                            }
+                        },
+                        _ => not_found("Calculation run not found"),
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CalculationRunRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Calculation run", &holding_slug)}
+                section { class: "fin-card", aria_label: "Calculation run record",
+                    {not_found("Calculation run not found")}
+                }
+            }
+        }
+    } else {
+        CalculationRunRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CalculationRunRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    CalculationRunRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn CalculationRunRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Calculation run", &holding_slug)}
+                section { class: "fin-card", aria_label: "Calculation run record",
+                    {not_found("Calculation run not found")}
+                }
+            }
+        }
+    } else {
+        CalculationRunRecordPane(port, holding_slug, id)
+    }
+}
+
 pub const GROUP_SOURCE_UNAVAILABLE: &str = "Retained group journal detail is not available on this connection. Nothing was loaded \u{2014} open this retained journal from the workspace app.";
 
 pub fn group_source_denied_note(access: &Access) -> Option<String> {
@@ -23115,31 +26071,177 @@ pub fn group_source_denied_note(access: &Access) -> Option<String> {
     }
 }
 
+pub fn group_source_journal<'a>(
+    detail: &'a Option<JournalDetail>,
+    id: &str,
+) -> Option<&'a JournalDetail> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    detail.as_ref().filter(|found| found.journal.id == id)
+}
+
+pub fn group_source_record_checked(
+    outcome: GroupEditionSourceJournalOutcome,
+    want: &str,
+) -> Result<crate::port::GroupSourceRecord, FinanceError> {
+    if let GroupEditionSourceJournalOutcome::Found(journal) = &outcome {
+        if !journal.access.read {
+            return Err(FinanceError::Forbidden(
+                "Group reporting requires Holding Finance authority.".into(),
+            ));
+        }
+    }
+    let record = group_source_record_of(outcome)?;
+    if record.journal.journal_id != want {
+        return Err(FinanceError::NotFound);
+    }
+    Ok(record)
+}
+
+pub fn group_source_edition_or_unavailable(
+    value: Option<&str>,
+) -> Result<String, FinanceError> {
+    group_source_edition_id(value)
+        .map(str::to_owned)
+        .map_err(|_| FinanceError::Unavailable(GROUP_SOURCE_UNAVAILABLE.to_owned()))
+}
+
+fn group_source_record_view(record: &crate::port::GroupSourceRecord) -> Element {
+    let journal = &record.journal;
+    let currency = journal.currency.clone();
+    let labels: Vec<String> = journal
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let code = line.code.trim();
+            let name = line.name.trim();
+            if !code.is_empty() && !name.is_empty() {
+                format!("{code} · {name}")
+            } else if !code.is_empty() {
+                code.to_owned()
+            } else if !name.is_empty() {
+                name.to_owned()
+            } else {
+                format!("Line {}", index + 1)
+            }
+        })
+        .collect();
+    let debit_total = journal
+        .lines
+        .iter()
+        .map(|line| i128::from(line.debit_minor))
+        .sum::<i128>();
+    let credit_total = journal
+        .lines
+        .iter()
+        .map(|line| i128::from(line.credit_minor))
+        .sum::<i128>();
+    let balance = if record.balanced() {
+        rsx! { p { class: "fin-muted", "Balanced — debits equal credits." } }
+    } else {
+        rsx! { p { class: "fin-error", role: "alert", "Out of balance — debits do not equal credits." } }
+    };
+    rsx! {
+        h2 { class: "fin-h2", "{record.name}" }
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Journal" } dd { "{journal.journal_id}" } }
+            div { class: "fin-field", dt { "Date" } dd { "{journal.entry_date}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{journal.journal_status}" } }
+            div { class: "fin-field", dt { "Memo" } dd { "{journal.memo}" } }
+            div { class: "fin-field", dt { "Currency" } dd { "{journal.currency}" } }
+            div { class: "fin-field", dt { "Chart" } dd { "{journal.chart_name}" } }
+        }
+        div { class: "fin-lines-wrap",
+            table { class: "fin-lines", aria_label: "Retained group journal lines",
+                thead {
+                    tr {
+                        th { scope: "col", "Account" }
+                        th { scope: "col", class: "fin-num", "Debit" }
+                        th { scope: "col", class: "fin-num", "Credit" }
+                    }
+                }
+                tbody {
+                    for (line, label) in journal.lines.iter().zip(labels.iter()) {
+                        tr { key: "{line.id}",
+                            td { "{label}" }
+                            td { class: "fin-num", "{money(line.debit_minor, &currency)}" }
+                            td { class: "fin-num", "{money(line.credit_minor, &currency)}" }
+                        }
+                    }
+                }
+                tfoot {
+                    tr {
+                        th { scope: "row", "Totals" }
+                        td { class: "fin-num", "{money128(debit_total, &currency)}" }
+                        td { class: "fin-num", "{money128(credit_total, &currency)}" }
+                    }
+                }
+            }
+        }
+        {balance}
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn GroupSourceRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
-    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    GroupSourceRecordWithEdition(port, holding_slug, id, None)
+}
+
+#[allow(non_snake_case)]
+pub fn GroupSourceRecordWithEdition(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    edition_id: Option<String>,
+) -> Element {
+    let scope_id = format!("{id}\u{1f}{}", edition_id.as_deref().unwrap_or(""));
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &scope_id);
     rsx! {
         div { key: "{scope}",
-            GroupSourceRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+            GroupSourceRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id, edition_id: edition_id }
         }
     }
 }
 
 #[component]
-fn GroupSourceRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
-    GroupSourceRecordBody(port.0, holding_slug, id)
+fn GroupSourceRecordBodyView(
+    port: AppPort,
+    holding_slug: String,
+    id: String,
+    edition_id: Option<String>,
+) -> Element {
+    GroupSourceRecordBody(port.0, holding_slug, id, edition_id)
 }
 
 #[allow(non_snake_case)]
-fn GroupSourceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+fn GroupSourceRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    edition_id: Option<String>,
+) -> Element {
     let first = port.clone();
-    let access_res = use_resource(move || {
+    let want = id.clone();
+    let data_res = use_resource(move || {
         let p = first.clone();
-        async move { p.access().await }
+        let want = want.clone();
+        let edition_id = edition_id.clone();
+        async move {
+            let edition = group_source_edition_or_unavailable(edition_id.as_deref())?;
+            let want = want.trim().to_owned();
+            if want.is_empty() {
+                return Err(FinanceError::NotFound);
+            }
+            let outcome = p.get_group_edition_source_journal(&edition, &want).await?;
+            group_source_record_checked(outcome, &want)
+        }
     });
-    let got = access_res.read();
+    let got = data_res.read();
     let retry = Callback::new(move |_: ()| {
-        let mut r = access_res;
+        let mut r = data_res;
         r.restart();
     });
     rsx! {
@@ -23150,13 +26252,7 @@ fn GroupSourceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(access) => rsx! {
-                        h2 { class: "fin-h2", "Retained group journal {id}" }
-                        match group_source_denied_note(access) {
-                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
-                            None => rsx! { p { class: "fin-error", role: "alert", "{GROUP_SOURCE_UNAVAILABLE}" } },
-                        }
-                    },
+                    View::Ready(record) => group_source_record_view(record),
                 }
             }
         }
@@ -23170,7 +26266,18 @@ pub fn GroupSourceRecordSection(
     id: String,
     section: Option<String>,
 ) -> Element {
-    if record_section(section.as_deref()).is_none() {
+    GroupSourceRecordSectionWithEdition(port, holding_slug, id, None, section)
+}
+
+#[allow(non_snake_case)]
+pub fn GroupSourceRecordSectionWithEdition(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    edition_id: Option<String>,
+    section: Option<String>,
+) -> Element {
+    if group_source_record_section(section.as_deref()).is_err() {
         rsx! {
             div { class: "fin-root",
                 style { "{CSS}" }
@@ -23181,7 +26288,7 @@ pub fn GroupSourceRecordSection(
             }
         }
     } else {
-        GroupSourceRecord(port, holding_slug, id)
+        GroupSourceRecordWithEdition(port, holding_slug, id, edition_id)
     }
 }
 
@@ -23201,7 +26308,7 @@ pub fn GroupSourceRecordPaneSection(
     id: String,
     section: Option<String>,
 ) -> Element {
-    if record_section(section.as_deref()).is_none() {
+    if group_source_record_section(section.as_deref()).is_err() {
         rsx! {
             div { class: "fin-root",
                 style { "{CSS}" }
@@ -23213,6 +26320,529 @@ pub fn GroupSourceRecordPaneSection(
         }
     } else {
         GroupSourceRecordPane(port, holding_slug, id)
+    }
+}
+
+pub fn group_edition_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view group reporting editions.".to_owned())
+    }
+}
+
+pub fn group_edition_for<'a>(items: &'a [GroupEdition], id: &str) -> Option<&'a GroupEdition> {
+    let id = id.trim();
+    if id.is_empty() {
+        None
+    } else {
+        items.iter().find(|item| item.id == id)
+    }
+}
+
+fn group_edition_detail(edition: &GroupEdition) -> Element {
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Edition" } dd { "{edition.edition}" } }
+            div { class: "fin-field", dt { "Period" } dd { "{edition.start_date} to {edition.end_date}" } }
+            div { class: "fin-field", dt { "Currency" } dd { "{edition.currency}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{edition.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{edition.version}" } }
+            div { class: "fin-field", dt { "Holding" } dd { "{edition.holding_id}" } }
+            div { class: "fin-field", dt { "Company" } dd { "{edition.company_id}" } }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GroupEditionData {
+    access: Access,
+    edition: Option<GroupEdition>,
+}
+
+#[allow(non_snake_case)]
+pub fn GroupEditionRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            GroupEditionRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn GroupEditionRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    GroupEditionRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn GroupEditionRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let data_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let access = p.access().await?;
+            if !access.read || want.trim().is_empty() {
+                return Ok::<GroupEditionData, FinanceError>(GroupEditionData {
+                    access,
+                    edition: None,
+                });
+            }
+            let page = p.get_group_editions().await?;
+            let edition = group_edition_for(&page.items, &want).cloned();
+            Ok::<GroupEditionData, FinanceError>(GroupEditionData { access, edition })
+        }
+    });
+    let got = data_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = data_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Group reporting edition", &holding_slug)}
+            section { class: "fin-card", aria_label: "Group reporting edition record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(data) => match group_edition_denied_note(&data.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match &data.edition {
+                            Some(edition) => rsx! {
+                                h2 { class: "fin-h2", "Group reporting edition {edition.id}" }
+                                div { {group_edition_detail(edition)} }
+                            },
+                            None => not_found("Group reporting edition not found"),
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupEditionRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Group reporting edition", &holding_slug)}
+                section { class: "fin-card", aria_label: "Group reporting edition record",
+                    {not_found("Group reporting edition not found")}
+                }
+            }
+        }
+    } else {
+        GroupEditionRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupEditionRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    GroupEditionRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn GroupEditionRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Group reporting edition", &holding_slug)}
+                section { class: "fin-card", aria_label: "Group reporting edition record",
+                    {not_found("Group reporting edition not found")}
+                }
+            }
+        }
+    } else {
+        GroupEditionRecordPane(port, holding_slug, id)
+    }
+}
+
+pub const GROUP_OWNERSHIP_UNAVAILABLE: &str = "Ownership evidence detail is not available on this connection. Nothing was loaded \u{2014} open this ownership evidence from the workspace app.";
+
+pub fn group_ownership_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view ownership evidence.".to_owned())
+    }
+}
+
+pub fn group_ownership_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupOwnershipRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            GroupOwnershipRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn GroupOwnershipRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    GroupOwnershipRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn GroupOwnershipRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Ownership evidence", &holding_slug)}
+            section { class: "fin-card", aria_label: "Ownership evidence record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => rsx! {
+                        h2 { class: "fin-h2", "Ownership evidence {id}" }
+                        match group_ownership_denied_note(access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => match group_ownership_id(&id) {
+                                Some(_) => rsx! { p { class: "fin-error", role: "alert", "{GROUP_OWNERSHIP_UNAVAILABLE}" } },
+                                None => not_found("Ownership evidence not found"),
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupOwnershipRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Ownership evidence", &holding_slug)}
+                section { class: "fin-card", aria_label: "Ownership evidence record",
+                    {not_found("Ownership evidence not found")}
+                }
+            }
+        }
+    } else {
+        GroupOwnershipRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupOwnershipRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    GroupOwnershipRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn GroupOwnershipRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Ownership evidence", &holding_slug)}
+                section { class: "fin-card", aria_label: "Ownership evidence record",
+                    {not_found("Ownership evidence not found")}
+                }
+            }
+        }
+    } else {
+        GroupOwnershipRecordPane(port, holding_slug, id)
+    }
+}
+
+pub const GROUP_ACQUISITION_UNAVAILABLE: &str = "Acquisition evidence detail is not available on this connection. Nothing was loaded \u{2014} open this acquisition evidence from the workspace app.";
+
+pub fn group_acquisition_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view acquisition evidence.".to_owned())
+    }
+}
+
+pub fn group_acquisition_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupAcquisitionRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            GroupAcquisitionRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn GroupAcquisitionRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    GroupAcquisitionRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn GroupAcquisitionRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Acquisition evidence", &holding_slug)}
+            section { class: "fin-card", aria_label: "Acquisition evidence record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => rsx! {
+                        h2 { class: "fin-h2", "Acquisition evidence {id}" }
+                        match group_acquisition_denied_note(access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => match group_acquisition_id(&id) {
+                                Some(_) => rsx! { p { class: "fin-error", role: "alert", "{GROUP_ACQUISITION_UNAVAILABLE}" } },
+                                None => not_found("Acquisition evidence not found"),
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupAcquisitionRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Acquisition evidence", &holding_slug)}
+                section { class: "fin-card", aria_label: "Acquisition evidence record",
+                    {not_found("Acquisition evidence not found")}
+                }
+            }
+        }
+    } else {
+        GroupAcquisitionRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupAcquisitionRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    GroupAcquisitionRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn GroupAcquisitionRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Acquisition evidence", &holding_slug)}
+                section { class: "fin-card", aria_label: "Acquisition evidence record",
+                    {not_found("Acquisition evidence not found")}
+                }
+            }
+        }
+    } else {
+        GroupAcquisitionRecordPane(port, holding_slug, id)
+    }
+}
+
+pub const GROUP_PAIR_UNAVAILABLE: &str = "Paired company documents detail is not available on this connection. Nothing was loaded \u{2014} open this pair from the workspace app.";
+
+pub fn group_pair_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view paired company documents.".to_owned())
+    }
+}
+
+pub fn group_pair_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupPairRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            GroupPairRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn GroupPairRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    GroupPairRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn GroupPairRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Paired company documents", &holding_slug)}
+            section { class: "fin-card", aria_label: "Paired company documents record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => rsx! {
+                        h2 { class: "fin-h2", "Paired company documents {id}" }
+                        match group_pair_denied_note(access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => match group_pair_id(&id) {
+                                Some(_) => rsx! { p { class: "fin-error", role: "alert", "{GROUP_PAIR_UNAVAILABLE}" } },
+                                None => not_found("Paired company documents not found"),
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupPairRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Paired company documents", &holding_slug)}
+                section { class: "fin-card", aria_label: "Paired company documents record",
+                    {not_found("Paired company documents not found")}
+                }
+            }
+        }
+    } else {
+        GroupPairRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupPairRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    GroupPairRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn GroupPairRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Paired company documents", &holding_slug)}
+                section { class: "fin-card", aria_label: "Paired company documents record",
+                    {not_found("Paired company documents not found")}
+                }
+            }
+        }
+    } else {
+        GroupPairRecordPane(port, holding_slug, id)
     }
 }
 
@@ -23380,6 +27010,326 @@ pub fn StatementSourceRecordPaneSection(
         }
     } else {
         StatementSourceRecordPane(port, holding_slug, id)
+    }
+}
+
+pub const STATEMENT_PACKAGE_UNAVAILABLE: &str = "The retained statement snapshot, source tables and export download are not available on this connection. Nothing was loaded for the statement tables \u{2014} open this retained statement from the workspace app.";
+
+pub fn statement_package_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view financial statement editions.".to_owned())
+    }
+}
+
+pub fn statement_package_previous_line(package: &StatementPackage) -> Option<String> {
+    package
+        .previous_package_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("Earlier issued edition: {id}"))
+}
+
+pub fn statement_package_retained_line(package: &StatementPackage) -> Option<String> {
+    if package.status == "issued" {
+        Some(
+            "This edition is issued. Download the retained statement from the workspace app."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+fn statement_package_detail(package: &StatementPackage) -> Element {
+    let previous = statement_package_previous_line(package);
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Statement period" } dd { "{package.start_date} to {package.end_date}" } }
+            div { class: "fin-field", dt { "Comparative period" } dd { "{package.comparative_start_date} to {package.comparative_end_date}" } }
+            div { class: "fin-field", dt { "Edition" } dd { "{package.edition}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{package.status} · v{package.version}" } }
+            div { class: "fin-field", dt { "Prepared by" } dd { "{package.prepared_by}" } }
+            if let Some(line) = &previous {
+                div { class: "fin-field", dt { "Previous edition" } dd { "{line}" } }
+            }
+        }
+    }
+}
+
+pub fn statement_package_from_record(
+    record: &StatementSourceRecord,
+    want: &str,
+) -> Option<StatementPackage> {
+    let want = want.trim();
+    if want.is_empty() || !record.can_read() || record.package.id != want {
+        return None;
+    }
+    Some(record.package.clone())
+}
+
+#[allow(non_snake_case)]
+pub fn StatementPackageRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            StatementPackageRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn StatementPackageRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    StatementPackageRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn StatementPackageRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let data_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let access = p.access().await?;
+            let want = want.trim().to_owned();
+            if !access.read || want.is_empty() {
+                return Ok::<StatementSourceData, FinanceError>(StatementSourceData {
+                    access,
+                    package: None,
+                });
+            }
+            match p.get_statement_source_record(&want).await {
+                Ok(record) => {
+                    let package = statement_package_from_record(&record, &want);
+                    Ok::<StatementSourceData, FinanceError>(StatementSourceData {
+                        access: record.access,
+                        package,
+                    })
+                }
+                Err(FinanceError::NotFound) => Ok::<StatementSourceData, FinanceError>(
+                    StatementSourceData {
+                        access,
+                        package: None,
+                    },
+                ),
+                Err(error) => Err(error),
+            }
+        }
+    });
+    let got = data_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = data_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Financial statement edition", &holding_slug)}
+            section { class: "fin-card", aria_label: "Financial statement edition record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(data) => match statement_package_denied_note(&data.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match &data.package {
+                            Some(package) => rsx! {
+                                h2 { class: "fin-h2", "Financial statement edition {package.edition}" }
+                                div { {statement_package_detail(package)} }
+                                if let Some(line) = statement_package_retained_line(package) {
+                                    p { class: "fin-muted", "{line}" }
+                                }
+                                p { class: "fin-error", role: "alert", "{STATEMENT_PACKAGE_UNAVAILABLE}" }
+                            },
+                            None => not_found("Financial statement edition not found"),
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StatementPackageRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Financial statement edition", &holding_slug)}
+                section { class: "fin-card", aria_label: "Financial statement edition record",
+                    {not_found("Financial statement edition not found")}
+                }
+            }
+        }
+    } else {
+        StatementPackageRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StatementPackageRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    StatementPackageRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn StatementPackageRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Financial statement edition", &holding_slug)}
+                section { class: "fin-card", aria_label: "Financial statement edition record",
+                    {not_found("Financial statement edition not found")}
+                }
+            }
+        }
+    } else {
+        StatementPackageRecordPane(port, holding_slug, id)
+    }
+}
+
+pub const THAI_DOCUMENT_UNAVAILABLE: &str = "The retained Thai tax document snapshot and export download are not available on this connection. Nothing was loaded for the issued document \u{2014} open this retained document from the workspace app.";
+
+pub fn thai_document_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view Thai tax documents.".to_owned())
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ThaiDocumentRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            ThaiDocumentRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn ThaiDocumentRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    ThaiDocumentRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn ThaiDocumentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let data_res = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let access = p.access().await?;
+            Ok::<Access, FinanceError>(access)
+        }
+    });
+    let got = data_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = data_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Thai tax document", &holding_slug)}
+            section { class: "fin-card", aria_label: "Thai tax document record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => match thai_document_denied_note(access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => {
+                            if id.trim().is_empty() {
+                                rsx! { {not_found("Thai tax document not found")} }
+                            } else {
+                                rsx! {
+                                    h2 { class: "fin-h2", "Thai tax document {id}" }
+                                    p { class: "fin-error", role: "alert", "{THAI_DOCUMENT_UNAVAILABLE}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ThaiDocumentRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Thai tax document", &holding_slug)}
+                section { class: "fin-card", aria_label: "Thai tax document record",
+                    {not_found("Thai tax document not found")}
+                }
+            }
+        }
+    } else {
+        ThaiDocumentRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ThaiDocumentRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    ThaiDocumentRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn ThaiDocumentRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Thai tax document", &holding_slug)}
+                section { class: "fin-card", aria_label: "Thai tax document record",
+                    {not_found("Thai tax document not found")}
+                }
+            }
+        }
+    } else {
+        ThaiDocumentRecordPane(port, holding_slug, id)
     }
 }
 
@@ -24053,8 +28003,8 @@ fn ProfileDecisionForm(
                 p { class: "fin-error", role: "alert", "{message}" }
             }
             if receipt_now.is_none() {
-                label { class: "fin-label", r#for: "fin-profile-decision-reason", "Decision reason" }
-                input { id: "fin-profile-decision-reason", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                label { class: "fin-label", r#for: "fin-profile-decision-reason-{profile.id}", "Decision reason" }
+                input { id: "fin-profile-decision-reason-{profile.id}", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
                     oninput: move |event| { reason_in.set(event.value()); reset_prepared.call(()); } }
                 if prepared_now.is_none() {
                     div { class: "fin-void-actions",
@@ -25786,9 +29736,11 @@ fn AccountingProfilesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> E
                 }
             }
             if let Some(page) = &data {
-                section { class: "fin-card", aria_label: "New accounting profile",
-                    h2 { class: "fin-h2", "New accounting profile" }
-                    {ProfilePrepareView(port.clone(), page.clone(), done)}
+                if profile_prepare_shown(page) {
+                    section { class: "fin-card", aria_label: "New accounting profile",
+                        h2 { class: "fin-h2", "New accounting profile" }
+                        {ProfilePrepareView(port.clone(), page.clone(), done)}
+                    }
                 }
             }
         }
@@ -28400,7 +32352,9 @@ fn AssetPoliciesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
                 }
                 if let Some(page) = &data {
                     p { class: "fin-muted", "{asset_summary(page)}" }
-                    if let Some(note) = asset_write_note(&page.access) {
+                    if let Some(note) = asset_policy_denied_note(&page.access)
+                        .or_else(|| asset_write_note(&page.access))
+                    {
                         p { class: "fin-muted", "{note}" }
                     }
                 }
@@ -28481,6 +32435,300 @@ fn AssetPoliciesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
                 }
             }
         }
+    }
+}
+
+pub fn asset_policy_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this asset policy.".to_owned())
+    }
+}
+
+pub fn asset_policy_is(detail: &AssetPolicyDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.policy.id == id
+}
+
+pub fn asset_policy_duplicate_note() -> &'static str {
+    "Asset policy data is inconsistent and could not be shown."
+}
+
+#[allow(non_snake_case)]
+pub fn AssetPolicyRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            AssetPolicyRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn AssetPolicyRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    AssetPolicyRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn AssetPolicyRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let want = id.trim().to_owned();
+    let first = port.clone();
+    let want_detail = want.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want_detail.clone();
+        async move {
+            if want.is_empty() {
+                Ok(AssetPolicyDetailOutcome::Missing)
+            } else {
+                p.get_asset_policy_detail(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Asset policy", &holding_slug)}
+            section { class: "fin-card", aria_label: "Asset policy record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(outcome) => match outcome {
+                        AssetPolicyDetailOutcome::Found(detail) if asset_policy_is(detail, &want) => match asset_policy_denied_note(&detail.access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => {
+                                let workspace = AssetPolicyWorkspace {
+                                    policies: vec![detail.policy.clone()],
+                                    runs: detail.runs.clone(),
+                                    assets: Vec::new(),
+                                    books: Vec::new(),
+                                    periods: Vec::new(),
+                                    access: detail.access.clone(),
+                                    current_user_id: detail.current_user_id.clone(),
+                                };
+                                rsx! {
+                                    div { key: "{detail.policy.id}",
+                                        h2 { class: "fin-h2", "{asset_policy_row(&detail.policy, &workspace).title} · {detail.policy.status}" }
+                                        div { {asset_policy_detail(&detail.policy, &workspace)} }
+                                        h2 { class: "fin-h2", "Retained depreciation and correction evidence" }
+                                        if detail.runs.is_empty() {
+                                            p { class: "fin-muted", "No depreciation runs yet for this policy." }
+                                        }
+                                        for run in detail.runs.clone() {
+                                            div { key: "{run.id}", class: "fin-void",
+                                                p { class: "fin-void-title", "Depreciation run {run.entry_date} · month {run.ordinal} · {run.status}" }
+                                                div { {asset_run_detail(&run, &workspace)} }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        },
+                        AssetPolicyDetailOutcome::Denied => rsx! {
+                            p { class: "fin-error", role: "alert", "Your role cannot view this asset policy." }
+                        },
+                        AssetPolicyDetailOutcome::Duplicate => rsx! {
+                            p { class: "fin-error", role: "alert", "{asset_policy_duplicate_note()}" }
+                        },
+                        _ => not_found("Asset policy not found"),
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AssetPolicyRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Asset policy", &holding_slug)}
+                section { class: "fin-card", aria_label: "Asset policy record",
+                    {not_found("Asset policy not found")}
+                }
+            }
+        }
+    } else {
+        AssetPolicyRecord(port, holding_slug, id)
+    }
+}
+
+pub fn asset_policy_run_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this asset policy run.".to_owned())
+    }
+}
+
+pub fn asset_policy_run_is(detail: &AssetPolicyRunDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.run.id == id
+}
+
+pub fn asset_policy_run_duplicate_note() -> &'static str {
+    "Asset policy run data is inconsistent and could not be shown."
+}
+
+#[allow(non_snake_case)]
+pub fn AssetPolicyRunRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            AssetPolicyRunRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn AssetPolicyRunRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    AssetPolicyRunRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn AssetPolicyRunRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let want = id.trim().to_owned();
+    let first = port.clone();
+    let want_detail = want.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want_detail.clone();
+        async move {
+            if want.is_empty() {
+                Ok(AssetPolicyRunDetailOutcome::Missing)
+            } else {
+                p.get_asset_policy_run_detail(&want).await
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Asset policy run", &holding_slug)}
+            section { class: "fin-card", aria_label: "Asset policy run record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(outcome) => match outcome {
+                        AssetPolicyRunDetailOutcome::Found(detail) if asset_policy_run_is(detail, &want) => match asset_policy_run_denied_note(&detail.access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => {
+                                let workspace = AssetPolicyWorkspace {
+                                    policies: vec![detail.policy.clone()],
+                                    runs: vec![detail.run.clone()],
+                                    assets: Vec::new(),
+                                    books: Vec::new(),
+                                    periods: Vec::new(),
+                                    access: detail.access.clone(),
+                                    current_user_id: detail.current_user_id.clone(),
+                                };
+                                rsx! {
+                                    div { key: "{detail.run.id}",
+                                        h2 { class: "fin-h2", "Depreciation run {detail.run.entry_date} · month {detail.run.ordinal} · {detail.run.status}" }
+                                        p { class: "fin-muted", "Depreciation policy {detail.policy.id} · {detail.policy.status}" }
+                                        div { {asset_run_detail(&detail.run, &workspace)} }
+                                    }
+                                }
+                            },
+                        },
+                        AssetPolicyRunDetailOutcome::Denied => rsx! {
+                            p { class: "fin-error", role: "alert", "Your role cannot view this asset policy run." }
+                        },
+                        AssetPolicyRunDetailOutcome::Duplicate => rsx! {
+                            p { class: "fin-error", role: "alert", "{asset_policy_run_duplicate_note()}" }
+                        },
+                        _ => not_found("Asset policy run not found"),
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AssetPolicyRunRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Asset policy run", &holding_slug)}
+                section { class: "fin-card", aria_label: "Asset policy run record",
+                    {not_found("Asset policy run not found")}
+                }
+            }
+        }
+    } else {
+        AssetPolicyRunRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AssetPolicyRunRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    AssetPolicyRunRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn AssetPolicyRunRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Asset policy run", &holding_slug)}
+                section { class: "fin-card", aria_label: "Asset policy run record",
+                    {not_found("Asset policy run not found")}
+                }
+            }
+        }
+    } else {
+        AssetPolicyRunRecordPane(port, holding_slug, id)
     }
 }
 
@@ -28605,6 +32853,19 @@ fn FixedAssetsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     }
 }
 
+pub fn fixed_asset_is(detail: &FixedAssetDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.asset.id == id
+}
+
+pub fn fixed_asset_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this fixed asset.".to_owned())
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn FixedAssetRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
@@ -28652,13 +32913,72 @@ fn FixedAssetRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: St
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        div { key: "{detail.asset.id}", {FixedAssetRecordView(port.clone(), detail.clone(), refreshed)} }
+                    View::Ready(Some(detail)) => match (fixed_asset_is(detail, &id), fixed_asset_denied_note(&detail.access)) {
+                        (false, _) => rsx! {
+                            p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                        },
+                        (true, Some(note)) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        (true, None) => rsx! {
+                            div { key: "{detail.asset.id}", {FixedAssetRecordView(port.clone(), detail.clone(), refreshed)} }
+                        },
                     },
                     View::Ready(None) => not_found("Fixed asset not found"),
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FixedAssetRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Fixed asset", &holding_slug)}
+                section { class: "fin-card", aria_label: "Fixed asset record",
+                    {not_found("Fixed asset not found")}
+                }
+            }
+        }
+    } else {
+        FixedAssetRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FixedAssetRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    FixedAssetRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn FixedAssetRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Fixed asset", &holding_slug)}
+                section { class: "fin-card", aria_label: "Fixed asset record",
+                    {not_found("Fixed asset not found")}
+                }
+            }
+        }
+    } else {
+        FixedAssetRecordPane(port, holding_slug, id)
     }
 }
 
@@ -31977,6 +36297,59 @@ fn InstrumentRecordBody(
 }
 
 #[allow(non_snake_case)]
+pub fn InstrumentRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Instrument", &holding_slug)}
+                section { class: "fin-card", aria_label: "Instrument record",
+                    {not_found("Instrument not found")}
+                }
+            }
+        }
+    } else {
+        InstrumentRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InstrumentRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    InstrumentRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn InstrumentRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Instrument", &holding_slug)}
+                section { class: "fin-card", aria_label: "Instrument record",
+                    {not_found("Instrument not found")}
+                }
+            }
+        }
+    } else {
+        InstrumentRecordPane(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn InstrumentRunRecord(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
@@ -34338,6 +38711,59 @@ pub fn TaxEntryRecord(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn TaxEntryRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Tax entry", &holding_slug)}
+                section { class: "fin-card", aria_label: "Tax entry record",
+                    {not_found("Tax entry not found")}
+                }
+            }
+        }
+    } else {
+        TaxEntryRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TaxEntryRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    TaxEntryRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn TaxEntryRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Tax entry", &holding_slug)}
+                section { class: "fin-card", aria_label: "Tax entry record",
+                    {not_found("Tax entry not found")}
+                }
+            }
+        }
+    } else {
+        TaxEntryRecordPane(port, holding_slug, id)
+    }
+}
+
 #[component]
 fn TaxEntryRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
     TaxEntryRecordBody(port.0, holding_slug, id)
@@ -35547,6 +39973,19 @@ fn TaxCorrectionPrepareForm(
     }
 }
 
+pub fn tax_correction_is(detail: &TaxCorrectionDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.correction.id == id
+}
+
+pub fn tax_correction_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this VAT correction.".to_owned())
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn TaxCorrectionRecord(
     port: Arc<dyn FinancePort>,
@@ -35558,6 +39997,59 @@ pub fn TaxCorrectionRecord(
         div { key: "{scope}",
             TaxCorrectionRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TaxCorrectionRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("VAT correction", &holding_slug)}
+                section { class: "fin-card", aria_label: "VAT correction record",
+                    {not_found("VAT correction not found")}
+                }
+            }
+        }
+    } else {
+        TaxCorrectionRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TaxCorrectionRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    TaxCorrectionRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn TaxCorrectionRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("VAT correction", &holding_slug)}
+                section { class: "fin-card", aria_label: "VAT correction record",
+                    {not_found("VAT correction not found")}
+                }
+            }
+        }
+    } else {
+        TaxCorrectionRecordPane(port, holding_slug, id)
     }
 }
 
@@ -35602,8 +40094,14 @@ fn TaxCorrectionRecordBody(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        div { key: "{detail.correction.id}", {TaxCorrectionDetailView(port.clone(), detail.clone(), refreshed)} }
+                    View::Ready(Some(detail)) => match (tax_correction_is(detail, &id), tax_correction_denied_note(&detail.access)) {
+                        (false, _) => rsx! {
+                            p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                        },
+                        (true, Some(note)) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        (true, None) => rsx! {
+                            div { key: "{detail.correction.id}", {TaxCorrectionDetailView(port.clone(), detail.clone(), refreshed)} }
+                        },
                     },
                     View::Ready(None) => not_found("VAT correction not found"),
                 }
@@ -35627,13 +40125,22 @@ fn TaxCorrectionDetailView(
                 div { class: "fin-field", dt { "Root entry" } dd { "{correction.root_entry_id}" } }
                 div { class: "fin-field", dt { "Source family" } dd { "{correction.family_source_id}" } }
                 div { class: "fin-field", dt { "Reason" } dd { "{correction.reason}" } }
+                if let Some(decision) = &correction.review_reason {
+                    div { class: "fin-field", dt { "Review decision" } dd { "{decision}" } }
+                }
                 div { class: "fin-field", dt { "Reviewed by" } dd { "{reviewed}" } }
             }
+            p { class: "fin-muted", "Review the complete correction set. Original entries and prior exports remain retained. Approval does not file externally or create another journal." }
             for pair in detail.entries.clone() {
                 article { key: "{pair.replacement.id}",
+                    h3 { class: "fin-h2", "{pair.previous.document_reference} · {tax_correction_entry_kind(&pair.replacement.source_type)}" }
                     dl { class: "fin-fields",
-                        div { class: "fin-field", dt { "Previous" } dd { "{pair.previous.document_reference} · {tax_treatment_label(&pair.previous.treatment)} · {pair.previous.claim_month} · VAT {thb(pair.previous.tax_minor)}" } }
-                        div { class: "fin-field", dt { "Replacement" } dd { "{pair.replacement.document_reference} · {tax_treatment_label(&pair.replacement.treatment)} · {pair.replacement.claim_month} · VAT {thb(pair.replacement.tax_minor)}" } }
+                        for line in tax_correction_pair_lines(&pair.previous, &pair.replacement) {
+                            div { class: "fin-field", key: "{line.label}", dt { "{line.label}" } dd { "{line.previous} → {line.replacement}" } }
+                        }
+                        div { class: "fin-field", dt { "Tax rules and legal sources" } dd { "{pair.replacement.evidence.legal_basis}" } }
+                        div { class: "fin-field", dt { "Tax-point evidence" } dd { "{pair.replacement.evidence.tax_point_evidence}" } }
+                        div { class: "fin-field", dt { "Document evidence" } dd { "{pair.replacement.evidence.document_evidence}" } }
                     }
                 }
             }
@@ -36379,6 +40886,19 @@ fn TaxPackageSummaryView(
     }
 }
 
+pub fn tax_package_is(detail: &TaxPackageDetail, id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && detail.package.id == id
+}
+
+pub fn tax_package_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this tax package.".to_owned())
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn TaxPackageRecord(
     port: Arc<dyn FinancePort>,
@@ -36390,6 +40910,59 @@ pub fn TaxPackageRecord(
         div { key: "{scope}",
             TaxPackageRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TaxPackageRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("VAT workpaper package", &holding_slug)}
+                section { class: "fin-card", aria_label: "VAT workpaper package record",
+                    {not_found("VAT workpaper package not found")}
+                }
+            }
+        }
+    } else {
+        TaxPackageRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TaxPackageRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    TaxPackageRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn TaxPackageRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("VAT workpaper package", &holding_slug)}
+                section { class: "fin-card", aria_label: "VAT workpaper package record",
+                    {not_found("VAT workpaper package not found")}
+                }
+            }
+        }
+    } else {
+        TaxPackageRecordPane(port, holding_slug, id)
     }
 }
 
@@ -36405,7 +40978,7 @@ fn TaxPackageRecordBody(
     id: String,
 ) -> Element {
     let first = port.clone();
-    let want = id.clone();
+    let want = id.trim().to_owned();
     let detail_res = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
@@ -36434,8 +41007,14 @@ fn TaxPackageRecordBody(
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        div { key: "{detail.package.id}", {TaxPackageDetailView(port.clone(), detail.clone(), refreshed)} }
+                    View::Ready(Some(detail)) => match (tax_package_is(detail, &id), tax_package_denied_note(&detail.access)) {
+                        (false, _) => rsx! {
+                            p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                        },
+                        (true, Some(note)) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        (true, None) => rsx! {
+                            div { key: "{detail.package.id}", {TaxPackageDetailView(port.clone(), detail.clone(), refreshed)} }
+                        },
                     },
                     View::Ready(None) => not_found("VAT workpaper package not found"),
                 }
@@ -37853,6 +42432,38 @@ pub fn setup_ready(checks: &[SetupCheck]) -> (String, String) {
     (format!("{complete}/{}", checks.len()), headline.to_owned())
 }
 
+pub const SETUP_STARTER_UNAVAILABLE: &str =
+    "Starter ledger creation is not available on this connection yet.";
+
+pub fn setup_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view finance setup.".to_owned())
+    }
+}
+
+pub fn setup_visible(access: Option<&Access>) -> bool {
+    matches!(access, Some(access) if access.read)
+}
+
+pub fn setup_starter_note(
+    charts: Option<&[ChartRef]>,
+    access: &Access,
+    holding_scope: bool,
+) -> Option<String> {
+    match charts {
+        Some(list) if holding_scope && list.is_empty() && access.read && access.can_write() => {
+            Some(SETUP_STARTER_UNAVAILABLE.to_owned())
+        }
+        _ => None,
+    }
+}
+
+pub fn setup_holding_scope(holding_slug: &str) -> bool {
+    !holding_slug.trim().is_empty()
+}
+
 #[allow(non_snake_case)]
 pub fn Setup(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
@@ -37890,21 +42501,29 @@ fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         let p = fourth.clone();
         async move { p.list_periods_all().await }
     });
+    let fifth = port.clone();
+    let access_res = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.access().await }
+    });
     let got_charts = charts.read();
-    let (chart_value, chart_caption) = tile(view((*got_charts).as_ref()), |list: &Vec<ChartRef>| {
+    let (chart_value, chart_caption) =
+        tile(view((*got_charts).as_ref()), false, |list: &Vec<ChartRef>| {
         (list.len(), false)
     });
     let got_books = books.read();
-    let (book_value, book_caption) = tile(view((*got_books).as_ref()), |ws: &BookWorkspace| {
+    let (book_value, book_caption) =
+        tile(view((*got_books).as_ref()), false, |ws: &BookWorkspace| {
         (ws.rules.len(), false)
     });
     let got_profiles = profiles.read();
     let (profile_value, profile_caption) =
-        tile(view((*got_profiles).as_ref()), |ws: &AccountingProfileWorkspace| {
+        tile(view((*got_profiles).as_ref()), false, |ws: &AccountingProfileWorkspace| {
             (ws.profiles.len(), false)
         });
     let got_periods = periods.read();
-    let (period_value, period_caption) = tile(view((*got_periods).as_ref()), |page: &PeriodPage| {
+    let (period_value, period_caption) =
+        tile(view((*got_periods).as_ref()), false, |page: &PeriodPage| {
         (page.items.len(), false)
     });
     let retry_charts = Callback::new(move |_: ()| {
@@ -37923,6 +42542,15 @@ fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         let mut r = periods;
         r.restart();
     });
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    let retry_access_gate = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    let got_access = access_res.read();
     let (charts_list, chart_error) = match view((*got_charts).as_ref()) {
         View::Ready(list) => (Some(list.clone()), None),
         View::Fail(err) => (None, Some(err.clone())),
@@ -37952,6 +42580,10 @@ fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         View::Ready(page) => Some(page.items.len()),
         _ => None,
     };
+    let profiles_workspace = match view((*got_profiles).as_ref()) {
+        View::Ready(ws) => Some(ws.clone()),
+        _ => None,
+    };
     let checks = setup_checks(
         charts_list.as_deref(),
         chart_error.as_ref(),
@@ -37963,30 +42595,43 @@ fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         period_error.as_ref(),
     );
     let (ready_count, ready_headline) = setup_ready(&checks);
+    let (setup_access, access_error, access_waiting) = match view((*got_access).as_ref()) {
+        View::Ready(access) => (Some(access.clone()), None, false),
+        View::Fail(error) => (None, Some(error.clone()), false),
+        View::Wait => (None, None, true),
+    };
+    let denied_note = setup_access.as_ref().and_then(setup_denied_note);
+    let setup_allowed = setup_visible(setup_access.as_ref());
+    let holding_scope = setup_holding_scope(&holding_slug);
+    let starter_note = setup_access
+        .as_ref()
+        .and_then(|access| setup_starter_note(charts_list.as_deref(), access, holding_scope));
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
             {head("Setup", &holding_slug)}
-            section { class: "fin-tiles", aria_label: "Finance setup summary",
-                div { class: "fin-tile",
-                    span { class: "fin-tile-label", "Charts" }
-                    span { class: "fin-tile-value", "{chart_value}" }
-                    span { class: "fin-tile-caption", "{chart_caption}" }
-                }
-                div { class: "fin-tile",
-                    span { class: "fin-tile-label", "Book rules" }
-                    span { class: "fin-tile-value", "{book_value}" }
-                    span { class: "fin-tile-caption", "{book_caption}" }
-                }
-                div { class: "fin-tile",
-                    span { class: "fin-tile-label", "Accounting profiles" }
-                    span { class: "fin-tile-value", "{profile_value}" }
-                    span { class: "fin-tile-caption", "{profile_caption}" }
-                }
-                div { class: "fin-tile",
-                    span { class: "fin-tile-label", "Periods" }
-                    span { class: "fin-tile-value", "{period_value}" }
-                    span { class: "fin-tile-caption", "{period_caption}" }
+            if setup_allowed {
+                section { class: "fin-tiles", aria_label: "Finance setup summary",
+                    div { class: "fin-tile",
+                        span { class: "fin-tile-label", "Charts" }
+                        span { class: "fin-tile-value", "{chart_value}" }
+                        span { class: "fin-tile-caption", "{chart_caption}" }
+                    }
+                    div { class: "fin-tile",
+                        span { class: "fin-tile-label", "Book rules" }
+                        span { class: "fin-tile-value", "{book_value}" }
+                        span { class: "fin-tile-caption", "{book_caption}" }
+                    }
+                    div { class: "fin-tile",
+                        span { class: "fin-tile-label", "Accounting profiles" }
+                        span { class: "fin-tile-value", "{profile_value}" }
+                        span { class: "fin-tile-caption", "{profile_caption}" }
+                    }
+                    div { class: "fin-tile",
+                        span { class: "fin-tile-label", "Periods" }
+                        span { class: "fin-tile-value", "{period_value}" }
+                        span { class: "fin-tile-caption", "{period_caption}" }
+                    }
                 }
             }
             if let Some(err) = &chart_error {
@@ -38003,54 +42648,123 @@ fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             }
             section { class: "fin-card", aria_label: "Readiness",
                 p { class: "fin-eyebrow", "Readiness" }
-                h2 { class: "fin-h2", "{ready_count}" }
-                p { class: "fin-muted", "Key setup checks found by the system" }
-                p { class: "fin-muted", "{ready_headline}" }
-                p { class: "fin-muted", "Go-live requires a close simulation and accountable data review." }
+                if access_waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(error) = &access_error {
+                    {fail_block(error, retry_access_gate)}
+                }
+                if let Some(note) = &denied_note {
+                    p { class: "fin-error", role: "alert", "{note}" }
+                }
+                if setup_allowed {
+                    h2 { class: "fin-h2", "{ready_count}" }
+                    p { class: "fin-muted", "Key setup checks found by the system" }
+                    p { class: "fin-muted", "{ready_headline}" }
+                    p { class: "fin-muted", "Go-live requires a close simulation and accountable data review." }
+                }
             }
             section { class: "fin-card", aria_label: "Getting-started checklist",
                 h2 { class: "fin-h2", "Getting-started checklist" }
-                div { class: "fin-rows",
-                    for check in checks.clone() {
-                        div { class: "fin-row", key: "{check.label}",
-                            span {
-                                span { class: "fin-row-title", "{check.mark()}{check.label}" }
-                                span { class: "fin-row-sub", "{check.detail}" }
+                if setup_allowed {
+                    div { class: "fin-rows",
+                        for check in checks.clone() {
+                            div { class: "fin-row", key: "{check.label}",
+                                span {
+                                    span { class: "fin-row-title", "{check.mark()}{check.label}" }
+                                    span { class: "fin-row-sub", "{check.detail}" }
+                                }
                             }
                         }
                     }
                 }
             }
+            if let Some(note) = &starter_note {
+                section { class: "fin-card", aria_label: "Starter ledger",
+                    h2 { class: "fin-h2", "Start with a Thai service ledger" }
+                    p { class: "fin-muted", "THB accounts for customer billing, bank receipts, VAT, assets, leases and loans. Then review your Company accounting policy and opening balances." }
+                    p { class: "fin-error", role: "alert", "{note}" }
+                }
+            }
             section { class: "fin-card", aria_label: "Charts of accounts",
                 h2 { class: "fin-h2", "Charts of accounts" }
-                if let Some(list) = &charts_list {
-                    if list.is_empty() {
-                        div { class: "fin-empty",
-                            p { class: "fin-empty-title", "No charts of accounts yet" }
-                            p { class: "fin-muted", "Create a chart of accounts before importing opening balances." }
+                if setup_allowed {
+                    if let Some(list) = &charts_list {
+                        if list.is_empty() {
+                            div { class: "fin-empty",
+                                p { class: "fin-empty-title", "No charts of accounts yet" }
+                                p { class: "fin-muted", "Create a chart of accounts before importing opening balances." }
+                            }
+                        }
+                        div { class: "fin-rows",
+                            for chart in list.clone() {
+                                div { class: "fin-row", key: "{chart.id}",
+                                    span {
+                                        span { class: "fin-row-title", "{chart.name}" }
+                                        span { class: "fin-row-sub", "{chart.status}" }
+                                    }
+                                    span { class: "fin-row-amount", "{chart.base_currency}" }
+                                }
+                            }
                         }
                     }
-                    div { class: "fin-rows",
-                        for chart in list.clone() {
-                            div { class: "fin-row", key: "{chart.id}",
-                                span {
-                                    span { class: "fin-row-title", "{chart.name}" }
-                                    span { class: "fin-row-sub", "{chart.status}" }
-                                }
-                                span { class: "fin-row-amount", "{chart.base_currency}" }
+                }
+            }
+            section { class: "fin-card", aria_label: "Accounting profiles",
+                h2 { class: "fin-h2", "Accounting profiles" }
+                p { class: "fin-muted", "Statutory chart and Company accounting policy. A different reviewer approves the evidence." }
+                if setup_allowed {
+                    if let Some(ws) = &profiles_workspace {
+                        p { class: "fin-muted", "{profile_summary(ws)}" }
+                        if ws.profiles.is_empty() {
+                            div { class: "fin-empty",
+                                p { class: "fin-empty-title", "No accounting profiles yet" }
+                                p { class: "fin-muted", "Prepare the Company's statutory TFRS for NPAEs profile below; a reviewer approves it afterwards." }
                             }
+                        }
+                        div { class: "fin-rows",
+                            for profile in ws.profiles.clone() {
+                                div { key: "{profile.id}",
+                                    {profile_detail(&profile)}
+                                    {ProfileDecisionView(port.clone(), profile.clone(), ws.clone(), retry_profiles)}
+                                }
+                            }
+                        }
+                        if profile_prepare_shown(ws) {
+                            {ProfilePrepareView(port.clone(), ws.clone(), retry_profiles)}
                         }
                     }
                 }
             }
             section { class: "fin-card", aria_label: "Go-live policy",
                 h2 { class: "fin-h2", "Go-live policy" }
-                p { class: "fin-muted", "{setup_context_line(charts_list.as_deref())}" }
+                if setup_allowed {
+                    p { class: "fin-muted", "{setup_context_line(charts_list.as_deref())}" }
+                }
                 p { class: "fin-muted", "{GO_LIVE_POLICY_TEXT}" }
             }
             section { class: "fin-card", aria_label: "Setup areas",
                 h2 { class: "fin-h2", "Setup areas" }
                 p { class: "fin-muted", "Ledgers and accounts are configured under Books. Statutory accounting profiles decide fiscal years. Periods control opening, closing and reopening." }
+            }
+            section { class: "fin-card", aria_label: "Hotel accounting settings",
+                h2 { class: "fin-h2", "Hotel accounting settings" }
+                p { class: "fin-muted", "Prepare and independently approve hotel posting accounts and payment liabilities." }
+                match view((*got_access).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_access),
+                    View::Ready(access) => rsx! {
+                        match hospitality_settings_denied_note(access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => rsx! {
+                                p { class: "fin-error", role: "alert", "{HOSPITALITY_SETTINGS_UNAVAILABLE}" }
+                                if let Some(note) = hospitality_settings_write_note(access) {
+                                    p { class: "fin-muted", "{note}" }
+                                }
+                            },
+                        }
+                    },
+                }
             }
         }
     }
@@ -38329,6 +43043,330 @@ fn TodayBody(port: Arc<dyn FinancePort>, holding_slug: String, open_tab: Option<
     }
 }
 
+#[allow(non_snake_case)]
+pub fn TodayTeam(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            TodayTeamBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn TodayTeamBodyView(port: AppPort, holding_slug: String) -> Element {
+    TodayTeamBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn TodayTeamBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope_now = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    let mut live_scope = use_signal(|| scope_now.clone());
+    if *live_scope.read() != scope_now {
+        live_scope.set(scope_now.clone());
+    }
+    let first = port.clone();
+    let team_res = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let stamp = live_scope.read().clone();
+            (stamp, p.get_today_team().await)
+        }
+    });
+    let retry_team = Callback::new(move |_: ()| {
+        let mut r = team_res;
+        r.restart();
+    });
+    let got = team_res.read();
+    let current = fresh(&*got, &scope_now);
+    let waiting = current.is_none();
+    let (data, error) = match view(current) {
+        View::Ready(team) => (Some(team.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let rows = data.as_ref().map(today_team_rows).unwrap_or_default();
+    let unavailable = data.as_ref().and_then(today_team_unavailable_line);
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Team & setup", &holding_slug)}
+            section { class: "fin-card", aria_label: "Team & setup",
+                h2 { class: "fin-h2", "Team & setup" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry_team)}
+                }
+                if let Some(line) = unavailable {
+                    p { class: "fin-muted", role: "status", "{line}" }
+                }
+                if data.is_some() {
+                    if rows.is_empty() {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No records in this view" }
+                            p { class: "fin-muted", "Use Documents, Cash or Accounting to review Company records." }
+                        }
+                    }
+                    div { class: "fin-rows",
+                        for row in rows {
+                            div { class: "fin-row", key: "{row.id}",
+                                span {
+                                    span { class: "fin-row-title", "{row.title}" }
+                                    span { class: "fin-row-sub", "{row.sub}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub const HOTEL_OVERVIEW_UNAVAILABLE: &str =
+    "Hotel source reconciliation data is not available on this connection yet.";
+
+#[allow(non_snake_case)]
+pub fn HotelOverviewBody(
+    overview: &HotelFinanceOverview,
+    access: &Access,
+    current_user: Option<&str>,
+) -> Element {
+    if let Some(note) = hotel_denied_note(access) {
+        return rsx! {
+            p { class: "fin-error", role: "alert", "{note}" }
+        };
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for hotel in &overview.hotels {
+        for row in hotel_rows(hotel) {
+            lines.push(format!(
+                "{} · {} — PMS {} · Posted GL {} · Difference {}",
+                hotel.name,
+                row.label,
+                money(row.pms_minor, &hotel.currency),
+                money(row.gl_minor, &hotel.currency),
+                money(row.difference_minor, &hotel.currency)
+            ));
+        }
+    }
+    let mut transfer_lines: Vec<String> = Vec::new();
+    for review in &overview.reviews {
+        let mut line = format!(
+            "{} · {} · {} · {}",
+            review.reference,
+            review.state,
+            review.guest_account_id,
+            money(review.amount_minor, &review.currency)
+        );
+        if let Some(note) = hotel_transfer_verify_note(review, access, current_user) {
+            line.push_str(" — ");
+            line.push_str(&note);
+        }
+        transfer_lines.push(line);
+    }
+    let mut exception_lines: Vec<String> = Vec::new();
+    for entry in &overview.exceptions {
+        exception_lines.push(format!(
+            "{} · {} · {}",
+            entry.description, entry.kind, entry.guest_account_id
+        ));
+    }
+    let mut document_lines: Vec<String> = Vec::new();
+    for doc in &overview.documents {
+        document_lines.push(format!(
+            "{} · {} · {}",
+            doc.kind,
+            hotel_document_tail(&doc.id),
+            doc.guest_account_id
+        ));
+    }
+    rsx! {
+        if hotel_dates_differ(&overview.hotels) {
+            p { class: "fin-error", role: "alert", "Business dates differ across hotels. Each row is as of its hotel's business date." }
+        }
+        section { class: "fin-card", aria_label: "PMS to general ledger",
+            h2 { class: "fin-h2", "PMS to general ledger" }
+            if overview.hotels.is_empty() {
+                p { class: "fin-muted", "No accessible hotels." }
+            }
+            for line in lines {
+                p { class: "fin-muted", key: "{line}", "{line}" }
+            }
+        }
+        section { class: "fin-card", aria_label: "Bank transfers",
+            h2 { class: "fin-h2", "Bank transfers" }
+            p { class: "fin-muted", "Pending transfers have no receipt or GL entry. A different Finance person must match an unused bank transaction before settlement." }
+            if overview.reviews.is_empty() {
+                p { class: "fin-muted", "No bank transfer records." }
+            }
+            for line in transfer_lines {
+                p { class: "fin-muted", key: "{line}", "{line}" }
+            }
+        }
+        section { class: "fin-card", aria_label: "Unposted source entries",
+            h2 { class: "fin-h2", "Unposted source entries" }
+            p { class: "fin-muted", "Nonzero PMS entries without a posted originating journal need investigation." }
+            if overview.exceptions.is_empty() {
+                p { class: "fin-muted", "No missing posted journals in the selected hotels." }
+            }
+            for line in exception_lines {
+                p { class: "fin-muted", key: "{line}", "{line}" }
+            }
+        }
+        section { class: "fin-card", aria_label: "Original documents",
+            h2 { class: "fin-h2", "Original documents" }
+            if document_lines.is_empty() {
+                p { class: "fin-muted", "No documents returned." }
+            }
+            for line in document_lines {
+                p { class: "fin-muted", key: "{line}", "{line}" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Hotels(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            HotelsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn HotelsBodyView(port: AppPort, holding_slug: String) -> Element {
+    HotelsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn HotelsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Hotel source reconciliation", &holding_slug)}
+            section { class: "fin-card", aria_label: "Hotel source reconciliation",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => rsx! {
+                        match hotel_denied_note(access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => rsx! {
+                                p { class: "fin-error", role: "alert", "{HOTEL_OVERVIEW_UNAVAILABLE}" }
+                                {HotelOverviewBody(&HotelFinanceOverview::default(), access, None)}
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HotelIndexBody(index: HotelIndex, access: &Access, open_tab: Option<Callback<TodayOpen>>) -> Element {
+    if let Some(note) = hotel_denied_note(access) {
+        return rsx! {
+            p { class: "fin-error", role: "alert", "{note}" }
+        };
+    }
+    let title = index.title();
+    match open_tab {
+        Some(open) => rsx! {
+            section { class: "fin-card", aria_label: "{title}",
+                h2 { class: "fin-h2", "{title}" }
+                p { class: "fin-muted", "Hotel {title} open in the accounting ledger." }
+                button {
+                    class: "fin-btn fin-btn-ghost",
+                    onclick: move |_| open.call(hotel_index_open(index)),
+                    "Open journals"
+                }
+            }
+        },
+        None => rsx! {
+            section { class: "fin-card", aria_label: "{title}",
+                h2 { class: "fin-h2", "{title}" }
+                p { class: "fin-muted", "No pages are available for your selected work role." }
+            }
+        },
+    }
+}
+
+pub const HOTEL_DOCUMENT_UNAVAILABLE: &str = "The PMS hotel document is not available on this connection. Nothing was loaded for this document \u{2014} open it from the PMS workspace.";
+
+#[allow(non_snake_case)]
+pub fn HotelDocumentRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            HotelDocumentRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn HotelDocumentRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    HotelDocumentRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn HotelDocumentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Hotel document", &holding_slug)}
+            section { class: "fin-card", aria_label: "Hotel document record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => match hotel_document_denied_note(access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => {
+                            if id.trim().is_empty() {
+                                rsx! { {not_found("Hotel document not found")} }
+                            } else {
+                                rsx! {
+                                    h2 { class: "fin-h2", "Hotel document {id}" }
+                                    p { class: "fin-error", role: "alert", "{HOTEL_DOCUMENT_UNAVAILABLE}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceTab {
     Home,
@@ -38357,10 +43395,11 @@ pub enum FinanceTab {
     Setup,
     Accounts,
     Today,
+    Hotels,
 }
 
 impl FinanceTab {
-    pub const ALL: [FinanceTab; 26] = [
+    pub const ALL: [FinanceTab; 27] = [
         FinanceTab::Home,
         FinanceTab::Invoices,
         FinanceTab::Journals,
@@ -38387,6 +43426,7 @@ impl FinanceTab {
         FinanceTab::Setup,
         FinanceTab::Accounts,
         FinanceTab::Today,
+        FinanceTab::Hotels,
     ];
 
     pub fn id(self) -> &'static str {
@@ -38417,6 +43457,7 @@ impl FinanceTab {
             FinanceTab::Setup => "setup",
             FinanceTab::Accounts => "accounts",
             FinanceTab::Today => "today",
+            FinanceTab::Hotels => "hotels",
         }
     }
 
@@ -38448,6 +43489,7 @@ impl FinanceTab {
             FinanceTab::Setup => "Setup",
             FinanceTab::Accounts => "Accounts",
             FinanceTab::Today => "Today",
+            FinanceTab::Hotels => "Hotels",
         }
     }
 }
@@ -38456,13 +43498,13 @@ pub fn finance_tab(id: &str) -> Option<FinanceTab> {
     FinanceTab::ALL.iter().copied().find(|tab| tab.id() == id)
 }
 
-const FIN_TAB_IDS: [&str; 26] = [
+const FIN_TAB_IDS: [&str; 27] = [
     "fx-fin-tab-0", "fx-fin-tab-1", "fx-fin-tab-2", "fx-fin-tab-3", "fx-fin-tab-4",
     "fx-fin-tab-5", "fx-fin-tab-6", "fx-fin-tab-7", "fx-fin-tab-8", "fx-fin-tab-9",
     "fx-fin-tab-10", "fx-fin-tab-11", "fx-fin-tab-12", "fx-fin-tab-13", "fx-fin-tab-14",
     "fx-fin-tab-15", "fx-fin-tab-16", "fx-fin-tab-17", "fx-fin-tab-18", "fx-fin-tab-19",
     "fx-fin-tab-20", "fx-fin-tab-21", "fx-fin-tab-22", "fx-fin-tab-23", "fx-fin-tab-24",
-    "fx-fin-tab-25",
+    "fx-fin-tab-25", "fx-fin-tab-26",
 ];
 
 fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
@@ -38646,6 +43688,11 @@ fn AccountsSectionView(port: AppPort, holding_slug: String) -> Element {
 }
 
 #[component]
+fn HotelsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Hotels(port.0, holding_slug)
+}
+
+#[component]
 fn TodaySectionView(port: AppPort, holding_slug: String, open_tab: Option<Callback<TodayOpen>>) -> Element {
     rsx! { TodayBodyView { port, holding_slug, open_tab } }
 }
@@ -38738,6 +43785,7 @@ fn FinanceAppBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 FinanceTab::Setup => rsx! { SetupSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
                 FinanceTab::Accounts => rsx! { AccountsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
                 FinanceTab::Today => rsx! { TodaySectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone(), open_tab: Some(open_tab) } },
+                FinanceTab::Hotels => rsx! { HotelsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
             }
         }
     }
@@ -39055,6 +44103,51 @@ mod review_tests {
     }
 
     #[test]
+    fn invoice_denial_matches_read_access() {
+        let mut denied = inv_detail("draft", 3, "receivable", "standalone");
+        denied.access = Access::none();
+        assert_eq!(
+            invoice_denied_note(&denied.access).as_deref(),
+            Some("Your role cannot view this invoice.")
+        );
+        denied.access = Access {
+            read: false,
+            write: true,
+            approve: false,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        };
+        assert_eq!(
+            invoice_denied_note(&denied.access).as_deref(),
+            Some("Your role cannot view this invoice.")
+        );
+        denied.access = viewer_access();
+        assert_eq!(invoice_denied_note(&denied.access), None);
+        denied.access = full_access();
+        assert_eq!(invoice_denied_note(&denied.access), None);
+    }
+
+    #[test]
+    fn invoice_detail_binds_to_requested_id_and_section_guard() {
+        let detail = inv_detail("draft", 3, "receivable", "standalone");
+        assert!(invoice_is(&detail, "inv1"));
+        assert!(invoice_is(&detail, "  inv1  "));
+        assert!(!invoice_is(&detail, "inv2"));
+        assert!(!invoice_is(&detail, ""));
+        assert!(!invoice_is(&detail, "   "));
+        let mut blank = detail.clone();
+        blank.invoice.id = String::new();
+        assert!(!invoice_is(&blank, "inv1"));
+        assert!(!invoice_is(&blank, ""));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        assert_eq!(record_section(Some("")), None);
+        assert_eq!(record_section(Some("Overview")), None);
+        assert_eq!(record_section(Some(" overview")), None);
+    }
+
+    #[test]
     fn tabs_have_unique_ids_and_round_trip() {
         let mut ids: Vec<&str> = FinanceTab::ALL.iter().map(|tab| tab.id()).collect();
         for tab in FinanceTab::ALL {
@@ -39124,7 +44217,65 @@ mod review_tests {
             accounts: Vec::new(),
             periods: Vec::new(),
             access: full_access(),
+            current_user_id: None,
         }
+    }
+
+    #[test]
+    fn book_decision_blocks_preparer_and_unknown_viewer() {
+        let rule = BookRule {
+            id: "rule-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            prepared_by: "preparer-1".to_owned(),
+            primary_chart_id: "chart-1".to_owned(),
+            secondary_chart_id: "chart-2".to_owned(),
+            primary_name: "Primary".to_owned(),
+            secondary_name: "Secondary".to_owned(),
+            effective_date: "2026-01-01".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+        };
+        let access = full_access();
+        assert!(can_decide_book(&rule, &access, Some("reviewer-1")));
+        assert_eq!(book_decide_note(&rule, &access, Some("reviewer-1")), None);
+        let draft =
+            build_book_decision(&rule, &access, Some("reviewer-1"), true, "Reviewed the opening.")
+                .expect("reviewer draft");
+        assert_eq!(draft.expected_version, 1);
+        assert!(!can_decide_book(&rule, &access, Some("preparer-1")));
+        let note =
+            book_decide_note(&rule, &access, Some("preparer-1")).expect("self-review note");
+        assert!(note.contains("self-review"), "{note}");
+        assert!(
+            build_book_decision(
+                &rule,
+                &access,
+                Some("preparer-1"),
+                true,
+                "Reviewed the opening."
+            )
+            .is_err()
+        );
+        assert!(
+            build_book_decision(
+                &rule,
+                &access,
+                Some("preparer-1"),
+                false,
+                "Reviewed the opening."
+            )
+            .is_err()
+        );
+        assert!(!can_decide_book(&rule, &access, None));
+        let note = book_decide_note(&rule, &access, None).expect("unknown-viewer note");
+        assert!(note.contains("identity"), "{note}");
+        assert!(
+            build_book_decision(&rule, &access, None, true, "Reviewed the opening.").is_err()
+        );
+        assert!(!can_decide_book(&rule, &viewer_access(), Some("reviewer-1")));
+        let mut approved = rule.clone();
+        approved.status = "approved".to_owned();
+        assert!(!can_decide_book(&approved, &access, Some("reviewer-1")));
     }
 
     #[test]
@@ -39289,6 +44440,55 @@ mod review_tests {
             "Create a chart of accounts first.".to_owned()
         )));
         assert!(!chartless(&FinanceError::Unauthorized));
+    }
+
+    #[test]
+    fn home_failure_prefers_sign_in_then_retryable_then_first() {
+        let denied = FinanceError::Forbidden("denied".to_owned());
+        let busy = FinanceError::Unavailable("busy".to_owned());
+        let signin = FinanceError::Unauthorized;
+        assert_eq!(home_failure(&[]), None);
+        assert_eq!(home_failure(&[None, None]), None);
+        assert_eq!(home_failure(&[Some(&denied)]), Some(denied.clone()));
+        assert_eq!(
+            home_failure(&[Some(&denied), Some(&busy)]),
+            Some(busy.clone())
+        );
+        assert_eq!(
+            home_failure(&[Some(&busy), Some(&signin)]),
+            Some(signin.clone())
+        );
+        assert_eq!(
+            home_failure(&[None, Some(&signin), Some(&busy)]),
+            Some(signin.clone())
+        );
+    }
+
+    #[test]
+    fn home_tile_quiet_suppresses_duplicate_error_caption() {
+        let busy = FinanceError::Unavailable("busy".to_owned());
+        let signin = FinanceError::Unauthorized;
+        let page = 3usize;
+        assert_eq!(
+            tile(View::Fail(&busy), true, |_: &usize| (0, false)),
+            ("!".to_owned(), String::new())
+        );
+        assert_eq!(
+            tile(View::Fail(&signin), true, |_: &usize| (0, false)),
+            ("!".to_owned(), String::new())
+        );
+        assert_eq!(
+            tile(View::Fail(&busy), false, |_: &usize| (0, false)),
+            ("!".to_owned(), "busy".to_owned())
+        );
+        assert_eq!(
+            tile(View::Ready(&page), true, |n: &usize| (*n, true)),
+            ("3".to_owned(), "First page · more available".to_owned())
+        );
+        assert_eq!(
+            tile(View::Wait, true, |_: &usize| (0, false)),
+            ("…".to_owned(), "Loading".to_owned())
+        );
     }
 
     #[test]
@@ -40196,6 +45396,8 @@ mod review_tests {
                 beneficiary_account: None,
             },
             instructions: Vec::new(),
+            return_date: None,
+            source_purchase: None,
             can_approve,
             can_pay: false,
             can_review_exception: can_approve,
@@ -40218,6 +45420,33 @@ mod review_tests {
         let mut bare = detail.refund.clone();
         bare.number = String::new();
         assert_eq!(refund_row(&bare).title, "rf1");
+    }
+
+    #[test]
+    fn refund_denied_note_hides_denied_refund_data() {
+        assert_eq!(refund_denied_note(&full_access()), None);
+        assert_eq!(refund_denied_note(&viewer_access()), None);
+        assert_eq!(
+            refund_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this refund.")
+        );
+        let write_only = Access {
+            read: false,
+            write: true,
+            approve: true,
+            pay: true,
+            role: Some("writer".to_owned()),
+        };
+        assert!(refund_denied_note(&write_only).is_some());
+        let denied = refund("pending", 2, Access::none(), true);
+        assert!(!can_approve_refund(&denied));
+        assert!(!can_prepare_refund(&payable_refund_with(Access::none())));
+    }
+
+    fn payable_refund_with(access: Access) -> RefundDetail {
+        let mut detail = refund("approved", 3, access, false);
+        detail.can_pay = true;
+        detail
     }
 
     #[test]
@@ -40820,6 +46049,19 @@ mod review_tests {
             access: full_access(),
         };
         assert_eq!(payment_rows(&page).len(), 1);
+        let (visible, note) = payment_list_rows(&page);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(note, None);
+        let denied_page = PaymentPage {
+            items: vec![detail.payment.clone()],
+            access: Access::none(),
+        };
+        let (visible, note) = payment_list_rows(&denied_page);
+        assert!(visible.is_empty());
+        assert_eq!(
+            note.as_deref(),
+            Some("Your role cannot view this payment.")
+        );
         let mut bare = detail.payment.clone();
         bare.number = String::new();
         assert_eq!(payment_row(&bare).title, "pay1");
@@ -41057,6 +46299,56 @@ mod review_tests {
             Some("user-9"),
         );
         assert!(!can_release_payment(&empty_creator));
+    }
+
+    #[test]
+    fn payment_denied_note_hides_denied_payment_data() {
+        assert_eq!(payment_denied_note(&full_access()), None);
+        assert_eq!(payment_denied_note(&viewer_access()), None);
+        assert_eq!(
+            payment_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this payment.")
+        );
+        let write_only = Access {
+            read: false,
+            write: true,
+            approve: true,
+            pay: true,
+            role: Some("writer".to_owned()),
+        };
+        assert!(payment_denied_note(&write_only).is_some());
+        let denied = payment(
+            "draft",
+            1,
+            Access::none(),
+            "creator",
+            None,
+            None,
+            Some("user-9"),
+        );
+        assert!(!can_approve_payment(&denied));
+        let denied_approved = payment(
+            "approved",
+            2,
+            write_only.clone(),
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
+        assert!(!can_release_payment(&denied_approved));
+        let mut receipt = payment(
+            "settled",
+            2,
+            write_only,
+            "creator",
+            Some("approver"),
+            Some("bank-1"),
+            Some("user-9"),
+        );
+        receipt.payment.kind = "receipt".to_owned();
+        receipt.journal_id = Some("journal-1".to_owned());
+        assert!(!can_issue_sales_receipt(&receipt));
     }
 
     #[test]
@@ -41645,7 +46937,108 @@ mod review_tests {
         assert_eq!(finance_tab("accruals"), Some(FinanceTab::Accruals));
         assert_eq!(FinanceTab::Accruals.id(), "accruals");
         assert_eq!(FinanceTab::Accruals.label(), "Accruals");
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
+    }
+
+    #[test]
+    fn accrual_run_denied_note_hides_denied_run_data() {
+        assert_eq!(accrual_run_denied_note(&full_access()), None);
+        assert_eq!(accrual_run_denied_note(&viewer_access()), None);
+        assert_eq!(
+            accrual_run_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this accrual run.")
+        );
+    }
+
+    #[test]
+    fn accrual_run_is_requires_exact_trimmed_id() {
+        let detail = AccrualRunDetail {
+            run: accrual_run("posted", 2, "preparer", 2),
+            schedule: None,
+            access: full_access(),
+            current_user_id: Some("user-9".to_owned()),
+        };
+        assert!(accrual_run_is(&detail, "run-1"));
+        assert!(accrual_run_is(&detail, " run-1 "));
+        assert!(!accrual_run_is(&detail, "sched-1"));
+        assert!(!accrual_run_is(&detail, ""));
+        assert!(!accrual_run_is(&detail, "  "));
+    }
+
+    #[test]
+    fn accrual_run_duplicate_note_is_distinct_from_not_found() {
+        assert_eq!(
+            accrual_run_duplicate_note(),
+            "Accrual run data is inconsistent and could not be shown."
+        );
+        assert!(!accrual_run_duplicate_note().contains("no longer exist"));
+    }
+
+    fn consolidation_elimination_detail_fixture() -> ConsolidationEliminationDetail {
+        let elimination = crate::port::ConsolidationElimination {
+            id: "elim-1".to_owned(),
+            run_id: "run-1".to_owned(),
+            source_transaction_id: "txn-1".to_owned(),
+            debit_account_id: "acct-debit".to_owned(),
+            credit_account_id: "acct-credit".to_owned(),
+            description: "Eliminate intercompany sale".to_owned(),
+            amount_minor: 25_000,
+            status: "posted".to_owned(),
+            version: 2,
+            approved_by: "approver-1".to_owned(),
+            posted_by: "poster-1".to_owned(),
+            consolidation_journal_id: "journal-1".to_owned(),
+        };
+        ConsolidationEliminationDetail {
+            run: crate::port::ConsolidationRun {
+                id: "run-1".to_owned(),
+                holding_id: "holding-1".to_owned(),
+                presentation_currency: "THB".to_owned(),
+                as_of_date: "2025-01-31".to_owned(),
+                status: "posted".to_owned(),
+                source_hash: "hash-1".to_owned(),
+                version: 1,
+                created_by: "creator-1".to_owned(),
+                reviewed_by: "reviewer-1".to_owned(),
+                approved_by: "approver-1".to_owned(),
+                published_by: "publisher-1".to_owned(),
+            },
+            eliminations: vec![elimination.clone()],
+            accounts: Vec::new(),
+            access: full_access(),
+            current_user_id: Some("user-9".to_owned()),
+            elimination,
+        }
+    }
+
+    #[test]
+    fn consolidation_elimination_denied_note_hides_denied_elimination_data() {
+        assert_eq!(consolidation_elimination_denied_note(&full_access()), None);
+        assert_eq!(consolidation_elimination_denied_note(&viewer_access()), None);
+        assert_eq!(
+            consolidation_elimination_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this consolidation elimination.")
+        );
+    }
+
+    #[test]
+    fn consolidation_elimination_is_requires_exact_trimmed_id() {
+        let detail = consolidation_elimination_detail_fixture();
+        assert!(consolidation_elimination_is(&detail, "elim-1"));
+        assert!(consolidation_elimination_is(&detail, " elim-1 "));
+        assert!(!consolidation_elimination_is(&detail, "elim-2"));
+        assert!(!consolidation_elimination_is(&detail, "run-1"));
+        assert!(!consolidation_elimination_is(&detail, ""));
+        assert!(!consolidation_elimination_is(&detail, "  "));
+    }
+
+    #[test]
+    fn consolidation_elimination_duplicate_note_is_distinct_from_not_found() {
+        assert_eq!(
+            consolidation_elimination_duplicate_note(),
+            "Consolidation elimination data is inconsistent and could not be shown."
+        );
+        assert!(!consolidation_elimination_duplicate_note().contains("no longer exist"));
     }
 
     fn year_closing(status: &str, version: i64, prepared_by: &str) -> YearClosing {
@@ -42129,6 +47522,48 @@ mod review_tests {
         assert!(confirm_profile_prepare(&prepared, &draft, &changed).is_err());
     }
 
+    #[test]
+    fn profile_prepare_denied_for_viewer_and_hidden_after_approval() {
+        let viewer = accounting_workspace(
+            accounting_profile("draft", 1, "user-1"),
+            viewer_access(),
+            Some("user-2"),
+        );
+        assert!(profile_prepare_shown(&viewer));
+        assert!(!profile_can_prepare(&viewer));
+        assert!(profile_write_note(&viewer.access).is_some());
+        assert!(build_profile_prepare(
+            &viewer,
+            "chart-1",
+            "1",
+            "2026-01-01",
+            "Thai NPAEs eligibility confirmed",
+            "Company accounting policies approved.",
+        )
+        .is_err());
+        assert!(!can_decide_profile(
+            &accounting_profile("draft", 1, "user-1"),
+            &viewer,
+            "approve"
+        ));
+        let approved_profile = accounting_profile("approved", 2, "user-1");
+        let approved = accounting_workspace(
+            approved_profile.clone(),
+            full_access(),
+            Some("user-2"),
+        );
+        assert!(!profile_prepare_shown(&approved));
+        assert!(!profile_can_prepare(&approved));
+        assert!(!can_decide_profile(&approved_profile, &approved, "approve"));
+        let ready = accounting_workspace(
+            accounting_profile("draft", 1, "user-1"),
+            full_access(),
+            Some("user-1"),
+        );
+        assert!(profile_prepare_shown(&ready));
+        assert!(profile_can_prepare(&ready));
+    }
+
     fn period_workspace(
         state: &str,
         access: Access,
@@ -42523,7 +47958,7 @@ mod review_tests {
         assert_eq!(FinanceTab::Engines.label(), "Calculations");
         assert_eq!(finance_tab("engines"), Some(FinanceTab::Engines));
         assert!(FinanceTab::ALL.contains(&FinanceTab::Engines));
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
     }
 
     fn asset_ref() -> AssetRef {
@@ -43454,7 +48889,7 @@ mod review_tests {
         assert_eq!(FinanceTab::FixedAssets.label(), "Fixed assets");
         assert_eq!(finance_tab("fixed-assets"), Some(FinanceTab::FixedAssets));
         assert!(FinanceTab::ALL.contains(&FinanceTab::FixedAssets));
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
         let page = FixedAssetPage {
             items: vec![fixed_asset("draft", 1), fixed_asset("in_service", 2)],
             access: full_access(),
@@ -44057,7 +49492,7 @@ mod review_tests {
         assert_eq!(FinanceTab::Instruments.label(), "Instruments");
         assert_eq!(finance_tab("instruments"), Some(FinanceTab::Instruments));
         assert!(FinanceTab::ALL.contains(&FinanceTab::Instruments));
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
         let ws = instrument_workspace(full_access(), Some("user-9"));
         let clauses = instrument_chart_options(&ws.accounts);
         assert_eq!(clauses.len(), 1);
@@ -44249,6 +49684,53 @@ mod review_tests {
         assert_eq!(tax_percent_bps("50").expect("bps"), 5000);
         assert_eq!(tax_percent_bps("50.25").expect("bps"), 5025);
         assert!(tax_percent_bps("100.01").is_err());
+    }
+
+    #[test]
+    fn tax_correction_pair_lines_match_legacy_review() {
+        let mut previous = tax_entry("approved", 1, "user-1");
+        previous.direction = "input".to_owned();
+        previous.deductible_minor = 7000;
+        previous.deductible_bps = 5025;
+        let mut replacement = tax_entry("prepared", 1, "user-2");
+        replacement.id = "entry-2".to_owned();
+        replacement.source_type = "credit_note".to_owned();
+        replacement.direction = "input".to_owned();
+        replacement.document_reference = "CN-1".to_owned();
+        replacement.tax_point_date = "2026-02-03".to_owned();
+        replacement.deductible_minor = 3500;
+        replacement.deductible_bps = 5050;
+        assert_eq!(tax_correction_entry_kind("invoice"), "Original document");
+        assert_eq!(
+            tax_correction_entry_kind("credit_note"),
+            "Return linked to original"
+        );
+        let lines = tax_correction_pair_lines(&previous, &replacement);
+        let labels: Vec<&str> = lines.iter().map(|line| line.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Document reference",
+                "Tax-point date",
+                "Claim month",
+                "VAT treatment",
+                "Taxable amount (THB)",
+                "VAT (THB)",
+                "Deductible input VAT (THB)",
+            ]
+        );
+        assert_eq!(lines[1].previous, "2026-02-01");
+        assert_eq!(lines[1].replacement, "2026-02-03");
+        assert!(lines[6].previous.ends_with("(50.25%)"), "{}", lines[6].previous);
+        assert!(
+            lines[6].replacement.ends_with("(50.5%)"),
+            "{}",
+            lines[6].replacement
+        );
+        replacement.direction = "output".to_owned();
+        assert_eq!(tax_correction_pair_lines(&previous, &replacement).len(), 6);
+        assert_eq!(tax_bps_percent(10000), "100");
+        assert_eq!(tax_bps_percent(-250), "-2.5");
     }
 
     #[test]
@@ -44629,7 +50111,7 @@ mod review_tests {
         assert_eq!(FinanceTab::TaxRegister.label(), "VAT register");
         assert_eq!(finance_tab("tax"), Some(FinanceTab::TaxRegister));
         assert!(FinanceTab::ALL.contains(&FinanceTab::TaxRegister));
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
         let mut ws = tax_workspace(full_access(), Some("user-9"));
         ws.entries = vec![tax_entry("prepared", 1, "user-1")];
         ws.candidates = vec![tax_candidate("inv-1", "receivable")];
@@ -44642,12 +50124,64 @@ mod review_tests {
     }
 
     #[test]
+    fn tax_package_record_denied_and_id_gating() {
+        let detail = TaxPackageDetail {
+            package: tax_package("prepared", 1, "user-1"),
+            result: crate::port::TaxResultFacts {
+                output_vat_minor: 0,
+                input_vat_minor: 0,
+                deductible_input_minor: 0,
+                disallowed_input_minor: 0,
+                net_minor: 0,
+                payable_minor: 0,
+                credit_minor: 0,
+            },
+            register: Vec::new(),
+            events: Vec::new(),
+            current_register_matches: true,
+            pending_corrections: 0,
+            access: Access::none(),
+            viewer_id: None,
+        };
+        assert!(tax_package_is(&detail, "pkg-1"));
+        assert!(tax_package_is(&detail, " pkg-1 "));
+        assert!(!tax_package_is(&detail, "pkg-2"));
+        assert!(!tax_package_is(&detail, ""));
+        assert_eq!(
+            tax_package_denied_note(&detail.access).as_deref(),
+            Some("Your role cannot view this tax package.")
+        );
+        assert_eq!(tax_package_denied_note(&viewer_access()), None);
+        assert_eq!(tax_package_denied_note(&full_access()), None);
+    }
+
+    #[test]
+    fn tax_correction_record_denied_and_id_gating() {
+        let detail = TaxCorrectionDetail {
+            correction: tax_correction("prepared", 1, "user-1"),
+            entries: Vec::new(),
+            access: Access::none(),
+            viewer_id: None,
+        };
+        assert!(tax_correction_is(&detail, "corr-1"));
+        assert!(tax_correction_is(&detail, " corr-1 "));
+        assert!(!tax_correction_is(&detail, "corr-2"));
+        assert!(!tax_correction_is(&detail, ""));
+        assert_eq!(
+            tax_correction_denied_note(&detail.access).as_deref(),
+            Some("Your role cannot view this VAT correction.")
+        );
+        assert_eq!(tax_correction_denied_note(&viewer_access()), None);
+        assert_eq!(tax_correction_denied_note(&full_access()), None);
+    }
+
+    #[test]
     fn reports_tab_round_trips() {
         assert_eq!(FinanceTab::Reports.id(), "reports");
         assert_eq!(FinanceTab::Reports.label(), "Reports");
         assert_eq!(finance_tab("reports"), Some(FinanceTab::Reports));
         assert!(FinanceTab::ALL.contains(&FinanceTab::Reports));
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
         let report = FinancialReport {
             start_date: Some("2026-01-01".to_owned()),
             end_date: Some("2026-01-31".to_owned()),
@@ -44666,6 +50200,7 @@ mod review_tests {
                 net_profit: "50.00".to_owned(),
             },
             trial_balance: vec![TrialBalanceRow {
+                id: "1000".to_owned(),
                 code: "1000".to_owned(),
                 name: "Cash".to_owned(),
                 category: "asset".to_owned(),
@@ -44689,7 +50224,7 @@ mod review_tests {
         assert_eq!(FinanceTab::Setup.label(), "Setup");
         assert_eq!(finance_tab("setup"), Some(FinanceTab::Setup));
         assert!(FinanceTab::ALL.contains(&FinanceTab::Setup));
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
     }
 
     #[test]
@@ -44742,12 +50277,76 @@ mod review_tests {
     }
 
     #[test]
+    fn setup_checklist_denied_and_starter_notes() {
+        let denied = Access::none();
+        assert_eq!(
+            setup_denied_note(&denied).as_deref(),
+            Some("Your role cannot view finance setup.")
+        );
+        assert!(!setup_visible(None));
+        assert!(!setup_visible(Some(&denied)));
+        let reader = Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: None,
+        };
+        assert_eq!(setup_denied_note(&reader), None);
+        assert!(setup_visible(Some(&reader)));
+        assert_eq!(setup_starter_note(Some(&[]), &reader, true), None);
+        let writer = Access {
+            read: true,
+            write: true,
+            approve: false,
+            pay: false,
+            role: None,
+        };
+        assert_eq!(setup_denied_note(&writer), None);
+        assert!(setup_visible(Some(&writer)));
+        assert_eq!(
+            setup_starter_note(Some(&[]), &writer, true).as_deref(),
+            Some(SETUP_STARTER_UNAVAILABLE)
+        );
+        assert_eq!(setup_starter_note(Some(&[]), &writer, false), None);
+        assert!(setup_holding_scope("acme"));
+        assert!(!setup_holding_scope(""));
+        assert!(!setup_holding_scope("  "));
+        assert_eq!(
+            setup_starter_note(Some(&[]), &writer, setup_holding_scope(" acme ")).as_deref(),
+            Some(SETUP_STARTER_UNAVAILABLE)
+        );
+        assert_eq!(
+            setup_starter_note(Some(&[]), &writer, setup_holding_scope("  ")),
+            None
+        );
+        let write_only = Access {
+            read: false,
+            write: true,
+            approve: false,
+            pay: false,
+            role: None,
+        };
+        assert!(setup_denied_note(&write_only).is_some());
+        assert!(!setup_visible(Some(&write_only)));
+        assert_eq!(setup_starter_note(Some(&[]), &write_only, true), None);
+        let charts = vec![ChartRef {
+            id: "chart-1".to_owned(),
+            name: "Main chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            status: "active".to_owned(),
+        }];
+        assert_eq!(setup_starter_note(Some(&charts), &writer, true), None);
+        assert_eq!(setup_starter_note(None, &writer, true), None);
+    }
+
+    #[test]
     fn today_tab_round_trips() {
         assert_eq!(FinanceTab::Today.id(), "today");
         assert_eq!(FinanceTab::Today.label(), "Today");
         assert_eq!(finance_tab("today"), Some(FinanceTab::Today));
         assert!(FinanceTab::ALL.contains(&FinanceTab::Today));
-        assert_eq!(FinanceTab::ALL.len(), 26);
+        assert_eq!(FinanceTab::ALL.len(), 27);
         let today = Today {
             can_approve: true,
             can_pay: false,
@@ -44797,6 +50396,44 @@ mod review_tests {
             })
         );
         assert_eq!(today_add_document(&today(false)), None);
+    }
+
+    #[test]
+    fn today_team_rows_keep_team_and_setup_only() {
+        let item = |id: &str, queue: &str, relationships: &[&str], category: Option<&str>| {
+            TodayTeamItem {
+                id: id.to_owned(),
+                kind: "invoice".to_owned(),
+                queue: queue.to_owned(),
+                can_act: None,
+                action_kind: None,
+                relationships: relationships.iter().map(|value| value.to_string()).collect(),
+                updated_at: 1,
+                source_id: None,
+                href: "finance/invoices/inv-1".to_owned(),
+                category: category.map(str::to_owned),
+                setup_reason: None,
+            }
+        };
+        let team = TodayTeam {
+            items: vec![
+                item("inv-1", "todo", &["team"], None),
+                item("j-1", "waiting", &[], Some("setup")),
+                item("inv-2", "completed", &["team"], None),
+                item("inv-3", "todo", &["assigned"], None),
+            ],
+            unavailable_sources: Vec::new(),
+        };
+        let rows = today_team_rows(&team);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "invoice inv-1");
+        assert_eq!(rows[1].title, "invoice j-1");
+        assert_eq!(today_team_unavailable_line(&team), None);
+        let partial = TodayTeam {
+            items: Vec::new(),
+            unavailable_sources: vec!["bank".to_owned()],
+        };
+        assert!(today_team_unavailable_line(&partial).is_some());
     }
 
     #[test]
@@ -44980,6 +50617,68 @@ mod review_tests {
         assert!(TodayFilter::InvoiceReceivableOpen
             .line()
             .is_some_and(|line| line.contains("does not separate receivable")));
+    }
+
+    #[test]
+    fn finance_area_sections_open_area_defaults() {
+        let item = |href: &str| TodayAttention {
+            id: "x".to_owned(),
+            label: "x".to_owned(),
+            description: String::new(),
+            count: 1,
+            amount_minor: None,
+            currency: None,
+            amounts: Vec::new(),
+            href: href.to_owned(),
+            tone: "urgent".to_owned(),
+        };
+        let open = |tab: FinanceTab| {
+            Some(TodayOpen {
+                tab,
+                filter: TodayFilter::All,
+                create: false,
+            })
+        };
+        assert_eq!(today_open(&item("finance")), open(FinanceTab::Home));
+        assert_eq!(today_open(&item("/finance")), open(FinanceTab::Home));
+        assert_eq!(
+            today_open(&item("finance/accounting")),
+            open(FinanceTab::Journals)
+        );
+        assert_eq!(
+            today_open(&item("finance/cash")),
+            open(FinanceTab::Payments)
+        );
+        assert_eq!(
+            today_open(&item("finance/documents")),
+            open(FinanceTab::Sales)
+        );
+        assert_eq!(today_open(&item("finance/setup")), open(FinanceTab::Setup));
+        assert_eq!(
+            today_open(&item("finance/accounting?status=draft")),
+            Some(TodayOpen {
+                tab: FinanceTab::Journals,
+                filter: TodayFilter::JournalDraft,
+                create: false,
+            })
+        );
+        for href in [
+            "finance/accounting?status=posted",
+            "finance/cash?status=draft",
+            "finance/documents?new=1",
+            "finance/setup?tab=books",
+            "finance?tab=setup",
+            "finance/accounting/extra",
+            "finance/cash/",
+            "finance/documents#top",
+            "finance/setup/extra?x=1",
+            "//finance/cash",
+            "finance/today",
+            "finance/reports",
+        ] {
+            assert_eq!(today_open(&item(href)), None, "{href}");
+            assert_eq!(today_tab(&item(href)), None, "{href}");
+        }
     }
 
     #[test]
@@ -47036,6 +52735,9 @@ fn BankMatchProposeForm(
                     if let Some((failed_key, error)) = &failed_now {
                         if failed_key == &current.key {
                             p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                            if uncertain {
+                                p { class: "fin-muted", "{uncertain_bank_automation_line(&current.key)}" }
+                            }
                             div { class: "fin-void-actions",
                                 button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
                             }
@@ -47305,6 +53007,9 @@ fn BankMatchDecideForm(
                     if let Some((failed_key, error)) = &failed_now {
                         if failed_key == &current.key {
                             p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                            if uncertain {
+                                p { class: "fin-muted", "{uncertain_bank_automation_line(&current.key)}" }
+                            }
                             div { class: "fin-void-actions",
                                 button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
                             }
@@ -47324,6 +53029,13 @@ fn BankMatchGroupView(
     viewer_id: Option<String>,
     done: Callback<()>,
 ) -> Element {
+    if let Some(note) = bank_automation_denied_note(&access) {
+        return rsx! {
+            section { class: "fin-card", aria_label: "Bank match group",
+                p { class: "fin-error", role: "alert", "{note}" }
+            }
+        };
+    }
     let reason = group
         .reason
         .clone()
@@ -47451,6 +53163,10 @@ fn BankAutomationView(port: Arc<dyn FinancePort>) -> Element {
         View::Wait => (None, None),
     };
     let waiting = (*got).is_none();
+    let denied_note = data
+        .as_ref()
+        .and_then(|ws| bank_automation_denied_note(&ws.access));
+    let visible = data.as_ref().filter(|ws| ws.access.read);
     let charts_got = charts_res.read();
     let charts_now = match view((*charts_got).as_ref()) {
         View::Ready(list) => list.clone(),
@@ -47474,29 +53190,36 @@ fn BankAutomationView(port: Arc<dyn FinancePort>) -> Element {
         if let Some(error) = &error {
             { fail_block(error, retry) }
         }
-        section { class: "fin-card", aria_label: "Bank automation scope",
-            h2 { class: "fin-h2", "CSV mappings and match review" }
-            p { class: "fin-muted", "Reuse your bank CSV columns. Amount and date suggestions prepare a proposal for independent review. Matching leaves the posted ledger amounts intact." }
-            if let Some(ws) = &data {
-                p { class: "fin-muted", "{held_bank_automation_line(ws)}" }
-            }
-            label { class: "fin-label", r#for: "fin-bank-auto-chart", "Chart" }
-            select { id: "fin-bank-auto-chart", class: "fin-select", value: "{chart_now}",
-                onchange: move |event| chart_sel.set(event.value()),
-                for chart in charts_now.clone() {
-                    option { key: "{chart.id}", value: "{chart.id}", "{chart.id}" }
-                }
-            }
-            label { class: "fin-label", r#for: "fin-bank-auto-q", "Search bank movements" }
-            input { id: "fin-bank-auto-q", class: "fin-input", value: "{q_now}", oninput: move |event| q_in.set(event.value()) }
-            label { class: "fin-label", r#for: "fin-bank-auto-cashq", "Search posted cash lines" }
-            input { id: "fin-bank-auto-cashq", class: "fin-input", value: "{cash_q_now}", oninput: move |event| cash_q_in.set(event.value()) }
-            div { class: "fin-void-actions",
-                button { class: "fin-btn fin-btn-ghost", onclick: move |_| load_cb.call(()), "Load bank automation" }
-                button { class: "fin-btn fin-btn-ghost", onclick: move |_| clear_cb.call(()), "Clear selections" }
+        if let Some(note) = &denied_note {
+            section { class: "fin-card", aria_label: "Bank automation",
+                p { class: "fin-error", role: "alert", "{note}" }
             }
         }
-        if let Some(ws) = &data {
+        if bank_automation_scope_visible(&denied_note, error.as_ref(), waiting) {
+            section { class: "fin-card", aria_label: "Bank automation scope",
+                h2 { class: "fin-h2", "CSV mappings and match review" }
+                p { class: "fin-muted", "Reuse your bank CSV columns. Amount and date suggestions prepare a proposal for independent review. Matching leaves the posted ledger amounts intact." }
+                if let Some(ws) = visible {
+                    p { class: "fin-muted", "{held_bank_automation_line(ws)}" }
+                }
+                label { class: "fin-label", r#for: "fin-bank-auto-chart", "Chart" }
+                select { id: "fin-bank-auto-chart", class: "fin-select", value: "{chart_now}",
+                    onchange: move |event| chart_sel.set(event.value()),
+                    for chart in charts_now.clone() {
+                        option { key: "{chart.id}", value: "{chart.id}", "{chart.id}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-bank-auto-q", "Search bank movements" }
+                input { id: "fin-bank-auto-q", class: "fin-input", value: "{q_now}", oninput: move |event| q_in.set(event.value()) }
+                label { class: "fin-label", r#for: "fin-bank-auto-cashq", "Search posted cash lines" }
+                input { id: "fin-bank-auto-cashq", class: "fin-input", value: "{cash_q_now}", oninput: move |event| cash_q_in.set(event.value()) }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| load_cb.call(()), "Load bank automation" }
+                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| clear_cb.call(()), "Clear selections" }
+                }
+            }
+        }
+        if let Some(ws) = visible {
             { BankCsvMappingForm(port.clone(), ws.access.clone(), done) }
             { BankCsvImportForm(port.clone(), ws.clone(), accounts_now.clone(), done) }
             section { class: "fin-card", aria_label: "Bank match suggestions",
@@ -47669,45 +53392,53 @@ fn BankMatchGroupRecordBodyView(port: AppPort, holding_slug: String, id: String)
 #[allow(non_snake_case)]
 fn BankMatchGroupRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
-    let workspace_res = use_resource(move || {
+    let want = id.clone();
+    let record_res = use_resource(move || {
         let p = first.clone();
-        async move {
-            p.get_bank_automation_workspace(None, None, None, None, None, None)
-                .await
-        }
+        let want = want.clone();
+        async move { p.get_bank_match_group_record(&want).await }
     });
     let retry = Callback::new(move |_: ()| {
-        let mut r = workspace_res;
+        let mut r = record_res;
         r.restart();
     });
     let done = Callback::new(move |_: ()| {
-        let mut r = workspace_res;
+        let mut r = record_res;
         r.restart();
     });
-    let got = workspace_res.read();
+    let got = record_res.read();
     match view((*got).as_ref()) {
-        View::Ready(ws) => match ws.groups.iter().find(|group| group.id == id) {
-            Some(group) => rsx! {
-                div { class: "fin-root",
-                    style { "{CSS}" }
-                    { head("Bank match group", &holding_slug) }
-                    { BankMatchGroupView(port.clone(), group.clone(), ws.access.clone(), ws.viewer_id.clone(), done) }
-                }
-            },
-            None => rsx! {
+        View::Ready(record) => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                { head("Bank match group", &holding_slug) }
+                { BankMatchGroupView(port.clone(), record.group.clone(), record.access.clone(), record.viewer_id.clone(), done) }
+            }
+        },
+        View::Fail(error) => match error {
+            FinanceError::NotFound => rsx! {
                 div { class: "fin-root",
                     style { "{CSS}" }
                     { head("Bank match group", &holding_slug) }
                     { not_found("Bank match group not found") }
                 }
             },
-        },
-        View::Fail(error) => rsx! {
-            div { class: "fin-root",
-                style { "{CSS}" }
-                { head("Bank match group", &holding_slug) }
-                { fail_block(error, retry) }
-            }
+            FinanceError::Forbidden(_) => rsx! {
+                div { class: "fin-root",
+                    style { "{CSS}" }
+                    { head("Bank match group", &holding_slug) }
+                    section { class: "fin-card", aria_label: "Bank match group",
+                        p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                    }
+                }
+            },
+            _ => rsx! {
+                div { class: "fin-root",
+                    style { "{CSS}" }
+                    { head("Bank match group", &holding_slug) }
+                    { fail_block(error, retry) }
+                }
+            },
         },
         View::Wait => rsx! {
             div { class: "fin-root",
@@ -48039,6 +53770,94 @@ fn CollectionCaseRecordBody(
     }
 }
 
+pub fn forecast_source_ids(forecast: &CashForecast, id: &str) -> Option<Vec<String>> {
+    if !forecast.months.iter().any(|month| month.month == id) {
+        return None;
+    }
+    Some(
+        forecast
+            .months
+            .iter()
+            .filter(|month| month.month.as_str() <= id)
+            .flat_map(|month| month.invoice_ids.iter().cloned())
+            .collect(),
+    )
+}
+
+pub fn forecast_source_page(ids: &[String], page: usize) -> (Vec<String>, usize, bool) {
+    let page = page.max(1);
+    let page_ids = ids
+        .iter()
+        .skip(page.saturating_sub(1).saturating_mul(30))
+        .take(30)
+        .cloned()
+        .collect();
+    let has_next = ids.len() > page.saturating_mul(30);
+    (page_ids, page, has_next)
+}
+
+pub fn forecast_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this cash forecast.".to_owned())
+    }
+}
+
+pub fn forecast_invoice_row(id: &str, detail: Option<&InvoiceDetail>) -> String {
+    match detail {
+        Some(detail)
+            if invoice_is(detail, id) && invoice_denied_note(&detail.access).is_none() =>
+        {
+            let row = invoice_row(&detail.invoice);
+            format!("{} · {} · {}", row.title, row.sub, row.amount)
+        }
+        _ => id.to_string(),
+    }
+}
+
+pub const FORECAST_MONTH_HEADING: &str = "Invoices through this month";
+
+pub const FORECAST_MONTH_EMPTY: &str = "No invoices fall through this month.";
+
+pub async fn forecast_invoice_details(
+    port: &dyn FinancePort,
+    chart_id: &str,
+    as_of: Option<&str>,
+    month_id: &str,
+    page: usize,
+    require_read: bool,
+) -> Result<Vec<(String, Option<InvoiceDetail>)>, FinanceError> {
+    let chart_id = chart_id.trim();
+    if chart_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let as_of = match as_of {
+        Some(value) => {
+            let value = value.trim();
+            if value.is_empty() {
+                return Ok(Vec::new());
+            }
+            Some(value)
+        }
+        None => None,
+    };
+    let forecast = port.get_cash_forecast(chart_id, as_of).await?;
+    if require_read && !forecast.access.read {
+        return Ok(Vec::new());
+    }
+    let Some(ids) = forecast_source_ids(&forecast, month_id) else {
+        return Ok(Vec::new());
+    };
+    let (page_ids, _, _) = forecast_source_page(&ids, page);
+    let mut out = Vec::new();
+    for invoice_id in &page_ids {
+        let detail = port.get_invoice_detail(invoice_id).await.ok().flatten();
+        out.push((invoice_id.clone(), detail));
+    }
+    Ok(out)
+}
+
 #[allow(non_snake_case)]
 pub fn CashForecastRecord(
     port: Arc<dyn FinancePort>,
@@ -48065,6 +53884,7 @@ fn CashForecastRecordBody(
     id: String,
 ) -> Element {
     let mut chart_sel = use_signal(String::new);
+    let mut page_in = use_signal(|| 1usize);
     let first = port.clone();
     let charts_res = use_resource(move || {
         let p = first.clone();
@@ -48082,6 +53902,8 @@ fn CashForecastRecordBody(
         }
     });
     let chart_sig = chart_sel;
+    let page_sig = page_in;
+    let detail_month = id.clone();
     let second = port.clone();
     let forecast_res = use_resource(move || {
         let p = second.clone();
@@ -48094,17 +53916,45 @@ fn CashForecastRecordBody(
             }
         }
     });
+    let third = port.clone();
+    let details_res = use_resource(move || {
+        let p = third.clone();
+        let detail_month = detail_month.clone();
+        async move {
+            let page = page_sig.read().clone();
+            let chart = chart_sig.read().clone();
+            forecast_invoice_details(&*p, &chart, None, &detail_month, page, false).await
+        }
+    });
     let retry = Callback::new(move |_: ()| {
         let mut f = forecast_res;
         f.restart();
         let mut c = charts_res;
         c.restart();
+        let mut d = details_res;
+        d.restart();
     });
     let forecast_got = forecast_res.read();
     match view((*forecast_got).as_ref()) {
         View::Ready(maybe) => match maybe.clone() {
             Some(forecast) => match forecast.months.iter().find(|month| month.month == id) {
-                Some(month) => rsx! {
+                Some(month) => {
+                    let source_ids = forecast_source_ids(&forecast, &month.month).unwrap_or_default();
+                    let (page_ids, page_now, has_next) =
+                        forecast_source_page(&source_ids, page_in.read().clone());
+                    let details_got = details_res.read();
+                    match forecast_denied_note(&forecast.access) {
+                        Some(note) => rsx! {
+                        div { class: "fin-root",
+                            style { "{CSS}" }
+                            { head("Cash forecast", &holding_slug) }
+                            section { class: "fin-card", aria_label: "Forecast month",
+                                h2 { class: "fin-h2", "{month.month}" }
+                                p { class: "fin-error", role: "alert", "{note}" }
+                            }
+                        }
+                        },
+                        None => rsx! {
                     div { class: "fin-root",
                         style { "{CSS}" }
                         { head("Cash forecast", &holding_slug) }
@@ -48112,14 +53962,45 @@ fn CashForecastRecordBody(
                             h2 { class: "fin-h2", "{month.month}" }
                             p { class: "fin-muted", "Movement {month.movement} · closing {month.closing} {forecast.currency}" }
                             p { class: "fin-muted", "Chart {forecast.chart_id} · as of {forecast.as_of} · opening {forecast.opening} · {forecast.basis}" }
-                            h3 { class: "fin-h2", "Invoices in this month" }
-                            if month.invoice_ids.is_empty() {
-                                p { class: "fin-muted", "No invoices fall in this month." }
+                            h3 { class: "fin-h2", "{FORECAST_MONTH_HEADING}" }
+                            if source_ids.is_empty() {
+                                p { class: "fin-muted", "{FORECAST_MONTH_EMPTY}" }
                             }
-                            for invoice_id in month.invoice_ids.clone() {
-                                p { class: "fin-muted", key: "{invoice_id}", "{invoice_id}" }
+                            if !source_ids.is_empty() {
+                                p { class: "fin-muted", "Page {page_now}" }
+                            }
+                            match view((*details_got).as_ref()) {
+                                View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                                View::Fail(_) => rsx! {
+                                    for invoice_id in &page_ids {
+                                        p { class: "fin-muted", key: "{invoice_id}", "{invoice_id}" }
+                                    }
+                                },
+                                View::Ready(rows) => rsx! {
+                                    for row in rows.clone() {
+                                        p { class: "fin-muted", key: "{row.0}", "{forecast_invoice_row(&row.0, row.1.as_ref())}" }
+                                    }
+                                },
+                            }
+                            div { class: "fin-void-actions",
+                                if page_now > 1 {
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        onclick: move |_| { page_in.set(page_now.saturating_sub(1)); let mut d = details_res; d.restart(); },
+                                        "Earlier invoices"
+                                    }
+                                }
+                                if has_next {
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        onclick: move |_| { page_in.set(page_now.saturating_add(1)); let mut d = details_res; d.restart(); },
+                                        "More invoices"
+                                    }
+                                }
                             }
                         }
+                    }
+                        },
                     }
                 },
                 None => not_found("Cash forecast month"),
@@ -48140,6 +54021,738 @@ fn CashForecastRecordBody(
                 p { class: "fin-muted", "Loading…" }
             }
         },
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CashForecastRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Cash forecast", &holding_slug)}
+                section { class: "fin-card", aria_label: "Cash forecast record",
+                    {not_found("Cash forecast month")}
+                }
+            }
+        }
+    } else {
+        CashForecastRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CashForecastRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    CashForecastRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn CashForecastRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Cash forecast", &holding_slug)}
+                section { class: "fin-card", aria_label: "Cash forecast record",
+                    {not_found("Cash forecast month")}
+                }
+            }
+        }
+    } else {
+        CashForecastRecordPane(port, holding_slug, id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ForecastLink {
+    Records,
+    Linked(String, String),
+    Invalid,
+}
+
+fn forecast_link(chart_id: &Option<String>, as_of: &Option<String>) -> ForecastLink {
+    match (chart_id, as_of) {
+        (None, None) => ForecastLink::Records,
+        (Some(chart), Some(as_of)) => {
+            let chart = chart.trim();
+            let as_of = as_of.trim();
+            if chart.is_empty() || as_of.is_empty() {
+                ForecastLink::Invalid
+            } else {
+                ForecastLink::Linked(chart.to_owned(), as_of.to_owned())
+            }
+        }
+        _ => ForecastLink::Invalid,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CashForecastLinkedRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    chart_id: Option<String>,
+    as_of: Option<String>,
+) -> Element {
+    match forecast_link(&chart_id, &as_of) {
+        ForecastLink::Records => CashForecastRecord(port, holding_slug, id),
+        ForecastLink::Invalid => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Cash forecast", &holding_slug)}
+                section { class: "fin-card", aria_label: "Cash forecast",
+                    h2 { class: "fin-h2", "Cash forecast" }
+                    p { class: "fin-muted", "This forecast link is unavailable." }
+                }
+            }
+        },
+        ForecastLink::Linked(chart_id, as_of) => {
+            let key = format!("{}\u{1f}{}\u{1f}{}", id, chart_id, as_of);
+            let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &key);
+            rsx! {
+                div { key: "{scope}",
+                    CashForecastLinkedRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id, chart_id: chart_id, as_of: as_of }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CashForecastLinkedRecordBodyView(
+    port: AppPort,
+    holding_slug: String,
+    id: String,
+    chart_id: String,
+    as_of: String,
+) -> Element {
+    CashForecastLinkedRecordBody(port.0, holding_slug, id, chart_id, as_of)
+}
+
+#[allow(non_snake_case)]
+fn CashForecastLinkedRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    chart_id: String,
+    as_of: String,
+) -> Element {
+    let mut page_in = use_signal(|| 1usize);
+    let first = port.clone();
+    let chart_src = chart_id.clone();
+    let as_of_src = as_of.clone();
+    let forecast_res = use_resource(move || {
+        let p = first.clone();
+        let chart_id = chart_src.clone();
+        let as_of = as_of_src.clone();
+        async move { p.get_cash_forecast(&chart_id, Some(&as_of)).await }
+    });
+    let second = port.clone();
+    let chart_det = chart_id.clone();
+    let as_of_det = as_of.clone();
+    let detail_month = id.clone();
+    let page_sig = page_in;
+    let details_res = use_resource(move || {
+        let p = second.clone();
+        let chart_id = chart_det.clone();
+        let as_of = as_of_det.clone();
+        let detail_month = detail_month.clone();
+        async move {
+            let page = page_sig.read().clone();
+            forecast_invoice_details(&*p, &chart_id, Some(&as_of), &detail_month, page, true).await
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut f = forecast_res;
+        f.restart();
+        let mut d = details_res;
+        d.restart();
+    });
+    let forecast_got = forecast_res.read();
+    match view((*forecast_got).as_ref()) {
+        View::Ready(forecast) => match forecast.months.iter().find(|month| month.month == id) {
+            Some(month) => {
+                let source_ids = forecast_source_ids(forecast, &month.month).unwrap_or_default();
+                let (page_ids, page_now, has_next) =
+                    forecast_source_page(&source_ids, page_in.read().clone());
+                let details_got = details_res.read();
+                match forecast_denied_note(&forecast.access) {
+                    Some(note) => rsx! {
+                        div { class: "fin-root",
+                            style { "{CSS}" }
+                            { head("Cash forecast", &holding_slug) }
+                            section { class: "fin-card", aria_label: "Forecast month",
+                                h2 { class: "fin-h2", "{month.month}" }
+                                p { class: "fin-error", role: "alert", "{note}" }
+                            }
+                        }
+                    },
+                    None => rsx! {
+                        div { class: "fin-root",
+                            style { "{CSS}" }
+                            { head("Cash forecast", &holding_slug) }
+                            section { class: "fin-card", aria_label: "Forecast month",
+                                h2 { class: "fin-h2", "{month.month}" }
+                                p { class: "fin-muted", "Movement {month.movement} · closing {month.closing} {forecast.currency}" }
+                                p { class: "fin-muted", "Chart {forecast.chart_id} · as of {forecast.as_of} · opening {forecast.opening} · {forecast.basis}" }
+                                h3 { class: "fin-h2", "{FORECAST_MONTH_HEADING}" }
+                                if source_ids.is_empty() {
+                                    p { class: "fin-muted", "{FORECAST_MONTH_EMPTY}" }
+                                }
+                                if !source_ids.is_empty() {
+                                    p { class: "fin-muted", "Page {page_now}" }
+                                }
+                                match view((*details_got).as_ref()) {
+                                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                                    View::Fail(_) => rsx! {
+                                        for invoice_id in &page_ids {
+                                            p { class: "fin-muted", key: "{invoice_id}", "{invoice_id}" }
+                                        }
+                                    },
+                                    View::Ready(rows) => rsx! {
+                                        for row in rows.clone() {
+                                            p { class: "fin-muted", key: "{row.0}", "{forecast_invoice_row(&row.0, row.1.as_ref())}" }
+                                        }
+                                    },
+                                }
+                                div { class: "fin-void-actions",
+                                    if page_now > 1 {
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| { page_in.set(page_now.saturating_sub(1)); let mut d = details_res; d.restart(); },
+                                            "Earlier invoices"
+                                        }
+                                    }
+                                    if has_next {
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| { page_in.set(page_now.saturating_add(1)); let mut d = details_res; d.restart(); },
+                                            "More invoices"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            None => not_found("Cash forecast month"),
+        },
+        View::Fail(error) => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                { head("Cash forecast", &holding_slug) }
+                { fail_block(error, retry) }
+            }
+        },
+        View::Wait => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                { head("Cash forecast", &holding_slug) }
+                p { class: "fin-muted", "Loading…" }
+            }
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CashForecastLinkedRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    chart_id: Option<String>,
+    as_of: Option<String>,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Cash forecast", &holding_slug)}
+                section { class: "fin-card", aria_label: "Cash forecast record",
+                    {not_found("Cash forecast month")}
+                }
+            }
+        }
+    } else {
+        CashForecastLinkedRecord(port, holding_slug, id, chart_id, as_of)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CashForecastLinkedRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    chart_id: Option<String>,
+    as_of: Option<String>,
+) -> Element {
+    CashForecastLinkedRecord(port, holding_slug, id, chart_id, as_of)
+}
+
+#[allow(non_snake_case)]
+pub fn CashForecastLinkedRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    chart_id: Option<String>,
+    as_of: Option<String>,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Cash forecast", &holding_slug)}
+                section { class: "fin-card", aria_label: "Cash forecast record",
+                    {not_found("Cash forecast month")}
+                }
+            }
+        }
+    } else {
+        CashForecastLinkedRecordPane(port, holding_slug, id, chart_id, as_of)
+    }
+}
+
+#[cfg(test)]
+mod exit_next_map_record_tests {
+    use super::*;
+
+    #[test]
+    fn group_acquisition_denial_matches_read_access_and_id_trim() {
+        let mut denied = Access::none();
+        assert_eq!(
+            group_acquisition_denied_note(&denied).as_deref(),
+            Some("Your role cannot view acquisition evidence.")
+        );
+        denied.read = true;
+        assert_eq!(group_acquisition_denied_note(&denied), None);
+        assert_eq!(group_acquisition_id(" acq-1 "), Some("acq-1"));
+        assert_eq!(group_acquisition_id("  "), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn group_pair_denial_matches_read_access_and_id_trim() {
+        let mut denied = Access::none();
+        assert_eq!(
+            group_pair_denied_note(&denied).as_deref(),
+            Some("Your role cannot view paired company documents.")
+        );
+        denied.read = true;
+        assert_eq!(group_pair_denied_note(&denied), None);
+        assert!(GROUP_PAIR_UNAVAILABLE.contains("Nothing was loaded"));
+        assert_eq!(group_pair_id(" pair-1 "), Some("pair-1"));
+        assert_eq!(group_pair_id(""), None);
+        assert_eq!(group_pair_id("  "), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn forecast_source_ids_are_cumulative_through_the_selected_month() {
+        let forecast = CashForecast {
+            chart_id: "chart-1".to_owned(),
+            as_of: "2026-03-31".to_owned(),
+            currency: "THB".to_owned(),
+            opening: "0.00".to_owned(),
+            basis: "100-day".to_owned(),
+            months: vec![
+                CashForecastMonth {
+                    month: "2026-01".to_owned(),
+                    movement: "1.00".to_owned(),
+                    closing: "1.00".to_owned(),
+                    invoice_ids: vec!["inv-1".to_owned()],
+                },
+                CashForecastMonth {
+                    month: "2026-02".to_owned(),
+                    movement: "2.00".to_owned(),
+                    closing: "3.00".to_owned(),
+                    invoice_ids: vec!["inv-2".to_owned(), "inv-3".to_owned()],
+                },
+                CashForecastMonth {
+                    month: "2026-03".to_owned(),
+                    movement: "4.00".to_owned(),
+                    closing: "7.00".to_owned(),
+                    invoice_ids: vec!["inv-4".to_owned()],
+                },
+            ],
+            access: Access::none(),
+        };
+        assert_eq!(
+            forecast_source_ids(&forecast, "2026-01").as_deref(),
+            Some(["inv-1".to_owned()].as_slice())
+        );
+        assert_eq!(
+            forecast_source_ids(&forecast, "2026-02").as_deref(),
+            Some(["inv-1".to_owned(), "inv-2".to_owned(), "inv-3".to_owned()].as_slice())
+        );
+        assert_eq!(
+            forecast_source_ids(&forecast, "2026-03").as_deref(),
+            Some(["inv-1".to_owned(), "inv-2".to_owned(), "inv-3".to_owned(), "inv-4".to_owned()].as_slice())
+        );
+        assert_eq!(forecast_source_ids(&forecast, "2026-04"), None);
+        assert_eq!(forecast_source_ids(&forecast, ""), None);
+    }
+
+    #[test]
+    fn forecast_source_page_slices_thirty_after_cumulative_ids() {
+        let ids: Vec<String> = (0..31).map(|index| format!("inv-{index}")).collect();
+        let (first, page, has_next) = forecast_source_page(&ids, 1);
+        assert_eq!(first.len(), 30);
+        assert_eq!(first[0], "inv-0");
+        assert_eq!(first[29], "inv-29");
+        assert_eq!(page, 1);
+        assert!(has_next);
+        let (second, page, has_next) = forecast_source_page(&ids, 2);
+        assert_eq!(second.as_slice(), ["inv-30"]);
+        assert_eq!(page, 2);
+        assert!(!has_next);
+        let (clamped, page, _) = forecast_source_page(&ids, 0);
+        assert_eq!(clamped.len(), 30);
+        assert_eq!(page, 1);
+        let (empty, page, has_next) = forecast_source_page(&[], 3);
+        assert!(empty.is_empty());
+        assert_eq!(page, 3);
+        assert!(!has_next);
+    }
+
+    #[test]
+    fn forecast_link_requires_both_chart_and_as_of_or_neither() {
+        assert_eq!(forecast_link(&None, &None), ForecastLink::Records);
+        assert_eq!(
+            forecast_link(
+                &Some("chart-1".to_owned()),
+                &Some("2026-10-01".to_owned())
+            ),
+            ForecastLink::Linked("chart-1".to_owned(), "2026-10-01".to_owned())
+        );
+        assert_eq!(
+            forecast_link(
+                &Some(" chart-1 ".to_owned()),
+                &Some("2026-10-01".to_owned())
+            ),
+            ForecastLink::Linked("chart-1".to_owned(), "2026-10-01".to_owned())
+        );
+        assert_eq!(
+            forecast_link(
+                &Some("chart-1".to_owned()),
+                &Some(" 2026-10-01 ".to_owned())
+            ),
+            ForecastLink::Linked("chart-1".to_owned(), "2026-10-01".to_owned())
+        );
+        assert_eq!(
+            forecast_link(&Some("chart-1".to_owned()), &None),
+            ForecastLink::Invalid
+        );
+        assert_eq!(
+            forecast_link(&None, &Some("2026-10-01".to_owned())),
+            ForecastLink::Invalid
+        );
+        assert_eq!(
+            forecast_link(
+                &Some("  ".to_owned()),
+                &Some("2026-10-01".to_owned())
+            ),
+            ForecastLink::Invalid
+        );
+        assert_eq!(
+            forecast_link(
+                &Some("chart-1".to_owned()),
+                &Some(" ".to_owned())
+            ),
+            ForecastLink::Invalid
+        );
+    }
+
+    #[test]
+    fn forecast_row_and_denial_match_invoice_identity_and_read_access() {
+        let mut denied = Access::none();
+        assert_eq!(
+            forecast_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this cash forecast.")
+        );
+        denied.read = true;
+        assert_eq!(forecast_denied_note(&denied), None);
+        let detail = InvoiceDetail {
+            invoice: Invoice {
+                id: "inv-1".to_owned(),
+                number: "INV-1".to_owned(),
+                counterparty: "Acme Co".to_owned(),
+                total_minor: 1070_00,
+                currency: "THB".to_owned(),
+                state: "posted".to_owned(),
+            },
+            version: 2,
+            kind: "receivable".to_owned(),
+            source_type: "standalone".to_owned(),
+            access: denied.clone(),
+        };
+        assert_eq!(
+            forecast_invoice_row("inv-1", Some(&detail)),
+            "INV-1 · Acme Co · posted · 1,070.00 THB"
+        );
+        assert_eq!(forecast_invoice_row("inv-2", Some(&detail)), "inv-2");
+        assert_eq!(forecast_invoice_row("inv-1", None), "inv-1");
+        let mut hidden = detail.clone();
+        hidden.access = Access::none();
+        assert_eq!(forecast_invoice_row("inv-1", Some(&hidden)), "inv-1");
+    }
+
+    struct ForecastDetailsFake {
+        forecast: Result<CashForecast, FinanceError>,
+    }
+
+    impl FinancePort for ForecastDetailsFake {
+        fn list_invoices<'a>(
+            &'a self,
+            _cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(
+            &'a self,
+            _cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_cash_forecast<'a>(
+            &'a self,
+            _chart_id: &'a str,
+            _as_of: Option<&'a str>,
+        ) -> crate::port::Fut<'a, CashForecast> {
+            let forecast = self.forecast.clone();
+            Box::pin(async move { forecast })
+        }
+
+        fn get_invoice_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<InvoiceDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn forecast_details_fixture(access: Access) -> CashForecast {
+        CashForecast {
+            chart_id: "chart-1".to_owned(),
+            as_of: "2026-02-28".to_owned(),
+            currency: "THB".to_owned(),
+            opening: "0.00".to_owned(),
+            basis: "100-day".to_owned(),
+            months: vec![
+                CashForecastMonth {
+                    month: "2026-01".to_owned(),
+                    movement: "1.00".to_owned(),
+                    closing: "1.00".to_owned(),
+                    invoice_ids: vec!["inv-1".to_owned()],
+                },
+                CashForecastMonth {
+                    month: "2026-02".to_owned(),
+                    movement: "2.00".to_owned(),
+                    closing: "3.00".to_owned(),
+                    invoice_ids: vec!["inv-2".to_owned()],
+                },
+            ],
+            access,
+        }
+    }
+
+    #[test]
+    fn forecast_details_propagate_forecast_failure() {
+        let fake = ForecastDetailsFake {
+            forecast: Err(FinanceError::Unavailable("forecast down".to_owned())),
+        };
+        for require_read in [false, true] {
+            let failed = run(forecast_invoice_details(
+                &fake,
+                "chart-1",
+                None,
+                "2026-02",
+                1,
+                require_read,
+            ));
+            assert_eq!(
+                failed.unwrap_err(),
+                FinanceError::Unavailable("forecast down".to_owned())
+            );
+        }
+        let guarded = run(forecast_invoice_details(
+            &fake,
+            "  ",
+            Some("2026-02-10"),
+            "2026-02",
+            1,
+            true,
+        ));
+        assert_eq!(guarded, Ok(Vec::new()));
+        let unlinked = run(forecast_invoice_details(
+            &fake,
+            "chart-1",
+            Some("  "),
+            "2026-02",
+            1,
+            true,
+        ));
+        assert_eq!(unlinked, Ok(Vec::new()));
+    }
+
+    #[test]
+    fn forecast_details_keep_access_and_month_guards() {
+        let fake = ForecastDetailsFake {
+            forecast: Ok(forecast_details_fixture(Access::none())),
+        };
+        let denied = run(forecast_invoice_details(
+            &fake,
+            "chart-1",
+            Some("2026-02-10"),
+            "2026-02",
+            1,
+            true,
+        ));
+        assert_eq!(denied, Ok(Vec::new()));
+        let rows = run(forecast_invoice_details(
+            &fake,
+            "chart-1",
+            None,
+            "2026-02",
+            1,
+            false,
+        ))
+        .expect("forecast details");
+        assert_eq!(
+            rows,
+            vec![
+                ("inv-1".to_owned(), None),
+                ("inv-2".to_owned(), None),
+            ]
+        );
+        let unknown = run(forecast_invoice_details(
+            &fake,
+            "chart-1",
+            None,
+            "2026-03",
+            1,
+            false,
+        ));
+        assert_eq!(unknown, Ok(Vec::new()));
+        assert_eq!(FORECAST_MONTH_HEADING, "Invoices through this month");
+        assert_eq!(FORECAST_MONTH_EMPTY, "No invoices fall through this month.");
+    }
+
+    #[test]
+    fn asset_policy_run_denial_matches_read_access_and_trimmed_run_id() {
+        let mut denied = Access::none();
+        assert_eq!(
+            asset_policy_run_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this asset policy run.")
+        );
+        denied.read = true;
+        assert_eq!(asset_policy_run_denied_note(&denied), None);
+        assert_eq!(
+            asset_policy_run_duplicate_note(),
+            "Asset policy run data is inconsistent and could not be shown."
+        );
+        let detail = AssetPolicyRunDetail {
+            run: AssetPolicyRun {
+                id: "run-1".to_owned(),
+                asset_id: "asset-1".to_owned(),
+                policy_id: "pol-1".to_owned(),
+                ordinal: 5,
+                entry_date: "2026-05-31".to_owned(),
+                version: 1,
+                status: "posted".to_owned(),
+                result: crate::port::AssetPolicyRunResult {
+                    ordinal: 5,
+                    units: 0,
+                    books: Vec::new(),
+                },
+                journal_ids: Vec::new(),
+                reversal_ids: Vec::new(),
+                prepared_by: "preparer-1".to_owned(),
+                reviewed_by: None,
+                reason: "Monthly depreciation".to_owned(),
+            },
+            policy: AssetPolicy {
+                id: "pol-1".to_owned(),
+                asset_id: "asset-1".to_owned(),
+                parent_id: None,
+                version: 1,
+                status: "active".to_owned(),
+                content: crate::port::AssetPolicyContent {
+                    asset_id: "asset-1".to_owned(),
+                    books: Vec::new(),
+                    dimensions: Vec::new(),
+                },
+                source_hash: "hash-1".to_owned(),
+                prepared_by: "preparer-1".to_owned(),
+                reviewed_by: None,
+                reason: "Reviewed useful life and residual now".to_owned(),
+                basis: None,
+            },
+            access: denied,
+            current_user_id: Some("reviewer-1".to_owned()),
+        };
+        assert!(asset_policy_run_is(&detail, "run-1"));
+        assert!(asset_policy_run_is(&detail, "  run-1  "));
+        assert!(!asset_policy_run_is(&detail, "run-404"));
+        assert!(!asset_policy_run_is(&detail, ""));
+        assert!(!asset_policy_run_is(&detail, "  "));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
     }
 }
 
@@ -50177,6 +56790,25 @@ fn ContractsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     }
 }
 
+pub fn business_contract_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this business contract.".to_owned())
+    }
+}
+
+pub fn business_contract_for<'a>(
+    workspace: &'a BusinessContractWorkspace,
+    id: &str,
+) -> Option<&'a BusinessContract> {
+    let want = id.trim();
+    if !workspace.access.read || want.is_empty() {
+        return None;
+    }
+    workspace.contracts.iter().find(|item| item.id == want)
+}
+
 #[allow(non_snake_case)]
 pub fn ContractRecord(
     port: Arc<dyn FinancePort>,
@@ -50217,15 +56849,24 @@ fn ContractRecordBody(
     });
     let got = workspace_res.read();
     match view((*got).as_ref()) {
-        View::Ready(ws) => match ws.contracts.iter().find(|contract| contract.id == id) {
-            Some(contract) => rsx! {
-                div { class: "fin-root",
-                    style { "{CSS}" }
-                    { head("Business contract", &holding_slug) }
-                    { ContractView(port.clone(), ws.clone(), contract.clone(), done) }
+        View::Ready(ws) => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                { head("Business contract", &holding_slug) }
+                section { class: "fin-card", aria_label: "Business contract record",
+                    match business_contract_denied_note(&ws.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match business_contract_for(ws, &id) {
+                            Some(contract) => rsx! {
+                                div { key: "{contract.id}",
+                                    { ContractView(port.clone(), ws.clone(), contract.clone(), done) }
+                                }
+                            },
+                            None => not_found("Business contract not found"),
+                        },
+                    }
                 }
-            },
-            None => not_found("Business contract"),
+            }
         },
         View::Fail(error) => rsx! {
             div { class: "fin-root",
@@ -50241,6 +56882,67 @@ fn ContractRecordBody(
                 p { class: "fin-muted", "Loading…" }
             }
         },
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ContractRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Business contract", &holding_slug)}
+                section { class: "fin-card", aria_label: "Business contract record",
+                    {not_found("Business contract not found")}
+                }
+            }
+        }
+    } else {
+        ContractRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ContractRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    ContractRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn ContractRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Business contract", &holding_slug)}
+                section { class: "fin-card", aria_label: "Business contract record",
+                    {not_found("Business contract not found")}
+                }
+            }
+        }
+    } else {
+        ContractRecordPane(port, holding_slug, id)
+    }
+}
+
+pub fn business_bill_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this business bill.".to_owned())
     }
 }
 
@@ -50284,7 +56986,17 @@ fn BusinessBillRecordBody(
     });
     let got = workspace_res.read();
     match view((*got).as_ref()) {
-        View::Ready(ws) => match ws.bills.iter().find(|bill| bill.id == id) {
+        View::Ready(ws) => match business_bill_denied_note(&ws.access) {
+            Some(note) => rsx! {
+                div { class: "fin-root",
+                    style { "{CSS}" }
+                    { head("Business bill", &holding_slug) }
+                    section { class: "fin-card", aria_label: "Business bill",
+                        p { class: "fin-error", role: "alert", "{note}" }
+                    }
+                }
+            },
+            None => match ws.bills.iter().find(|bill| bill.id == id) {
             Some(bill) => rsx! {
                 div { class: "fin-root",
                     style { "{CSS}" }
@@ -50320,6 +57032,7 @@ fn BusinessBillRecordBody(
                 }
             },
             None => not_found("Business bill"),
+            },
         },
         View::Fail(error) => rsx! {
             div { class: "fin-root",
@@ -50335,6 +57048,218 @@ fn BusinessBillRecordBody(
                 p { class: "fin-muted", "Loading…" }
             }
         },
+    }
+}
+
+pub fn intercompany_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view this intercompany transaction.".to_owned())
+    }
+}
+
+pub fn intercompany_for<'a>(
+    workspace: &'a GroupFinanceWorkspace,
+    id: &str,
+) -> Option<&'a IntercompanyTransaction> {
+    let want = id.trim();
+    if !workspace.access.read || want.is_empty() {
+        return None;
+    }
+    workspace.transactions.iter().find(|item| item.id == want)
+}
+
+pub fn intercompany_is(workspace: &GroupFinanceWorkspace, id: &str) -> bool {
+    intercompany_for(workspace, id).is_some()
+}
+
+#[allow(non_snake_case)]
+pub fn IntercompanyRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            IntercompanyRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn IntercompanyRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    IntercompanyRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn IntercompanyRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_group_finance_workspace().await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    let got = workspace_res.read();
+    match view((*got).as_ref()) {
+        View::Ready(ws) => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                { head("Intercompany transaction", &holding_slug) }
+                section { class: "fin-card", aria_label: "Intercompany transaction record",
+                    match intercompany_denied_note(&ws.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match intercompany_for(ws, &id) {
+                            Some(txn) => rsx! {
+                                dl { class: "fin-fields", key: "{txn.id}",
+                                    div { class: "fin-field", dt { "Reference" } dd { "{txn.reference}" } }
+                                    div { class: "fin-field", dt { "Amount" } dd { "{money(txn.amount_minor, &txn.currency)}" } }
+                                    div { class: "fin-field", dt { "Status" } dd { "{txn.status}" } }
+                                    div { class: "fin-field", dt { "Source company" } dd { "{txn.source_company_id}" } }
+                                    div { class: "fin-field", dt { "Target company" } dd { "{txn.target_company_id}" } }
+                                    if !txn.source_journal_id.trim().is_empty() {
+                                        div { class: "fin-field", dt { "Source journal" } dd { "{txn.source_journal_id}" } }
+                                    }
+                                    if !txn.target_journal_id.trim().is_empty() {
+                                        div { class: "fin-field", dt { "Target journal" } dd { "{txn.target_journal_id}" } }
+                                    }
+                                    div { class: "fin-field", dt { "Version" } dd { "{txn.version}" } }
+                                    div { class: "fin-field", dt { "Created by" } dd { "{txn.created_by}" } }
+                                }
+                            },
+                            None => not_found("Intercompany transaction not found"),
+                        },
+                    }
+                }
+            }
+        },
+        View::Fail(error) => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                { head("Intercompany transaction", &holding_slug) }
+                { fail_block(error, retry) }
+            }
+        },
+        View::Wait => rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                { head("Intercompany transaction", &holding_slug) }
+                p { class: "fin-muted", "Loading…" }
+            }
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn IntercompanyRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Intercompany transaction", &holding_slug)}
+                section { class: "fin-card", aria_label: "Intercompany transaction record",
+                    {not_found("Intercompany transaction not found")}
+                }
+            }
+        }
+    } else {
+        IntercompanyRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn IntercompanyRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    IntercompanyRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn IntercompanyRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Intercompany transaction", &holding_slug)}
+                section { class: "fin-card", aria_label: "Intercompany transaction record",
+                    {not_found("Intercompany transaction not found")}
+                }
+            }
+        }
+    } else {
+        IntercompanyRecordPane(port, holding_slug, id)
+    }
+}
+
+#[cfg(test)]
+mod intercompany_tests {
+    use super::*;
+
+    fn workspace(read: bool) -> GroupFinanceWorkspace {
+        GroupFinanceWorkspace {
+            runs: Vec::new(),
+            eliminations: Vec::new(),
+            accounts: Vec::new(),
+            transactions: vec![IntercompanyTransaction {
+                id: "ic-1".to_owned(),
+                source_company_id: "co-1".to_owned(),
+                target_company_id: "co-2".to_owned(),
+                reference: "IC-2026-001".to_owned(),
+                currency: "THB".to_owned(),
+                amount_minor: 12_500,
+                status: "unmatched".to_owned(),
+                version: 1,
+                source_journal_id: "jv-src".to_owned(),
+                target_journal_id: String::new(),
+                created_by: "user-1".to_owned(),
+                created_at: 1,
+            }],
+            entities: Vec::new(),
+            available_companies: Vec::new(),
+            status_counts: Vec::new(),
+            access: Access { read, write: false, approve: false, pay: false, role: None },
+            current_user_id: Some("user-1".to_owned()),
+        }
+    }
+
+    #[test]
+    fn intercompany_lookup_hides_denied_missing_and_blank_ids() {
+        let ws = workspace(true);
+        assert!(intercompany_is(&ws, "ic-1"));
+        assert!(intercompany_is(&ws, " ic-1 "));
+        assert_eq!(intercompany_for(&ws, "ic-1").map(|t| t.reference.as_str()), Some("IC-2026-001"));
+        assert_eq!(intercompany_denied_note(&ws.access), None);
+        for id in ["", "  ", "ic-999"] {
+            assert_eq!(intercompany_for(&ws, id), None, "{id}");
+            assert!(!intercompany_is(&ws, id), "{id}");
+        }
+        let denied = workspace(false);
+        assert_eq!(intercompany_for(&denied, "ic-1"), None);
+        assert!(!intercompany_is(&denied, "ic-1"));
+        assert_eq!(intercompany_denied_note(&denied.access).as_deref(), Some("Your role cannot view this intercompany transaction."));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
     }
 }
 
@@ -50695,6 +57620,16 @@ pub fn sales_received_line(row: &SalesMoneyRow) -> String {
         row.currency,
         money(row.received_minor.unwrap_or(0), &row.currency)
     )
+}
+
+pub fn sales_permission_note(list: &SalesInvoiceListData) -> Option<String> {
+    list.permission_required
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|_| {
+            "A Commerce read assignment is required to view quotations and sales orders."
+                .to_owned()
+        })
 }
 
 pub fn held_sales_line(list: &SalesInvoiceListData) -> String {
@@ -52869,6 +59804,17 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move { p.get_sales_defaults_workspace().await }
     });
+    let mut picked = use_signal(|| None::<String>);
+    let third = port.clone();
+    let record = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_invoice_detail(&id).await)),
+                None => None,
+            }
+        }
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list_res;
         r.restart();
@@ -52888,6 +59834,10 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         let mut r = list_res;
         r.restart();
     });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
     let list_got = list_res.read();
     let (list_data, list_error) = match view((*list_got).as_ref()) {
         View::Ready(data) => (Some(data.clone()), None),
@@ -52895,6 +59845,7 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         View::Wait => (None, None),
     };
     let list_waiting = (*list_got).is_none();
+    let permission_note = list_data.as_ref().and_then(sales_permission_note);
     let defaults_got = defaults_res.read();
     let (defaults_data, defaults_error) = match view((*defaults_got).as_ref()) {
         View::Ready(ws) => (Some(ws.clone()), None),
@@ -52908,6 +59859,8 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let start_now = start_in.read().clone();
     let end_now = end_in.read().clone();
     let picked_now = picked_edition.read().clone();
+    let want = picked.read().clone();
+    let got_record = record.read();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -52916,7 +59869,9 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 h2 { class: "fin-h2", "Sales & collections" }
                 p { class: "fin-muted", "Invoice completed services and collect customer payments. Quotations and sales orders stay in Commerce." }
                 if let Some(list) = &list_data {
-                    p { class: "fin-muted", "{held_sales_line(list)}" }
+                    if permission_note.is_none() {
+                        p { class: "fin-muted", "{held_sales_line(list)}" }
+                    }
                 }
             }
             section { class: "fin-card", aria_label: "Sales filters",
@@ -52974,10 +59929,13 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             if let Some(error) = &defaults_error {
                 { fail_block(error, retry_defaults) }
             }
-            if let Some(list) = &list_data {
-                if let Some(required) = &list.permission_required {
-                    p { class: "fin-muted", "A Commerce read assignment is required to view quotations and sales orders ({required})." }
+            if let Some(note) = &permission_note {
+                section { class: "fin-card", aria_label: "Sales permission",
+                    p { class: "fin-error", role: "alert", "{note}" }
                 }
+            }
+            if let Some(list) = &list_data {
+                if permission_note.is_none() {
                 section { class: "fin-card", aria_label: "Sales amounts",
                     h2 { class: "fin-h2", "Awaiting payment & overdue" }
                     if list.summary.is_empty() {
@@ -53001,7 +59959,11 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                     }
                     div { class: "fin-rows",
                         for row in list.items.clone() {
-                            div { class: "fin-row", key: "{row.id}",
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(row.id.clone())),
                                 span { class: "fin-row-title", "{sales_invoice_row_line(&row)}" }
                             }
                         }
@@ -53022,6 +59984,30 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                             }
                         }
                     }
+                }
+                if let Some(id) = &want {
+                    section { class: "fin-card", aria_label: "Sales invoice record",
+                        h2 { class: "fin-h2", "Invoice {id}" }
+                        match (*got_record).as_ref().and_then(|came| fresh(came, id)) {
+                            None => rsx! { p { class: "fin-muted", "Loading…" } },
+                            Some(Err(error)) => fail_block(error, retry_record),
+                            Some(Ok(Some(detail))) => rsx! {
+                                match (detail.invoice.id == *id, invoice_denied_note(&detail.access)) {
+                                    (false, _) => rsx! {
+                                        p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                                    },
+                                    (true, Some(note)) => rsx! {
+                                        p { class: "fin-error", role: "alert", "{note}" }
+                                    },
+                                    (true, None) => rsx! {
+                                        {invoice_detail(detail)}
+                                    },
+                                }
+                            },
+                            Some(Ok(None)) => not_found("Invoice not found"),
+                        }
+                    }
+                }
                 }
             }
             if let Some(ws) = &defaults_data {
@@ -54222,6 +61208,21 @@ mod sales_billing_tests {
     }
 
     #[test]
+    fn sales_detail_denied_fresh_and_retryable_gating() {
+        assert_eq!(
+            invoice_denied_note(&Access::none()),
+            Some("Your role cannot view this invoice.".to_owned())
+        );
+        assert_eq!(invoice_denied_note(&access(true, false)), None);
+        let came = Some(("inv-9".to_owned(), Ok(1)));
+        assert_eq!(fresh(&came, "inv-9"), Some(&Ok(1)));
+        assert_eq!(fresh(&came, "inv-10"), None);
+        assert!(retryable(&FinanceError::Unavailable("down".to_owned())));
+        assert!(retryable(&FinanceError::Unauthorized));
+        assert!(!retryable(&FinanceError::Forbidden(String::new())));
+    }
+
+    #[test]
     fn sales_defaults_prepare_and_decide_gating() {
         let ws = defaults_workspace();
         let input = build_sales_defaults_prepare(
@@ -54332,6 +61333,31 @@ mod sales_billing_tests {
     fn sales_tab_round_trips() {
         assert_eq!(finance_tab("sales"), Some(FinanceTab::Sales));
         assert_eq!(FinanceTab::Sales.id(), "sales");
+    }
+
+    #[test]
+    fn sales_permission_note_gates_the_list() {
+        let mut list = SalesInvoiceListData {
+            items: Vec::new(),
+            summary: Vec::new(),
+            received: Vec::new(),
+            next_cursor: None,
+            previous_cursor: None,
+            has_more: false,
+            permission_required: None,
+            access: access(true, false),
+        };
+        assert_eq!(sales_permission_note(&list), None);
+        list.permission_required = Some("commerce.read".to_owned());
+        assert_eq!(
+            sales_permission_note(&list),
+            Some(
+                "A Commerce read assignment is required to view quotations and sales orders."
+                    .to_owned()
+            )
+        );
+        list.permission_required = Some("  ".to_owned());
+        assert_eq!(sales_permission_note(&list), None);
     }
 
     #[test]
@@ -54890,6 +61916,7 @@ mod supplier_batch_tests {
 #[cfg(test)]
 mod expense_new_tests {
     use super::*;
+    use crate::port::{ReportBalanceSheet, ReportProfitAndLoss};
 
     fn access(write: bool) -> Access {
         Access {
@@ -55295,6 +62322,44 @@ mod expense_new_tests {
     }
 
     #[test]
+    fn expense_record_finds_row_and_gates_denied_and_bad_section() {
+        let row = ExpenseRow {
+            id: "exp-1".to_owned(),
+            claimant_name: "Ada".to_owned(),
+            merchant: Some("Taxi".to_owned()),
+            receipt_reference: Some("R-1".to_owned()),
+            business_purpose: "Site visit".to_owned(),
+            expense_date: Some("2026-01-02".to_owned()),
+            amount_minor: Some(1000),
+            tax_minor: 70,
+            currency: Some("THB".to_owned()),
+            status: "submitted".to_owned(),
+        };
+        let page = ExpensePage {
+            items: vec![row.clone()],
+            access: Access { read: true, ..Access::none() },
+        };
+        assert_eq!(expense_row_of(&page, "exp-1"), Some(&row));
+        assert_eq!(expense_row_of(&page, " exp-1 "), Some(&row));
+        assert_eq!(expense_row_of(&page, ""), None);
+        assert_eq!(expense_row_of(&page, "missing"), None);
+        assert_eq!(expense_total_text(&row), "10.70");
+        let bare = ExpenseRow {
+            amount_minor: None,
+            ..row.clone()
+        };
+        assert_eq!(expense_total_text(&bare), "—");
+        assert_eq!(expense_denied_note(&page.access), None);
+        assert_eq!(
+            expense_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this expense.")
+        );
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("evidence")), None);
+    }
+
+    #[test]
     fn expense_new_receipt_requires_draft_status() {
         let created = CreatedExpense {
             id: "expense-1".to_owned(),
@@ -55324,6 +62389,282 @@ mod expense_new_tests {
         assert_eq!(record_section(None), Some("overview"));
         assert_eq!(record_section(Some("overview")), Some("overview"));
         assert_eq!(record_section(Some("history")), None);
+        assert_eq!(record_section(Some("")), None);
+        assert_eq!(record_section(Some("Overview")), None);
+        assert_eq!(record_section(Some(" overview")), None);
+        assert_eq!(record_section(Some("..")), None);
+        assert_eq!(record_section(Some("overview/extra")), None);
+        assert_eq!(aging_bucket_id("current"), Some("current"));
+        assert_eq!(aging_bucket_id("1-30"), Some("1-30"));
+        assert_eq!(aging_bucket_id("31-60"), Some("31-60"));
+        assert_eq!(aging_bucket_id("61-90"), Some("61-90"));
+        assert_eq!(aging_bucket_id("90+"), Some("90+"));
+        assert_eq!(aging_bucket_id(""), None);
+        assert_eq!(aging_bucket_id("91+"), None);
+        assert_eq!(aging_bucket_id("Current"), None);
+        assert_eq!(aging_bucket_id(" current"), None);
+    }
+
+    #[test]
+    fn group_edition_denial_matches_read_access_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            group_edition_denied_note(&denied).as_deref(),
+            Some("Your role cannot view group reporting editions.")
+        );
+        denied.read = true;
+        assert_eq!(group_edition_denied_note(&denied), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        assert_eq!(record_section(Some("")), None);
+        assert_eq!(record_section(Some("Overview")), None);
+        assert_eq!(record_section(Some(" overview")), None);
+        let edition = GroupEdition {
+            id: "edition-1".to_owned(),
+            holding_id: "holding-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            edition: 1,
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            currency: "THB".to_owned(),
+            version: 2,
+            status: "approved".to_owned(),
+        };
+        let editions = std::slice::from_ref(&edition);
+        assert_eq!(
+            group_edition_for(editions, " edition-1 ").map(|found| found.id.as_str()),
+            Some("edition-1")
+        );
+        assert_eq!(group_edition_for(editions, "edition-2"), None);
+        assert_eq!(group_edition_for(editions, "  "), None);
+        let found = group_edition_for(editions, "edition-1").expect("edition-1 found");
+        assert_eq!(found.edition, 1);
+        assert_eq!(found.start_date, "2026-01-01");
+        assert_eq!(found.end_date, "2026-01-31");
+        assert_eq!(found.currency, "THB");
+        assert_eq!(found.version, 2);
+        assert_eq!(found.status, "approved");
+        assert_eq!(found.company_id, "co-1");
+    }
+
+    #[test]
+    fn group_ownership_denial_matches_read_access_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            group_ownership_denied_note(&denied).as_deref(),
+            Some("Your role cannot view ownership evidence.")
+        );
+        denied.read = true;
+        assert_eq!(group_ownership_denied_note(&denied), None);
+        assert!(GROUP_OWNERSHIP_UNAVAILABLE.contains("Nothing was loaded"));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        assert_eq!(record_section(Some("")), None);
+        assert_eq!(record_section(Some("Overview")), None);
+        assert_eq!(record_section(Some(" overview")), None);
+        assert_eq!(record_section(Some("..")), None);
+        assert_eq!(record_section(Some("overview/extra")), None);
+        assert_eq!(group_ownership_id("ownership-1"), Some("ownership-1"));
+        assert_eq!(group_ownership_id(" ownership-1 "), Some("ownership-1"));
+        assert_eq!(group_ownership_id(""), None);
+        assert_eq!(group_ownership_id("  "), None);
+    }
+
+    #[test]
+    fn finance_report_row_denial_strict_code_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            finance_report_row_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this report row.")
+        );
+        denied.read = true;
+        assert_eq!(finance_report_row_denied_note(&denied), None);
+        let report = FinancialReport {
+            start_date: Some("2026-01-01".to_owned()),
+            end_date: Some("2026-01-31".to_owned()),
+            balance_sheet: ReportBalanceSheet {
+                assets: "1000.00".to_owned(),
+                liabilities: "250.00".to_owned(),
+                equity: "750.00".to_owned(),
+                recorded_equity: "700.00".to_owned(),
+                unclosed_profit: "50.00".to_owned(),
+            },
+            profit_and_loss: ReportProfitAndLoss {
+                revenue: "50.00".to_owned(),
+                expenses: "0.00".to_owned(),
+                other_income: "0.00".to_owned(),
+                other_expenses: "0.00".to_owned(),
+                net_profit: "50.00".to_owned(),
+            },
+            trial_balance: vec![TrialBalanceRow {
+                id: "1000".to_owned(),
+                code: "1000".to_owned(),
+                name: "Cash".to_owned(),
+                category: "asset".to_owned(),
+                debit_minor: 100_000,
+                credit_minor: 0,
+                balance_minor: 100_000,
+            }],
+            access: denied,
+        };
+        assert_eq!(
+            finance_report_row_for(&report, "1000").map(|row| row.name.as_str()),
+            Some("Cash")
+        );
+        assert_eq!(finance_report_row_for(&report, " 1000 ").map(|row| row.code.as_str()), Some("1000"));
+        assert_eq!(finance_report_row_for(&report, "100"), None);
+        assert_eq!(finance_report_row_for(&report, ""), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn finance_account_denial_strict_id_chart_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            finance_account_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this chart account.")
+        );
+        denied.read = true;
+        assert_eq!(finance_account_denied_note(&denied), None);
+        let account = AccountRef {
+            id: "acct-1".to_owned(),
+            code: "1000".to_owned(),
+            name: "Cash".to_owned(),
+            status: "active".to_owned(),
+            currency: Some("THB".to_owned()),
+        };
+        let accounts = std::slice::from_ref(&account);
+        assert_eq!(
+            finance_account_for(accounts, "acct-1").map(|found| found.code.as_str()),
+            Some("1000")
+        );
+        assert_eq!(
+            finance_account_for(accounts, " acct-1 ").map(|found| found.id.as_str()),
+            Some("acct-1")
+        );
+        assert_eq!(finance_account_for(accounts, "1000"), None);
+        assert_eq!(finance_account_for(accounts, ""), None);
+        assert_eq!(finance_account_for(accounts, "acct-2"), None);
+        let chart = ChartRef {
+            id: "chart-1".to_owned(),
+            name: "Operations".to_owned(),
+            base_currency: "THB".to_owned(),
+            status: "active".to_owned(),
+        };
+        let charts = std::slice::from_ref(&chart);
+        assert!(finance_account_chart_found(charts, "chart-1"));
+        assert!(finance_account_chart_found(charts, " chart-1 "));
+        assert!(!finance_account_chart_found(charts, "chart-2"));
+        assert!(!finance_account_chart_found(charts, ""));
+        let report = FinancialReport {
+            start_date: Some("2026-01-01".to_owned()),
+            end_date: Some("2026-01-31".to_owned()),
+            balance_sheet: ReportBalanceSheet {
+                assets: "1000.00".to_owned(),
+                liabilities: "0.00".to_owned(),
+                equity: "1000.00".to_owned(),
+                recorded_equity: "1000.00".to_owned(),
+                unclosed_profit: "0.00".to_owned(),
+            },
+            profit_and_loss: ReportProfitAndLoss {
+                revenue: "0.00".to_owned(),
+                expenses: "0.00".to_owned(),
+                other_income: "0.00".to_owned(),
+                other_expenses: "0.00".to_owned(),
+                net_profit: "0.00".to_owned(),
+            },
+            trial_balance: vec![TrialBalanceRow {
+                id: "acct-1".to_owned(),
+                code: "1000".to_owned(),
+                name: "Cash".to_owned(),
+                category: "asset".to_owned(),
+                debit_minor: 100_000,
+                credit_minor: 0,
+                balance_minor: 100_000,
+            }],
+            access: denied,
+        };
+        assert_eq!(
+            finance_account_trial_for(&report, "acct-1")
+                .map(|row| row.category.as_str()),
+            Some("asset")
+        );
+        assert_eq!(finance_account_trial_for(&report, "1000"), None);
+        assert_eq!(finance_account_trial_for(&report, ""), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        assert_eq!(record_section(Some("")), None);
+        assert_eq!(record_section(Some("Overview")), None);
+    }
+
+    #[test]
+    fn calculation_run_record_denial_strict_id_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            calculation_run_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this calculation run.")
+        );
+        denied.read = true;
+        assert_eq!(calculation_run_denied_note(&denied), None);
+        let detail = CalcDetail {
+            run: CalcRun {
+                id: "run-1".to_owned(),
+                kind: "allocation".to_owned(),
+                status: "prepared".to_owned(),
+                version: 2,
+                currency: "THB".to_owned(),
+                currency_scale: 2,
+                policy_id: None,
+                policy_version: 1,
+                period_id: Some("period-1".to_owned()),
+                source_hash: "hash-1".to_owned(),
+                prepared_by: "preparer-1".to_owned(),
+                reviewed_by: None,
+                approved_by: None,
+                journal_id: None,
+            },
+            input: "{\"total\":\"100.00\"}".to_owned(),
+            result: "{\"allocated\":{}}".to_owned(),
+            explanation: "{\"engine\":\"allocation-v1\"}".to_owned(),
+            engine: None,
+            events: Vec::new(),
+            access: Access {
+                read: true,
+                write: true,
+                approve: true,
+                pay: true,
+                role: Some("accountant".to_owned()),
+            },
+            current_user_id: Some("reviewer-1".to_owned()),
+        };
+        assert!(calculation_run_is(&detail, "run-1"));
+        assert!(calculation_run_is(&detail, "  run-1  "));
+        assert!(!calculation_run_is(&detail, "run-2"));
+        assert!(!calculation_run_is(&detail, ""));
+        assert!(!calculation_run_is(&detail, "   "));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        let mut viewer = detail.clone();
+        viewer.run.status = "reviewed".to_owned();
+        viewer.access = Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: Some("viewer".to_owned()),
+        };
+        assert!(!can_decide_calc(&viewer, "approve"));
     }
 
     #[test]
@@ -55340,6 +62681,236 @@ mod expense_new_tests {
         assert_eq!(record_section(None), Some("overview"));
         assert_eq!(record_section(Some("overview")), Some("overview"));
         assert_eq!(record_section(Some("history")), None);
+        let found = Some(JournalDetail {
+            journal: Journal {
+                id: "journal-1".to_owned(),
+                number: "JV-1".to_owned(),
+                memo: "Retained".to_owned(),
+                total_minor: 100,
+                currency: "THB".to_owned(),
+                state: "posted".to_owned(),
+            },
+            lines: Vec::new(),
+            debit_total: 100,
+            credit_total: 100,
+            version: None,
+            chart_id: None,
+            period_id: None,
+            entry_date: None,
+            source_type: None,
+            source_id: None,
+            is_opening: None,
+            fx_rate_micros: None,
+            access: Access::none(),
+        });
+        assert_eq!(
+            group_source_journal(&found, " journal-1 ").map(|j| j.journal.id.as_str()),
+            Some("journal-1")
+        );
+        assert_eq!(group_source_journal(&found, "journal-2"), None);
+        assert_eq!(group_source_journal(&found, "  "), None);
+        assert_eq!(group_source_journal(&None, "journal-1"), None);
+    }
+
+    #[test]
+    fn group_source_record_checked_forbids_before_empty_lines_and_mismatch() {
+        let journal = |read: bool,
+                       journal_id: &str,
+                       lines: Vec<crate::port::GroupEditionSourceLine>|
+         -> crate::port::GroupEditionSourceJournal {
+            crate::port::GroupEditionSourceJournal {
+                edition_id: "edition-1".to_owned(),
+                edition_number: 1,
+                edition_status: "approved".to_owned(),
+                company_id: "co-1".to_owned(),
+                reporting_name: "Acme Holding".to_owned(),
+                chart_name: "Standard chart".to_owned(),
+                base_currency: "THB".to_owned(),
+                journal_id: journal_id.to_owned(),
+                entry_date: "2026-01-15".to_owned(),
+                journal_version: 2,
+                journal_status: "posted".to_owned(),
+                memo: "Opening retained journal".to_owned(),
+                source_type: "manual".to_owned(),
+                source_id: None,
+                currency: "THB".to_owned(),
+                lines,
+                access: Access {
+                    read,
+                    write: false,
+                    approve: false,
+                    pay: false,
+                    role: Some("accountant".to_owned()),
+                },
+                current_user_id: Some("user-9".to_owned()),
+            }
+        };
+        let line = |id: &str, debit: i64, credit: i64| crate::port::GroupEditionSourceLine {
+            id: id.to_owned(),
+            account_id: "acct-1".to_owned(),
+            code: "1000".to_owned(),
+            name: "Cash".to_owned(),
+            debit_minor: debit,
+            credit_minor: credit,
+            base_debit_minor: debit,
+            base_credit_minor: credit,
+            dimension_json: "{}".to_owned(),
+        };
+        assert!(matches!(
+            group_source_record_checked(
+                GroupEditionSourceJournalOutcome::Found(journal(false, "journal-1", Vec::new())),
+                "journal-1",
+            ),
+            Err(FinanceError::Forbidden(_))
+        ));
+        assert!(matches!(
+            group_source_record_checked(
+                GroupEditionSourceJournalOutcome::Found(journal(true, "journal-1", Vec::new())),
+                "journal-1",
+            ),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let record = group_source_record_checked(
+            GroupEditionSourceJournalOutcome::Found(journal(
+                true,
+                "journal-1",
+                vec![line("line-1", 10_000, 0), line("line-2", 0, 10_000)],
+            )),
+            "journal-1",
+        )
+        .expect("record");
+        assert_eq!(record.name, "Acme Holding · 2026-01-15 · Retained journal");
+        assert!(record.can_read() && record.balanced());
+        assert_eq!(
+            group_source_record_checked(
+                GroupEditionSourceJournalOutcome::Found(journal(
+                    true,
+                    "journal-2",
+                    vec![line("line-1", 1, 0), line("line-2", 0, 1)],
+                )),
+                "journal-1",
+            )
+            .expect_err("mismatch"),
+            FinanceError::NotFound
+        );
+        assert_eq!(group_source_record_section(None), Ok("overview"));
+        assert_eq!(
+            group_source_record_section(Some("history")),
+            Err(FinanceError::NotFound)
+        );
+        assert!(matches!(
+            group_source_edition_id(None),
+            Err(FinanceError::Invalid(_))
+        ));
+        let unavailable = FinanceError::Unavailable(GROUP_SOURCE_UNAVAILABLE.to_owned());
+        assert_eq!(group_source_edition_or_unavailable(None), Err(unavailable.clone()));
+        assert_eq!(
+            group_source_edition_or_unavailable(Some("")),
+            Err(unavailable.clone())
+        );
+        assert_eq!(
+            group_source_edition_or_unavailable(Some(&"e".repeat(181))),
+            Err(unavailable.clone())
+        );
+        assert_eq!(
+            group_source_edition_or_unavailable(Some("edition-1")).as_deref(),
+            Ok("edition-1")
+        );
+        assert_eq!(
+            group_source_edition_or_unavailable(Some(&"e".repeat(180))).map(|v| v.len()),
+            Ok(180)
+        );
+        let missing = group_source_edition_or_unavailable(None).unwrap_err();
+        assert_eq!(error_line(&missing), GROUP_SOURCE_UNAVAILABLE);
+        assert!(retryable(&missing));
+    }
+
+    #[test]
+    fn group_source_totals_do_not_clamp_at_i64_max() {
+        let line = |id: &str, debit: i64, credit: i64| crate::port::GroupEditionSourceLine {
+            id: id.to_owned(),
+            account_id: "acct-1".to_owned(),
+            code: "1000".to_owned(),
+            name: "Cash".to_owned(),
+            debit_minor: debit,
+            credit_minor: credit,
+            base_debit_minor: debit,
+            base_credit_minor: credit,
+            dimension_json: "{}".to_owned(),
+        };
+        let journal = |lines: Vec<crate::port::GroupEditionSourceLine>| {
+            crate::port::GroupEditionSourceJournal {
+                edition_id: "edition-1".to_owned(),
+                edition_number: 1,
+                edition_status: "approved".to_owned(),
+                company_id: "co-1".to_owned(),
+                reporting_name: "Acme Holding".to_owned(),
+                chart_name: "Standard chart".to_owned(),
+                base_currency: "THB".to_owned(),
+                journal_id: "journal-1".to_owned(),
+                entry_date: "2026-01-15".to_owned(),
+                journal_version: 2,
+                journal_status: "posted".to_owned(),
+                memo: "Overflow retained journal".to_owned(),
+                source_type: "manual".to_owned(),
+                source_id: None,
+                currency: "THB".to_owned(),
+                lines,
+                access: Access {
+                    read: true,
+                    write: false,
+                    approve: false,
+                    pay: false,
+                    role: Some("accountant".to_owned()),
+                },
+                current_user_id: Some("user-9".to_owned()),
+            }
+        };
+        let totals = |lines: &[crate::port::GroupEditionSourceLine]| {
+            (
+                lines
+                    .iter()
+                    .map(|line| i128::from(line.debit_minor))
+                    .sum::<i128>(),
+                lines
+                    .iter()
+                    .map(|line| i128::from(line.credit_minor))
+                    .sum::<i128>(),
+            )
+        };
+        let skewed = vec![
+            line("line-1", i64::MAX, 0),
+            line("line-2", 1, 0),
+            line("line-3", 0, i64::MAX),
+            line("line-4", 0, 2),
+        ];
+        let record = group_source_record_checked(
+            GroupEditionSourceJournalOutcome::Found(journal(skewed.clone())),
+            "journal-1",
+        )
+        .expect("record");
+        assert!(!record.balanced());
+        let (debit, credit) = totals(&skewed);
+        assert_eq!(money128(debit, "THB"), "92,233,720,368,547,758.08 THB");
+        assert_eq!(money128(credit, "THB"), "92,233,720,368,547,758.09 THB");
+        assert_ne!(money128(debit, "THB"), money128(credit, "THB"));
+        let even = vec![
+            line("line-1", i64::MAX, 0),
+            line("line-2", 1, 0),
+            line("line-3", 0, i64::MAX),
+            line("line-4", 0, 1),
+        ];
+        let record = group_source_record_checked(
+            GroupEditionSourceJournalOutcome::Found(journal(even.clone())),
+            "journal-1",
+        )
+        .expect("record");
+        assert!(record.balanced());
+        let (debit, credit) = totals(&even);
+        assert_eq!(money128(debit, "THB"), money128(credit, "THB"));
+        assert_eq!(money128(debit, "THB"), "92,233,720,368,547,758.08 THB");
+        assert_eq!(money128(-1, "THB"), "-0.01 THB");
+        assert_eq!(money(i64::MAX, "THB"), "92,233,720,368,547,758.07 THB");
     }
 
     #[test]
@@ -55375,5 +62946,2897 @@ mod expense_new_tests {
         );
         assert_eq!(statement_source_package(packages, "package-2"), None);
         assert_eq!(statement_source_package(packages, "  "), None);
+    }
+
+    #[test]
+    fn statement_package_denial_matches_read_access_package_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            statement_package_denied_note(&denied).as_deref(),
+            Some("Your role cannot view financial statement editions.")
+        );
+        denied.read = true;
+        assert_eq!(statement_package_denied_note(&denied), None);
+        assert!(STATEMENT_PACKAGE_UNAVAILABLE.contains("Nothing was loaded"));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        let package = StatementPackage {
+            id: "package-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-03-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-03-31".to_owned(),
+            edition: 2,
+            previous_package_id: Some("package-0".to_owned()),
+            status: "draft".to_owned(),
+            version: 1,
+            prepared_by: "user-1".to_owned(),
+        };
+        let packages = std::slice::from_ref(&package);
+        assert_eq!(
+            statement_source_package(packages, " package-1 ").map(|found| found.id.as_str()),
+            Some("package-1")
+        );
+        assert_eq!(statement_source_package(packages, "package-2"), None);
+        assert_eq!(statement_source_package(packages, "  "), None);
+        assert_eq!(
+            statement_package_previous_line(&package).as_deref(),
+            Some("Earlier issued edition: package-0")
+        );
+        assert_eq!(statement_package_retained_line(&package), None);
+        let issued = StatementPackage {
+            status: "issued".to_owned(),
+            previous_package_id: None,
+            ..package
+        };
+        assert_eq!(statement_package_previous_line(&issued), None);
+        assert!(statement_package_retained_line(&issued).is_some_and(|line| line.contains("issued")));
+    }
+
+    #[test]
+    fn statement_package_from_record_requires_readable_exact_match() {
+        let package = StatementPackage {
+            id: "package-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-03-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-03-31".to_owned(),
+            edition: 2,
+            previous_package_id: None,
+            status: "issued".to_owned(),
+            version: 1,
+            prepared_by: "user-1".to_owned(),
+        };
+        let record = StatementSourceRecord {
+            package: package.clone(),
+            chart_id: "chart-1".to_owned(),
+            access: Access {
+                read: true,
+                write: false,
+                approve: false,
+                pay: false,
+                role: None,
+            },
+        };
+        assert_eq!(
+            statement_package_from_record(&record, " package-1 "),
+            Some(package)
+        );
+        assert_eq!(statement_package_from_record(&record, "package-2"), None);
+        assert_eq!(statement_package_from_record(&record, "  "), None);
+        let denied = StatementSourceRecord {
+            access: Access::none(),
+            ..record
+        };
+        assert_eq!(statement_package_from_record(&denied, "package-1"), None);
+    }
+
+    #[test]
+    fn record_catch_all_empty_segment_fails_closed() {
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("")), None);
+        assert_eq!(record_section(Some("history")), None);
+        assert_eq!(record_section(Some("Overview")), None);
+        assert_eq!(record_section(Some(" overview")), None);
+        assert_eq!(record_section(Some("..")), None);
+        assert_eq!(record_section(Some("overview/extra")), None);
+    }
+
+    #[test]
+    fn thai_document_denial_matches_read_access_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            thai_document_denied_note(&denied).as_deref(),
+            Some("Your role cannot view Thai tax documents.")
+        );
+        denied.read = true;
+        assert_eq!(thai_document_denied_note(&denied), None);
+        assert!(THAI_DOCUMENT_UNAVAILABLE.contains("Nothing was loaded"));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn finance_recognition_denial_matches_read_access_lookup_and_section_guard() {
+        let mut denied = Access::none();
+        assert_eq!(
+            finance_recognition_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this finance recognition.")
+        );
+        denied.read = true;
+        assert_eq!(finance_recognition_denied_note(&denied), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        let recognition = BusinessRecognition {
+            id: "recognition-1".to_owned(),
+            billing_run_id: "bill-1".to_owned(),
+            item_key: "support:2026-09-30".to_owned(),
+            due_date: "2026-09-30".to_owned(),
+            entry_date: "2026-09-30".to_owned(),
+            period_id: "period-1".to_owned(),
+            amount_minor: 3751,
+            account_id: "account-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: None,
+            reason: "September service allocation".to_owned(),
+        };
+        let workspace = BusinessContractWorkspace {
+            contracts: Vec::new(),
+            bills: Vec::new(),
+            recognitions: vec![recognition],
+            accounts: Vec::new(),
+            parties: Vec::new(),
+            charts: Vec::new(),
+            periods: Vec::new(),
+            corrections: Vec::new(),
+            access: denied,
+            viewer_id: None,
+        };
+        assert_eq!(
+            finance_recognition_for(&workspace, "recognition-1").map(|found| found.id.as_str()),
+            Some("recognition-1")
+        );
+        assert_eq!(finance_recognition_for(&workspace, "recognition-2"), None);
+        assert_eq!(finance_recognition_for(&workspace, ""), None);
+        assert_eq!(
+            finance_recognition_for(&workspace, " recognition-1 ").map(|found| found.id.as_str()),
+            Some("recognition-1")
+        );
+        let mut blank = workspace.recognitions[0].clone();
+        blank.id = String::new();
+        let blank_workspace = BusinessContractWorkspace {
+            recognitions: vec![blank],
+            ..workspace.clone()
+        };
+        assert_eq!(finance_recognition_for(&blank_workspace, ""), None);
+        assert_eq!(finance_recognition_for(&blank_workspace, "   "), None);
+        let denied_workspace = BusinessContractWorkspace {
+            access: Access::none(),
+            ..workspace.clone()
+        };
+        assert_eq!(finance_recognition_for(&denied_workspace, "recognition-1"), None);
+    }
+
+    #[test]
+    fn business_contract_denial_matches_read_access_lookup_and_section_guard() {
+        let mut denied = Access::none();
+        assert_eq!(
+            business_contract_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this business contract.")
+        );
+        denied.read = true;
+        assert_eq!(business_contract_denied_note(&denied), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        let contract = BusinessContract {
+            id: "contract-1".to_owned(),
+            root_id: "contract-1".to_owned(),
+            parent_id: None,
+            number: "SVC-1".to_owned(),
+            name: "Monthly support".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            party_id: "party-1".to_owned(),
+            start_date: "2026-09-16".to_owned(),
+            end_date: "2026-10-31".to_owned(),
+            edition: 1,
+            version: 2,
+            status: "active".to_owned(),
+            content_json: "{}".to_owned(),
+            currency: "THB".to_owned(),
+            cycle: "monthly".to_owned(),
+            source_hash: "hash-1".to_owned(),
+            prepared_by: "preparer-1".to_owned(),
+            reviewed_by: None,
+            reason: "Signed independent service evidence".to_owned(),
+        };
+        let workspace = BusinessContractWorkspace {
+            contracts: vec![contract],
+            bills: Vec::new(),
+            recognitions: Vec::new(),
+            accounts: Vec::new(),
+            parties: Vec::new(),
+            charts: Vec::new(),
+            periods: Vec::new(),
+            corrections: Vec::new(),
+            access: denied,
+            viewer_id: None,
+        };
+        assert_eq!(
+            business_contract_for(&workspace, "contract-1").map(|found| found.id.as_str()),
+            Some("contract-1")
+        );
+        assert_eq!(business_contract_for(&workspace, "contract-2"), None);
+        assert_eq!(business_contract_for(&workspace, ""), None);
+        assert_eq!(
+            business_contract_for(&workspace, " contract-1 ").map(|found| found.id.as_str()),
+            Some("contract-1")
+        );
+        let mut blank = workspace.contracts[0].clone();
+        blank.id = String::new();
+        let blank_workspace = BusinessContractWorkspace {
+            contracts: vec![blank],
+            ..workspace.clone()
+        };
+        assert_eq!(business_contract_for(&blank_workspace, ""), None);
+        assert_eq!(business_contract_for(&blank_workspace, "   "), None);
+        let denied_workspace = BusinessContractWorkspace {
+            access: Access::none(),
+            ..workspace.clone()
+        };
+        assert_eq!(business_contract_for(&denied_workspace, "contract-1"), None);
+    }
+
+    #[test]
+    fn finance_obligation_denial_matches_read_access_lookup_items_and_section_guard() {
+        let mut denied = Access::none();
+        assert_eq!(
+            finance_obligation_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this finance obligation.")
+        );
+        denied.read = true;
+        assert_eq!(finance_obligation_denied_note(&denied), None);
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        let bill = BusinessBill {
+            id: "bill-1".to_owned(),
+            contract_id: "contract-1".to_owned(),
+            root_id: "bill-1".to_owned(),
+            contract_version: 1,
+            billing_key: "2026-09".to_owned(),
+            service_from: "2026-09-01".to_owned(),
+            service_to: "2026-09-30".to_owned(),
+            invoice_id: None,
+            invoice_number: None,
+            invoice_status: None,
+            current_invoice_version: None,
+            source_hash: "hash-1".to_owned(),
+            subtotal: "100.00".to_owned(),
+            tax: "7.00".to_owned(),
+            total: "107.00".to_owned(),
+            is_current: true,
+            parent_run_id: None,
+            bill_edition: 1,
+            revision_reason: None,
+            version: 1,
+            created_by: "user-1".to_owned(),
+            no_charge_status: None,
+            prior_month: None,
+            prior_invoice_date: String::new(),
+            prior_due_date: String::new(),
+            prior_usage_units: 0,
+            prior_usage_evidence: String::new(),
+        };
+        let contract = BusinessContract {
+            id: "contract-1".to_owned(),
+            root_id: "contract-1".to_owned(),
+            parent_id: None,
+            number: "SVC-1".to_owned(),
+            name: "Monthly support".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            party_id: "party-1".to_owned(),
+            start_date: "2026-09-01".to_owned(),
+            end_date: "2026-10-31".to_owned(),
+            edition: 1,
+            version: 1,
+            status: "active".to_owned(),
+            content_json: r#"{"obligations":[{"key":"support","name":"Support","standalonePrice":"100.01","revenueAccountId":"acct-rev","mode":"monthly","milestones":[]},{"key":"setup","name":"Setup","standalonePrice":"50.00","revenueAccountId":"acct-rev","mode":"milestone","milestones":[{"date":"2026-09-16","weight":1}]},{"name":"no key"}]}"#.to_owned(),
+            currency: "THB".to_owned(),
+            cycle: "monthly".to_owned(),
+            source_hash: "hash-1".to_owned(),
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: None,
+            reason: "Signed independent service evidence".to_owned(),
+        };
+        let workspace = BusinessContractWorkspace {
+            contracts: vec![contract.clone()],
+            bills: vec![bill],
+            recognitions: Vec::new(),
+            accounts: Vec::new(),
+            parties: Vec::new(),
+            charts: Vec::new(),
+            periods: Vec::new(),
+            corrections: Vec::new(),
+            access: denied,
+            viewer_id: None,
+        };
+        assert_eq!(
+            finance_obligation_bill(&workspace, "bill-1").map(|found| found.id.as_str()),
+            Some("bill-1")
+        );
+        assert_eq!(
+            finance_obligation_bill(&workspace, " bill-1 ").map(|found| found.id.as_str()),
+            Some("bill-1")
+        );
+        assert_eq!(finance_obligation_bill(&workspace, "bill-2"), None);
+        assert_eq!(finance_obligation_bill(&workspace, ""), None);
+        let items = finance_obligation_items(&contract);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].key, "support");
+        assert_eq!(items[0].standalone_price, "100.01");
+        assert_eq!(items[1].milestones.len(), 1);
+        assert_eq!(items[1].milestones[0].date, "2026-09-16");
+        assert_eq!(items[1].milestones[0].weight, 1);
+        assert_eq!(
+            finance_obligation_detail_items(&workspace.bills[0], &workspace, None)
+                .map(|found| found.len()),
+            Some(2)
+        );
+        assert_eq!(
+            finance_obligation_detail_items(&workspace.bills[0], &workspace, Some("support"))
+                .map(|found| found.iter().map(|entry| entry.key.clone()).collect::<Vec<_>>()),
+            Some(vec!["support".to_owned()])
+        );
+        assert_eq!(
+            finance_obligation_detail_items(&workspace.bills[0], &workspace, Some("setup"))
+                .map(|found| found.iter().map(|entry| entry.key.clone()).collect::<Vec<_>>()),
+            Some(vec!["setup".to_owned()])
+        );
+        assert!(finance_obligation_detail_items(&workspace.bills[0], &workspace, Some(" setup ")).is_none());
+        assert!(finance_obligation_detail_items(&workspace.bills[0], &workspace, Some("missing")).is_none());
+        assert!(finance_obligation_detail_items(&workspace.bills[0], &workspace, Some("  ")).is_none());
+        assert!(finance_obligation_detail_items(&workspace.bills[0], &workspace, Some("")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod bank_transaction_record_tests {
+    use super::*;
+
+    fn record_txn(status: &str) -> BankTransaction {
+        BankTransaction {
+            id: "bt-1".to_owned(),
+            external_id: "EXT-1".to_owned(),
+            description: "Supplier payment".to_owned(),
+            transaction_date: "2026-01-16".to_owned(),
+            amount_minor: 12_500,
+            currency: "THB".to_owned(),
+            match_status: status.to_owned(),
+            matched_type: None,
+            matched_id: None,
+            version: 2,
+            bank_account: "cash-1".to_owned(),
+            statement_number: "S-1".to_owned(),
+        }
+    }
+
+    fn record_candidate(id: &str, status: &str, account: &str) -> PaymentCandidate {
+        PaymentCandidate {
+            id: id.to_owned(),
+            number: "PAY-1".to_owned(),
+            kind: "receipt".to_owned(),
+            status: status.to_owned(),
+            payment_date: "2026-01-16".to_owned(),
+            amount_minor: 12_500,
+            withheld_minor: 0,
+            currency: "THB".to_owned(),
+            bank_account: Some(account.to_owned()),
+        }
+    }
+
+    #[test]
+    fn bank_transaction_denial_matches_read_access() {
+        assert_eq!(
+            bank_transaction_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this bank transaction.")
+        );
+        let viewer = Access {
+            read: false,
+            write: false,
+            approve: false,
+            pay: false,
+            role: Some("viewer".to_owned()),
+        };
+        assert_eq!(
+            bank_transaction_denied_note(&viewer).as_deref(),
+            Some("Your role cannot view this bank transaction.")
+        );
+        let mut denied = Access {
+            read: false,
+            write: true,
+            approve: true,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        };
+        assert_eq!(
+            bank_transaction_denied_note(&denied).as_deref(),
+            Some("Your role cannot view this bank transaction.")
+        );
+        denied.read = true;
+        assert_eq!(bank_transaction_denied_note(&denied), None);
+    }
+
+    #[test]
+    fn bank_automation_denial_matches_read_access() {
+        assert_eq!(
+            bank_automation_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view bank match data.")
+        );
+        let mut denied = Access {
+            read: false,
+            write: true,
+            approve: true,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        };
+        assert!(bank_automation_denied_note(&denied).is_some());
+        denied.read = true;
+        assert_eq!(bank_automation_denied_note(&denied), None);
+    }
+
+    #[test]
+    fn bank_automation_scope_hidden_only_when_denied() {
+        assert!(bank_automation_scope_visible(&None, None, false));
+        let mut access = Access::none();
+        assert!(!bank_automation_scope_visible(
+            &bank_automation_denied_note(&access),
+            None,
+            false
+        ));
+        access.read = true;
+        assert!(bank_automation_scope_visible(
+            &bank_automation_denied_note(&access),
+            None,
+            false
+        ));
+        assert!(!bank_automation_scope_visible(
+            &None,
+            Some(&FinanceError::Forbidden(
+                "FINANCE_PERMISSION_REQUIRED".to_owned()
+            )),
+            false
+        ));
+        assert!(!bank_automation_scope_visible(
+            &None,
+            Some(&FinanceError::Unauthorized),
+            false
+        ));
+        assert!(bank_automation_scope_visible(
+            &None,
+            Some(&FinanceError::Unavailable("down".to_owned())),
+            false
+        ));
+        assert!(!bank_automation_scope_visible(&None, None, true));
+        assert!(!bank_automation_scope_visible(
+            &None,
+            Some(&FinanceError::Unavailable("down".to_owned())),
+            true
+        ));
+    }
+
+    #[test]
+    fn bank_transaction_lookup_and_matched_line() {
+        let mut txn = record_txn("matched");
+        txn.matched_type = Some("payment".to_owned());
+        txn.matched_id = Some("pay-1".to_owned());
+        let found = BankMatch {
+            selected: txn.clone(),
+            payments: Vec::new(),
+            access: Access::none(),
+        };
+        assert_eq!(
+            bank_transaction_for(&found, "bt-1").map(|got| got.id.as_str()),
+            Some("bt-1")
+        );
+        assert_eq!(bank_transaction_for(&found, "bt-2"), None);
+        assert_eq!(bank_transaction_for(&found, ""), None);
+        assert_eq!(bank_transaction_matched_line(&txn), "payment · pay-1");
+        txn.matched_id = None;
+        assert_eq!(bank_transaction_matched_line(&txn), "—");
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn bank_candidates_mark_eligible_and_blocked_rows() {
+        let txn = record_txn("unmatched");
+        let ready = record_candidate("pay-good", "released", "cash-1");
+        let draft = record_candidate("pay-draft", "draft", "cash-1");
+        let other_account = record_candidate("pay-other", "released", "cash-2");
+        assert_eq!(bank_candidate_line(&txn, &ready), "receipt · 2026-01-16");
+        assert_eq!(
+            bank_candidate_line(&txn, &draft),
+            "Payment is not released or settled."
+        );
+        assert_eq!(
+            bank_candidate_line(&txn, &other_account),
+            "Payment uses a different bank account."
+        );
+        assert_eq!(bank_candidate_amount(&ready), "125.00 THB");
+        assert!(can_reconcile_txn(&txn));
+        assert_eq!(txn_note(&record_txn("matched")).as_deref(), Some("This bank row is already matched."));
+    }
+
+    fn hotel_fixture(date: &str) -> HotelFinanceHotel {
+        HotelFinanceHotel {
+            id: "hotel-1".to_owned(),
+            name: "Hotel One".to_owned(),
+            business_date: date.to_owned(),
+            currency: "THB".to_owned(),
+            receivable: Some(125_000),
+            advance: None,
+            deposit: Some(50_000),
+            ledger_receivable: 120_000,
+            ledger_advance: 10_000,
+            ledger_deposit: 50_000,
+            online_refund_payable: 7_500,
+            online_unallocated: 2_500,
+            ledger_refund_payable: 7_500,
+            ledger_unallocated: 0,
+        }
+    }
+
+    fn hotel_review(state: &str) -> HotelTransferReview {
+        HotelTransferReview {
+            id: "transfer-1".to_owned(),
+            reference: "TR-1".to_owned(),
+            state: state.to_owned(),
+            amount_minor: 125_000,
+            currency: "THB".to_owned(),
+            guest_account_id: "guest-1".to_owned(),
+            recorded_by: "cashier-1".to_owned(),
+            finance_payment_id: None,
+            bank_transaction_id: None,
+        }
+    }
+
+    #[test]
+    fn hotel_rows_labels_differences_and_dates() {
+        assert_eq!(finance_tab("hotels"), Some(FinanceTab::Hotels));
+        assert_eq!(FinanceTab::Hotels.id(), "hotels");
+        assert_eq!(FinanceTab::Hotels.label(), "Hotels");
+        assert!(FinanceTab::ALL.contains(&FinanceTab::Hotels));
+        assert_eq!(FinanceTab::ALL.len(), 27);
+        let hotel = hotel_fixture("2026-01-16");
+        let rows = hotel_rows(&hotel);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].account, "receivable");
+        assert_eq!(rows[0].label, "Receivables");
+        assert_eq!(rows[0].difference_minor, 5_000);
+        assert_eq!(rows[1].pms_minor, 0);
+        assert_eq!(rows[1].label, "Advances");
+        assert_eq!(rows[1].difference_minor, -10_000);
+        assert_eq!(rows[2].label, "Security deposits");
+        assert_eq!(rows[2].difference_minor, 0);
+        assert_eq!(rows[3].label, "Refunds payable");
+        assert_eq!(rows[3].difference_minor, 0);
+        assert_eq!(rows[4].label, "Unallocated guest receipts");
+        assert_eq!(rows[4].difference_minor, 2_500);
+        assert_eq!(hotel_account_label("unknown"), "");
+        assert!(!hotel_dates_differ(&[hotel.clone()]));
+        assert!(!hotel_dates_differ(&[]));
+        assert!(hotel_dates_differ(&[
+            hotel.clone(),
+            hotel_fixture("2026-01-17"),
+        ]));
+        let overview = HotelFinanceOverview {
+            hotels: vec![hotel],
+            reviews: vec![hotel_review("pending")],
+            exceptions: Vec::new(),
+            documents: Vec::new(),
+        };
+        assert_eq!(overview.reviews.len(), 1);
+        assert_eq!(hotel_document_tail("1234567890abcdef"), "90abcdef");
+        assert_eq!(hotel_document_tail("short"), "short");
+        assert_eq!(hotel_document_tail(""), "");
+    }
+
+    #[test]
+    fn hotel_denied_state_blocks_view_and_transfer_verify() {
+        let denied = Access::none();
+        assert_eq!(
+            hotel_denied_note(&denied).as_deref(),
+            Some("Your role cannot view hotel source reconciliation.")
+        );
+        let pending = hotel_review("pending");
+        assert!(!can_verify_hotel_transfer(&pending, &denied, Some("approver-1")));
+        assert_eq!(
+            hotel_transfer_verify_note(&pending, &denied, Some("approver-1")).as_deref(),
+            Some("The selected assignment requires finance.approve.")
+        );
+        let approver = Access {
+            read: true,
+            write: false,
+            approve: true,
+            pay: false,
+            role: Some("approver".to_owned()),
+        };
+        assert_eq!(hotel_denied_note(&approver), None);
+        assert!(!can_verify_hotel_transfer(&pending, &approver, Some("cashier-1")));
+        assert_eq!(
+            hotel_transfer_verify_note(&pending, &approver, Some("cashier-1")).as_deref(),
+            Some("A different person must verify this transfer.")
+        );
+        assert!(can_verify_hotel_transfer(&pending, &approver, Some("approver-1")));
+        assert_eq!(
+            hotel_transfer_verify_note(&pending, &approver, Some("approver-1")),
+            None
+        );
+        assert!(!can_verify_hotel_transfer(
+            &hotel_review("verified"),
+            &approver,
+            Some("approver-1")
+        ));
+        assert_eq!(
+            hotel_transfer_verify_note(
+                &hotel_review("verified"),
+                &approver,
+                Some("approver-1")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn hotel_index_paths_open_ledger_and_reject_details() {
+        let accounts = hotel_index("finance/accounting/hotels/accounts");
+        assert_eq!(accounts, Some(HotelIndex::Accounts));
+        assert_eq!(
+            hotel_index("/finance/accounting/hotels/accounts?company=acme"),
+            Some(HotelIndex::Accounts)
+        );
+        assert_eq!(
+            accounts.map(|index| index.path()),
+            Some("finance/accounting/hotels/accounts")
+        );
+        assert_eq!(accounts.map(|index| index.title()), Some("Accounts"));
+        let documents = hotel_index("finance/accounting/hotels/documents");
+        assert_eq!(documents, Some(HotelIndex::Documents));
+        assert_eq!(
+            documents.map(|index| index.path()),
+            Some("finance/accounting/hotels/documents")
+        );
+        assert_eq!(documents.map(|index| index.title()), Some("Documents"));
+        assert_ne!(accounts, documents);
+        for index in [HotelIndex::Accounts, HotelIndex::Documents] {
+            let open = hotel_index_open(index);
+            assert_eq!(open.tab, FinanceTab::Journals);
+            assert_eq!(open.filter, TodayFilter::All);
+            assert!(!open.create);
+            assert_eq!(hotel_index(index.path()), Some(index));
+        }
+        for path in [
+            "finance/accounting/hotels",
+            "finance/accounting/hotels/accounts/guest-1",
+            "finance/accounting/hotels/documents/doc-1",
+            "finance/accounting/hotels/accounts/extra",
+            "finance/accounting/restaurants",
+            "finance/accounting/hotels/accounts#top",
+            "/holdings/acme/finance/accounting/hotels/accounts",
+            "",
+        ] {
+            assert_eq!(hotel_index(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn hotel_document_paths_parse_detail_and_reject_index() {
+        assert_eq!(
+            hotel_document_id("finance/accounting/hotels/documents/doc-1").as_deref(),
+            Some("doc-1")
+        );
+        assert_eq!(
+            hotel_document_id("/finance/accounting/hotels/documents/doc-1?property=h1").as_deref(),
+            Some("doc-1")
+        );
+        assert_eq!(
+            hotel_document_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view hotel documents.")
+        );
+        assert_eq!(
+            hotel_document_denied_note(&Access {
+                read: true,
+                write: false,
+                approve: false,
+                pay: false,
+                role: None,
+            }),
+            None
+        );
+        assert!(HOTEL_DOCUMENT_UNAVAILABLE.contains("Nothing was loaded"));
+        for path in [
+            "finance/accounting/hotels/documents",
+            "finance/accounting/hotels/documents/",
+            "finance/accounting/hotels/documents/doc-1/extra",
+            "finance/accounting/hotels/documents/doc 1",
+            "finance/accounting/hotels/documents/..",
+            "finance/accounting/hotels/documents/doc-1#top",
+            "finance/accounting/hotels/accounts/doc-1",
+            "/holdings/acme/finance/accounting/hotels/documents/doc-1",
+            "",
+        ] {
+            assert_eq!(hotel_document_id(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn hospitality_settings_permissions_allow_deny_and_notes() {
+        let denied = Access::none();
+        assert_eq!(
+            hospitality_settings_denied_note(&denied).as_deref(),
+            Some("Your role cannot view hotel accounting settings.")
+        );
+        let reader = Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: None,
+        };
+        assert_eq!(hospitality_settings_denied_note(&reader), None);
+        assert_eq!(
+            hospitality_settings_write_note(&reader).as_deref(),
+            Some("Preparing hotel posting accounts needs the finance.write permission.")
+        );
+        let writer = Access {
+            read: true,
+            write: true,
+            approve: false,
+            pay: false,
+            role: None,
+        };
+        assert_eq!(
+            hospitality_settings_write_note(&writer).as_deref(),
+            Some("A different reviewer with the finance.approve permission approves the prepared settings.")
+        );
+        let writer_approver = Access {
+            read: true,
+            write: true,
+            approve: true,
+            pay: false,
+            role: None,
+        };
+        assert_eq!(hospitality_settings_write_note(&writer_approver), None);
+        assert_eq!(hospitality_settings_denied_note(&writer_approver), None);
+        assert!(!HOSPITALITY_SETTINGS_UNAVAILABLE.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod bank_profile_statement_record_tests {
+    use super::*;
+
+    fn statement_txn(id: &str, statement_number: &str) -> BankTransaction {
+        BankTransaction {
+            id: id.to_owned(),
+            external_id: "EXT-1".to_owned(),
+            description: "Supplier payment".to_owned(),
+            transaction_date: "2026-01-16".to_owned(),
+            amount_minor: 12_500,
+            currency: "THB".to_owned(),
+            match_status: "unmatched".to_owned(),
+            matched_type: None,
+            matched_id: None,
+            version: 2,
+            bank_account: "cash-1".to_owned(),
+            statement_number: statement_number.to_owned(),
+        }
+    }
+
+    fn empty_page() -> CollectionPage {
+        CollectionPage {
+            next_cursor: None,
+            previous_cursor: None,
+        }
+    }
+
+    fn automation_ws(mappings: Vec<BankCsvMapping>, access: Access) -> BankAutomationWorkspace {
+        BankAutomationWorkspace {
+            mappings,
+            groups: Vec::new(),
+            suggestions: Vec::new(),
+            rows: Vec::new(),
+            targets: Vec::new(),
+            suggestion_targets: Vec::new(),
+            bank_page: empty_page(),
+            cash_page: empty_page(),
+            group_page: empty_page(),
+            access,
+            viewer_id: None,
+        }
+    }
+
+    fn denied_access() -> Access {
+        Access {
+            read: false,
+            write: true,
+            approve: true,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        }
+    }
+
+    #[test]
+    fn bank_profile_denial_matches_read_access() {
+        assert_eq!(
+            bank_profile_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this bank profile.")
+        );
+        assert_eq!(
+            bank_profile_denied_note(&denied_access()).as_deref(),
+            Some("Your role cannot view this bank profile.")
+        );
+        let mut allowed = denied_access();
+        allowed.read = true;
+        assert_eq!(bank_profile_denied_note(&allowed), None);
+    }
+
+    #[test]
+    fn bank_profile_lookup_hits_only_present_mapping() {
+        let ws = automation_ws(
+            vec![
+                BankCsvMapping {
+                    id: "map-1".to_owned(),
+                    name: "Kasikorn".to_owned(),
+                },
+                BankCsvMapping {
+                    id: "map-2".to_owned(),
+                    name: "SCB".to_owned(),
+                },
+            ],
+            Access::none(),
+        );
+        assert_eq!(
+            bank_profile_for(&ws, "map-2").map(|got| got.name.as_str()),
+            Some("SCB")
+        );
+        assert_eq!(bank_profile_for(&ws, "map-9"), None);
+        assert_eq!(bank_profile_for(&ws, ""), None);
+    }
+
+    #[test]
+    fn bank_statement_denial_matches_read_access() {
+        assert_eq!(
+            bank_statement_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this bank statement.")
+        );
+        assert_eq!(
+            bank_statement_denied_note(&denied_access()).as_deref(),
+            Some("Your role cannot view this bank statement.")
+        );
+        let mut allowed = denied_access();
+        allowed.read = true;
+        assert_eq!(bank_statement_denied_note(&allowed), None);
+    }
+
+    #[test]
+    fn bank_statement_rows_match_only_statement_number() {
+        let page = BankPage {
+            items: vec![
+                statement_txn("bt-1", "S-1"),
+                statement_txn("bt-2", "S-2"),
+                statement_txn("bt-3", "S-1"),
+                statement_txn("bt-4", ""),
+            ],
+            next_cursor: None,
+            access: Access::none(),
+        };
+        let ids: Vec<&str> = bank_statement_rows(&page, "S-1")
+            .iter()
+            .map(|txn| txn.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["bt-1", "bt-3"]);
+        assert!(bank_statement_rows(&page, "S-9").is_empty());
+        assert!(bank_statement_rows(&page, "").is_empty());
+    }
+
+    struct BankPagesFake {
+        first: BankPage,
+        rest: BankPage,
+    }
+
+    impl FinancePort for BankPagesFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_bank_transactions<'a>(
+            &'a self,
+            cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, crate::port::BankPage> {
+            let page = if cursor.is_none() {
+                self.first.clone()
+            } else {
+                self.rest.clone()
+            };
+            Box::pin(async move { Ok(page) })
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn bank_page(items: Vec<BankTransaction>, next_cursor: Option<&str>) -> BankPage {
+        BankPage {
+            items,
+            next_cursor: next_cursor.map(str::to_owned),
+            access: Access {
+                read: true,
+                write: false,
+                approve: false,
+                pay: false,
+                role: Some("viewer".to_owned()),
+            },
+        }
+    }
+
+    #[test]
+    fn all_bank_transactions_merges_chased_pages() {
+        let fake = BankPagesFake {
+            first: bank_page(vec![statement_txn("bt-1", "S-1")], Some("c1")),
+            rest: bank_page(vec![statement_txn("bt-2", "S-1")], None),
+        };
+        let page = run(all_bank_transactions(&fake)).expect("bank pages");
+        let ids: Vec<&str> = page
+            .items
+            .iter()
+            .map(|txn| txn.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["bt-1", "bt-2"]);
+        assert_eq!(page.next_cursor, None);
+    }
+
+    #[test]
+    fn all_bank_transactions_rejects_repeated_cursor() {
+        let fake = BankPagesFake {
+            first: bank_page(vec![statement_txn("bt-1", "S-1")], Some("c1")),
+            rest: bank_page(vec![statement_txn("bt-2", "S-1")], Some("c1")),
+        };
+        let error = run(all_bank_transactions(&fake)).expect_err("bank pages");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("bank transaction pagination cycle".to_owned())
+        );
+    }
+
+    struct BankCycleFake;
+
+    impl FinancePort for BankCycleFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_bank_transactions<'a>(
+            &'a self,
+            cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, crate::port::BankPage> {
+            let page = match cursor {
+                None => bank_page(vec![statement_txn("bt-1", "S-1")], Some("c1")),
+                Some("c1") => bank_page(vec![statement_txn("bt-2", "S-1")], Some("c2")),
+                Some("c2") => bank_page(vec![statement_txn("bt-3", "S-1")], Some("c1")),
+                _ => bank_page(Vec::new(), None),
+            };
+            Box::pin(async move { Ok(page) })
+        }
+    }
+
+    #[test]
+    fn all_bank_transactions_rejects_indirect_cursor_cycle() {
+        let error = run(all_bank_transactions(&BankCycleFake)).expect_err("bank pages");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("bank transaction pagination cycle".to_owned())
+        );
+    }
+
+    struct BankLaterFailFake(FinanceError);
+
+    impl FinancePort for BankLaterFailFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_bank_transactions<'a>(
+            &'a self,
+            cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, crate::port::BankPage> {
+            let page = match cursor {
+                None => Ok(bank_page(vec![statement_txn("bt-1", "S-1")], Some("c1"))),
+                _ => Err(self.0.clone()),
+            };
+            Box::pin(async move { page })
+        }
+    }
+
+    #[test]
+    fn all_bank_transactions_propagates_later_page_failure() {
+        let fake = BankLaterFailFake(FinanceError::Unavailable(
+            "later page unavailable".to_owned(),
+        ));
+        let error = run(all_bank_transactions(&fake)).expect_err("bank pages");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("later page unavailable".to_owned())
+        );
+    }
+
+    #[test]
+    fn all_bank_transactions_propagates_later_page_auth_failure() {
+        let fake = BankLaterFailFake(FinanceError::Unauthorized);
+        let error = run(all_bank_transactions(&fake)).expect_err("bank pages");
+        assert_eq!(error, FinanceError::Unauthorized);
+    }
+
+    struct BankChainFake;
+
+    impl FinancePort for BankChainFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_bank_transactions<'a>(
+            &'a self,
+            cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, crate::port::BankPage> {
+            let n = cursor
+                .and_then(|value| value.strip_prefix('c'))
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let page = bank_page(
+                vec![statement_txn(&format!("bt-{n}"), "S-1")],
+                Some(&format!("c{}", n + 1)),
+            );
+            Box::pin(async move { Ok(page) })
+        }
+    }
+
+    #[test]
+    fn all_bank_transactions_rejects_page_cap_overrun() {
+        let error = run(all_bank_transactions(&BankChainFake)).expect_err("bank pages");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("bank transaction pagination incomplete".to_owned())
+        );
+    }
+}
+
+#[cfg(test)]
+mod expense_record_section_tests {
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    use super::*;
+
+    struct SectionFake {
+        page: ExpensePage,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FinancePort for SectionFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_expenses<'a>(&'a self) -> crate::port::Fut<'a, ExpensePage> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push("list".to_owned());
+            let page = self.page.clone();
+            Box::pin(async move { Ok(page) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        id: String,
+        section: Option<String>,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        ExpenseRecordSection(
+            props.port.0.clone(),
+            "acme".to_owned(),
+            props.id,
+            props.section,
+        )
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn row(amount: Option<i64>) -> ExpenseRow {
+        ExpenseRow {
+            id: "exp-1".to_owned(),
+            claimant_name: "Ada".to_owned(),
+            merchant: Some("Taxi".to_owned()),
+            receipt_reference: Some("R-1".to_owned()),
+            business_purpose: "Site visit".to_owned(),
+            expense_date: Some("2026-01-02".to_owned()),
+            amount_minor: amount,
+            tax_minor: 70,
+            currency: Some("THB".to_owned()),
+            status: "submitted".to_owned(),
+        }
+    }
+
+    fn page(read: bool, items: Vec<ExpenseRow>) -> ExpensePage {
+        ExpensePage {
+            items,
+            access: Access {
+                read,
+                ..Access::none()
+            },
+        }
+    }
+
+    fn render(id: &str, page: ExpensePage, section: Option<String>) -> (Vec<String>, Vec<String>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(SectionFake {
+            page,
+            seen: seen.clone(),
+        });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                id: id.to_owned(),
+                section,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        (texts, seen.lock().expect("seen lock").clone())
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn expense_record_permitted_shows_row() {
+        for section in [None, Some("overview".to_owned())] {
+            let (texts, seen) = render("exp-1", page(true, vec![row(Some(1000))]), section);
+            assert_eq!(seen, vec!["list".to_owned()]);
+            assert!(has(&texts, "Taxi"), "{texts:?}");
+            assert!(has(&texts, "10.00 THB"), "{texts:?}");
+            assert!(has(&texts, "10.70 THB"), "{texts:?}");
+            assert!(!has(&texts, "cannot view this expense"), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn expense_record_denied_hides_row_present_or_absent() {
+        for id in ["exp-1", "missing"] {
+            let (texts, seen) = render(
+                id,
+                page(false, vec![row(Some(1000))]),
+                Some("overview".to_owned()),
+            );
+            assert_eq!(seen, vec!["list".to_owned()]);
+            assert!(has(&texts, "Your role cannot view this expense."), "{texts:?}");
+            assert!(!has(&texts, "Taxi"), "{texts:?}");
+            assert!(!has(&texts, "Expense not found"), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn expense_record_permitted_unknown_id_not_found() {
+        let (texts, seen) = render("missing", page(true, vec![row(Some(1000))]), None);
+        assert_eq!(seen, vec!["list".to_owned()]);
+        assert!(has(&texts, "Expense not found"), "{texts:?}");
+        assert!(!has(&texts, "Taxi"), "{texts:?}");
+    }
+
+    #[test]
+    fn expense_record_bad_section_denies_without_load() {
+        let (texts, seen) = render(
+            "exp-1",
+            page(true, vec![row(Some(1000))]),
+            Some("evidence".to_owned()),
+        );
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(has(&texts, "Expense not found"), "{texts:?}");
+        assert!(!has(&texts, "Taxi"), "{texts:?}");
+    }
+
+    #[test]
+    fn expense_record_missing_amount_shows_placeholder() {
+        let (texts, seen) = render("exp-1", page(true, vec![row(None)]), None);
+        assert_eq!(seen, vec!["list".to_owned()]);
+        assert!(has(&texts, "Taxi"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "—"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text.trim() == "THB"), "{texts:?}");
+    }
+}
+
+#[cfg(test)]
+mod bank_match_group_record_tests {
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    use super::*;
+
+    struct GroupRecordFake {
+        result: Result<crate::port::BankMatchGroupRecordData, FinanceError>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FinancePort for GroupRecordFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_bank_match_group_record<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> crate::port::Fut<'a, crate::port::BankMatchGroupRecordData> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push(id.to_owned());
+            let result = self.result.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RecordProps {
+        port: TestPort,
+        id: String,
+    }
+
+    fn root(props: RecordProps) -> Element {
+        BankMatchGroupRecord(props.port.0.clone(), "acme".to_owned(), props.id)
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn group() -> BankMatchGroup {
+        BankMatchGroup {
+            id: "g-901".to_owned(),
+            currency: "THB".to_owned(),
+            status: "proposed".to_owned(),
+            version: 1,
+            proposed_by: "user-2".to_owned(),
+            reason: Some("Exact amount and date evidence".to_owned()),
+            banks: vec![BankMatchGroupBank {
+                id: "bank1".to_owned(),
+                external_id: "EXT-901".to_owned(),
+                transaction_date: "2026-12-18".to_owned(),
+                amount_minor: -50_000,
+                currency: "THB".to_owned(),
+            }],
+            lines: vec![BankMatchGroupLine {
+                id: "line1".to_owned(),
+                journal_id: "j1".to_owned(),
+                entry_date: "2026-12-18".to_owned(),
+                debit_minor: 75_000,
+                credit_minor: 0,
+            }],
+        }
+    }
+
+    fn render(
+        result: Result<crate::port::BankMatchGroupRecordData, FinanceError>,
+    ) -> (Vec<String>, Vec<String>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(GroupRecordFake {
+            result,
+            seen: seen.clone(),
+        });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            RecordProps {
+                port: TestPort(port),
+                id: "g-901".to_owned(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        (texts, seen.lock().expect("seen lock").clone())
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn bank_match_group_record_found_shows_group() {
+        let record = crate::port::BankMatchGroupRecordData {
+            group: group(),
+            access: Access {
+                read: true,
+                ..Access::none()
+            },
+            viewer_id: Some("user-1".to_owned()),
+        };
+        let (texts, seen) = render(Ok(record));
+        assert_eq!(seen, vec!["g-901".to_owned()]);
+        assert!(has(&texts, "Match group g-901"), "{texts:?}");
+        assert!(!has(&texts, "Bank match group not found"), "{texts:?}");
+        assert!(!has(&texts, "cannot view bank match data"), "{texts:?}");
+    }
+
+    #[test]
+    fn bank_match_group_record_missing_shows_not_found() {
+        let (texts, seen) = render(Err(FinanceError::NotFound));
+        assert_eq!(seen, vec!["g-901".to_owned()]);
+        assert!(has(&texts, "Bank match group not found"), "{texts:?}");
+        assert!(!has(&texts, "Match group g-901"), "{texts:?}");
+    }
+
+    #[test]
+    fn bank_match_group_record_denied_shows_denied_note() {
+        let (texts, seen) = render(Err(FinanceError::Forbidden(
+            "Your role cannot view bank match data.".to_owned(),
+        )));
+        assert_eq!(seen, vec!["g-901".to_owned()]);
+        assert!(has(&texts, "Your role cannot view bank match data."), "{texts:?}");
+        assert!(!has(&texts, "Match group g-901"), "{texts:?}");
+        assert!(!has(&texts, "Bank match group not found"), "{texts:?}");
+    }
+}
+
+#[cfg(test)]
+mod fixed_asset_record_section_tests {
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    use super::*;
+
+    struct SectionFake {
+        seen: Arc<Mutex<Vec<String>>>,
+        denied: bool,
+    }
+
+    impl FinancePort for SectionFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_fixed_asset_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> crate::port::Fut<'a, Option<FixedAssetDetail>> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push(id.to_owned());
+            let denied = self.denied;
+            Box::pin(async move {
+                if denied {
+                    Err(FinanceError::Forbidden(
+                        "Fixed assets are denied for this holding".to_owned(),
+                    ))
+                } else {
+                    Ok(None)
+                }
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        section: Option<String>,
+        pane: bool,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        if props.pane {
+            FixedAssetRecordPaneSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "asset-1".to_owned(),
+                props.section,
+            )
+        } else {
+            FixedAssetRecordSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "asset-1".to_owned(),
+                props.section,
+            )
+        }
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_section(
+        denied: bool,
+        section: Option<String>,
+        pane: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(SectionFake {
+            seen: seen.clone(),
+            denied,
+        });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                section,
+                pane,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        (texts, seen.lock().expect("seen lock").clone())
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn fixed_asset_bogus_section_denies_without_load() {
+        for pane in [false, true] {
+            let (texts, seen) = render_section(false, Some("history".to_owned()), pane);
+            assert!(has(&texts, "Fixed asset not found"), "{texts:?}");
+            assert!(seen.is_empty(), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_asset_overview_section_loads_record() {
+        for section in [None, Some("overview".to_owned())] {
+            let (texts, seen) = render_section(false, section, false);
+            assert_eq!(seen, vec!["asset-1".to_owned()]);
+            assert!(has(&texts, "Fixed asset not found"), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_asset_overview_section_surfaces_forbidden() {
+        let (texts, seen) = render_section(true, Some("overview".to_owned()), true);
+        assert_eq!(seen, vec!["asset-1".to_owned()]);
+        assert!(
+            has(&texts, "Fixed assets are denied for this holding"),
+            "{texts:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tax_correction_record_section_tests {
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    use super::*;
+
+    struct SectionFake {
+        seen: Arc<Mutex<Vec<String>>>,
+        denied: bool,
+    }
+
+    impl FinancePort for SectionFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_tax_correction_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> crate::port::Fut<'a, Option<TaxCorrectionDetail>> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push(id.to_owned());
+            let denied = self.denied;
+            Box::pin(async move {
+                if denied {
+                    Err(FinanceError::Forbidden(
+                        "VAT corrections are denied for this holding".to_owned(),
+                    ))
+                } else {
+                    Ok(None)
+                }
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        section: Option<String>,
+        pane: bool,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        if props.pane {
+            TaxCorrectionRecordPaneSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "correction-1".to_owned(),
+                props.section,
+            )
+        } else {
+            TaxCorrectionRecordSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "correction-1".to_owned(),
+                props.section,
+            )
+        }
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_section(
+        denied: bool,
+        section: Option<String>,
+        pane: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(SectionFake {
+            seen: seen.clone(),
+            denied,
+        });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                section,
+                pane,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        (texts, seen.lock().expect("seen lock").clone())
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn tax_correction_bogus_section_denies_without_load() {
+        for pane in [false, true] {
+            let (texts, seen) =
+                render_section(false, Some("history".to_owned()), pane);
+            assert!(has(&texts, "VAT correction not found"), "{texts:?}");
+            assert!(seen.is_empty(), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn tax_correction_overview_section_loads_record() {
+        for section in [None, Some("overview".to_owned())] {
+            let (texts, seen) = render_section(false, section, false);
+            assert_eq!(seen, vec!["correction-1".to_owned()]);
+            assert!(has(&texts, "VAT correction not found"), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn tax_correction_overview_section_surfaces_forbidden() {
+        let (texts, seen) = render_section(true, Some("overview".to_owned()), true);
+        assert_eq!(seen, vec!["correction-1".to_owned()]);
+        assert!(
+            has(&texts, "VAT corrections are denied for this holding"),
+            "{texts:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tax_entry_record_section_tests {
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    use super::*;
+
+    struct SectionFake {
+        seen: Arc<Mutex<Vec<String>>>,
+        denied: bool,
+    }
+
+    impl FinancePort for SectionFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_tax_entry_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> crate::port::Fut<'a, Option<TaxEntryDetail>> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push(id.to_owned());
+            let denied = self.denied;
+            Box::pin(async move {
+                if denied {
+                    Err(FinanceError::Forbidden(
+                        "Tax entries are denied for this holding".to_owned(),
+                    ))
+                } else {
+                    Ok(None)
+                }
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        section: Option<String>,
+        pane: bool,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        if props.pane {
+            TaxEntryRecordPaneSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "entry-1".to_owned(),
+                props.section,
+            )
+        } else {
+            TaxEntryRecordSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "entry-1".to_owned(),
+                props.section,
+            )
+        }
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_section(
+        denied: bool,
+        section: Option<String>,
+        pane: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(SectionFake {
+            seen: seen.clone(),
+            denied,
+        });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                section,
+                pane,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        (texts, seen.lock().expect("seen lock").clone())
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn tax_entry_bogus_section_denies_without_load() {
+        for pane in [false, true] {
+            let (texts, seen) =
+                render_section(false, Some("history".to_owned()), pane);
+            assert!(has(&texts, "Tax entry not found"), "{texts:?}");
+            assert!(seen.is_empty(), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn tax_entry_overview_section_loads_record() {
+        for section in [None, Some("overview".to_owned())] {
+            let (texts, seen) = render_section(false, section, false);
+            assert_eq!(seen, vec!["entry-1".to_owned()]);
+            assert!(has(&texts, "Tax entry not found"), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn tax_entry_overview_section_surfaces_forbidden() {
+        let (texts, seen) = render_section(true, Some("overview".to_owned()), true);
+        assert_eq!(seen, vec!["entry-1".to_owned()]);
+        assert!(
+            has(&texts, "Tax entries are denied for this holding"),
+            "{texts:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod instrument_record_section_tests {
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    use super::*;
+
+    struct SectionFake {
+        seen: Arc<Mutex<Vec<String>>>,
+        denied: bool,
+    }
+
+    impl FinancePort for SectionFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_instrument_workspace<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, InstrumentWorkspace> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push("loaded".to_owned());
+            let denied = self.denied;
+            Box::pin(async move {
+                if denied {
+                    Err(FinanceError::Forbidden(
+                        "Instruments are denied for this holding".to_owned(),
+                    ))
+                } else {
+                    Ok(InstrumentWorkspace {
+                        editions: Vec::new(),
+                        runs: Vec::new(),
+                        accounts: Vec::new(),
+                        periods: Vec::new(),
+                        bank: Vec::new(),
+                        access: Access::default(),
+                        viewer_id: None,
+                    })
+                }
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        section: Option<String>,
+        pane: bool,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        if props.pane {
+            InstrumentRecordPaneSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "inst-1".to_owned(),
+                props.section,
+            )
+        } else {
+            InstrumentRecordSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                "inst-1".to_owned(),
+                props.section,
+            )
+        }
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_section(
+        denied: bool,
+        section: Option<String>,
+        pane: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(SectionFake {
+            seen: seen.clone(),
+            denied,
+        });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                section,
+                pane,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        (texts, seen.lock().expect("seen lock").clone())
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn instrument_bogus_section_denies_without_load() {
+        for pane in [false, true] {
+            let (texts, seen) = render_section(false, Some("history".to_owned()), pane);
+            assert!(has(&texts, "Instrument not found"), "{texts:?}");
+            assert!(seen.is_empty(), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn instrument_overview_section_loads_record() {
+        for section in [None, Some("overview".to_owned())] {
+            let (texts, seen) = render_section(false, section, false);
+            assert_eq!(seen, vec!["loaded".to_owned()]);
+            assert!(has(&texts, "Instrument not found"), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn instrument_overview_section_surfaces_forbidden() {
+        let (texts, seen) = render_section(true, Some("overview".to_owned()), true);
+        assert_eq!(seen, vec!["loaded".to_owned()]);
+        assert!(
+            has(&texts, "Instruments are denied for this holding"),
+            "{texts:?}"
+        );
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PriceListRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    if id.trim().is_empty() {
+        rsx! {
+            div { key: "{scope}", class: "fin-root",
+                style { "{CSS}" }
+                {head("Price list", &holding_slug)}
+                section { class: "fin-card", aria_label: "Price list record",
+                    {not_found("Price list not found")}
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { key: "{scope}", class: "fin-root",
+                style { "{CSS}" }
+                {head("Price list", &holding_slug)}
+                section { class: "fin-card", aria_label: "Price list record",
+                    p { class: "fin-error", role: "alert", "This record is unavailable in your current work scope." }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PriceListRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Price list", &holding_slug)}
+                section { class: "fin-card", aria_label: "Price list record",
+                    {not_found("Price list not found")}
+                }
+            }
+        }
+    } else {
+        PriceListRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PriceListRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    PriceListRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn PriceListRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Price list", &holding_slug)}
+                section { class: "fin-card", aria_label: "Price list record",
+                    {not_found("Price list not found")}
+                }
+            }
+        }
+    } else {
+        PriceListRecordPane(port, holding_slug, id)
+    }
+}
+
+#[cfg(test)]
+mod price_list_record_section_tests {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+    use std::sync::Arc;
+
+    use super::*;
+
+    struct SectionFake;
+
+    impl FinancePort for SectionFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        id: String,
+        section: Option<String>,
+        pane: bool,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        if props.pane {
+            PriceListRecordPaneSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                props.id,
+                props.section,
+            )
+        } else {
+            PriceListRecordSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                props.id,
+                props.section,
+            )
+        }
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_section(id: &str, section: Option<String>, pane: bool) -> Vec<String> {
+        let port: Arc<dyn FinancePort> = Arc::new(SectionFake);
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                id: id.to_owned(),
+                section,
+                pane,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn price_list_bogus_section_denies_without_record() {
+        for pane in [false, true] {
+            for section in ["history", "overview/extra", " overview", "profile"] {
+                let texts = render_section("pl-1", Some(section.to_owned()), pane);
+                assert!(has(&texts, "Price list not found"), "{texts:?}");
+                assert!(
+                    !has(&texts, "unavailable in your current work scope"),
+                    "{texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn price_list_overview_section_recovers_instead_of_loading() {
+        for pane in [false, true] {
+            for section in [None, Some("overview".to_owned())] {
+                let texts = render_section("pl-1", section, pane);
+                assert!(
+                    has(&texts, "This record is unavailable in your current work scope."),
+                    "{texts:?}"
+                );
+                assert!(!has(&texts, "Price list not found"), "{texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn price_list_missing_id_shows_not_found() {
+        for pane in [false, true] {
+            for section in [None, Some("overview".to_owned())] {
+                let texts = render_section("", section, pane);
+                assert!(has(&texts, "Price list not found"), "{texts:?}");
+                assert!(
+                    !has(&texts, "unavailable in your current work scope"),
+                    "{texts:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod denied_note_tests {
+    use super::*;
+
+    #[test]
+    fn record_denied_notes_match_read_access() {
+        let read = Access {
+            read: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            journal_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this journal.")
+        );
+        assert_eq!(journal_denied_note(&read), None);
+        assert_eq!(
+            fixed_asset_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this fixed asset.")
+        );
+        assert_eq!(fixed_asset_denied_note(&read), None);
+        assert_eq!(
+            business_bill_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this business bill.")
+        );
+        assert_eq!(business_bill_denied_note(&read), None);
+        assert_eq!(
+            tax_package_denied_note(&Access::none()).as_deref(),
+            Some("Your role cannot view this tax package.")
+        );
+        assert_eq!(tax_package_denied_note(&read), None);
+    }
+}
+
+#[cfg(test)]
+mod finance_home_gate_tests {
+    use std::sync::{Arc, Mutex};
+
+    use crate::port::Fut;
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    use super::*;
+
+    struct HomeFake {
+        invoice_error: Option<FinanceError>,
+        bank_seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FinancePort for HomeFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
+            let error = self.invoice_error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(InvoicePage {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        access: Access::none(),
+                    }),
+                }
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_today<'a>(&'a self) -> Fut<'a, Today> {
+            Box::pin(async move {
+                Ok(Today {
+                    can_approve: false,
+                    can_pay: false,
+                    can_prepare: false,
+                    currency: None,
+                    total_attention: 0,
+                    attention: Vec::new(),
+                })
+            })
+        }
+
+        fn list_refunds<'a>(&'a self) -> Fut<'a, RefundPage> {
+            Box::pin(async move {
+                Ok(RefundPage {
+                    items: Vec::new(),
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn list_payments<'a>(&'a self) -> Fut<'a, PaymentPage> {
+            Box::pin(async move {
+                Ok(PaymentPage {
+                    items: Vec::new(),
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn list_bank_transactions<'a>(
+            &'a self,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, BankPage> {
+            self.bank_seen
+                .lock()
+                .expect("bank lock")
+                .push("bank".to_owned());
+            Box::pin(async move {
+                Ok(BankPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct HomeProps {
+        port: TestPort,
+    }
+
+    fn root(props: HomeProps) -> Element {
+        FinanceHome(props.port.0.clone(), "acme".to_owned())
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_home(invoice_error: Option<FinanceError>) -> (Vec<String>, usize) {
+        let bank_seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(HomeFake {
+            invoice_error,
+            bank_seen: bank_seen.clone(),
+        });
+        let mut dom = VirtualDom::new_with_props(root, HomeProps { port: TestPort(port) });
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        (texts, bank_seen.lock().expect("bank lock").len())
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn finance_home_denied_shows_sign_in_without_bank_load() {
+        let (texts, bank_calls) = render_home(Some(FinanceError::Unauthorized));
+        assert!(has(&texts, "Sign-in required"), "{texts:?}");
+        assert_eq!(bank_calls, 0);
+    }
+
+    #[test]
+    fn finance_home_failure_shows_error_without_bank_load() {
+        let (texts, bank_calls) = render_home(Some(FinanceError::Unavailable(
+            "home list down".to_owned(),
+        )));
+        assert!(has(&texts, "home list down"), "{texts:?}");
+        assert_eq!(bank_calls, 0);
+    }
+
+    #[test]
+    fn finance_home_open_loads_bank_reconcile() {
+        let (texts, bank_calls) = render_home(None);
+        assert!(has(&texts, "Finance home"), "{texts:?}");
+        assert!(bank_calls >= 1, "{bank_calls}");
+    }
+}
+
+#[cfg(test)]
+mod tax_package_record_section_tests {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+    use std::sync::Arc;
+
+    use super::*;
+
+    struct SectionFake;
+
+    impl FinancePort for SectionFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SectionProps {
+        port: TestPort,
+        id: String,
+        section: Option<String>,
+        pane: bool,
+    }
+
+    fn root(props: SectionProps) -> Element {
+        if props.pane {
+            TaxPackageRecordPaneSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                props.id,
+                props.section,
+            )
+        } else {
+            TaxPackageRecordSection(
+                props.port.0.clone(),
+                "acme".to_owned(),
+                props.id,
+                props.section,
+            )
+        }
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_section(id: &str, section: Option<String>, pane: bool) -> Vec<String> {
+        let port: Arc<dyn FinancePort> = Arc::new(SectionFake);
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            SectionProps {
+                port: TestPort(port),
+                id: id.to_owned(),
+                section,
+                pane,
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    fn has(texts: &[String], want: &str) -> bool {
+        texts.iter().any(|text| text.contains(want))
+    }
+
+    #[test]
+    fn tax_package_bogus_section_denies_without_load() {
+        for pane in [false, true] {
+            for section in ["history", "overview/extra", " overview", "register"] {
+                let texts = render_section("pkg-1", Some(section.to_owned()), pane);
+                assert!(has(&texts, "VAT workpaper package not found"), "{texts:?}");
+                assert!(
+                    !has(&texts, "tax package detail is not available on this connection"),
+                    "{texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tax_package_overview_section_loads_record() {
+        for pane in [false, true] {
+            for section in [None, Some("overview".to_owned())] {
+                let texts = render_section("pkg-1", section, pane);
+                assert!(
+                    has(&texts, "tax package detail is not available on this connection"),
+                    "{texts:?}"
+                );
+                assert!(!has(&texts, "VAT workpaper package not found"), "{texts:?}");
+            }
+        }
     }
 }

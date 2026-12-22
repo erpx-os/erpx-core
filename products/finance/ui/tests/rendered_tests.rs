@@ -6,26 +6,48 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_finance_product_ui::port::{
-    AccrualAccount, AccrualRun, AccrualSchedule, AccrualWorkspace, Access, AccountRef,
-    AccountingProfileWorkspace, AssetPolicyWorkspace,
-    BankMatch, BankPage, BankTransaction, BookAdjustmentPage, BookWorkspace, ChartRef,
-    CreatedJournal, DueDraftPage, FinanceError, FinancePort, FinancialReport, FixedAssetPage, Fut,
-    InstrumentWorkspace, Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail,
+    AccrualAccount, AccrualRun, AccrualRunDetail, AccrualRunDetailOutcome, AccrualSchedule,
+    AccrualWorkspace, Access, AccountRef,
+    AccountingProfile, AccountingProfileWorkspace, AssetPolicyWorkspace,
+    BankAutomationTxn, BankAutomationWorkspace, BankCashLine, BankCsvMapping, BankMatch,
+    BankMatchGroup, BankMatchGroupBank, BankMatchGroupLine, BankMatchGroupRecordData, BankPage,
+    BankTransaction,
+    BookAdjustmentPage, BookWorkspace, CollectionPage,
+    BusinessContract, BusinessContractWorkspace, BusinessRecognition, ChartRef, ContractAccount,
+    ContractPeriod,
+    CreatedJournal, DueDraftPage, ExpensePage, ExpenseRow, FinanceError, FinancePort,
+    FinancialReport, FixedAsset,
+    FixedAssetPage, Fut,
+    GroupEdition, GroupEditionPage, GroupFinanceWorkspace, InstrumentContent, InstrumentEdition,
+    InstrumentSchedule, InstrumentScheduleRow, InstrumentWorkspace, IntercompanyTransaction, Invoice, InvoiceDetail, InvoicePage,
+    Journal, JournalDetail,
     JournalDraftInput, JournalLine, JournalPage, Payment,
     PaymentAllocation, PaymentCandidate, PaymentDetail, PaymentPage, PeriodPage, PeriodRef,
     Refund, RefundDetail, RefundInstruction, RefundPage, ReportBalanceSheet, ReportProfitAndLoss,
-    SalesAccountRef, SalesChartRef, SalesDefaultsEdition, SalesDefaultsWorkspaceData, TaxWorkspace,
+    SalesAccountRef, SalesChartRef, SalesDefaultsEdition, SalesDefaultsWorkspaceData,
+    SalesInvoiceListData, SalesInvoiceRow, SalesListFilters, SalesMoneyRow, TaxCorrection,
+    TaxCorrectionDetail, TaxCorrectionEntry, TaxEntry, TaxEvidence, TaxWorkspace,
     StatementPackage, Today, TodayAmount, TodayAttention, TrialBalanceRow, YearClosingWorkspace,
+    bank_match_group_record_of,
 };
 use erpx_finance_product_ui::screens::{
     AccrualRunRecord, AccrualRunRecordSection, AccrualScheduleRecord, AccrualScheduleRecordSection,
     Accruals, AccountingProfiles, AssetPolicies, BankReconciliation, BookAdjustments, BookMappings,
-    DueDrafts, FinanceApp, FinanceHome, FinanceTab, FixedAssets, Instruments, InvoiceList,
+    DueDrafts, ExpenseRecordSection, FinanceApp, FinanceHome, FinanceTab, FixedAssets,
+    InstrumentRecord, Instruments, InvoiceList,
     InvoiceRecord, InvoiceRecordPane, InvoiceRecordPaneSection, InvoiceRecordSection, JournalCreate,
     JournalList, JournalRecord, JournalRecordPaneSection, JournalRecordSection, PaymentList,
     PaymentRecord, PaymentRecordPane, PaymentRecordPaneSection, PaymentRecordSection, Periods,
     Accounts, RefundList, RefundRecord, RefundRecordPaneSection, RefundRecordSection, Reports,
-    SalesNew, SalesSettings, Setup, TaxRegister, Today as TodayScreen, YearClosings,
+    ContractRecord, ContractRecordSection, FinanceRecognitionRecord,
+    FinanceRecognitionRecordSection, GroupEditionRecord, GroupEditionRecordPane,
+    GroupEditionRecordPaneSection, GroupEditionRecordSection, HotelIndex, HotelIndexBody, Hotels,
+    TodayOpen, hotel_index, Sales, SalesNew, SalesSettings,
+    Setup,
+    StatementPackageRecord, StatementPackageRecordPane,
+    StatementPackageRecordPaneSection, StatementPackageRecordSection, TaxCorrectionRecord,
+    TaxRegister,
+    Today as TodayScreen, YearClosings,
     record_section,
 };
 
@@ -91,6 +113,10 @@ fn payment_list_root(props: RootProps) -> Element {
 
 fn payment_record_root(props: RootProps) -> Element {
     PaymentRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn instrument_record_root(props: RootProps) -> Element {
+    InstrumentRecord(props.port.0, props.holding_slug, props.id)
 }
 
 #[derive(Clone, PartialEq, Props)]
@@ -161,6 +187,10 @@ fn sales_new_root(props: RootProps) -> Element {
     SalesNew(props.port.0, props.holding_slug)
 }
 
+fn sales_root(props: RootProps) -> Element {
+    Sales(props.port.0, props.holding_slug)
+}
+
 fn sales_settings_root(props: RootProps) -> Element {
     SalesSettings(props.port.0, props.holding_slug)
 }
@@ -221,8 +251,133 @@ fn tax_root(props: RootProps) -> Element {
     TaxRegister(props.port.0, props.holding_slug)
 }
 
+fn tax_correction_record_root(props: RootProps) -> Element {
+    TaxCorrectionRecord(props.port.0, props.holding_slug, props.id)
+}
+
 fn year_root(props: RootProps) -> Element {
     YearClosings(props.port.0, props.holding_slug)
+}
+
+fn statement_package_root(props: RootProps) -> Element {
+    StatementPackageRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn statement_package_section_root(props: SectionRootProps) -> Element {
+    StatementPackageRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn statement_package_pane_root(props: RootProps) -> Element {
+    StatementPackageRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn statement_package_pane_section_root(props: SectionRootProps) -> Element {
+    StatementPackageRecordPaneSection(
+        props.port.0,
+        props.holding_slug,
+        props.id,
+        props.section,
+    )
+}
+
+fn finance_recognition_record_root(props: RootProps) -> Element {
+    FinanceRecognitionRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn finance_recognition_section_root(props: SectionRootProps) -> Element {
+    FinanceRecognitionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn contract_record_root(props: RootProps) -> Element {
+    ContractRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn contract_record_section_root(props: SectionRootProps) -> Element {
+    ContractRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn group_edition_record_root(props: RootProps) -> Element {
+    GroupEditionRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn group_edition_section_root(props: SectionRootProps) -> Element {
+    GroupEditionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn group_edition_pane_root(props: RootProps) -> Element {
+    GroupEditionRecordPane(props.port.0, props.holding_slug, props.id)
+}
+
+fn group_edition_pane_section_root(props: SectionRootProps) -> Element {
+    GroupEditionRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn expense_section_root(props: SectionRootProps) -> Element {
+    ExpenseRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+#[derive(Clone)]
+struct ExpenseSwitchProps {
+    current: Arc<std::sync::Mutex<SectionRootProps>>,
+}
+
+impl PartialEq for ExpenseSwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.current, &other.current)
+    }
+}
+
+fn expense_section_switch_root(props: ExpenseSwitchProps) -> Element {
+    let current = props.current.lock().expect("expense switch props").clone();
+    ExpenseRecordSection(
+        current.port.0,
+        current.holding_slug,
+        current.id,
+        current.section,
+    )
+}
+
+#[derive(Clone)]
+struct JournalSwitchProps {
+    current: Arc<std::sync::Mutex<SectionRootProps>>,
+}
+
+impl PartialEq for JournalSwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.current, &other.current)
+    }
+}
+
+fn journal_section_switch_root(props: JournalSwitchProps) -> Element {
+    let current = props.current.lock().expect("journal switch props").clone();
+    JournalRecordSection(
+        current.port.0,
+        current.holding_slug,
+        current.id,
+        current.section,
+    )
+}
+
+fn hotels_root(props: RootProps) -> Element {
+    Hotels(props.port.0, props.holding_slug)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct HotelIndexProps {
+    read: bool,
+    open: bool,
+}
+
+fn hotel_accounts_root(props: HotelIndexProps) -> Element {
+    let access = Access {
+        read: props.read,
+        write: false,
+        approve: false,
+        pay: false,
+        role: None,
+    };
+    let open = props.open.then(|| Callback::new(|_open: TodayOpen| {}));
+    HotelIndexBody(HotelIndex::Accounts, &access, open)
 }
 
 #[derive(Default)]
@@ -999,6 +1154,19 @@ fn section_props(fake: Fake, id: &str, section: Option<&str>) -> SectionRootProp
     }
 }
 
+fn run_ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    use std::task::{Context as TaskContext, Poll, Waker};
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
 fn full_access() -> Access {
     Access {
         read: true,
@@ -1091,6 +1259,8 @@ fn sample_refund_detail() -> RefundDetail {
             status: "planned".to_owned(),
             version: 1,
         }],
+        return_date: None,
+        source_purchase: None,
         can_approve: true,
         can_pay: true,
         can_review_exception: false,
@@ -1138,6 +1308,61 @@ fn sample_payment_detail() -> PaymentDetail {
     }
 }
 
+fn sample_tax_entry(id: &str, reference: &str, claim_month: &str, tax_minor: i64) -> TaxEntry {
+    TaxEntry {
+        id: id.to_owned(),
+        source_type: "invoice".to_owned(),
+        source_id: "inv-source-9".to_owned(),
+        source_version: 2,
+        direction: "output".to_owned(),
+        document_date: "2026-02-01".to_owned(),
+        accounting_date: "2026-02-01".to_owned(),
+        tax_point_date: "2026-02-01".to_owned(),
+        claim_month: claim_month.to_owned(),
+        document_reference: reference.to_owned(),
+        treatment: "standard".to_owned(),
+        deductible_bps: 10_000,
+        taxable_minor: 100_000,
+        tax_minor,
+        deductible_minor: 0,
+        status: "approved".to_owned(),
+        version: 2,
+        prepared_by: "user-1".to_owned(),
+        reviewed_by: Some("user-2".to_owned()),
+        review_reason: None,
+        correction_id: Some("corr1".to_owned()),
+        replaces_entry_id: None,
+        original_entry_id: Some("entry-root-9".to_owned()),
+        evidence: TaxEvidence {
+            legal_basis: "Revenue Code section 82".to_owned(),
+            tax_point_evidence: "Delivered on 1 Feb".to_owned(),
+            document_evidence: "Original tax invoice held".to_owned(),
+        },
+    }
+}
+
+fn sample_tax_correction_detail() -> TaxCorrectionDetail {
+    TaxCorrectionDetail {
+        correction: TaxCorrection {
+            id: "corr1".to_owned(),
+            root_entry_id: "entry-root-9".to_owned(),
+            family_source_id: "inv-source-9".to_owned(),
+            reason: "Correct the claim month".to_owned(),
+            status: "approved".to_owned(),
+            version: 2,
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: Some("user-2".to_owned()),
+            review_reason: None,
+        },
+        entries: vec![TaxCorrectionEntry {
+            previous: sample_tax_entry("entry-prev-9", "TAX-901", "2026-01", 7_000),
+            replacement: sample_tax_entry("entry-repl-9", "TAX-902", "2026-02", 7_500),
+        }],
+        access: full_access(),
+        viewer_id: Some("user-9".to_owned()),
+    }
+}
+
 fn sample_report() -> FinancialReport {
     FinancialReport {
         start_date: Some("2026-01-01".to_owned()),
@@ -1158,6 +1383,7 @@ fn sample_report() -> FinancialReport {
         },
         trial_balance: vec![
             TrialBalanceRow {
+                id: "acct-cash".to_owned(),
                 code: "1000".to_owned(),
                 name: "Cash".to_owned(),
                 category: "asset".to_owned(),
@@ -1166,6 +1392,7 @@ fn sample_report() -> FinancialReport {
                 balance_minor: 100_000,
             },
             TrialBalanceRow {
+                id: "acct-sales".to_owned(),
                 code: "4000".to_owned(),
                 name: "Sales".to_owned(),
                 category: "revenue".to_owned(),
@@ -1212,6 +1439,60 @@ fn sample_today() -> Today {
                 tone: "attention".to_owned(),
             },
         ],
+    }
+}
+
+fn sample_sales_list() -> SalesInvoiceListData {
+    SalesInvoiceListData {
+        items: vec![
+            SalesInvoiceRow {
+                id: "inv1".to_owned(),
+                number: "INV-901".to_owned(),
+                party_id: "party-1".to_owned(),
+                party_name: "Acme Co".to_owned(),
+                invoice_date: "2026-01-10".to_owned(),
+                due_date: "2026-02-09".to_owned(),
+                currency: "THB".to_owned(),
+                subtotal_minor: 186_400,
+                tax_minor: 0,
+                total_minor: 186_400,
+                outstanding_minor: 0,
+                status: "paid".to_owned(),
+                version: 2,
+            },
+            SalesInvoiceRow {
+                id: "inv2".to_owned(),
+                number: "INV-902".to_owned(),
+                party_id: "party-2".to_owned(),
+                party_name: "Northstar".to_owned(),
+                invoice_date: "2026-01-12".to_owned(),
+                due_date: "2026-02-11".to_owned(),
+                currency: "THB".to_owned(),
+                subtotal_minor: 5_000,
+                tax_minor: 0,
+                total_minor: 5_000,
+                outstanding_minor: 5_000,
+                status: "draft".to_owned(),
+                version: 1,
+            },
+        ],
+        summary: vec![SalesMoneyRow {
+            currency: "THB".to_owned(),
+            awaiting_minor: Some(50_000),
+            overdue_minor: Some(12_500),
+            received_minor: None,
+        }],
+        received: vec![SalesMoneyRow {
+            currency: "THB".to_owned(),
+            awaiting_minor: None,
+            overdue_minor: None,
+            received_minor: Some(186_400),
+        }],
+        next_cursor: None,
+        previous_cursor: None,
+        has_more: false,
+        permission_required: None,
+        access: full_access(),
     }
 }
 
@@ -1277,6 +1558,66 @@ fn sample_sales_defaults() -> SalesDefaultsWorkspaceData {
     }
 }
 
+fn sample_bank_automation(access: Access) -> BankAutomationWorkspace {
+    let page = CollectionPage {
+        next_cursor: None,
+        previous_cursor: None,
+    };
+    BankAutomationWorkspace {
+        mappings: vec![BankCsvMapping {
+            id: "map1".to_owned(),
+            name: "KBANK CSV".to_owned(),
+        }],
+        groups: vec![BankMatchGroup {
+            id: "grp-901".to_owned(),
+            currency: "THB".to_owned(),
+            status: "proposed".to_owned(),
+            version: 1,
+            proposed_by: "user-2".to_owned(),
+            reason: Some("Exact amount and date evidence".to_owned()),
+            banks: vec![BankMatchGroupBank {
+                id: "bank1".to_owned(),
+                external_id: "EXT-901".to_owned(),
+                transaction_date: "2026-12-18".to_owned(),
+                amount_minor: -50_000,
+                currency: "THB".to_owned(),
+            }],
+            lines: vec![BankMatchGroupLine {
+                id: "line1".to_owned(),
+                journal_id: "j1".to_owned(),
+                entry_date: "2026-12-18".to_owned(),
+                debit_minor: 75_000,
+                credit_minor: 0,
+            }],
+        }],
+        suggestions: Vec::new(),
+        rows: vec![BankAutomationTxn {
+            id: "bank1".to_owned(),
+            external_id: "EXT-901".to_owned(),
+            description: "Customer receipt".to_owned(),
+            transaction_date: "2026-12-18".to_owned(),
+            amount_minor: -50_000,
+            currency: "THB".to_owned(),
+        }],
+        targets: vec![BankCashLine {
+            id: "line1".to_owned(),
+            description: "Opening cash".to_owned(),
+            debit_minor: 75_000,
+            credit_minor: 0,
+            journal_id: "j1".to_owned(),
+            journal_number: "JV-901".to_owned(),
+            currency: "THB".to_owned(),
+            entry_date: "2026-12-18".to_owned(),
+        }],
+        suggestion_targets: Vec::new(),
+        bank_page: page.clone(),
+        cash_page: page.clone(),
+        group_page: page,
+        access,
+        viewer_id: Some("user-1".to_owned()),
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     invoices: Vec<Invoice>,
@@ -1288,6 +1629,7 @@ struct Fake {
     payments: Vec<Payment>,
     payment_detail: Option<PaymentDetail>,
     bank: Vec<BankTransaction>,
+    bank_automation: Option<BankAutomationWorkspace>,
     charts: Vec<ChartRef>,
     periods: Vec<PeriodRef>,
     accounts: Vec<AccountRef>,
@@ -1298,6 +1640,7 @@ struct Fake {
     profiles: Option<AccountingProfileWorkspace>,
     period_page: Option<PeriodPage>,
     sales_defaults: Option<SalesDefaultsWorkspaceData>,
+    sales_list: Option<SalesInvoiceListData>,
     due_page: Option<DueDraftPage>,
     adjustment_page: Option<BookAdjustmentPage>,
     accruals: Option<AccrualWorkspace>,
@@ -1305,8 +1648,13 @@ struct Fake {
     fixed_page: Option<FixedAssetPage>,
     instruments: Option<InstrumentWorkspace>,
     tax: Option<TaxWorkspace>,
+    tax_correction_detail: Option<TaxCorrectionDetail>,
     years: Option<YearClosingWorkspace>,
     statement_packages: Vec<StatementPackage>,
+    expenses: Vec<ExpenseRow>,
+    expense_calls: Arc<std::sync::Mutex<usize>>,
+    group_editions: Vec<GroupEdition>,
+    contract_workspace: Option<BusinessContractWorkspace>,
     today: Option<Today>,
     create_keys: Arc<std::sync::Mutex<Vec<String>>>,
     create_gate: Arc<CreateGate>,
@@ -1353,6 +1701,7 @@ impl Fake {
                 bank_account: "KBANK 123".to_owned(),
                 statement_number: "ST-1".to_owned(),
             }],
+            bank_automation: Some(sample_bank_automation(full_access())),
             charts: vec![ChartRef {
                 id: "chart1".to_owned(),
                 name: "Main chart".to_owned(),
@@ -1394,6 +1743,7 @@ impl Fake {
                 accounts: Vec::new(),
                 periods: Vec::new(),
                 access: full_access(),
+                current_user_id: Some("user-1".to_owned()),
             }),
             profiles: Some(AccountingProfileWorkspace {
                 profiles: Vec::new(),
@@ -1412,6 +1762,7 @@ impl Fake {
                 access: full_access(),
             }),
             sales_defaults: Some(sample_sales_defaults()),
+            sales_list: Some(sample_sales_list()),
             due_page: Some(DueDraftPage {
                 items: Vec::new(),
                 access: full_access(),
@@ -1461,6 +1812,7 @@ impl Fake {
                 access: full_access(),
                 viewer_id: Some("user-1".to_owned()),
             }),
+            tax_correction_detail: Some(sample_tax_correction_detail()),
             years: Some(YearClosingWorkspace {
                 closings: Vec::new(),
                 accounts: Vec::new(),
@@ -1479,6 +1831,31 @@ impl Fake {
                 version: 3,
                 prepared_by: "user-1".to_owned(),
             }],
+            expenses: vec![ExpenseRow {
+                id: "exp-1".to_owned(),
+                claimant_name: "ClaimantZara".to_owned(),
+                merchant: Some("TaxiCo".to_owned()),
+                receipt_reference: Some("RCPT-902".to_owned()),
+                business_purpose: "Site visit purpose".to_owned(),
+                expense_date: Some("2026-01-02".to_owned()),
+                amount_minor: Some(1000),
+                tax_minor: 70,
+                currency: Some("THB".to_owned()),
+                status: "submitted".to_owned(),
+            }],
+            expense_calls: Arc::new(std::sync::Mutex::new(0)),
+            group_editions: vec![GroupEdition {
+                id: "edition-1".to_owned(),
+                holding_id: "holding-1".to_owned(),
+                company_id: "co-1".to_owned(),
+                edition: 1,
+                start_date: "2026-01-01".to_owned(),
+                end_date: "2026-12-31".to_owned(),
+                currency: "THB".to_owned(),
+                version: 2,
+                status: "approved".to_owned(),
+            }],
+            contract_workspace: None,
             today: Some(sample_today()),
             create_keys: Arc::new(std::sync::Mutex::new(Vec::new())),
             create_gate: Arc::new(CreateGate::new()),
@@ -1498,8 +1875,24 @@ impl Fake {
         fake.refund_detail = None;
         fake.payments.clear();
         fake.payment_detail = None;
+        fake.tax_correction_detail = None;
         fake.bank.clear();
+        if let Some(workspace) = &mut fake.bank_automation {
+            workspace.mappings.clear();
+            workspace.groups.clear();
+            workspace.rows.clear();
+            workspace.targets.clear();
+            workspace.suggestions.clear();
+            workspace.suggestion_targets.clear();
+        }
         fake.statement_packages.clear();
+        fake.expenses.clear();
+        fake.group_editions.clear();
+        if let Some(list) = &mut fake.sales_list {
+            list.items.clear();
+            list.summary.clear();
+            list.received.clear();
+        }
         if let Some(today) = &mut fake.today {
             today.attention.clear();
             today.total_attention = 0;
@@ -1723,6 +2116,35 @@ impl FinancePort for Fake {
         })
     }
 
+    fn list_expenses<'a>(&'a self) -> Fut<'a, ExpensePage> {
+        *self.expense_calls.lock().expect("expense calls") += 1;
+        let page = ExpensePage {
+            items: self.expenses.clone(),
+            access: self.access.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_group_editions<'a>(&'a self) -> Fut<'a, GroupEditionPage> {
+        let page = GroupEditionPage {
+            items: self.group_editions.clone(),
+            access: self.access.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
     fn get_book_workspace<'a>(&'a self) -> Fut<'a, BookWorkspace> {
         let books = self.books.clone();
         let fail = self.fail.clone();
@@ -1783,6 +2205,24 @@ impl FinancePort for Fake {
         })
     }
 
+    fn get_sales_invoice_list<'a>(
+        &'a self,
+        _filters: &'a SalesListFilters,
+    ) -> Fut<'a, SalesInvoiceListData> {
+        let list = self.sales_list.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => list.ok_or_else(|| {
+                    FinanceError::Unavailable(
+                        "sales invoice list is not available on this connection".to_owned(),
+                    )
+                }),
+            }
+        })
+    }
+
     fn list_bank_transactions<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, BankPage> {
         let page = BankPage {
             items: self.bank.clone(),
@@ -1823,6 +2263,49 @@ impl FinancePort for Fake {
                     access,
                 }),
                 None => Err(FinanceError::NotFound),
+            }
+        })
+    }
+
+    fn get_bank_automation_workspace<'a>(
+        &'a self,
+        _chart: Option<&'a str>,
+        _q: Option<&'a str>,
+        _cash_query: Option<&'a str>,
+        _bank_cursor: Option<&'a str>,
+        _cash_cursor: Option<&'a str>,
+        _group_cursor: Option<&'a str>,
+    ) -> Fut<'a, BankAutomationWorkspace> {
+        let workspace = self.bank_automation.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => workspace.ok_or_else(|| {
+                    FinanceError::Unavailable(
+                        "bank automation workspace is not available on this connection".to_owned(),
+                    )
+                }),
+            }
+        })
+    }
+
+    fn get_bank_match_group_record<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, BankMatchGroupRecordData> {
+        let workspace = self.bank_automation.clone();
+        let fail = self.fail.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match workspace {
+                Some(workspace) => bank_match_group_record_of(&workspace, &id),
+                None => Err(FinanceError::Unavailable(
+                    "bank automation workspace is not available on this connection".to_owned(),
+                )),
             }
         })
     }
@@ -1928,6 +2411,46 @@ impl FinancePort for Fake {
         })
     }
 
+    fn get_accrual_run_detail<'a>(&'a self, id: &'a str) -> Fut<'a, AccrualRunDetailOutcome> {
+        let want = id.trim().to_owned();
+        let workspace = self.accruals.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            let Some(workspace) = workspace else {
+                return Err(FinanceError::Unavailable(
+                    "accrual run detail is not available on this connection".to_owned(),
+                ));
+            };
+            if want.is_empty() {
+                return Ok(AccrualRunDetailOutcome::Missing);
+            }
+            let mut runs = workspace.runs.iter().filter(|run| run.id == want);
+            let run = match (runs.next(), runs.next()) {
+                (None, _) => return Ok(AccrualRunDetailOutcome::Missing),
+                (Some(_), Some(_)) => return Ok(AccrualRunDetailOutcome::Duplicate),
+                (Some(run), None) => run.clone(),
+            };
+            let mut schedules = workspace
+                .schedules
+                .iter()
+                .filter(|schedule| schedule.id == run.schedule_id);
+            let schedule = match (schedules.next(), schedules.next()) {
+                (None, _) => None,
+                (Some(schedule), None) => Some(schedule.clone()),
+                (Some(_), Some(_)) => return Ok(AccrualRunDetailOutcome::Duplicate),
+            };
+            Ok(AccrualRunDetailOutcome::Found(AccrualRunDetail {
+                run,
+                schedule,
+                access: workspace.access.clone(),
+                current_user_id: workspace.current_user_id.clone(),
+            }))
+        })
+    }
+
     fn get_asset_policy_workspace<'a>(&'a self) -> Fut<'a, AssetPolicyWorkspace> {
         let workspace = self.asset_policies.clone();
         let fail = self.fail.clone();
@@ -1992,6 +2515,23 @@ impl FinancePort for Fake {
         })
     }
 
+    fn get_tax_correction_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<TaxCorrectionDetail>> {
+        let found = self
+            .tax_correction_detail
+            .clone()
+            .filter(|detail| detail.correction.id == id);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
     fn get_year_closing_workspace<'a>(&'a self, _chart_id: &'a str) -> Fut<'a, YearClosingWorkspace> {
         let workspace = self.years.clone();
         let fail = self.fail.clone();
@@ -2001,6 +2541,23 @@ impl FinancePort for Fake {
                 None => workspace.ok_or_else(|| {
                     FinanceError::Unavailable(
                         "year closing workspace is not available on this connection".to_owned(),
+                    )
+                }),
+            }
+        })
+    }
+
+    fn get_business_contract_workspace<'a>(
+        &'a self,
+    ) -> Fut<'a, BusinessContractWorkspace> {
+        let workspace = self.contract_workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => workspace.ok_or_else(|| {
+                    FinanceError::Unavailable(
+                        "business contract workspace is not available on this connection".to_owned(),
                     )
                 }),
             }
@@ -2019,6 +2576,42 @@ fn finance_home_renders_tiles() {
     assert_has(&rendered, "Payments");
     assert_has(&rendered, "First page");
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn finance_home_failure_blocks_dedupe_tile_captions() {
+    let rendered = render(
+        home_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Finance access is denied for your role".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Finance access is denied for your role");
+    assert_lacks(&rendered, "First page");
+    let rendered = render(
+        home_root,
+        props(Fake::failing(FinanceError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "First page");
+    let rendered = render(
+        home_root,
+        props(
+            Fake::failing(FinanceError::Conflict(
+                "Create a chart of accounts first.".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(
+        &rendered,
+        "Create a chart of accounts first. Refresh the record, then try again.",
+    );
+    assert_has(&rendered, "First page");
 }
 
 #[test]
@@ -2097,6 +2690,78 @@ fn bank_reconciliation_renders_rows() {
     assert_has(&rendered, "Customer receipt");
     assert_has(&rendered, "unmatched");
     assert_has(&rendered, "-500.00 THB");
+    assert_has(&rendered, "CSV mappings and match review");
+    assert_has(&rendered, "KBANK CSV");
+    assert_has(&rendered, "grp-901");
+    assert_has(
+        &rendered,
+        "1 saved mappings; 1 unmatched bank movements; 1 open cash lines; 1 match groups",
+    );
+    assert_lacks(&rendered, "Your role cannot view bank match data.");
+    assert_lacks(
+        &rendered,
+        "bank automation workspace is not available on this connection",
+    );
+}
+
+#[test]
+fn bank_match_group_record_fake_found_missing_and_blank() {
+    let fake = Fake::sample();
+    let record = run_ready(fake.get_bank_match_group_record("grp-901")).expect("record");
+    assert_eq!(record.group.id, "grp-901");
+    assert_eq!(record.group.proposed_by, "user-2");
+    assert_eq!(record.viewer_id.as_deref(), Some("user-1"));
+    assert!(record.can_read());
+    assert!(record.can_decide("confirm", Some("user-1")));
+    assert!(!record.can_decide("confirm", Some("user-2")));
+    assert_eq!(
+        run_ready(fake.get_bank_match_group_record("grp-404")).expect_err("missing"),
+        FinanceError::NotFound
+    );
+    assert!(matches!(
+        run_ready(fake.get_bank_match_group_record("  ")).expect_err("blank"),
+        FinanceError::Invalid(_)
+    ));
+}
+
+#[test]
+fn bank_match_group_record_fake_denied_duplicate_and_unavailable() {
+    let mut denied = Fake::sample();
+    if let Some(workspace) = &mut denied.bank_automation {
+        workspace.access.read = false;
+    }
+    assert!(matches!(
+        run_ready(denied.get_bank_match_group_record("grp-901")).expect_err("denied"),
+        FinanceError::Forbidden(_)
+    ));
+    assert!(matches!(
+        run_ready(denied.get_bank_match_group_record("grp-404")).expect_err("denied missing"),
+        FinanceError::Forbidden(_)
+    ));
+    assert!(matches!(
+        run_ready(denied.get_bank_match_group_record("  ")).expect_err("denied blank"),
+        FinanceError::Forbidden(_)
+    ));
+    let mut duplicate = Fake::sample();
+    if let Some(workspace) = &mut duplicate.bank_automation {
+        let group = workspace.groups[0].clone();
+        workspace.groups.push(group);
+    }
+    assert!(matches!(
+        run_ready(duplicate.get_bank_match_group_record("grp-901")).expect_err("duplicate"),
+        FinanceError::Unavailable(_)
+    ));
+    let failing = Fake::failing(FinanceError::Unavailable("boom".to_owned()));
+    assert_eq!(
+        run_ready(failing.get_bank_match_group_record("grp-901")).expect_err("fail"),
+        FinanceError::Unavailable("boom".to_owned())
+    );
+    let mut missing = Fake::sample();
+    missing.bank_automation = None;
+    assert!(matches!(
+        run_ready(missing.get_bank_match_group_record("grp-901")).expect_err("unavailable"),
+        FinanceError::Unavailable(_)
+    ));
 }
 
 #[test]
@@ -2203,6 +2868,43 @@ fn invoice_record_missing_shows_not_found() {
 }
 
 #[test]
+fn invoice_other_tenant_port_hides_acme_list_and_record() {
+    let rendered = render(invoice_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "INV-901");
+    assert_has(&rendered, "INV-902");
+    let rendered = render(invoice_record_root, props(Fake::sample(), "inv1"));
+    assert_has(&rendered, "INV-901");
+    assert_has(&rendered, "Acme Co");
+    let other = Fake::empty();
+    let rendered = render(
+        invoice_list_root,
+        RootProps {
+            port: Port(Arc::new(other.clone())),
+            holding_slug: "northstar".to_owned(),
+            id: String::new(),
+        },
+    );
+    assert_has(&rendered, "Finance · northstar");
+    assert_has(&rendered, "No invoices yet");
+    assert_lacks(&rendered, "INV-901");
+    assert_lacks(&rendered, "INV-902");
+    assert_lacks(&rendered, "Acme Co");
+    let rendered = render(
+        invoice_record_root,
+        RootProps {
+            port: Port(Arc::new(other)),
+            holding_slug: "northstar".to_owned(),
+            id: "inv1".to_owned(),
+        },
+    );
+    assert_has(&rendered, "Invoice not found");
+    assert_lacks(&rendered, "INV-901");
+    assert_lacks(&rendered, "INV-902");
+    assert_lacks(&rendered, "Acme Co");
+    assert_lacks(&rendered, "1,864.00 THB");
+}
+
+#[test]
 fn journal_record_missing_shows_not_found() {
     let rendered = render(journal_record_root, props(Fake::sample(), "gone"));
     assert_has(&rendered, "Journal not found");
@@ -2223,10 +2925,100 @@ fn payment_record_missing_shows_not_found() {
     assert_lacks(&rendered, "PAY-901");
 }
 
+fn instrument_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.instruments = Some(InstrumentWorkspace {
+        editions: vec![InstrumentEdition {
+            id: "inst-901".to_owned(),
+            root_id: "root-901".to_owned(),
+            parent_id: None,
+            kind: "loan".to_owned(),
+            number: "LN-901".to_owned(),
+            name: "Van loan 901".to_owned(),
+            chart_id: "chart1".to_owned(),
+            edition: 1,
+            version: 2,
+            status: "draft".to_owned(),
+            content: InstrumentContent {
+                kind: "loan".to_owned(),
+                number: "LN-901".to_owned(),
+                name: "Van loan 901".to_owned(),
+                chart_id: "chart1".to_owned(),
+                currency: "THB".to_owned(),
+                start_date: "2026-01-01".to_owned(),
+                first_due_date: None,
+                months: 12,
+                annual_rate_bps: 600,
+                payment: "100.00".to_owned(),
+                principal: Some("1,100.00".to_owned()),
+                bank_account_id: "acct-cash".to_owned(),
+                liability_account_id: "acct-debit".to_owned(),
+                interest_account_id: "acct-credit".to_owned(),
+                right_of_use_account_id: None,
+                accumulated_account_id: None,
+                depreciation_account_id: None,
+                dimensions: Vec::new(),
+                reason: "Finance the delivery van".to_owned(),
+            },
+            schedule: InstrumentSchedule {
+                principal: "1,100.00".to_owned(),
+                rows: vec![InstrumentScheduleRow {
+                    ordinal: 1,
+                    due_date: "2026-02-01".to_owned(),
+                    payment: "100.00".to_owned(),
+                    interest: "5.50".to_owned(),
+                    principal: "94.50".to_owned(),
+                    closing: "1,005.50".to_owned(),
+                    depreciation: "0.00".to_owned(),
+                }],
+            },
+            activation_journal_id: None,
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: None,
+            reason: "Finance the delivery van".to_owned(),
+        }],
+        runs: Vec::new(),
+        accounts: Vec::new(),
+        periods: Vec::new(),
+        bank: Vec::new(),
+        access: full_access(),
+        viewer_id: Some("user-1".to_owned()),
+    });
+    fake
+}
+
+#[test]
+fn instrument_record_missing_and_forbidden_hide_edition() {
+    let rendered = render(instrument_record_root, props(instrument_fake(), "inst-901"));
+    assert_has(&rendered, "LN-901");
+    assert_has(&rendered, "Van loan 901");
+    assert_has(&rendered, "Retained repayment schedule");
+    assert_lacks(&rendered, "Instrument not found");
+    let rendered = render(instrument_record_root, props(instrument_fake(), "gone"));
+    assert_has(&rendered, "Instrument not found");
+    assert_lacks(&rendered, "LN-901");
+    assert_lacks(&rendered, "Van loan 901");
+    assert_lacks(&rendered, "Retained repayment schedule");
+    let rendered = render(
+        instrument_record_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Instrument record is denied for this role".to_owned(),
+            )),
+            "inst-901",
+        ),
+    );
+    assert_has(&rendered, "Instrument record is denied for this role");
+    assert_lacks(&rendered, "Instrument not found");
+    assert_lacks(&rendered, "LN-901");
+    assert_lacks(&rendered, "Van loan 901");
+    assert_lacks(&rendered, "Retained repayment schedule");
+}
+
 #[test]
 fn record_section_gates() {
     assert_eq!(record_section(None), Some("overview"));
-    assert_eq!(record_section(Some("")), Some("overview"));
+    assert_eq!(record_section(Some("")), None);
     assert_eq!(record_section(Some("overview")), Some("overview"));
     assert_eq!(record_section(Some("lines")), None);
     assert_eq!(record_section(Some("history")), None);
@@ -2242,11 +3034,17 @@ fn invoice_record_section_bad_shows_not_found() {
     );
     assert_has(&rendered, "Invoice not found");
     assert_lacks(&rendered, "INV-901");
+    let rendered = render(
+        invoice_section_root,
+        section_props(Fake::sample(), "inv1", Some("")),
+    );
+    assert_has(&rendered, "Invoice not found");
+    assert_lacks(&rendered, "INV-901");
 }
 
 #[test]
 fn invoice_record_section_ok_shows_detail() {
-    for section in [None, Some(""), Some("overview")] {
+    for section in [None, Some("overview")] {
         let rendered = render(
             invoice_section_root,
             section_props(Fake::sample(), "inv1", section),
@@ -2261,6 +3059,45 @@ fn invoice_record_section_ok_shows_detail() {
         section_props(Fake::sample(), "inv1", Some("overview")),
     );
     assert_has(&rendered, "INV-901");
+}
+
+#[test]
+fn invoice_record_section_allowed_and_wrong_id_and_tenant() {
+    for section in [None, Some("overview")] {
+        let rendered = render(
+            invoice_section_root,
+            section_props(Fake::sample(), "inv1", section),
+        );
+        assert_has(&rendered, "INV-901");
+        assert_has(&rendered, "Acme Co");
+        assert_has(&rendered, "1,864.00 THB");
+        assert_lacks(&rendered, "Invoice not found");
+    }
+    for id in ["gone", "inv-404"] {
+        let rendered = render(
+            invoice_section_root,
+            section_props(Fake::sample(), id, Some("overview")),
+        );
+        assert_has(&rendered, "Invoice not found");
+        assert_lacks(&rendered, "INV-901");
+        assert_lacks(&rendered, "Acme Co");
+        assert_lacks(&rendered, "1,864.00 THB");
+    }
+    let rendered = render(
+        invoice_section_root,
+        SectionRootProps {
+            port: Port(Arc::new(Fake::empty())),
+            holding_slug: "northstar".to_owned(),
+            id: "inv1".to_owned(),
+            section: Some("overview".to_owned()),
+        },
+    );
+    assert_has(&rendered, "Finance · northstar");
+    assert_has(&rendered, "Invoice not found");
+    assert_lacks(&rendered, "INV-901");
+    assert_lacks(&rendered, "INV-902");
+    assert_lacks(&rendered, "Acme Co");
+    assert_lacks(&rendered, "1,864.00 THB");
 }
 
 #[test]
@@ -2280,6 +3117,199 @@ fn journal_record_section_bad_shows_not_found() {
 }
 
 #[test]
+fn journal_record_section_allowed_denied_wrong_id_and_tenant() {
+    for section in [None, Some("overview")] {
+        let rendered = render(
+            journal_section_root,
+            section_props(Fake::sample(), "j1", section),
+        );
+        assert_has(&rendered, "JV-901");
+        assert_has(&rendered, "Opening balance");
+        assert_has(&rendered, "1000 · Cash");
+        assert_has(&rendered, "Cash in");
+        assert_has(&rendered, "4000 · Sales");
+        assert_has(&rendered, "Sales income");
+        assert_has(&rendered, "Balanced — debits equal credits.");
+        assert_has(&rendered, "posted");
+        assert_lacks(&rendered, "Journal not found");
+        assert_lacks(&rendered, "Your role cannot view this journal.");
+    }
+    let mut denied = Fake::sample();
+    if let Some(detail) = &mut denied.journal_detail {
+        detail.access = Access {
+            read: false,
+            write: true,
+            approve: false,
+            pay: false,
+            role: Some("viewer".to_owned()),
+        };
+        detail.journal.number = "JV-PRIVATE-9".to_owned();
+        detail.journal.memo = "Private journal memo".to_owned();
+        detail.journal.total_minor = 999_900;
+    }
+    let rendered = render(
+        journal_section_root,
+        section_props(denied, "j1", Some("overview")),
+    );
+    assert_has(&rendered, "Your role cannot view this journal.");
+    assert_lacks(&rendered, "Journal not found");
+    assert_lacks(&rendered, "JV-PRIVATE-9");
+    assert_lacks(&rendered, "Private journal memo");
+    assert_lacks(&rendered, "9,999.00 THB");
+    assert_lacks(&rendered, "Cash in");
+    assert_lacks(&rendered, "Sales income");
+    let rendered = render(
+        journal_section_root,
+        section_props(
+            Fake::failing(FinanceError::Forbidden(
+                "Journal record is denied for this role".to_owned(),
+            )),
+            "j1",
+            Some("overview"),
+        ),
+    );
+    assert_has(&rendered, "Journal record is denied for this role");
+    assert_lacks(&rendered, "Journal not found");
+    assert_lacks(&rendered, "JV-901");
+    assert_lacks(&rendered, "Opening balance");
+    assert_lacks(&rendered, "Cash in");
+    assert_lacks(&rendered, "Sales income");
+    for id in ["gone", "j-404"] {
+        let rendered = render(
+            journal_section_root,
+            section_props(Fake::sample(), id, Some("overview")),
+        );
+        assert_has(&rendered, "Journal not found");
+        assert_lacks(&rendered, "JV-901");
+        assert_lacks(&rendered, "Opening balance");
+        assert_lacks(&rendered, "Cash in");
+        assert_lacks(&rendered, "Sales income");
+        assert_lacks(&rendered, "Balanced — debits equal credits.");
+    }
+    let rendered = render(
+        journal_section_root,
+        SectionRootProps {
+            port: Port(Arc::new(Fake::empty())),
+            holding_slug: "northstar".to_owned(),
+            id: "j1".to_owned(),
+            section: Some("overview".to_owned()),
+        },
+    );
+    assert_has(&rendered, "Finance · northstar");
+    assert_has(&rendered, "Journal not found");
+    assert_lacks(&rendered, "JV-901");
+    assert_lacks(&rendered, "Opening balance");
+    assert_lacks(&rendered, "1,000.00 THB");
+    assert_lacks(&rendered, "Cash in");
+    assert_lacks(&rendered, "Sales income");
+}
+
+#[test]
+fn journal_record_section_stale_detail_cleared_after_denial_switch_and_recovery() {
+    install_converter();
+    let shared = Arc::new(std::sync::Mutex::new(section_props(
+        Fake::sample(),
+        "j1",
+        Some("overview"),
+    )));
+    let mut dom = VirtualDom::new_with_props(
+        journal_section_switch_root,
+        JournalSwitchProps {
+            current: shared.clone(),
+        },
+    );
+    let mut tree = Tree::new();
+    let mut leg = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut leg, &mutations);
+    tree.apply(mutations);
+    leg.texts.extend(settle(&mut dom, &mut tree).texts);
+    assert_has(&leg, "JV-901");
+    assert_has(&leg, "Opening balance");
+    assert_has(&leg, "Cash in");
+    assert_has(&leg, "Sales income");
+    assert_has(&leg, "Balanced — debits equal credits.");
+    assert_has(&leg, "already posted");
+    assert_lacks(&leg, "Your role cannot view this journal.");
+    assert_lacks(&leg, "Journal not found");
+    assert!(tree.text_of(0).contains("JV-901"));
+    assert_eq!(tree.button_count("Prepare reversal"), 1);
+    assert_eq!(tree.button_count("Prepare correction"), 0);
+    assert_eq!(tree.button_count("Post journal"), 0);
+    let mut denied = Fake::sample();
+    if let Some(detail) = &mut denied.journal_detail {
+        detail.access = Access {
+            read: false,
+            write: true,
+            approve: false,
+            pay: false,
+            role: Some("viewer".to_owned()),
+        };
+        detail.journal.number = "JV-PRIVATE-9".to_owned();
+        detail.journal.memo = "Private journal memo".to_owned();
+        detail.journal.total_minor = 999_900;
+    }
+    *shared.lock().expect("journal switch props") =
+        section_props(denied, "j1", Some("overview"));
+    dom.mark_all_dirty();
+    let switched = settle(&mut dom, &mut tree);
+    assert_has(&switched, "Your role cannot view this journal.");
+    assert_lacks(&switched, "Journal not found");
+    assert_lacks(&switched, "JV-901");
+    assert_lacks(&switched, "Opening balance");
+    assert_lacks(&switched, "Cash in");
+    assert_lacks(&switched, "Sales income");
+    assert_lacks(&switched, "Balanced — debits equal credits.");
+    assert_lacks(&switched, "already posted");
+    assert_lacks(&switched, "1,000.00 THB");
+    assert_lacks(&switched, "JV-PRIVATE-9");
+    assert_lacks(&switched, "Private journal memo");
+    assert_lacks(&switched, "9,999.00 THB");
+    assert_lacks(&switched, "Prepare reversal");
+    assert_lacks(&switched, "Prepare correction");
+    assert_lacks(&switched, "Post journal");
+    assert!(tree.text_of(0).contains("Your role cannot view this journal."));
+    assert!(!tree.text_of(0).contains("JV-901"));
+    assert!(!tree.text_of(0).contains("Opening balance"));
+    assert!(!tree.text_of(0).contains("Cash in"));
+    assert!(!tree.text_of(0).contains("JV-PRIVATE-9"));
+    assert!(!tree.text_of(0).contains("Prepare reversal"));
+    assert_eq!(tree.button_count("Prepare reversal"), 0);
+    assert_eq!(tree.button_count("Prepare correction"), 0);
+    assert_eq!(tree.button_count("Post journal"), 0);
+    *shared.lock().expect("journal switch props") =
+        section_props(Fake::sample(), "j1", Some("overview"));
+    dom.mark_all_dirty();
+    let recovered = settle(&mut dom, &mut tree);
+    assert_has(&recovered, "JV-901");
+    assert_has(&recovered, "Opening balance");
+    assert_has(&recovered, "Cash in");
+    assert_has(&recovered, "Sales income");
+    assert_lacks(&recovered, "Your role cannot view this journal.");
+    assert_lacks(&recovered, "Journal not found");
+    assert_lacks(&recovered, "JV-PRIVATE-9");
+    assert_lacks(&recovered, "Private journal memo");
+    assert!(tree.text_of(0).contains("JV-901"));
+    assert!(!tree.text_of(0).contains("Your role cannot view this journal."));
+    assert!(!tree.text_of(0).contains("JV-PRIVATE-9"));
+    assert_eq!(tree.button_count("Prepare reversal"), 1);
+    *shared.lock().expect("journal switch props") =
+        section_props(Fake::sample(), "gone", Some("overview"));
+    dom.mark_all_dirty();
+    let wrong = settle(&mut dom, &mut tree);
+    assert_has(&wrong, "Journal not found");
+    assert_lacks(&wrong, "JV-901");
+    assert_lacks(&wrong, "Opening balance");
+    assert_lacks(&wrong, "Cash in");
+    assert_lacks(&wrong, "Prepare reversal");
+    assert!(tree.text_of(0).contains("Journal not found"));
+    assert!(!tree.text_of(0).contains("JV-901"));
+    assert_eq!(tree.button_count("Prepare reversal"), 0);
+    assert_eq!(tree.button_count("Prepare correction"), 0);
+    assert_eq!(tree.button_count("Post journal"), 0);
+}
+
+#[test]
 fn refund_record_section_bad_shows_not_found() {
     let rendered = render(
         refund_section_root,
@@ -2289,10 +3319,50 @@ fn refund_record_section_bad_shows_not_found() {
     assert_lacks(&rendered, "RF-901");
     let rendered = render(
         refund_pane_section_root,
-        section_props(Fake::sample(), "ref1", Some("")),
+        section_props(Fake::sample(), "ref1", Some("overview")),
     );
     assert_has(&rendered, "RF-901");
     assert_lacks(&rendered, "Refund not found");
+    let rendered = render(
+        refund_pane_section_root,
+        section_props(Fake::sample(), "ref1", Some("")),
+    );
+    assert_has(&rendered, "Refund not found");
+    assert_lacks(&rendered, "RF-901");
+}
+
+#[test]
+fn refund_record_section_ok_and_wrong_id_and_tenant() {
+    for section in [None, Some("overview")] {
+        let rendered = render(
+            refund_section_root,
+            section_props(Fake::sample(), "ref1", section),
+        );
+        assert_has(&rendered, "RF-901");
+        assert_has(&rendered, "250.00 THB");
+        assert_lacks(&rendered, "Refund not found");
+    }
+    let rendered = render(
+        refund_section_root,
+        section_props(Fake::sample(), "gone", Some("overview")),
+    );
+    assert_has(&rendered, "Refund not found");
+    assert_lacks(&rendered, "RF-901");
+    assert_lacks(&rendered, "Acme Co");
+    let rendered = render(
+        refund_section_root,
+        SectionRootProps {
+            port: Port(Arc::new(Fake::empty())),
+            holding_slug: "northstar".to_owned(),
+            id: "ref1".to_owned(),
+            section: Some("overview".to_owned()),
+        },
+    );
+    assert_has(&rendered, "Finance · northstar");
+    assert_has(&rendered, "Refund not found");
+    assert_lacks(&rendered, "RF-901");
+    assert_lacks(&rendered, "Acme Co");
+    assert_lacks(&rendered, "250.00 THB");
 }
 
 #[test]
@@ -2321,6 +3391,124 @@ fn payment_record_section_ok_shows_detail() {
     assert_lacks(&rendered, "Payment not found");
     let rendered = render(payment_pane_root, props(Fake::sample(), "pay1"));
     assert_has(&rendered, "PAY-901");
+}
+
+#[test]
+fn payment_record_allowed_and_wrong_id_rejected() {
+    let rendered = render(payment_record_root, props(Fake::sample(), "pay1"));
+    assert_has(&rendered, "PAY-901");
+    assert_has(&rendered, "Northstar");
+    assert_has(&rendered, "750.00 THB");
+    assert_has(&rendered, "KBANK 123");
+    assert_has(&rendered, "INV-901");
+    assert_lacks(&rendered, "Payment not found");
+    for id in ["gone", "pay-404"] {
+        let rendered = render(payment_record_root, props(Fake::sample(), id));
+        assert_has(&rendered, "Payment not found");
+        assert_lacks(&rendered, "PAY-901");
+        assert_lacks(&rendered, "750.00 THB");
+        assert_lacks(&rendered, "KBANK 123");
+        assert_lacks(&rendered, "INV-901");
+        let rendered = render(
+            payment_section_root,
+            section_props(Fake::sample(), id, Some("overview")),
+        );
+        assert_has(&rendered, "Payment not found");
+        assert_lacks(&rendered, "PAY-901");
+        assert_lacks(&rendered, "KBANK 123");
+    }
+    let mut other = Fake::sample();
+    other.payments.clear();
+    other.payment_detail = None;
+    let rendered = render(
+        payment_list_root,
+        RootProps {
+            port: Port(Arc::new(other.clone())),
+            holding_slug: "northstar".to_owned(),
+            id: String::new(),
+        },
+    );
+    assert_has(&rendered, "Finance · northstar");
+    assert_has(&rendered, "No payments yet");
+    assert_lacks(&rendered, "PAY-901");
+    let rendered = render(
+        payment_section_root,
+        SectionRootProps {
+            port: Port(Arc::new(other)),
+            holding_slug: "northstar".to_owned(),
+            id: "pay1".to_owned(),
+            section: Some("overview".to_owned()),
+        },
+    );
+    assert_has(&rendered, "Payment not found");
+    assert_lacks(&rendered, "PAY-901");
+    assert_lacks(&rendered, "750.00 THB");
+    assert_lacks(&rendered, "KBANK 123");
+    assert_lacks(&rendered, "INV-901");
+}
+
+#[test]
+fn tax_correction_record_allowed_and_wrong_id_and_tenant() {
+    let rendered = render(tax_correction_record_root, props(Fake::sample(), "corr1"));
+    assert_has(&rendered, "VAT correction");
+    assert_has(&rendered, "approved");
+    assert_has(&rendered, "Correct the claim month");
+    assert_has(&rendered, "entry-root-9");
+    assert_has(&rendered, "inv-source-9");
+    assert_has(&rendered, "TAX-901");
+    assert_has(&rendered, "TAX-902");
+    assert_has(&rendered, "2026-01");
+    assert_has(&rendered, "2026-02");
+    assert_lacks(&rendered, "VAT correction not found");
+    for id in ["gone", "corr-404"] {
+        let rendered = render(tax_correction_record_root, props(Fake::sample(), id));
+        assert_has(&rendered, "VAT correction not found");
+        assert_lacks(&rendered, "Correct the claim month");
+        assert_lacks(&rendered, "entry-root-9");
+        assert_lacks(&rendered, "TAX-901");
+        assert_lacks(&rendered, "TAX-902");
+    }
+    let rendered = render(
+        tax_correction_record_root,
+        RootProps {
+            port: Port(Arc::new(Fake::empty())),
+            holding_slug: "northstar".to_owned(),
+            id: "corr1".to_owned(),
+        },
+    );
+    assert_has(&rendered, "Finance · northstar");
+    assert_has(&rendered, "VAT correction not found");
+    assert_lacks(&rendered, "Correct the claim month");
+    assert_lacks(&rendered, "entry-root-9");
+    assert_lacks(&rendered, "TAX-901");
+    assert_lacks(&rendered, "TAX-902");
+}
+
+#[test]
+fn tax_correction_record_mounted_title_and_forbidden_hide_detail() {
+    let rendered = render(tax_correction_record_root, props(Fake::sample(), "corr1"));
+    assert_has(&rendered, "Finance · acme");
+    assert_has(&rendered, "VAT correction");
+    assert_lacks(&rendered, "Finance home");
+    let rendered = render(
+        tax_correction_record_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "VAT corrections are denied for this holding".to_owned(),
+            )),
+            "corr1",
+        ),
+    );
+    assert_has(&rendered, "Finance · acme");
+    assert_has(&rendered, "VAT correction");
+    assert_has(&rendered, "VAT corrections are denied for this holding");
+    assert_lacks(&rendered, "Finance home");
+    assert_lacks(&rendered, "VAT correction not found");
+    assert_lacks(&rendered, "Correct the claim month");
+    assert_lacks(&rendered, "entry-root-9");
+    assert_lacks(&rendered, "inv-source-9");
+    assert_lacks(&rendered, "TAX-901");
+    assert_lacks(&rendered, "TAX-902");
 }
 
 fn accrual_fake() -> Fake {
@@ -2508,6 +3696,42 @@ fn accrual_run_record_forbidden_shows_message_without_leak() {
 }
 
 #[test]
+fn accrual_schedule_record_denied_read_hides_detail_and_runs() {
+    let mut fake = accrual_fake();
+    fake.accruals
+        .as_mut()
+        .expect("accrual workspace")
+        .access
+        .read = false;
+    let rendered = render(accrual_schedule_record_root, props(fake, "sched-1"));
+    assert_has(&rendered, "Your role cannot view this accrual schedule.");
+    assert_lacks(&rendered, "Monthly rent accrual");
+    assert_lacks(&rendered, "1,200.50 THB");
+    assert_lacks(&rendered, "Accrual run 2026-01-01 to 2026-01-31");
+    assert_lacks(&rendered, "100.04 THB");
+    assert_lacks(&rendered, "journal-1");
+    assert_lacks(&rendered, "Accrual schedule not found");
+}
+
+#[test]
+fn accrual_run_record_denied_read_hides_detail_and_title() {
+    let mut fake = accrual_fake();
+    fake.accruals
+        .as_mut()
+        .expect("accrual workspace")
+        .access
+        .read = false;
+    let rendered = render(accrual_run_record_root, props(fake, "run-1"));
+    assert_has(&rendered, "Your role cannot view this accrual run.");
+    assert_lacks(&rendered, "Accrual run 2026-01-01 to 2026-01-31");
+    assert_lacks(&rendered, "2026-01-01 to 2026-01-31");
+    assert_lacks(&rendered, "100.04 THB");
+    assert_lacks(&rendered, "journal-1");
+    assert_lacks(&rendered, "posted");
+    assert_lacks(&rendered, "Accrual run not found");
+}
+
+#[test]
 fn accrual_schedule_record_section_gates() {
     let rendered = render(
         accrual_schedule_section_root,
@@ -2515,7 +3739,13 @@ fn accrual_schedule_record_section_gates() {
     );
     assert_has(&rendered, "Accrual schedule not found");
     assert_lacks(&rendered, "Monthly rent accrual");
-    for section in [None, Some(""), Some("overview")] {
+    let rendered = render(
+        accrual_schedule_section_root,
+        section_props(accrual_fake(), "sched-1", Some("")),
+    );
+    assert_has(&rendered, "Accrual schedule not found");
+    assert_lacks(&rendered, "Monthly rent accrual");
+    for section in [None, Some("overview")] {
         let rendered = render(
             accrual_schedule_section_root,
             section_props(accrual_fake(), "sched-1", section),
@@ -2533,7 +3763,13 @@ fn accrual_run_record_section_gates() {
     );
     assert_has(&rendered, "Accrual run not found");
     assert_lacks(&rendered, "journal-1");
-    for section in [None, Some(""), Some("overview")] {
+    let rendered = render(
+        accrual_run_section_root,
+        section_props(accrual_fake(), "run-1", Some("")),
+    );
+    assert_has(&rendered, "Accrual run not found");
+    assert_lacks(&rendered, "journal-1");
+    for section in [None, Some("overview")] {
         let rendered = render(
             accrual_run_section_root,
             section_props(accrual_fake(), "run-1", section),
@@ -2541,6 +3777,51 @@ fn accrual_run_record_section_gates() {
         assert_has(&rendered, "journal-1");
         assert_lacks(&rendered, "Accrual run not found");
     }
+}
+
+#[test]
+fn accrual_run_record_section_allowed_and_wrong_id_rejected() {
+    let rendered = render(
+        accrual_run_section_root,
+        section_props(accrual_fake(), "run-1", Some("overview")),
+    );
+    assert_has(&rendered, "Accrual run 2026-01-01 to 2026-01-31");
+    assert_has(&rendered, "100.04 THB");
+    assert_has(&rendered, "journal-1");
+    assert_has(&rendered, "posted");
+    assert_lacks(&rendered, "Accrual run not found");
+    assert_lacks(&rendered, "journal-secret");
+    for id in ["gone", "sched-1"] {
+        let rendered = render(
+            accrual_run_section_root,
+            section_props(accrual_fake(), id, Some("overview")),
+        );
+        assert_has(&rendered, "Accrual run not found");
+        assert_lacks(&rendered, "journal-1");
+        assert_lacks(&rendered, "journal-secret");
+        assert_lacks(&rendered, "100.04 THB");
+    }
+    let mut other = accrual_fake();
+    other
+        .accruals
+        .as_mut()
+        .expect("accrual workspace")
+        .runs
+        .retain(|run| run.id != "run-1");
+    let rendered = render(
+        accrual_run_section_root,
+        SectionRootProps {
+            port: Port(Arc::new(other)),
+            holding_slug: "northstar".to_owned(),
+            id: "run-1".to_owned(),
+            section: Some("overview".to_owned()),
+        },
+    );
+    assert_has(&rendered, "Accrual run not found");
+    assert_lacks(&rendered, "journal-1");
+    assert_lacks(&rendered, "journal-secret");
+    assert_lacks(&rendered, "100.04 THB");
+    assert_lacks(&rendered, "7,777.00 THB");
 }
 
 #[test]
@@ -2602,6 +3883,740 @@ fn reports_empty_statement_editions_shows_empty_state() {
     assert_has(&rendered, "Statement editions");
     assert_has(&rendered, "No statement editions yet");
     assert_lacks(&rendered, "edition 2");
+}
+
+#[test]
+fn statement_package_record_renders_matching_package_with_unavailable_snapshot() {
+    let rendered = render(statement_package_root, props(Fake::sample(), "pkg-1"));
+    assert_has(&rendered, "Loading…");
+    assert_has(&rendered, "Financial statement edition 2");
+    assert_has(&rendered, "2026-01-01 to 2026-01-31");
+    assert_has(&rendered, "2025-01-01 to 2025-01-31");
+    assert_has(&rendered, "draft · v3");
+    assert_has(&rendered, "user-1");
+    assert_has(&rendered, "Earlier issued edition: pkg-0");
+    assert_has(&rendered, "Nothing was loaded");
+    assert_lacks(&rendered, "This edition is issued.");
+    assert_lacks(&rendered, "Financial statement edition not found");
+    let rendered = render(statement_package_pane_root, props(Fake::sample(), " pkg-1 "));
+    assert_has(&rendered, "Financial statement edition 2");
+    assert_lacks(&rendered, "Financial statement edition not found");
+    let mut fake = Fake::sample();
+    fake.statement_packages[0].status = "issued".to_owned();
+    let rendered = render(statement_package_root, props(fake, "pkg-1"));
+    assert_has(
+        &rendered,
+        "This edition is issued. Download the retained statement from the workspace app.",
+    );
+    assert_has(&rendered, "issued · v3");
+}
+
+#[test]
+fn statement_package_record_denied_missing_and_bad_section_hide_package() {
+    let mut fake = Fake::sample();
+    fake.access = Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let rendered = render(statement_package_root, props(fake, "pkg-1"));
+    assert_has(
+        &rendered,
+        "Your role cannot view financial statement editions.",
+    );
+    assert_lacks(&rendered, "Financial statement edition not found");
+    assert_lacks(&rendered, "2026-01-01 to 2026-01-31");
+    assert_lacks(&rendered, "Earlier issued edition: pkg-0");
+    assert_lacks(&rendered, "Nothing was loaded");
+    let rendered = render(
+        statement_package_root,
+        props(Fake::failing(FinanceError::Unauthorized), "pkg-1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "2026-01-01 to 2026-01-31");
+    assert_lacks(&rendered, "Nothing was loaded");
+    for id in ["gone", "  "] {
+        let rendered = render(statement_package_root, props(Fake::sample(), id));
+        assert_has(&rendered, "Financial statement edition not found");
+        assert_lacks(&rendered, "2026-01-01 to 2026-01-31");
+        assert_lacks(&rendered, "Earlier issued edition: pkg-0");
+        assert_lacks(&rendered, "Nothing was loaded");
+    }
+    let rendered = render(
+        statement_package_section_root,
+        section_props(Fake::sample(), "pkg-1", Some("history")),
+    );
+    assert_has(&rendered, "Financial statement edition not found");
+    assert_lacks(&rendered, "2026-01-01 to 2026-01-31");
+    assert_lacks(&rendered, "Nothing was loaded");
+    let rendered = render(
+        statement_package_pane_section_root,
+        section_props(Fake::sample(), "pkg-1", Some("lines")),
+    );
+    assert_has(&rendered, "Financial statement edition not found");
+    assert_lacks(&rendered, "Financial statement edition 2");
+    let rendered = render(
+        statement_package_section_root,
+        section_props(Fake::sample(), "pkg-1", Some("")),
+    );
+    assert_has(&rendered, "Financial statement edition not found");
+    assert_lacks(&rendered, "Financial statement edition 2");
+    for section in [None, Some("overview")] {
+        let rendered = render(
+            statement_package_section_root,
+            section_props(Fake::sample(), "pkg-1", section),
+        );
+        assert_has(&rendered, "Financial statement edition 2");
+        assert_lacks(&rendered, "Financial statement edition not found");
+    }
+    let rendered = render(
+        statement_package_pane_section_root,
+        section_props(Fake::sample(), "pkg-1", Some("overview")),
+    );
+    assert_has(&rendered, "Financial statement edition 2");
+}
+
+fn recognition_fake(access: Access) -> Fake {
+    let mut fake = Fake::sample();
+    fake.contract_workspace = Some(BusinessContractWorkspace {
+        contracts: Vec::new(),
+        bills: Vec::new(),
+        recognitions: vec![BusinessRecognition {
+            id: "recognition-1".to_owned(),
+            billing_run_id: "bill-1".to_owned(),
+            item_key: "support:2026-09-30".to_owned(),
+            due_date: "2026-09-30".to_owned(),
+            entry_date: "2026-09-30".to_owned(),
+            period_id: "period-1".to_owned(),
+            amount_minor: 3751,
+            account_id: "account-1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: None,
+            reason: "September service allocation".to_owned(),
+        }],
+        accounts: vec![ContractAccount {
+            id: "account-1".to_owned(),
+            chart_id: "chart1".to_owned(),
+            code: "4000".to_owned(),
+            name: "Sales".to_owned(),
+            category: "revenue".to_owned(),
+            currency: "THB".to_owned(),
+            control_kind: None,
+        }],
+        parties: Vec::new(),
+        charts: Vec::new(),
+        periods: vec![ContractPeriod {
+            id: "period-1".to_owned(),
+            name: "Sep 2026".to_owned(),
+            start_date: "2026-09-01".to_owned(),
+            end_date: "2026-09-30".to_owned(),
+        }],
+        corrections: Vec::new(),
+        access,
+        viewer_id: Some("user-1".to_owned()),
+    });
+    fake
+}
+
+#[test]
+fn finance_recognition_record_denied_missing_and_bad_section_hide_recognition() {
+    let denied = Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let rendered = render(
+        finance_recognition_record_root,
+        props(recognition_fake(denied.clone()), "recognition-1"),
+    );
+    assert_has(&rendered, "Your role cannot view this finance recognition.");
+    assert_lacks(&rendered, "Finance recognition not found");
+    assert_lacks(&rendered, "support:2026-09-30");
+    assert_lacks(&rendered, "37.51 THB");
+    assert_lacks(&rendered, "4000 Sales");
+    assert_lacks(&rendered, "Sep 2026");
+    assert_lacks(&rendered, "bill-1");
+    assert_lacks(&rendered, "September service allocation");
+    let rendered = render(
+        finance_recognition_section_root,
+        section_props(recognition_fake(denied), "recognition-1", Some("overview")),
+    );
+    assert_has(&rendered, "Your role cannot view this finance recognition.");
+    assert_lacks(&rendered, "Finance recognition not found");
+    assert_lacks(&rendered, "support:2026-09-30");
+    let mut fake = recognition_fake(full_access());
+    fake.fail = Some(FinanceError::Unauthorized);
+    let rendered = render(finance_recognition_record_root, props(fake, "recognition-1"));
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Your role cannot view this finance recognition.");
+    assert_lacks(&rendered, "Finance recognition not found");
+    assert_lacks(&rendered, "support:2026-09-30");
+    let rendered = render(
+        finance_recognition_record_root,
+        props(recognition_fake(full_access()), "recognition-1"),
+    );
+    assert_has(&rendered, "Recognition support:2026-09-30");
+    assert_has(&rendered, "4000 Sales");
+    assert_has(&rendered, "37.51 THB");
+    assert_has(&rendered, "Sep 2026 (2026-09-01 to 2026-09-30)");
+    assert_has(&rendered, "bill-1");
+    assert_has(&rendered, "September service allocation");
+    assert_has(&rendered, "user-1");
+    assert_lacks(&rendered, "Finance recognition not found");
+    assert_lacks(&rendered, "Your role cannot view this finance recognition.");
+    for id in ["gone", "recognition-2"] {
+        let rendered = render(
+            finance_recognition_record_root,
+            props(recognition_fake(full_access()), id),
+        );
+        assert_has(&rendered, "Finance recognition not found");
+        assert_lacks(&rendered, "support:2026-09-30");
+        assert_lacks(&rendered, "37.51 THB");
+        assert_lacks(&rendered, "Your role cannot view this finance recognition.");
+    }
+    let rendered = render(
+        finance_recognition_section_root,
+        section_props(
+            recognition_fake(full_access()),
+            "recognition-1",
+            Some("history"),
+        ),
+    );
+    assert_has(&rendered, "Finance recognition not found");
+    assert_lacks(&rendered, "support:2026-09-30");
+    assert_lacks(&rendered, "37.51 THB");
+    let rendered = render(
+        finance_recognition_section_root,
+        section_props(recognition_fake(full_access()), "recognition-1", Some("")),
+    );
+    assert_has(&rendered, "Finance recognition not found");
+    assert_lacks(&rendered, "support:2026-09-30");
+    assert_lacks(&rendered, "37.51 THB");
+    for section in [None, Some("overview")] {
+        let rendered = render(
+            finance_recognition_section_root,
+            section_props(recognition_fake(full_access()), "recognition-1", section),
+        );
+        assert_has(&rendered, "Recognition support:2026-09-30");
+        assert_lacks(&rendered, "Finance recognition not found");
+    }
+}
+
+fn contract_fake(access: Access) -> Fake {
+    let mut fake = Fake::sample();
+    fake.contract_workspace = Some(BusinessContractWorkspace {
+        contracts: vec![BusinessContract {
+            id: "contract-1".to_owned(),
+            root_id: "contract-1".to_owned(),
+            parent_id: None,
+            number: "BC-1001".to_owned(),
+            name: "Managed support agreement".to_owned(),
+            chart_id: "chart1".to_owned(),
+            party_id: "party-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            edition: 1,
+            version: 2,
+            status: "draft".to_owned(),
+            content_json: "{}".to_owned(),
+            currency: "THB".to_owned(),
+            cycle: "monthly".to_owned(),
+            source_hash: "evidence-hash-1".to_owned(),
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: None,
+            reason: "Signed order form filed".to_owned(),
+        }],
+        bills: Vec::new(),
+        recognitions: Vec::new(),
+        accounts: Vec::new(),
+        parties: Vec::new(),
+        charts: Vec::new(),
+        periods: Vec::new(),
+        corrections: Vec::new(),
+        access,
+        viewer_id: Some("user-1".to_owned()),
+    });
+    fake
+}
+
+#[test]
+fn business_contract_record_denied_missing_and_bad_section_hide_contract() {
+    let denied = Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let rendered = render(contract_record_root, props(contract_fake(denied.clone()), "contract-1"));
+    assert_has(&rendered, "Your role cannot view this business contract.");
+    assert_lacks(&rendered, "Business contract not found");
+    assert_lacks(&rendered, "BC-1001");
+    assert_lacks(&rendered, "Managed support agreement");
+    assert_lacks(&rendered, "evidence-hash-1");
+    assert_lacks(&rendered, "Signed order form filed");
+    let rendered = render(
+        contract_record_section_root,
+        section_props(contract_fake(denied), "contract-1", Some("overview")),
+    );
+    assert_has(&rendered, "Your role cannot view this business contract.");
+    assert_lacks(&rendered, "Business contract not found");
+    assert_lacks(&rendered, "BC-1001");
+    let mut fake = contract_fake(full_access());
+    fake.fail = Some(FinanceError::Unauthorized);
+    let rendered = render(contract_record_root, props(fake, "contract-1"));
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Your role cannot view this business contract.");
+    assert_lacks(&rendered, "Business contract not found");
+    assert_lacks(&rendered, "BC-1001");
+    let rendered = render(contract_record_root, props(contract_fake(full_access()), "contract-1"));
+    assert_has(&rendered, "BC-1001 · Managed support agreement");
+    assert_has(
+        &rendered,
+        "2026-01-01 to 2026-12-31 · draft · edition 1 · version 2 · monthly · THB",
+    );
+    assert_has(&rendered, "Prepared by user-1");
+    assert_has(&rendered, "Agreement evidence: Signed order form filed");
+    assert_has(&rendered, "Evidence evidence-hash-1");
+    assert_lacks(&rendered, "Business contract not found");
+    assert_lacks(&rendered, "Your role cannot view this business contract.");
+    for id in ["gone", "contract-2", ""] {
+        let rendered = render(contract_record_root, props(contract_fake(full_access()), id));
+        assert_has(&rendered, "Business contract not found");
+        assert_lacks(&rendered, "BC-1001");
+        assert_lacks(&rendered, "evidence-hash-1");
+        assert_lacks(&rendered, "Your role cannot view this business contract.");
+    }
+    for section in [Some("history"), Some("")] {
+        let rendered = render(
+            contract_record_section_root,
+            section_props(contract_fake(full_access()), "contract-1", section),
+        );
+        assert_has(&rendered, "Business contract not found");
+        assert_lacks(&rendered, "BC-1001");
+        assert_lacks(&rendered, "evidence-hash-1");
+    }
+    for section in [None, Some("overview")] {
+        let rendered = render(
+            contract_record_section_root,
+            section_props(contract_fake(full_access()), "contract-1", section),
+        );
+        assert_has(&rendered, "BC-1001 · Managed support agreement");
+        assert_lacks(&rendered, "Business contract not found");
+    }
+}
+
+fn expense_fake(access: Access) -> Fake {
+    let mut fake = Fake::sample();
+    fake.access = access;
+    fake
+}
+
+#[test]
+fn expense_record_section_denied_missing_and_bad_section_hide_expense() {
+    let denied = Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let fake = expense_fake(full_access());
+    let calls = fake.expense_calls.clone();
+    let rendered = render(
+        expense_section_root,
+        section_props(fake, "exp-1", Some("overview")),
+    );
+    assert_has(&rendered, "TaxiCo");
+    assert_has(&rendered, "ClaimantZara");
+    assert_has(&rendered, "RCPT-902");
+    assert_has(&rendered, "Site visit purpose");
+    assert_has(&rendered, "2026-01-02");
+    assert_has(&rendered, "submitted");
+    assert_has(&rendered, "10.00 THB");
+    assert_has(&rendered, "10.70 THB");
+    assert_lacks(&rendered, "Expense not found");
+    assert_lacks(&rendered, "Your role cannot view this expense.");
+    assert_eq!(*calls.lock().expect("expense calls"), 1);
+    for (id, section) in [("exp-1", None), (" exp-1 ", Some("overview"))] {
+        let rendered = render(
+            expense_section_root,
+            section_props(expense_fake(full_access()), id, section),
+        );
+        assert_has(&rendered, "TaxiCo");
+        assert_has(&rendered, "10.70 THB");
+        assert_lacks(&rendered, "Expense not found");
+        assert_lacks(&rendered, "Your role cannot view this expense.");
+    }
+    for id in ["exp-1", "gone"] {
+        let rendered = render(
+            expense_section_root,
+            section_props(expense_fake(denied.clone()), id, Some("overview")),
+        );
+        assert_has(&rendered, "Your role cannot view this expense.");
+        assert_lacks(&rendered, "Expense not found");
+        assert_lacks(&rendered, "TaxiCo");
+        assert_lacks(&rendered, "ClaimantZara");
+        assert_lacks(&rendered, "RCPT-902");
+        assert_lacks(&rendered, "Site visit purpose");
+        assert_lacks(&rendered, "2026-01-02");
+        assert_lacks(&rendered, "10.00 THB");
+        assert_lacks(&rendered, "10.70 THB");
+    }
+    let rendered = render(
+        expense_section_root,
+        section_props(
+            Fake::failing(FinanceError::Forbidden(
+                "Expenses are denied for this role".to_owned(),
+            )),
+            "exp-1",
+            Some("overview"),
+        ),
+    );
+    assert_has(&rendered, "Expenses are denied for this role");
+    assert_lacks(&rendered, "TaxiCo");
+    assert_lacks(&rendered, "ClaimantZara");
+    assert_lacks(&rendered, "Your role cannot view this expense.");
+    assert_lacks(&rendered, "Expense not found");
+    let rendered = render(
+        expense_section_root,
+        section_props(
+            Fake::failing(FinanceError::Unauthorized),
+            "exp-1",
+            Some("overview"),
+        ),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "TaxiCo");
+    assert_lacks(&rendered, "Your role cannot view this expense.");
+    assert_lacks(&rendered, "Expense not found");
+    for id in ["gone", "exp-2", "", "  "] {
+        let rendered = render(
+            expense_section_root,
+            section_props(expense_fake(full_access()), id, Some("overview")),
+        );
+        assert_has(&rendered, "Expense not found");
+        assert_lacks(&rendered, "TaxiCo");
+        assert_lacks(&rendered, "ClaimantZara");
+        assert_lacks(&rendered, "Your role cannot view this expense.");
+    }
+    for section in [Some("history"), Some("evidence"), Some("")] {
+        let fake = expense_fake(full_access());
+        let calls = fake.expense_calls.clone();
+        let rendered = render(
+            expense_section_root,
+            section_props(fake, "exp-1", section),
+        );
+        assert_has(&rendered, "Expense not found");
+        assert_lacks(&rendered, "TaxiCo");
+        assert_lacks(&rendered, "ClaimantZara");
+        assert_lacks(&rendered, "Your role cannot view this expense.");
+        assert_eq!(*calls.lock().expect("expense calls"), 0);
+        let rendered = render(
+            expense_section_root,
+            section_props(expense_fake(denied.clone()), "exp-1", section),
+        );
+        assert_has(&rendered, "Expense not found");
+        assert_lacks(&rendered, "TaxiCo");
+        assert_lacks(&rendered, "Your role cannot view this expense.");
+    }
+    let rendered = render(
+        expense_section_root,
+        section_props(
+            Fake::failing(FinanceError::Unauthorized),
+            "exp-1",
+            Some("history"),
+        ),
+    );
+    assert_has(&rendered, "Expense not found");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "TaxiCo");
+}
+
+#[test]
+fn expense_record_section_stale_detail_cleared_after_denial_switch() {
+    install_converter();
+    let permitted = expense_fake(full_access());
+    let old_calls = permitted.expense_calls.clone();
+    let shared = Arc::new(std::sync::Mutex::new(section_props(
+        permitted,
+        "exp-1",
+        Some("overview"),
+    )));
+    let mut dom = VirtualDom::new_with_props(
+        expense_section_switch_root,
+        ExpenseSwitchProps {
+            current: shared.clone(),
+        },
+    );
+    let mut tree = Tree::new();
+    let mut leg = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut leg, &mutations);
+    tree.apply(mutations);
+    leg.texts.extend(settle(&mut dom, &mut tree).texts);
+    assert_has(&leg, "TaxiCo");
+    assert_has(&leg, "ClaimantZara");
+    assert!(tree.text_of(0).contains("TaxiCo"));
+    assert!(tree.text_of(0).contains("RCPT-902"));
+    assert_eq!(*old_calls.lock().expect("expense calls"), 1);
+    let denied_fake = expense_fake(Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    });
+    let new_calls = denied_fake.expense_calls.clone();
+    *shared.lock().expect("expense switch props") =
+        section_props(denied_fake, "exp-1", Some("overview"));
+    dom.mark_all_dirty();
+    let switched = settle(&mut dom, &mut tree);
+    assert_has(&switched, "Your role cannot view this expense.");
+    assert_lacks(&switched, "TaxiCo");
+    assert_lacks(&switched, "ClaimantZara");
+    assert_lacks(&switched, "RCPT-902");
+    assert_lacks(&switched, "Site visit purpose");
+    assert_lacks(&switched, "10.70 THB");
+    assert_lacks(&switched, "Expense not found");
+    assert!(tree.text_of(0).contains("Your role cannot view this expense."));
+    assert!(!tree.text_of(0).contains("TaxiCo"));
+    assert!(!tree.text_of(0).contains("ClaimantZara"));
+    assert!(!tree.text_of(0).contains("RCPT-902"));
+    assert!(!tree.text_of(0).contains("Site visit purpose"));
+    assert!(!tree.text_of(0).contains("10.70 THB"));
+    assert_eq!(*old_calls.lock().expect("expense calls"), 1);
+    assert_eq!(*new_calls.lock().expect("expense calls"), 1);
+}
+
+#[test]
+fn group_edition_record_denied_missing_and_bad_section_hide_edition() {
+    let denied = Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let mut fake = Fake::sample();
+    fake.access = denied.clone();
+    let rendered = render(group_edition_record_root, props(fake, "edition-1"));
+    assert_has(&rendered, "Your role cannot view group reporting editions.");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Group reporting edition detail is not available");
+    assert_lacks(&rendered, "Nothing was loaded");
+    assert_lacks(&rendered, "Group reporting edition edition-1");
+    assert_lacks(&rendered, "2026-01-01 to 2026-12-31");
+    assert_lacks(&rendered, "approved");
+    assert_lacks(&rendered, "co-1");
+    let mut fake = Fake::sample();
+    fake.access = denied;
+    let rendered = render(
+        group_edition_section_root,
+        section_props(fake, "edition-1", Some("overview")),
+    );
+    assert_has(&rendered, "Your role cannot view group reporting editions.");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Nothing was loaded");
+    let rendered = render(
+        group_edition_record_root,
+        props(Fake::failing(FinanceError::Unauthorized), "edition-1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Nothing was loaded");
+    let rendered = render(group_edition_record_root, props(Fake::sample(), "edition-1"));
+    assert_has(&rendered, "Loading…");
+    assert_has(&rendered, "Group reporting edition edition-1");
+    assert_has(&rendered, "2026-01-01 to 2026-12-31");
+    assert_has(&rendered, "approved");
+    assert_has(&rendered, "co-1");
+    assert_lacks(
+        &rendered,
+        "Group reporting edition detail is not available on this connection.",
+    );
+    assert_lacks(&rendered, "Nothing was loaded");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+    let rendered = render(group_edition_pane_root, props(Fake::sample(), " edition-1 "));
+    assert_has(&rendered, "Group reporting edition edition-1");
+    assert_has(&rendered, "2026-01-01 to 2026-12-31");
+    assert_has(&rendered, "approved");
+    assert_has(&rendered, "co-1");
+    assert_lacks(&rendered, "Group reporting edition detail is not available");
+    assert_lacks(&rendered, "Nothing was loaded");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    for id in ["", "  "] {
+        let rendered = render(group_edition_record_root, props(Fake::sample(), id));
+        assert_has(&rendered, "Group reporting edition not found");
+        assert_lacks(&rendered, "Group reporting edition detail is not available");
+        assert_lacks(&rendered, "Nothing was loaded");
+        assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+    }
+    for section in [Some("history"), Some("")] {
+        let rendered = render(
+            group_edition_section_root,
+            section_props(Fake::sample(), "edition-1", section),
+        );
+        assert_has(&rendered, "Group reporting edition not found");
+        assert_lacks(&rendered, "Group reporting edition detail is not available");
+        assert_lacks(&rendered, "Nothing was loaded");
+    }
+    let rendered = render(
+        group_edition_pane_section_root,
+        section_props(Fake::sample(), "edition-1", Some("lines")),
+    );
+    assert_has(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Nothing was loaded");
+    for section in [None, Some("overview")] {
+        let rendered = render(
+            group_edition_section_root,
+            section_props(Fake::sample(), "edition-1", section),
+        );
+        assert_has(&rendered, "Group reporting edition edition-1");
+        assert_has(&rendered, "2026-01-01 to 2026-12-31");
+        assert_has(&rendered, "co-1");
+        assert_lacks(&rendered, "Group reporting edition detail is not available");
+        assert_lacks(&rendered, "Nothing was loaded");
+        assert_lacks(&rendered, "Group reporting edition not found");
+    }
+    let rendered = render(
+        group_edition_pane_section_root,
+        section_props(Fake::sample(), "edition-1", Some("overview")),
+    );
+    assert_has(&rendered, "Group reporting edition edition-1");
+    assert_has(&rendered, "2026-01-01 to 2026-12-31");
+    assert_has(&rendered, "co-1");
+    assert_lacks(&rendered, "Group reporting edition detail is not available");
+    assert_lacks(&rendered, "Nothing was loaded");
+    assert_lacks(&rendered, "Group reporting edition not found");
+}
+
+#[test]
+fn group_edition_record_allowed_and_wrong_id_rejected() {
+    let rendered = render(group_edition_record_root, props(Fake::sample(), "edition-1"));
+    assert_has(&rendered, "Group reporting edition edition-1");
+    assert_has(&rendered, "2026-01-01 to 2026-12-31");
+    assert_has(&rendered, "approved");
+    assert_has(&rendered, "co-1");
+    assert_lacks(&rendered, "Group reporting edition detail is not available");
+    assert_lacks(&rendered, "Nothing was loaded");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+    for id in ["edition-404", "gone"] {
+        let rendered = render(group_edition_record_root, props(Fake::sample(), id));
+        assert_has(&rendered, "Group reporting edition not found");
+        assert_lacks(&rendered, "Group reporting edition detail is not available");
+        assert_lacks(&rendered, "Nothing was loaded");
+        assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+    }
+    let rendered = render(
+        group_edition_section_root,
+        section_props(Fake::sample(), "edition-404", Some("overview")),
+    );
+    assert_has(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Group reporting edition detail is not available");
+    let rendered = render(
+        group_edition_pane_section_root,
+        section_props(Fake::sample(), "edition-404", Some("overview")),
+    );
+    assert_has(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Group reporting edition detail is not available");
+}
+
+#[test]
+fn group_edition_bad_section_precedes_denied_and_failure() {
+    let denied = Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    for section in [Some("history"), Some("lines"), Some("")] {
+        let mut fake = Fake::sample();
+        fake.access = denied.clone();
+        let rendered = render(
+            group_edition_section_root,
+            section_props(fake, "edition-1", section),
+        );
+        assert_has(&rendered, "Group reporting edition not found");
+        assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+        assert_lacks(&rendered, "Group reporting edition edition-1");
+        assert_lacks(&rendered, "2026-01-01 to 2026-12-31");
+        assert_lacks(&rendered, "approved");
+        assert_lacks(&rendered, "co-1");
+        assert_lacks(&rendered, "Nothing was loaded");
+        let mut fake = Fake::sample();
+        fake.access = denied.clone();
+        let rendered = render(
+            group_edition_pane_section_root,
+            section_props(fake, "edition-1", section),
+        );
+        assert_has(&rendered, "Group reporting edition not found");
+        assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+        assert_lacks(&rendered, "Group reporting edition edition-1");
+        assert_lacks(&rendered, "Nothing was loaded");
+    }
+    let rendered = render(
+        group_edition_section_root,
+        section_props(
+            Fake::failing(FinanceError::Unauthorized),
+            "edition-1",
+            Some("history"),
+        ),
+    );
+    assert_has(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "session has expired");
+    assert_lacks(&rendered, "Nothing was loaded");
+    let rendered = render(
+        group_edition_section_root,
+        section_props(Fake::sample(), " edition-1 ", Some("overview")),
+    );
+    assert_has(&rendered, "Group reporting edition edition-1");
+    assert_has(&rendered, "2026-01-01 to 2026-12-31");
+    assert_has(&rendered, "co-1");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    let rendered = render(
+        group_edition_record_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Group editions denied for this role".to_owned(),
+            )),
+            "edition-1",
+        ),
+    );
+    assert_has(&rendered, "Group editions denied for this role");
+    assert_lacks(&rendered, "Group reporting edition edition-1");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Your role cannot view group reporting editions.");
+    assert_lacks(&rendered, "Nothing was loaded");
+    let rendered = render(
+        group_edition_record_root,
+        props(
+            Fake::failing(FinanceError::Unavailable(
+                "Group edition detail unavailable".to_owned(),
+            )),
+            "edition-1",
+        ),
+    );
+    assert_has(&rendered, "Group edition detail unavailable");
+    assert_lacks(&rendered, "Group reporting edition edition-1");
+    assert_lacks(&rendered, "Group reporting edition not found");
+    assert_lacks(&rendered, "Nothing was loaded");
 }
 
 #[test]
@@ -2787,6 +4802,85 @@ fn setup_renders_tiles() {
 }
 
 #[test]
+fn setup_checklist_allowed_and_wrong_tenant_rejected() {
+    let rendered = render(setup_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Finance · acme");
+    assert_has(&rendered, "Getting-started checklist");
+    assert_has(&rendered, "2/4");
+    assert_has(&rendered, "Setup still required");
+    assert_has(&rendered, "✓ Chart of accounts");
+    assert_has(&rendered, "Main chart · THB");
+    assert_has(&rendered, "· Book rules");
+    assert_has(&rendered, "No book rules yet — define secondary-book rules under Books.");
+    assert_has(&rendered, "· Accounting profiles");
+    assert_has(&rendered, "No accounting profile yet — set the fiscal year under Accounting profiles.");
+    assert_has(&rendered, "✓ Periods");
+    assert_has(&rendered, "1 periods configured");
+    assert_lacks(&rendered, "Ready to test the workflow");
+    let mut other = Fake::sample();
+    other.charts.clear();
+    if let Some(page) = &mut other.period_page {
+        page.items.clear();
+    }
+    let rendered = render(
+        setup_root,
+        RootProps {
+            port: Port(Arc::new(other)),
+            holding_slug: "northstar".to_owned(),
+            id: String::new(),
+        },
+    );
+    assert_has(&rendered, "Finance · northstar");
+    assert_has(&rendered, "Getting-started checklist");
+    assert_has(&rendered, "0/4");
+    assert_has(&rendered, "Setup still required");
+    assert_has(&rendered, "· Chart of accounts");
+    assert_has(&rendered, "No chart of accounts yet — create ledgers and accounts under Books.");
+    assert_has(&rendered, "· Periods");
+    assert_has(&rendered, "No periods yet — open the first period under Periods.");
+    assert_lacks(&rendered, "Main chart");
+    assert_lacks(&rendered, "1 periods configured");
+    assert_lacks(&rendered, "Ready to test the workflow");
+    let rendered = render(
+        setup_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Setup denied for this role".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Getting-started checklist");
+    assert_lacks(&rendered, "0/4");
+    assert_has(&rendered, "Setup denied for this role");
+    assert_lacks(&rendered, "Main chart");
+    assert_lacks(&rendered, "1 periods configured");
+    assert_lacks(&rendered, "Ready to test the workflow");
+}
+
+#[test]
+fn setup_denied_access_hides_readiness_and_checklist() {
+    let mut fake = Fake::sample();
+    fake.access = Access {
+        read: false,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let rendered = render(setup_root, props(fake, ""));
+    assert_has(&rendered, "Your role cannot view finance setup.");
+    assert_has(&rendered, "Getting-started checklist");
+    assert_lacks(&rendered, "Setup still required");
+    assert_lacks(&rendered, "Ready to test the workflow");
+    assert_lacks(&rendered, "Main chart · THB");
+    assert_lacks(&rendered, "✓ Chart of accounts");
+    assert_lacks(&rendered, "✓ Periods");
+    assert_lacks(&rendered, "No book rules yet");
+    assert_lacks(&rendered, "1 periods configured");
+}
+
+#[test]
 fn sales_new_renders_create_form() {
     let rendered = render(sales_new_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Invoice completed services");
@@ -2807,6 +4901,76 @@ fn sales_new_forbidden_shows_server_message() {
     );
     assert_has(&rendered, "Sales defaults denied for this role");
     assert_lacks(&rendered, "Customer");
+}
+
+#[test]
+fn sales_list_renders_rows_metrics_and_permission_gate() {
+    let rendered = render(sales_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Sales & collections");
+    assert_has(&rendered, "2 invoices on this page");
+    assert_has(&rendered, "Search customer or document number");
+    assert_has(&rendered, "All statuses");
+    assert_has(&rendered, "All documents");
+    assert_has(&rendered, "Awaiting payment & overdue");
+    assert_has(&rendered, "THB awaiting 500.00 THB · overdue 125.00 THB");
+    assert_has(&rendered, "THB received 1,864.00 THB");
+    assert_has(
+        &rendered,
+        "INV-901 | Acme Co | 2026-01-10 | paid | total 1,864.00 THB | outstanding 0.00 THB",
+    );
+    assert_has(
+        &rendered,
+        "INV-902 | Northstar | 2026-01-12 | draft | total 50.00 THB | outstanding 50.00 THB",
+    );
+    assert_lacks(&rendered, "No invoices match these filters.");
+    assert_lacks(
+        &rendered,
+        "A Commerce read assignment is required to view quotations and sales orders.",
+    );
+    let rendered = render(sales_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Sales & collections");
+    assert_has(&rendered, "0 invoices on this page");
+    assert_has(&rendered, "No invoices match these filters.");
+    assert_lacks(&rendered, "INV-901 |");
+    assert_lacks(&rendered, "THB awaiting");
+    let mut fake = Fake::sample();
+    if let Some(list) = &mut fake.sales_list {
+        list.permission_required = Some("commerce.read".to_owned());
+    }
+    let rendered = render(sales_root, props(fake, ""));
+    assert_has(
+        &rendered,
+        "A Commerce read assignment is required to view quotations and sales orders.",
+    );
+    assert_lacks(&rendered, "INV-901 |");
+    assert_lacks(&rendered, "2 invoices on this page");
+    assert_lacks(&rendered, "Awaiting payment & overdue");
+    assert_lacks(&rendered, "THB awaiting");
+    let rendered = render(
+        sales_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Sales list denied for this role".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Sales list denied for this role");
+    assert_lacks(&rendered, "INV-901 |");
+    assert_lacks(&rendered, "2 invoices on this page");
+    assert_lacks(&rendered, "Sales invoices");
+    let rendered = render(
+        sales_root,
+        props(
+            Fake::failing(FinanceError::Unavailable(
+                "Sales list unavailable on this connection".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Sales list unavailable on this connection");
+    assert_lacks(&rendered, "INV-901 |");
+    assert_lacks(&rendered, "No invoices match these filters.");
 }
 
 #[test]
@@ -2881,6 +5045,9 @@ fn viewer_fake() -> Fake {
     if let Some(workspace) = &mut fake.years {
         workspace.access = viewer.clone();
     }
+    if let Some(workspace) = &mut fake.bank_automation {
+        workspace.access = viewer.clone();
+    }
     fake
 }
 
@@ -2898,6 +5065,66 @@ fn viewer_invoice_record_hides_void_shows_note() {
     assert_lacks(&rendered, "Void invoice");
 }
 
+fn denied_invoice_fake(write: bool) -> Fake {
+    let mut fake = Fake::sample();
+    if let Some(detail) = &mut fake.invoice_detail {
+        detail.access = Access {
+            read: false,
+            write,
+            approve: false,
+            pay: false,
+            role: Some("viewer".to_owned()),
+        };
+        detail.invoice.number = "INV-PRIVATE-9".to_owned();
+        detail.invoice.counterparty = "Private Party".to_owned();
+        detail.invoice.total_minor = 999_900;
+        detail.invoice.state = "draft".to_owned();
+        detail.version = 2;
+    }
+    fake
+}
+
+#[test]
+fn invoice_record_denied_read_hides_detail_and_void() {
+    let mut allowed = denied_invoice_fake(true);
+    if let Some(detail) = &mut allowed.invoice_detail {
+        detail.access.read = true;
+    }
+    let rendered = render(invoice_record_root, props(allowed, "inv1"));
+    assert_has(&rendered, "INV-PRIVATE-9");
+    assert_has(&rendered, "Void invoice");
+    for write in [false, true] {
+        let rendered = render(invoice_record_root, props(denied_invoice_fake(write), "inv1"));
+        assert_has(&rendered, "Your role cannot view this invoice.");
+        assert_lacks(&rendered, "INV-PRIVATE-9");
+        assert_lacks(&rendered, "Private Party");
+        assert_lacks(&rendered, "9,999.00 THB");
+        assert_lacks(&rendered, "Counterparty");
+        assert_lacks(&rendered, "Void invoice");
+        assert_lacks(&rendered, "Void this invoice");
+        assert_lacks(&rendered, "cannot void it");
+    }
+}
+
+#[test]
+fn invoice_list_denied_read_hides_detail_and_void() {
+    let (legs, tree) = render_with_clicks(
+        invoice_list_root,
+        props(denied_invoice_fake(true), ""),
+        &[ClickStep::Button("INV-901Acme Co · paid1,864.00 THB")],
+    );
+    assert_has(&legs[0], "INV-901");
+    assert_has(&legs[1], "Your role cannot view this invoice.");
+    assert_lacks(&legs[1], "INV-PRIVATE-9");
+    assert_lacks(&legs[1], "Private Party");
+    assert_lacks(&legs[1], "9,999.00 THB");
+    assert_lacks(&legs[1], "Counterparty");
+    assert_lacks(&legs[1], "Void invoice");
+    assert_lacks(&legs[1], "Void this invoice");
+    assert_lacks(&legs[1], "cannot void it");
+    assert_eq!(tree.button_count("Void invoice"), 0);
+}
+
 #[test]
 fn viewer_journal_record_hides_post_reverse_correct() {
     let rendered = render(journal_record_root, props(viewer_fake(), "j1"));
@@ -2909,10 +5136,98 @@ fn viewer_journal_record_hides_post_reverse_correct() {
 
 #[test]
 fn viewer_bank_hides_match_until_pick() {
-    let rendered = render(bank_root, props(viewer_fake(), ""));
-    assert_has(&rendered, "EXT-901");
-    assert_lacks(&rendered, "Match bank row");
-    assert_lacks(&rendered, "Prepare match");
+    let (legs, tree) = render_with_clicks(bank_root, props(viewer_fake(), ""), &[]);
+    assert_has(&legs[0], "EXT-901");
+    assert_lacks(&legs[0], "Match bank row");
+    assert_eq!(tree.button_count("Prepare match"), 0);
+    assert_eq!(tree.button_count("Prepare match group"), 0);
+}
+
+fn denied_bank_automation_fake(read: bool) -> Fake {
+    let mut fake = Fake::sample();
+    let access = Access {
+        read,
+        write: true,
+        approve: true,
+        pay: false,
+        role: Some("accountant".to_owned()),
+    };
+    if let Some(workspace) = &mut fake.bank_automation {
+        workspace.access = access;
+        workspace.mappings[0].name = "Private Map".to_owned();
+        workspace.rows[0].external_id = "EXT-PRIVATE-9".to_owned();
+        workspace.groups[0].id = "grp-private-9".to_owned();
+    }
+    fake
+}
+
+#[test]
+fn bank_automation_denied_read_hides_workspace_and_group() {
+    let (legs, tree) = render_with_clicks(
+        bank_root,
+        props(denied_bank_automation_fake(false), ""),
+        &[],
+    );
+    assert_has(&legs[0], "Your role cannot view bank match data.");
+    let settled = tree.text_of(0);
+    assert!(settled.contains("Your role cannot view bank match data."));
+    assert!(!settled.contains("CSV mappings and match review"));
+    assert!(!settled.contains("EXT-PRIVATE-9"));
+    assert!(!settled.contains("Private Map"));
+    assert!(!settled.contains("grp-private-9"));
+    assert!(!settled.contains("Save CSV mapping"));
+    assert!(!settled.contains("Prepare match group"));
+    assert_eq!(tree.button_count("Prepare match group"), 0);
+    let (_legs, tree) = render_with_clicks(
+        bank_root,
+        props(denied_bank_automation_fake(true), ""),
+        &[],
+    );
+    let settled = tree.text_of(0);
+    assert!(settled.contains("CSV mappings and match review"));
+    assert!(settled.contains("EXT-PRIVATE-9"));
+    assert!(settled.contains("Private Map"));
+    assert!(settled.contains("grp-private-9"));
+    assert!(!settled.contains("Your role cannot view bank match data."));
+}
+
+#[test]
+fn bank_match_propose_unavailable_shows_outcome_unknown() {
+    let steps = [
+        DriveStep::Button("bank movement | 2026-12-18 | EXT-901 | Customer receipt | -500.00 THB"),
+        DriveStep::Button("cash line | 2026-12-18 | Opening cash | net 750.00 THB | journal JV-901"),
+        DriveStep::Input("fin-bank-match-reason", "Exact amount and date evidence"),
+        DriveStep::Button("Prepare match group"),
+        DriveStep::Button("Confirm proposal"),
+    ];
+    let (legs, _tree) = drive_steps(bank_root, props(Fake::sample(), ""), &steps, &mut |_, _| {});
+    assert_has(
+        &legs[4],
+        "Prepared match of 1 bank movement(s) to 1 cash line(s)",
+    );
+    assert_lacks(&legs[4], "Outcome unknown for key");
+    assert_has(&legs[5], "bank match proposal is not available on this connection");
+    assert_has(&legs[5], "Outcome unknown for key");
+    assert_has(&legs[5], "re-read the workspace before resubmitting");
+}
+
+#[test]
+fn bank_match_decide_unavailable_shows_outcome_unknown() {
+    let steps = [
+        DriveStep::Button("grp-901 · THB · proposed · v1 · proposed by user-2"),
+        DriveStep::Input(
+            "fin-bank-match-decide-reason",
+            "Reviewed exact amount evidence",
+        ),
+        DriveStep::Button("Prepare review"),
+        DriveStep::Button("Confirm review"),
+    ];
+    let (legs, _tree) = drive_steps(bank_root, props(Fake::sample(), ""), &steps, &mut |_, _| {});
+    assert_has(&legs[3], "Prepared confirm for group grp-901 at version 1");
+    assert_lacks(&legs[3], "Outcome unknown for key");
+    assert_has(&legs[4], "bank match decision is not available on this connection");
+    assert_has(&legs[4], "Outcome unknown for key");
+    assert_has(&legs[4], "re-read the workspace before resubmitting");
 }
 
 #[test]
@@ -2925,6 +5240,8 @@ fn viewer_refund_record_hides_approve() {
 #[test]
 fn viewer_payment_record_hides_decision() {
     let rendered = render(payment_record_root, props(viewer_fake(), "pay1"));
+    assert_has(&rendered, "PAY-901");
+    assert_has(&rendered, "cannot approve it");
     assert_lacks(&rendered, "Prepare approval");
     assert_lacks(&rendered, "Prepare release");
 }
@@ -2979,6 +5296,57 @@ fn viewer_profiles_hides_prepare() {
     assert_has(&rendered, "Prepare profile");
 }
 
+fn approved_profiles_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.profiles = Some(AccountingProfileWorkspace {
+        profiles: vec![AccountingProfile {
+            id: "profile-1".to_owned(),
+            statutory_chart_id: "chart1".to_owned(),
+            chart_name: "Main chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            standard: "TFRS for NPAEs".to_owned(),
+            fiscal_start_month: 1,
+            effective_date: "2026-01-01".to_owned(),
+            eligibility_evidence: "Thai NPAEs eligibility confirmed".to_owned(),
+            policy_evidence: "Company accounting policies approved.".to_owned(),
+            tax_basis: "current_tax".to_owned(),
+            inventory_policy: "moving_average".to_owned(),
+            depreciation_policy: "straight_line".to_owned(),
+            status: "approved".to_owned(),
+            version: 2,
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: None,
+            review_reason: None,
+        }],
+        charts: vec![ChartRef {
+            id: "chart1".to_owned(),
+            name: "Main chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            status: "active".to_owned(),
+        }],
+        access: full_access(),
+        current_user_id: Some("user-2".to_owned()),
+    });
+    fake
+}
+
+#[test]
+fn approved_profile_hides_prepare_on_profiles_and_setup() {
+    let rendered = render(profiles_root, props(approved_profiles_fake(), ""));
+    assert_has(&rendered, "1 approved");
+    assert_lacks(&rendered, "Prepare profile");
+    assert_lacks(&rendered, "New accounting profile");
+    let rendered = render(setup_root, props(approved_profiles_fake(), ""));
+    assert_has(
+        &rendered,
+        "Statutory chart and Company accounting policy. A different reviewer approves the evidence.",
+    );
+    assert_has(&rendered, "1 approved");
+    assert_has(&rendered, "Main chart (THB)");
+    assert_has(&rendered, "This accounting profile is already approved.");
+    assert_lacks(&rendered, "Prepare profile");
+}
+
 #[test]
 fn viewer_periods_hides_create() {
     let rendered = render(periods_root, props(viewer_fake(), ""));
@@ -3031,6 +5399,50 @@ fn viewer_fixed_assets_hides_create() {
     assert_lacks(&rendered, "Prepare asset");
     let rendered = render(fixed_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Prepare asset");
+}
+
+#[test]
+fn fixed_assets_forbidden_hides_record() {
+    let mut allowed = Fake::sample();
+    allowed.fixed_page = Some(FixedAssetPage {
+        items: vec![FixedAsset {
+            id: "asset-901".to_owned(),
+            asset_number: "FA-901".to_owned(),
+            name: "Delivery van".to_owned(),
+            account_id: "acct-cash".to_owned(),
+            depreciation_account_id: None,
+            depreciation_expense_account_id: None,
+            currency: "THB".to_owned(),
+            cost_minor: 12_500_000,
+            residual_minor: 0,
+            useful_life_months: 60,
+            in_service_date: "2026-01-15".to_owned(),
+            accumulated_depreciation_minor: 0,
+            activation_journal_id: None,
+            status: "in_service".to_owned(),
+            created_by: Some("user-1".to_owned()),
+            version: 2,
+        }],
+        access: full_access(),
+    });
+    let rendered = render(fixed_root, props(allowed, ""));
+    assert_has(&rendered, "FA-901");
+    assert_has(&rendered, "Delivery van");
+    assert_has(&rendered, "1 fixed assets");
+    let rendered = render(
+        fixed_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Fixed assets are denied for this holding".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Fixed assets are denied for this holding");
+    assert_lacks(&rendered, "FA-901");
+    assert_lacks(&rendered, "Delivery van");
+    assert_lacks(&rendered, "125,000.00 THB");
+    assert_lacks(&rendered, "Prepare asset");
 }
 
 #[test]
@@ -3311,4 +5723,148 @@ fn today_stale_session_error_never_presented_after_port_switch_and_retry_keeps_n
     assert_eq!(*new_calls.lock().expect("today calls"), 2);
     assert_eq!(*old_calls.lock().expect("today calls"), 1);
     drop(old_port);
+}
+
+#[test]
+fn hotel_accounts_screen_allow_deny_and_failure_hide_guest_data() {
+    let rendered = render(hotels_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Loading…");
+    assert_has(
+        &rendered,
+        "Hotel source reconciliation data is not available on this connection yet.",
+    );
+    assert_has(&rendered, "No accessible hotels.");
+    assert_lacks(&rendered, "Your role cannot view hotel source reconciliation.");
+    let mut fake = Fake::sample();
+    fake.access = Access::none();
+    let rendered = render(hotels_root, props(fake, ""));
+    assert_has(
+        &rendered,
+        "Your role cannot view hotel source reconciliation.",
+    );
+    assert_lacks(
+        &rendered,
+        "Hotel source reconciliation data is not available on this connection yet.",
+    );
+    assert_lacks(&rendered, "No accessible hotels.");
+    assert_lacks(&rendered, "PMS to general ledger");
+    let rendered = render(
+        hotels_root,
+        props(Fake::failing(FinanceError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(
+        &rendered,
+        "Your role cannot view hotel source reconciliation.",
+    );
+    assert_lacks(
+        &rendered,
+        "Hotel source reconciliation data is not available on this connection yet.",
+    );
+    assert_lacks(&rendered, "No accessible hotels.");
+}
+
+#[test]
+fn hotel_accounts_index_renders_and_detail_path_is_rejected() {
+    let rendered = render(
+        hotel_accounts_root,
+        HotelIndexProps { read: true, open: true },
+    );
+    assert_has(&rendered, "Accounts");
+    assert_has(&rendered, "Hotel Accounts open in the accounting ledger.");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+    assert_lacks(
+        &rendered,
+        "Your role cannot view hotel source reconciliation.",
+    );
+    let rendered = render(
+        hotel_accounts_root,
+        HotelIndexProps {
+            read: true,
+            open: false,
+        },
+    );
+    assert_has(
+        &rendered,
+        "No pages are available for your selected work role.",
+    );
+    assert_lacks(&rendered, "Open journals");
+    assert_lacks(&rendered, "Hotel Accounts open in the accounting ledger.");
+    let rendered = render(
+        hotel_accounts_root,
+        HotelIndexProps {
+            read: false,
+            open: true,
+        },
+    );
+    assert_has(
+        &rendered,
+        "Your role cannot view hotel source reconciliation.",
+    );
+    assert_lacks(&rendered, "Open journals");
+    assert_lacks(&rendered, "Hotel Accounts open in the accounting ledger.");
+    assert_eq!(
+        hotel_index("finance/accounting/hotels/accounts"),
+        Some(HotelIndex::Accounts)
+    );
+    for path in [
+        "finance/accounting/hotels/accounts/guest-1",
+        "finance/accounting/hotels/accounts/extra",
+        "/holdings/acme/finance/accounting/hotels/accounts",
+    ] {
+        assert_eq!(hotel_index(path), None, "{path}");
+    }
+}
+
+#[test]
+fn intercompany_section_gate_and_workspace_accessors_match_row_identity() {
+    assert_eq!(record_section(None), Some("overview"));
+    assert_eq!(record_section(Some("overview")), Some("overview"));
+    for section in [Some("history"), Some("lines"), Some("")] {
+        assert_eq!(record_section(section), None, "{section:?}");
+    }
+    let workspace = GroupFinanceWorkspace {
+        runs: Vec::new(),
+        eliminations: Vec::new(),
+        accounts: Vec::new(),
+        transactions: vec![IntercompanyTransaction {
+            id: "ic-1".to_owned(),
+            source_company_id: "co-1".to_owned(),
+            target_company_id: "co-2".to_owned(),
+            reference: "IC-2026-001".to_owned(),
+            currency: "THB".to_owned(),
+            amount_minor: 12_500,
+            status: "unmatched".to_owned(),
+            version: 1,
+            source_journal_id: String::new(),
+            target_journal_id: String::new(),
+            created_by: "user-1".to_owned(),
+            created_at: 1,
+        }],
+        entities: Vec::new(),
+        available_companies: Vec::new(),
+        status_counts: vec![("unmatched".to_owned(), 1)],
+        access: full_access(),
+        current_user_id: Some("user-1".to_owned()),
+    };
+    assert!(workspace.can_read());
+    assert!(workspace.can_write());
+    assert!(workspace.can_approve());
+    assert!(workspace.can_pay());
+    assert_eq!(workspace.status_count("unmatched"), 1);
+    assert_eq!(workspace.status_count("settled"), 0);
+    let row = &workspace.transactions[0];
+    assert_eq!(row.id, "ic-1");
+    assert_eq!(row.reference, "IC-2026-001");
+    assert_eq!(row.source_company_id, "co-1");
+    assert_eq!(row.target_company_id, "co-2");
+    assert_eq!(row.status, "unmatched");
+    assert_eq!(row.amount_minor, 12_500);
+    let mut denied = workspace;
+    denied.access = Access::none();
+    assert!(!denied.can_read());
+    assert!(!denied.can_write());
+    assert!(!denied.can_approve());
+    assert!(!denied.can_pay());
 }

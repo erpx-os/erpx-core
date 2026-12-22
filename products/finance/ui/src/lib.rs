@@ -55,7 +55,8 @@ pub use port::{
     DecidedCollection, PreparedCollection, RevisedCollection,
     BankAutomationTxn, BankAutomationWorkspace, BankCashLine, BankCsvImportInput,
     BankCsvMapping, BankCsvMappingInput, BankMatchGroup, BankMatchGroupBank,
-    BankMatchGroupLine, BankMatchGroupInput, BankMatchSuggestion, CreatedBankCsvMapping,
+    BankMatchGroupLine, BankMatchGroupInput, BankMatchGroupRecordData, BankMatchSuggestion,
+    CreatedBankCsvMapping,
     DecidedBankMatchGroup, ImportedBankCsv, ProposedBankMatchGroup,
     bank_csv_import_body, bank_csv_import_key, bank_csv_mapping_body, bank_csv_mapping_key,
     bank_match_decide_key, bank_match_decision_body, bank_match_group_body,
@@ -128,13 +129,16 @@ pub use port::{
 pub use screens::{
     AccountingProfiles, AccrualRunRecord, AccrualRunRecordSection, AccrualScheduleRecord,
     AccrualScheduleRecordSection, Accruals, AssetBookForm, AssetDecisionDraft, AssetPolicies,
-    AssetPolicyPrepareDraft,
+    AssetPolicyPrepareDraft, AssetPolicyRecordSection,
     AssetReverseDraft, AssetRunPrepareDraft, BankReconciliation, BookAdjustments, BookMappings,
-    CalcDecisionDraft, DueDrafts, Engines, FinanceApp, FinanceHome, FinanceTab, InvoiceList,
+    CalcDecisionDraft, CalculationRunRecord, CalculationRunRecordPane, CalculationRunRecordPaneSection,
+    CalculationRunRecordSection, DueDrafts, Engines, FinanceAccountDetail, FinanceAccountRecord,
+    FinanceAccountRecordPane, FinanceAccountRecordPaneSection, FinanceAccountRecordSection,
+    FinanceApp, FinanceHome, FinanceTab, InvoiceList,
     InvoiceRecord, InvoiceRecordPane, InvoiceRecordPaneSection, InvoiceRecordSection,
     JournalCreate, JournalList, JournalRecord, JournalRecordPane, JournalRecordPaneSection,
     JournalRecordSection, PaymentList, PaymentRecord, PaymentRecordPane, PaymentRecordPaneSection,
-    PaymentRecordSection, record_section,
+    PaymentRecordSection, record_section, EmptyRecordPane,
     PaymentCreateDraft, Periods, ProfileDecisionDraft, ProfilePrepareDraft, RefundConfirmDraft,
     SalesReceiptIssueDraft,
     RefundExceptionDraft, RefundExportDraft, RefundList,
@@ -147,8 +151,20 @@ pub use screens::{
     TaxPackageRecord, TaxPackages, TaxRegister,
     BusinessBillRecord, CashForecastRecord, CollectionCaseRecord, Collections, ContractRecord,
     SalesReceiptRecord,
+    AssetPolicyRunRecord, AssetPolicyRunRecordPane, AssetPolicyRunRecordPaneSection,
+    AssetPolicyRunRecordSection, ConsolidationEliminationRecord,
+    ConsolidationEliminationRecordPane, ConsolidationEliminationRecordPaneSection,
+    ConsolidationEliminationRecordSection, GroupPairRecord, GroupPairRecordPane,
+    GroupPairRecordPaneSection, GroupPairRecordSection, IntercompanyRecord,
+    IntercompanyRecordPane, IntercompanyRecordPaneSection, IntercompanyRecordSection,
+    GROUP_PAIR_UNAVAILABLE, asset_policy_run_denied_note, asset_policy_run_duplicate_note,
+    asset_policy_run_is, consolidation_elimination_denied_note,
+    consolidation_elimination_duplicate_note, consolidation_elimination_is,
+    group_pair_denied_note, group_pair_id, intercompany_denied_note, intercompany_for,
+    intercompany_is,
     Accounts, Contracts, Reports, Sales, SalesNew, SalesSettings, Setup, Today as TodayScreen,
-    ExpenseNew, ExpenseNewDraft, EXPENSE_NEW_UNAVAILABLE, build_expense_new, can_create_expense,
+    ExpenseNew, ExpenseNewDraft, ExpenseRecord, ExpenseRecordPane, ExpenseRecordPaneSection,
+    ExpenseRecordSection, EXPENSE_NEW_UNAVAILABLE, build_expense_new, can_create_expense,
     create_expense_new, expense_new_denied_note, expense_new_input, expense_new_key,
     load_expense_access,
     account_row, account_rows, report_dates_line, report_trial_row, report_trial_rows, today_role_line,
@@ -202,8 +218,11 @@ pub use screens::{
     confirm_payment_create, confirm_profile_decision, confirm_profile_prepare,
     confirm_sales_receipt_issue,
     confirm_refund_confirm, confirm_refund_exception, confirm_refund_export, finance_tab,
+    finance_account_chart_found, finance_account_denied_note, finance_account_for,
+    finance_account_trial_for,
     build_collection_decide, build_collection_prepare, build_collection_revise,
-    BankMatchGroupRecord, PreparedBankCsvImportForm, PreparedBankCsvMappingForm,
+    BankMatchGroupRecord, BankTransactionRecord, BankTransactionRecordPane, BankTransactionRecordPaneSection,
+    BankTransactionRecordSection, PreparedBankCsvImportForm, PreparedBankCsvMappingForm,
     PreparedBankMatchDecideForm, PreparedBankMatchProposeForm,
     bank_cash_line_row, bank_csv_import_receipt_notice, bank_csv_mapping_receipt_notice,
     bank_group_row, bank_match_decide_receipt_notice, bank_match_propose_receipt_notice,
@@ -264,3 +283,379 @@ pub use screens::{
     tax_package_supersede_note, tax_percent_bps, tax_reconciliation_ready,
     tax_summary, tax_treatment_label, tax_treatments_for, tax_write_note,
 };
+
+use std::sync::Arc;
+
+use dioxus::prelude::*;
+
+pub const FINANCE_ROOT_CONTENT_ID: &str = "finance-workspace-content";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinanceRootGate {
+    Loading,
+    Open,
+    SignInRequired,
+    Forbidden,
+    Unavailable,
+}
+
+pub fn finance_root_gate<T>(probe: Option<&Result<T, FinanceError>>) -> FinanceRootGate {
+    match probe {
+        None => FinanceRootGate::Loading,
+        Some(Ok(_)) => FinanceRootGate::Open,
+        Some(Err(FinanceError::Unauthorized)) => FinanceRootGate::SignInRequired,
+        Some(Err(FinanceError::Forbidden(_))) => FinanceRootGate::Forbidden,
+        Some(Err(_)) => FinanceRootGate::Unavailable,
+    }
+}
+
+#[derive(Clone)]
+struct RootPort(Arc<dyn FinancePort>);
+
+impl PartialEq for RootPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FinanceRoot(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = screens::ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            FinanceRootBodyView { port: RootPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn FinanceRootBodyView(port: RootPort, holding_slug: String) -> Element {
+    FinanceRootBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn FinanceRootBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let probe_port = port.clone();
+    let probe = use_resource(move || {
+        let p = probe_port.clone();
+        async move { p.get_today().await }
+    });
+    let got = probe.read();
+    let gate = finance_root_gate((*got).as_ref());
+    drop(got);
+    match gate {
+        FinanceRootGate::Loading => rsx! {
+            main { id: FINANCE_ROOT_CONTENT_ID, tabindex: "-1",
+                section { class: "fin-card", aria_label: "Finance loading",
+                    p { class: "fin-muted", "Loading Finance…" }
+                }
+            }
+        },
+        FinanceRootGate::SignInRequired => rsx! {
+            main { id: FINANCE_ROOT_CONTENT_ID, tabindex: "-1",
+                section { class: "fin-card", aria_label: "Finance sign in required",
+                    h2 { class: "fin-h2", "Sign in required" }
+                    p { class: "fin-muted", "Sign in and choose a company workspace to open Finance." }
+                }
+            }
+        },
+        FinanceRootGate::Forbidden => rsx! {
+            main { id: FINANCE_ROOT_CONTENT_ID, tabindex: "-1",
+                section { class: "fin-card", aria_label: "Finance access forbidden",
+                    h2 { class: "fin-h2", "Forbidden" }
+                    p { class: "fin-muted", "You are not authorized for this holding finance workspace." }
+                }
+            }
+        },
+        FinanceRootGate::Unavailable => rsx! {
+            main { id: FINANCE_ROOT_CONTENT_ID, tabindex: "-1",
+                section { class: "fin-card", aria_label: "Finance unavailable",
+                    h2 { class: "fin-h2", "Finance unavailable" }
+                    p { class: "fin-muted", "Finance data is unavailable right now. Try again later." }
+                }
+            }
+        },
+        FinanceRootGate::Open => rsx! {
+            div {
+                a { class: "skip-link", href: format!("#{}", FINANCE_ROOT_CONTENT_ID), "Skip to finance content" }
+                main { id: FINANCE_ROOT_CONTENT_ID, tabindex: "-1",
+                    { FinanceApp(port, holding_slug) }
+                }
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+    use crate::port::{Fut, Invoice, InvoicePage, Journal, JournalPage, Today};
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use dioxus::prelude::{Element, Props};
+
+    struct RootFake {
+        denied: bool,
+        down: bool,
+    }
+
+    impl FinancePort for RootFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_today<'a>(&'a self) -> Fut<'a, Today> {
+            if self.denied {
+                Box::pin(async move { Err(FinanceError::Unauthorized) })
+            } else if self.down {
+                Box::pin(async move {
+                    Err(FinanceError::Unavailable(
+                        "today is not available on this connection".to_owned(),
+                    ))
+                })
+            } else {
+                Box::pin(async move {
+                    Ok(Today {
+                        can_approve: false,
+                        can_pay: false,
+                        can_prepare: false,
+                        currency: None,
+                        total_attention: 0,
+                        attention: Vec::new(),
+                    })
+                })
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for TestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RootProps {
+        port: TestPort,
+        slug: String,
+    }
+
+    fn root(props: RootProps) -> Element {
+        FinanceRoot(props.port.0.clone(), props.slug)
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_root(denied: bool, down: bool) -> Vec<String> {
+        let port: Arc<dyn FinancePort> = Arc::new(RootFake { denied, down });
+        let mut dom = VirtualDom::new_with_props(
+            root,
+            RootProps {
+                port: TestPort(port),
+                slug: "acme".to_owned(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn root_gate_opens_only_on_ok_probe() {
+        let ok: Result<i32, FinanceError> = Ok(1);
+        assert_eq!(finance_root_gate(Some(&ok)), FinanceRootGate::Open);
+        assert_eq!(
+            finance_root_gate(None::<&Result<i32, FinanceError>>),
+            FinanceRootGate::Loading
+        );
+        for (error, want) in [
+            (FinanceError::Unauthorized, FinanceRootGate::SignInRequired),
+            (
+                FinanceError::Forbidden("no".to_owned()),
+                FinanceRootGate::Forbidden,
+            ),
+            (
+                FinanceError::Unavailable("down".to_owned()),
+                FinanceRootGate::Unavailable,
+            ),
+            (FinanceError::NotFound, FinanceRootGate::Unavailable),
+            (
+                FinanceError::Invalid("bad".to_owned()),
+                FinanceRootGate::Unavailable,
+            ),
+            (
+                FinanceError::Conflict("stale".to_owned()),
+                FinanceRootGate::Unavailable,
+            ),
+        ] {
+            let result: Result<i32, FinanceError> = Err(error);
+            assert_eq!(finance_root_gate(Some(&result)), want);
+        }
+    }
+
+    #[test]
+    fn root_renders_landmarks_and_shell_when_authorized() {
+        let texts = render_root(false, false);
+        assert!(
+            texts.iter().any(|text| text.contains(FINANCE_ROOT_CONTENT_ID)),
+            "main landmark id missing"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("Skip to finance content")),
+            "skip link missing"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("fx-fin-tab-0")),
+            "shared FinanceApp shell missing"
+        );
+    }
+
+    #[test]
+    fn root_renders_no_shell_when_unauthorized() {
+        let texts = render_root(true, false);
+        assert!(
+            texts.iter().any(|text| text.contains("Sign in required")),
+            "sign-in boundary missing"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("fx-fin-tab-0")),
+            "finance shell leaked before access"
+        );
+    }
+
+    #[test]
+    fn root_renders_no_shell_when_unavailable() {
+        let texts = render_root(false, true);
+        assert!(
+            texts.iter().any(|text| text.contains("Finance unavailable")),
+            "unavailable boundary missing"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("fx-fin-tab-0")),
+            "finance shell leaked while unavailable"
+        );
+    }
+
+    #[test]
+    fn root_reexports_exit_next_map_records() {
+        let _: for<'a> fn(
+            &'a crate::port::GroupFinanceWorkspace,
+            &'a str,
+        ) -> Option<&'a crate::port::IntercompanyTransaction> = intercompany_for;
+        let _ = (
+            AssetPolicyRunRecord,
+            AssetPolicyRunRecordPane,
+            AssetPolicyRunRecordPaneSection,
+            AssetPolicyRunRecordSection,
+            ConsolidationEliminationRecord,
+            ConsolidationEliminationRecordPane,
+            ConsolidationEliminationRecordPaneSection,
+            ConsolidationEliminationRecordSection,
+            GroupPairRecord,
+            GroupPairRecordPane,
+            GroupPairRecordPaneSection,
+            GroupPairRecordSection,
+            IntercompanyRecord,
+            IntercompanyRecordPane,
+            IntercompanyRecordPaneSection,
+            IntercompanyRecordSection,
+            GROUP_PAIR_UNAVAILABLE,
+            asset_policy_run_denied_note,
+            asset_policy_run_duplicate_note,
+            asset_policy_run_is,
+            consolidation_elimination_denied_note,
+            consolidation_elimination_duplicate_note,
+            consolidation_elimination_is,
+            group_pair_denied_note,
+            group_pair_id,
+            intercompany_denied_note,
+            intercompany_is,
+        );
+    }
+
+    #[test]
+    fn root_reexports_bank_match_group_record_data() {
+        let group = BankMatchGroup {
+            id: "g1".to_owned(),
+            currency: "THB".to_owned(),
+            status: "proposed".to_owned(),
+            version: 1,
+            proposed_by: "u1".to_owned(),
+            reason: None,
+            banks: Vec::new(),
+            lines: Vec::new(),
+        };
+        let denied = BankMatchGroupRecordData {
+            group: group.clone(),
+            access: Access::none(),
+            viewer_id: Some("u2".to_owned()),
+        };
+        assert!(!denied.can_read());
+        assert!(!denied.can_decide("confirm", Some("u2")));
+        let granted = BankMatchGroupRecordData {
+            group,
+            access: Access {
+                read: true,
+                write: false,
+                approve: true,
+                pay: false,
+                role: None,
+            },
+            viewer_id: Some("u2".to_owned()),
+        };
+        assert!(granted.can_read());
+        assert!(granted.can_decide("confirm", Some("u2")));
+        assert!(!granted.can_decide("confirm", Some("u1")));
+        assert!(!granted.can_decide("unknown", Some("u2")));
+    }
+}

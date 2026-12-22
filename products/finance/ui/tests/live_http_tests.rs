@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_finance_product_ui::port::{
-    FinanceError, FinancePort, HttpFinancePort, JournalDraftInput, JournalLineDraft, minor_text,
-    parse_minor,
+    AccrualScheduleDetailOutcome, FinanceError, FinancePort, HttpFinancePort, JournalDraftInput,
+    JournalLineDraft, SalesListFilters, book_record_section, minor_text, parse_minor,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -143,6 +143,19 @@ struct Db {
     invoices: Vec<InvRow>,
     by_key: Vec<(String, String)>,
     seen_company: Vec<String>,
+    sales_body: Option<String>,
+    role_reply: Option<(u16, String)>,
+    role_calls: Vec<(String, String, Vec<(String, String)>)>,
+    tax_package_body: Option<String>,
+    tax_correction_body: Option<String>,
+    sales_queries: Vec<String>,
+    tax_hits: Vec<String>,
+    bank_body: Option<String>,
+    bank_hits: Vec<String>,
+    accrual_body: Option<String>,
+    accrual_hits: Vec<String>,
+    book_body: Option<String>,
+    book_hits: Vec<String>,
 }
 
 const CTX_JSON: &str =
@@ -198,6 +211,7 @@ impl Db {
         &mut self,
         method: &str,
         path: &str,
+        target: &str,
         headers: &[(String, String)],
         body: &str,
     ) -> (u16, String) {
@@ -226,6 +240,17 @@ impl Db {
                         .to_owned(),
                 )
             }
+        }
+        if path == "/api/v1/holdings/acme/assignments/active" && method == "POST" {
+            self.role_calls
+                .push((method.to_owned(), body.to_owned(), headers.to_vec()));
+            return self.role_reply.clone().unwrap_or_else(|| {
+                (
+                    200,
+                    r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co1"}}"#
+                        .to_owned(),
+                )
+            });
         }
         let base = "/api/v1/holdings/acme/finance";
         if path == format!("{base}/journals") && method == "POST" {
@@ -298,6 +323,79 @@ impl Db {
                     rows.join(",")
                 ),
             );
+        }
+        if path == format!("{base}/sales/invoices") && method == "GET" {
+            self.sales_queries.push(target.to_owned());
+            let body = self.sales_body.clone().unwrap_or_else(|| {
+                sales_list_body(
+                    serde_json::json!(107000),
+                    serde_json::json!(107000),
+                    serde_json::json!(50000),
+                )
+            });
+            return (200, body);
+        }
+        if path == format!("{base}/bank") && method == "GET" {
+            self.bank_hits.push(target.to_owned());
+            if let Some(body) = &self.bank_body {
+                return (200, body.clone());
+            }
+            let id = target
+                .split("match=")
+                .nth(1)
+                .map(|rest| rest.split('&').next().unwrap_or_default());
+            if id == Some("bt-live-1") {
+                return (200, bank_match_body_with("bt-live-1"));
+            }
+            return (
+                404,
+                r#"{"error":{"code":"BANK_TRANSACTION_NOT_FOUND","message":"Bank movement not found in this Company."}}"#
+                    .to_owned(),
+            );
+        }
+        if path == format!("{base}/accrual-schedules") && method == "GET" {
+            self.accrual_hits.push(target.to_owned());
+            if let Some(body) = &self.accrual_body {
+                return (200, body.clone());
+            }
+            return (200, accrual_workspace_body());
+        }
+        if path == format!("{base}/book-mappings") && method == "GET" {
+            self.book_hits.push(target.to_owned());
+            if let Some(body) = &self.book_body {
+                return (200, body.clone());
+            }
+            return (200, book_workspace_body());
+        }
+        if method == "GET" {
+            if let Some(id) = path.strip_prefix(&format!("{base}/vat-packages/")) {
+                self.tax_hits.push(path.to_owned());
+                if let Some(body) = &self.tax_package_body {
+                    return (200, body.clone());
+                }
+                if id == "pkg-live-1" {
+                    return (200, tax_package_body_with("pkg-live-1"));
+                }
+                return (
+                    404,
+                    r#"{"error":{"code":"VAT_PACKAGE_NOT_FOUND","message":"VAT package not found in this company."}}"#
+                        .to_owned(),
+                );
+            }
+            if let Some(id) = path.strip_prefix(&format!("{base}/vat-corrections/")) {
+                self.tax_hits.push(path.to_owned());
+                if let Some(body) = &self.tax_correction_body {
+                    return (200, body.clone());
+                }
+                if id == "cor-live-1" {
+                    return (200, tax_correction_body_with("cor-live-1"));
+                }
+                return (
+                    404,
+                    r#"{"error":{"code":"VAT_CORRECTION_NOT_FOUND","message":"VAT correction not found in this company."}}"#
+                        .to_owned(),
+                );
+            }
         }
         if method == "GET" {
             if let Some(id) = path
@@ -432,9 +530,8 @@ fn serve(db: Arc<Mutex<Db>>) -> std::net::SocketAddr {
             let request_line = lines.next().unwrap_or_default().to_owned();
             let mut parts = request_line.split_whitespace();
             let method = parts.next().unwrap_or_default().to_owned();
-            let path = parts
-                .next()
-                .unwrap_or_default()
+            let target = parts.next().unwrap_or_default().to_owned();
+            let path = target
                 .split('?')
                 .next()
                 .unwrap_or_default()
@@ -448,7 +545,7 @@ fn serve(db: Arc<Mutex<Db>>) -> std::net::SocketAddr {
             let body = String::from_utf8_lossy(&raw[end..]).into_owned();
             let (status, reply) = {
                 let mut guard = db.lock().expect("db lock");
-                guard.handle(&method, &path, &headers, &body)
+                guard.handle(&method, &path, &target, &headers, &body)
             };
             let _ = write!(
                 stream,
@@ -516,6 +613,19 @@ fn start() -> (std::net::SocketAddr, Arc<Mutex<Db>>) {
         }],
         by_key: Vec::new(),
         seen_company: Vec::new(),
+        sales_body: None,
+        role_reply: None,
+        role_calls: Vec::new(),
+        tax_package_body: None,
+        tax_correction_body: None,
+        sales_queries: Vec::new(),
+        tax_hits: Vec::new(),
+        bank_body: None,
+        bank_hits: Vec::new(),
+        accrual_body: None,
+        accrual_hits: Vec::new(),
+        book_body: None,
+        book_hits: Vec::new(),
     }));
     let addr = serve(db.clone());
     (addr, db)
@@ -660,4 +770,1150 @@ fn live_missing_is_none_and_unauthenticated_is_distinct() {
     assert!(page.items.is_empty());
     let invoices = run(allowed.list_invoices(None)).expect("invoice seed stays");
     assert_eq!(invoices.items.len(), 1);
+}
+
+fn sales_list_body(
+    awaiting: serde_json::Value,
+    overdue: serde_json::Value,
+    received: serde_json::Value,
+) -> String {
+    serde_json::json!({
+        "data": {
+            "query": {"tab": "invoices"},
+            "summary": [
+                {"currency": "THB", "awaiting_minor": awaiting, "overdue_minor": overdue}
+            ],
+            "received": [
+                {"currency": "THB", "received_minor": received}
+            ],
+            "page": {
+                "items": [{
+                    "id": "inv-live-sales-1",
+                    "party_id": "party-live-1",
+                    "party_name": "Live Customer Co",
+                    "invoice_number": "INV-LIVE-1",
+                    "invoice_date": "2027-02-01",
+                    "due_date": "2027-02-15",
+                    "currency": "THB",
+                    "subtotal_minor": 22430,
+                    "tax_minor": 1570,
+                    "total_minor": 24000,
+                    "outstanding_minor": 24000,
+                    "status": "posted",
+                    "version": 2
+                }],
+                "nextCursor": null,
+                "previousCursor": null,
+                "hasMore": false
+            },
+            "permissionRequired": null
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn live_sales_invoice_list_money_rows_require_non_negative_integers() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let malformed = FinanceError::Unavailable("malformed sales invoice list".to_owned());
+    let check = |body: String| {
+        db.lock().expect("db lock").sales_body = Some(body);
+        run(allowed.get_sales_invoice_list(&SalesListFilters::default()))
+    };
+    let list = check(sales_list_body(
+        serde_json::json!(107000),
+        serde_json::json!(107000),
+        serde_json::json!(50000),
+    ))
+    .expect("valid integers");
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].number, "INV-LIVE-1");
+    assert_eq!(list.items[0].total_minor, 24000);
+    assert_eq!(list.summary[0].awaiting_minor, Some(107000));
+    assert_eq!(list.summary[0].overdue_minor, Some(107000));
+    assert_eq!(list.summary[0].received_minor, None);
+    assert_eq!(list.received[0].received_minor, Some(50000));
+    assert_eq!(list.received[0].awaiting_minor, None);
+    assert!(!list.access.read);
+    assert!(!list.access.write);
+    assert_eq!(list.access.role, None);
+    let zero = check(sales_list_body(
+        serde_json::json!(0),
+        serde_json::json!(0),
+        serde_json::json!(0),
+    ))
+    .expect("zero integers");
+    assert_eq!(zero.summary[0].awaiting_minor, Some(0));
+    assert_eq!(zero.summary[0].overdue_minor, Some(0));
+    assert_eq!(zero.received[0].received_minor, Some(0));
+    for body in [
+        sales_list_body(
+            serde_json::json!(107000.5),
+            serde_json::json!(107000),
+            serde_json::json!(50000),
+        ),
+        sales_list_body(
+            serde_json::json!(107000),
+            serde_json::json!(-1),
+            serde_json::json!(50000),
+        ),
+        sales_list_body(
+            serde_json::json!(107000),
+            serde_json::json!(107000),
+            serde_json::json!(50000.25),
+        ),
+        sales_list_body(
+            serde_json::json!(107000),
+            serde_json::json!(107000),
+            serde_json::json!(-50000),
+        ),
+    ] {
+        assert_eq!(check(body).expect_err("invalid money row"), malformed);
+    }
+}
+
+fn role_header(headers: &[(String, String)], name: &str) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.clone())
+        .collect()
+}
+
+#[test]
+fn live_select_work_role_exact_and_fail_closed() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let ok_body = r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co1"}}"#;
+    let set_reply = |reply: (u16, String)| {
+        db.lock().expect("db lock").role_reply = Some(reply);
+    };
+    let call_count = |db: &Arc<Mutex<Db>>| db.lock().expect("db lock").role_calls.len();
+    set_reply((200, ok_body.to_owned()));
+    let selected = run(allowed.select_work_role("co1", "a1", 2, 7)).expect("selected");
+    assert_eq!(selected.assignment_id, "a1");
+    assert_eq!(selected.revision, 8);
+    assert_eq!(selected.href, "/holdings/acme/home");
+    assert_eq!(selected.company_id, "co1");
+    assert_eq!(call_count(&db), 1);
+    let call = db.lock().expect("db lock").role_calls[0].clone();
+    assert_eq!(call.0, "POST");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&call.1).expect("body"),
+        serde_json::json!({"assignmentId": "a1", "assignmentVersion": 2, "revision": 7})
+    );
+    assert_eq!(role_header(&call.2, "content-type"), vec!["application/json"]);
+    assert_eq!(role_header(&call.2, "origin"), vec![format!("http://{addr}")]);
+    assert_eq!(role_header(&call.2, "x-erpx-context-company"), vec!["co1"]);
+    assert_eq!(role_header(&call.2, "x-erpx-requested-company"), vec!["co1"]);
+    assert!(role_header(&call.2, "x-erpx-context-assignment").is_empty());
+    assert!(role_header(&call.2, "idempotency-key").is_empty());
+    set_reply((
+        200,
+        r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co2"}}"#
+            .to_owned(),
+    ));
+    assert_eq!(
+        run(allowed.select_work_role("co1", "a1", 2, 7)).expect_err("wrong company"),
+        FinanceError::Unavailable("malformed work role selection".to_owned())
+    );
+    set_reply((200, "{}".to_owned()));
+    assert!(matches!(
+        run(allowed.select_work_role("co1", "a1", 2, 7)).expect_err("unknown outcome"),
+        FinanceError::Unavailable(_)
+    ));
+    set_reply((
+        409,
+        r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+    ));
+    assert_eq!(
+        run(allowed.select_work_role("co1", "a1", 2, 7)).expect_err("stale pick"),
+        FinanceError::Conflict("changed".to_owned())
+    );
+    assert_eq!(call_count(&db), 4);
+    let invalid = FinanceError::Invalid("invalid work role selection".to_owned());
+    let long_company = "c".repeat(129);
+    for (company, version, revision) in [
+        ("co1", 9_007_199_254_740_992, 7),
+        ("co1", 2, 9_007_199_254_740_991),
+        (long_company.as_str(), 2, 7),
+    ] {
+        assert_eq!(
+            run(allowed.select_work_role(company, "a1", version, revision))
+                .expect_err("out of bounds pick"),
+            invalid
+        );
+        assert_eq!(call_count(&db), 4);
+    }
+    set_reply((200, ok_body.to_owned()));
+    let boundary = run(allowed.select_work_role(
+        "co1",
+        "a1",
+        9_007_199_254_740_991,
+        9_007_199_254_740_990,
+    ))
+    .expect("boundary pick");
+    assert_eq!(boundary, selected);
+    assert_eq!(call_count(&db), 5);
+    let call = db.lock().expect("db lock").role_calls[4].clone();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&call.1).expect("body"),
+        serde_json::json!({
+            "assignmentId": "a1",
+            "assignmentVersion": 9_007_199_254_740_991i64,
+            "revision": 9_007_199_254_740_990i64
+        })
+    );
+}
+
+fn tax_context_json() -> serde_json::Value {
+    serde_json::json!({
+        "companyId": "co1",
+        "userId": "user-live-1",
+        "role": "finance_maker",
+        "permissions": ["finance.read", "finance.write", "finance.approve", "finance.pay"]
+    })
+}
+
+fn tax_entry_json(
+    id: &str,
+    reference: &str,
+    claim_month: &str,
+    tax_minor: i64,
+    status: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "chart_id": "chart-1",
+        "source_type": "invoice",
+        "source_id": "inv-live-1",
+        "source_version": 2,
+        "direction": "output",
+        "document_date": "2027-02-01",
+        "accounting_date": "2027-02-01",
+        "tax_point_date": "2027-02-01",
+        "claim_month": claim_month,
+        "document_reference": reference,
+        "treatment": "standard",
+        "deductible_bps": 10000,
+        "taxable_minor": 100000,
+        "tax_minor": tax_minor,
+        "deductible_minor": 0,
+        "status": status,
+        "version": 1,
+        "prepared_by": "user-live-1",
+        "reviewed_by": null,
+        "review_reason": null,
+        "correction_id": null,
+        "replaces_entry_id": null,
+        "original_entry_id": null,
+        "evidence_json": "{\"facts\":{\"legalBasis\":\"Revenue Code section 82\",\"taxPointEvidence\":\"Delivered in February\",\"documentEvidence\":\"Original tax invoice held\"}}"
+    })
+}
+
+fn tax_package_body_with(id: &str) -> String {
+    serde_json::json!({
+        "data": {
+            "package": {
+                "id": id,
+                "filing_kind": "original",
+                "filing_month": "2027-02",
+                "chart_id": "chart-1",
+                "status": "prepared",
+                "version": 1,
+                "prepared_by": "user-live-1",
+                "reviewed_by": null,
+                "approved_by": null,
+                "review_reason": null,
+                "filing_reference": null,
+                "export_hash": null,
+                "original_package_id": null,
+                "evidence_json": "{\"reason\":\"Monthly PP30 preparation\"}"
+            },
+            "snapshot": {
+                "result": {
+                    "outputVatMinor": 7000,
+                    "inputVatMinor": 3500,
+                    "deductibleInputMinor": 3500,
+                    "disallowedInputMinor": 0,
+                    "netMinor": 3500,
+                    "payableMinor": 3500,
+                    "creditMinor": 0
+                },
+                "register": [tax_entry_json("entry-live-1", "INV-LIVE-1", "2027-02", 7000, "prepared")]
+            },
+            "events": [{"id": "evt-live-1", "version": 1, "action": "prepared", "actor_id": "user-live-1"}],
+            "currentRegisterMatches": true,
+            "pendingCorrections": 0
+        },
+        "context": tax_context_json()
+    })
+    .to_string()
+}
+
+fn tax_correction_body_with(id: &str) -> String {
+    let mut replacement = tax_entry_json("entry-repl-live", "TAX-LIVE-902", "2027-02", 7500, "prepared");
+    replacement["correction_id"] = serde_json::json!(id);
+    replacement["replaces_entry_id"] = serde_json::json!("entry-prev-live");
+    replacement["original_entry_id"] = serde_json::json!("entry-prev-live");
+    serde_json::json!({
+        "data": {
+            "correction": {
+                "id": id,
+                "root_entry_id": "entry-prev-live",
+                "family_source_id": "inv-live-1",
+                "reason": "Correct the claim month",
+                "status": "approved",
+                "version": 2,
+                "prepared_by": "user-live-1",
+                "reviewed_by": "user-live-2",
+                "review_reason": null
+            },
+            "entries": [{
+                "previous": tax_entry_json("entry-prev-live", "TAX-LIVE-901", "2027-01", 7000, "approved"),
+                "replacement": replacement
+            }]
+        },
+        "context": tax_context_json()
+    })
+    .to_string()
+}
+
+#[test]
+fn live_tax_package_detail_allow_deny_missing_and_malformed() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-live"));
+    let anon = port(addr, None);
+    let forbidden =
+        FinanceError::Forbidden("Your selected role does not grant Finance access.".to_owned());
+    let stale = FinanceError::Unavailable(
+        "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+            .to_owned(),
+    );
+    let malformed = FinanceError::Unavailable("malformed tax package detail".to_owned());
+    let detail = run(allowed.get_tax_package_detail("pkg-live-1"))
+        .expect("allow")
+        .expect("some package");
+    assert_eq!(detail.package.id, "pkg-live-1");
+    assert_eq!(detail.package.filing_kind, "original");
+    assert_eq!(detail.package.filing_month.as_deref(), Some("2027-02"));
+    assert_eq!(detail.package.chart_id.as_deref(), Some("chart-1"));
+    assert_eq!(detail.package.status, "prepared");
+    assert_eq!(detail.package.version, 1);
+    assert_eq!(detail.package.prepared_by, "user-live-1");
+    assert_eq!(
+        detail.package.reason.as_deref(),
+        Some("Monthly PP30 preparation")
+    );
+    assert_eq!(detail.result.output_vat_minor, 7000);
+    assert_eq!(detail.result.input_vat_minor, 3500);
+    assert_eq!(detail.result.deductible_input_minor, 3500);
+    assert_eq!(detail.result.disallowed_input_minor, 0);
+    assert_eq!(detail.result.net_minor, 3500);
+    assert_eq!(detail.result.payable_minor, 3500);
+    assert_eq!(detail.result.credit_minor, 0);
+    assert_eq!(detail.register.len(), 1);
+    assert_eq!(detail.register[0].id, "entry-live-1");
+    assert_eq!(detail.register[0].tax_minor, 7000);
+    assert_eq!(detail.register[0].claim_month, "2027-02");
+    assert_eq!(
+        detail.register[0].evidence.legal_basis,
+        "Revenue Code section 82"
+    );
+    assert_eq!(detail.events.len(), 1);
+    assert_eq!(detail.events[0].action, "prepared");
+    assert_eq!(detail.events[0].actor_id, "user-live-1");
+    assert!(detail.current_register_matches);
+    assert_eq!(detail.pending_corrections, 0);
+    assert!(detail.access.read);
+    assert!(detail.access.write);
+    assert!(detail.access.approve);
+    assert!(detail.access.pay);
+    assert_eq!(detail.access.role.as_deref(), Some("finance_maker"));
+    assert_eq!(detail.viewer_id.as_deref(), Some("user-live-1"));
+    assert_eq!(
+        db.lock().expect("db lock").tax_hits.clone(),
+        vec!["/api/v1/holdings/acme/finance/vat-packages/pkg-live-1".to_owned()]
+    );
+    let seen = db.lock().expect("db lock").seen_company.clone();
+    assert!(seen.iter().all(|company| company == "co1"));
+    assert_eq!(
+        run(allowed.get_tax_package_detail("pkg-gone")).expect("missing"),
+        None
+    );
+    assert_eq!(
+        run(denied.get_tax_package_detail("pkg-live-1")).expect_err("deny"),
+        forbidden
+    );
+    assert_eq!(
+        run(anon.get_tax_package_detail("pkg-live-1")).expect_err("anon"),
+        FinanceError::Unauthorized
+    );
+    let hits = db.lock().expect("db lock").tax_hits.len();
+    assert_eq!(
+        run(allowed.get_tax_package_detail("  ")).expect_err("empty id"),
+        FinanceError::Invalid("tax package id is required".to_owned())
+    );
+    assert_eq!(db.lock().expect("db lock").tax_hits.len(), hits);
+    db.lock().expect("db lock").tax_package_body =
+        Some(tax_package_body_with("pkg-other"));
+    assert_eq!(
+        run(allowed.get_tax_package_detail("pkg-live-1")).expect_err("wrong id"),
+        malformed
+    );
+    let mut wrong_company: serde_json::Value =
+        serde_json::from_str(&tax_package_body_with("pkg-live-1")).expect("fixture");
+    wrong_company["context"]["companyId"] = serde_json::json!("co2");
+    db.lock().expect("db lock").tax_package_body = Some(wrong_company.to_string());
+    assert_eq!(
+        run(allowed.get_tax_package_detail("pkg-live-1")).expect_err("wrong company"),
+        stale
+    );
+    let mut absent_context: serde_json::Value =
+        serde_json::from_str(&tax_package_body_with("pkg-live-1")).expect("fixture");
+    absent_context
+        .as_object_mut()
+        .expect("fixture object")
+        .remove("context");
+    db.lock().expect("db lock").tax_package_body = Some(absent_context.to_string());
+    assert_eq!(
+        run(allowed.get_tax_package_detail("pkg-live-1")).expect_err("absent context"),
+        FinanceError::Unavailable("malformed tax register".to_owned())
+    );
+    let mut negative: serde_json::Value =
+        serde_json::from_str(&tax_package_body_with("pkg-live-1")).expect("fixture");
+    negative["data"]["pendingCorrections"] = serde_json::json!(-1);
+    db.lock().expect("db lock").tax_package_body = Some(negative.to_string());
+    assert_eq!(
+        run(allowed.get_tax_package_detail("pkg-live-1")).expect_err("negative pending"),
+        malformed
+    );
+    db.lock().expect("db lock").tax_package_body = None;
+    assert!(run(allowed.get_tax_package_detail("pkg-live-1"))
+        .expect("allow again")
+        .is_some());
+}
+
+#[test]
+fn live_tax_correction_detail_allow_deny_missing_and_malformed() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-live"));
+    let anon = port(addr, None);
+    let forbidden =
+        FinanceError::Forbidden("Your selected role does not grant Finance access.".to_owned());
+    let stale = FinanceError::Unavailable(
+        "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+            .to_owned(),
+    );
+    let malformed = FinanceError::Unavailable("malformed tax correction detail".to_owned());
+    let detail = run(allowed.get_tax_correction_detail("cor-live-1"))
+        .expect("allow")
+        .expect("some correction");
+    assert_eq!(detail.correction.id, "cor-live-1");
+    assert_eq!(detail.correction.root_entry_id, "entry-prev-live");
+    assert_eq!(detail.correction.family_source_id, "inv-live-1");
+    assert_eq!(detail.correction.reason, "Correct the claim month");
+    assert_eq!(detail.correction.status, "approved");
+    assert_eq!(detail.correction.version, 2);
+    assert_eq!(detail.correction.prepared_by, "user-live-1");
+    assert_eq!(detail.correction.reviewed_by.as_deref(), Some("user-live-2"));
+    assert_eq!(detail.entries.len(), 1);
+    assert_eq!(detail.entries[0].previous.id, "entry-prev-live");
+    assert_eq!(detail.entries[0].previous.tax_minor, 7000);
+    assert_eq!(detail.entries[0].previous.claim_month, "2027-01");
+    assert_eq!(detail.entries[0].previous.status, "approved");
+    assert_eq!(detail.entries[0].replacement.id, "entry-repl-live");
+    assert_eq!(detail.entries[0].replacement.tax_minor, 7500);
+    assert_eq!(detail.entries[0].replacement.claim_month, "2027-02");
+    assert_eq!(
+        detail.entries[0].replacement.correction_id.as_deref(),
+        Some("cor-live-1")
+    );
+    assert_eq!(
+        detail.entries[0].replacement.replaces_entry_id.as_deref(),
+        Some("entry-prev-live")
+    );
+    assert!(detail.access.read);
+    assert!(detail.access.write);
+    assert!(detail.access.approve);
+    assert!(detail.access.pay);
+    assert_eq!(detail.access.role.as_deref(), Some("finance_maker"));
+    assert_eq!(detail.viewer_id.as_deref(), Some("user-live-1"));
+    assert_eq!(
+        db.lock().expect("db lock").tax_hits.clone(),
+        vec!["/api/v1/holdings/acme/finance/vat-corrections/cor-live-1".to_owned()]
+    );
+    assert_eq!(
+        run(allowed.get_tax_correction_detail("cor-gone")).expect("missing"),
+        None
+    );
+    assert_eq!(
+        run(denied.get_tax_correction_detail("cor-live-1")).expect_err("deny"),
+        forbidden
+    );
+    assert_eq!(
+        run(anon.get_tax_correction_detail("cor-live-1")).expect_err("anon"),
+        FinanceError::Unauthorized
+    );
+    let hits = db.lock().expect("db lock").tax_hits.len();
+    assert_eq!(
+        run(allowed.get_tax_correction_detail("  ")).expect_err("empty id"),
+        FinanceError::Invalid("tax correction id is required".to_owned())
+    );
+    assert_eq!(db.lock().expect("db lock").tax_hits.len(), hits);
+    db.lock().expect("db lock").tax_correction_body =
+        Some(tax_correction_body_with("cor-other"));
+    assert_eq!(
+        run(allowed.get_tax_correction_detail("cor-live-1")).expect_err("wrong id"),
+        malformed
+    );
+    let mut wrong_company: serde_json::Value =
+        serde_json::from_str(&tax_correction_body_with("cor-live-1")).expect("fixture");
+    wrong_company["context"]["companyId"] = serde_json::json!("co2");
+    db.lock().expect("db lock").tax_correction_body = Some(wrong_company.to_string());
+    assert_eq!(
+        run(allowed.get_tax_correction_detail("cor-live-1")).expect_err("wrong company"),
+        stale
+    );
+    let mut absent_context: serde_json::Value =
+        serde_json::from_str(&tax_correction_body_with("cor-live-1")).expect("fixture");
+    absent_context
+        .as_object_mut()
+        .expect("fixture object")
+        .remove("context");
+    db.lock().expect("db lock").tax_correction_body = Some(absent_context.to_string());
+    assert_eq!(
+        run(allowed.get_tax_correction_detail("cor-live-1")).expect_err("absent context"),
+        FinanceError::Unavailable("malformed tax register".to_owned())
+    );
+    db.lock().expect("db lock").tax_correction_body = None;
+    assert!(run(allowed.get_tax_correction_detail("cor-live-1"))
+        .expect("allow again")
+        .is_some());
+}
+
+fn sales_list_full_body() -> String {
+    serde_json::json!({
+        "data": {
+            "query": {"tab": "invoices"},
+            "summary": [
+                {"currency": "THB", "awaiting_minor": 107000, "overdue_minor": 107000}
+            ],
+            "received": [
+                {"currency": "THB", "received_minor": 50000}
+            ],
+            "page": {
+                "items": [{
+                    "id": "inv-live-sales-1",
+                    "party_id": "party-live-1",
+                    "party_name": "Live Customer Co",
+                    "invoice_number": "INV-LIVE-1",
+                    "invoice_date": "2027-02-01",
+                    "due_date": "2027-02-15",
+                    "currency": "THB",
+                    "subtotal_minor": 22430,
+                    "tax_minor": 1570,
+                    "total_minor": 24000,
+                    "outstanding_minor": 24000,
+                    "status": "posted",
+                    "version": 2
+                }],
+                "nextCursor": "cur-2",
+                "previousCursor": "cur-0",
+                "hasMore": true
+            },
+            "permissionRequired": null
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn live_sales_invoice_list_allow_deny_failure_and_filters() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-live"));
+    let anon = port(addr, None);
+    let forbidden =
+        FinanceError::Forbidden("Your selected role does not grant Finance access.".to_owned());
+    let malformed = FinanceError::Unavailable("malformed sales invoice list".to_owned());
+    db.lock().expect("db lock").sales_body = Some(sales_list_full_body());
+    let filters = SalesListFilters {
+        q: Some("  INV-LIVE  ".to_owned()),
+        status: Some("posted".to_owned()),
+        start_date: Some("2027-02-01".to_owned()),
+        end_date: Some("2027-02-28".to_owned()),
+        currency: Some("THB".to_owned()),
+        queue: Some("overdue".to_owned()),
+        cursor: Some("cur-1".to_owned()),
+    };
+    let list = run(allowed.get_sales_invoice_list(&filters)).expect("allow");
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].id, "inv-live-sales-1");
+    assert_eq!(list.items[0].number, "INV-LIVE-1");
+    assert_eq!(list.items[0].party_id, "party-live-1");
+    assert_eq!(list.items[0].party_name, "Live Customer Co");
+    assert_eq!(list.items[0].invoice_date, "2027-02-01");
+    assert_eq!(list.items[0].due_date, "2027-02-15");
+    assert_eq!(list.items[0].currency, "THB");
+    assert_eq!(list.items[0].subtotal_minor, 22430);
+    assert_eq!(list.items[0].tax_minor, 1570);
+    assert_eq!(list.items[0].total_minor, 24000);
+    assert_eq!(list.items[0].outstanding_minor, 24000);
+    assert_eq!(list.items[0].status, "posted");
+    assert_eq!(list.items[0].version, 2);
+    assert_eq!(list.summary[0].awaiting_minor, Some(107000));
+    assert_eq!(list.received[0].received_minor, Some(50000));
+    assert_eq!(list.next_cursor.as_deref(), Some("cur-2"));
+    assert_eq!(list.previous_cursor.as_deref(), Some("cur-0"));
+    assert!(list.has_more);
+    assert_eq!(list.permission_required, None);
+    assert!(!list.access.read);
+    assert!(!list.access.write);
+    assert_eq!(list.access.role, None);
+    let queries = db.lock().expect("db lock").sales_queries.clone();
+    let last = queries.last().expect("query recorded");
+    for needle in [
+        "tab=invoices",
+        "q=INV-LIVE",
+        "status=posted",
+        "startDate=2027-02-01",
+        "endDate=2027-02-28",
+        "currency=THB",
+        "queue=overdue",
+        "cursor=cur-1",
+    ] {
+        assert!(last.contains(needle), "{needle} in {last}");
+    }
+    assert!(!last.contains("%20"));
+    let plain = run(allowed.get_sales_invoice_list(&SalesListFilters::default())).expect("plain");
+    assert_eq!(plain.items.len(), 1);
+    let queries = db.lock().expect("db lock").sales_queries.clone();
+    let last = queries.last().expect("query recorded");
+    assert!(last.contains("tab=invoices"), "{last}");
+    assert!(!last.contains("q="), "{last}");
+    assert!(!last.contains("cursor="), "{last}");
+    assert_eq!(
+        run(denied.get_sales_invoice_list(&SalesListFilters::default())).expect_err("deny"),
+        forbidden
+    );
+    assert_eq!(
+        run(anon.get_sales_invoice_list(&SalesListFilters::default())).expect_err("anon"),
+        FinanceError::Unauthorized
+    );
+    let mut wrong_tab: serde_json::Value =
+        serde_json::from_str(&sales_list_full_body()).expect("fixture");
+    wrong_tab["data"]["query"]["tab"] = serde_json::json!("receipts");
+    db.lock().expect("db lock").sales_body = Some(wrong_tab.to_string());
+    assert_eq!(
+        run(allowed.get_sales_invoice_list(&SalesListFilters::default())).expect_err("wrong tab"),
+        malformed
+    );
+    let mut wrong_status: serde_json::Value =
+        serde_json::from_str(&sales_list_full_body()).expect("fixture");
+    wrong_status["data"]["page"]["items"][0]["status"] = serde_json::json!("unknown");
+    db.lock().expect("db lock").sales_body = Some(wrong_status.to_string());
+    assert_eq!(
+        run(allowed.get_sales_invoice_list(&SalesListFilters::default()))
+            .expect_err("wrong status"),
+        malformed
+    );
+}
+
+fn bank_match_body_with(id: &str) -> String {
+    serde_json::json!({
+        "data": {
+            "selectedTransaction": {
+                "id": id,
+                "company_id": "co1",
+                "external_id": "EXT-LIVE-9",
+                "description": "Customer receipt",
+                "transaction_date": "2027-02-01",
+                "amount_minor": -25000,
+                "currency": "THB",
+                "match_status": "unmatched",
+                "matched_type": null,
+                "matched_id": null,
+                "version": 2,
+                "bank_account": "bank-live-1",
+                "statement_number": "ST-LIVE-1"
+            },
+            "payments": [{
+                "id": "pay-live-1",
+                "payment_number": "PAY-LIVE-1",
+                "kind": "receipt",
+                "status": "released",
+                "payment_date": "2027-02-01",
+                "amount_minor": 25000,
+                "withheld_minor": 0,
+                "currency": "THB",
+                "bank_account": "bank-live-1"
+            }]
+        },
+        "context": {"role": "finance_maker", "permissions": ["finance.read", "finance.write"]}
+    })
+    .to_string()
+}
+
+#[test]
+fn live_bank_transaction_detail_allow_deny_missing_and_malformed() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-token"));
+    let anon = port(addr, None);
+    let forbidden =
+        FinanceError::Forbidden("Your selected role does not grant Finance access.".to_owned());
+    let malformed = FinanceError::Unavailable("malformed bank match".to_owned());
+    let found = run(allowed.get_bank_match("  bt-live-1  ")).expect("allow");
+    assert_eq!(found.selected.id, "bt-live-1");
+    assert_eq!(found.selected.external_id, "EXT-LIVE-9");
+    assert_eq!(found.selected.description, "Customer receipt");
+    assert_eq!(found.selected.transaction_date, "2027-02-01");
+    assert_eq!(found.selected.amount_minor, -25000);
+    assert_eq!(found.selected.currency, "THB");
+    assert_eq!(found.selected.match_status, "unmatched");
+    assert_eq!(found.selected.matched_type, None);
+    assert_eq!(found.selected.matched_id, None);
+    assert_eq!(found.selected.version, 2);
+    assert_eq!(found.selected.bank_account, "bank-live-1");
+    assert_eq!(found.selected.statement_number, "ST-LIVE-1");
+    assert_eq!(found.payments.len(), 1);
+    assert_eq!(found.payments[0].id, "pay-live-1");
+    assert_eq!(found.payments[0].number, "PAY-LIVE-1");
+    assert_eq!(found.payments[0].kind, "receipt");
+    assert_eq!(found.payments[0].status, "released");
+    assert_eq!(found.payments[0].amount_minor, 25000);
+    assert_eq!(found.payments[0].withheld_minor, 0);
+    assert!(found.access.read);
+    assert!(found.access.write);
+    assert_eq!(found.access.role.as_deref(), Some("finance_maker"));
+    assert_eq!(
+        db.lock().expect("db lock").bank_hits.clone(),
+        vec!["/api/v1/holdings/acme/finance/bank?match=bt-live-1".to_owned()]
+    );
+    let seen = db.lock().expect("db lock").seen_company.clone();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|company| company == "co1"));
+    assert_eq!(
+        run(allowed.get_bank_match("bt-gone")).expect_err("missing"),
+        FinanceError::NotFound
+    );
+    assert_eq!(
+        run(denied.get_bank_match("bt-live-1")).expect_err("deny"),
+        forbidden
+    );
+    assert_eq!(
+        run(anon.get_bank_match("bt-live-1")).expect_err("anon"),
+        FinanceError::Unauthorized
+    );
+    let hits = db.lock().expect("db lock").bank_hits.len();
+    assert_eq!(
+        run(allowed.get_bank_match("  ")).expect_err("empty id"),
+        FinanceError::Invalid("bank transaction id is required".to_owned())
+    );
+    assert_eq!(db.lock().expect("db lock").bank_hits.len(), hits);
+    db.lock().expect("db lock").bank_body = Some(bank_match_body_with("bt-other"));
+    assert_eq!(
+        run(allowed.get_bank_match("bt-live-1")).expect_err("wrong id"),
+        malformed
+    );
+    let mut foreign: serde_json::Value =
+        serde_json::from_str(&bank_match_body_with("bt-live-1")).expect("fixture");
+    foreign["data"]["selectedTransaction"]["company_id"] = serde_json::json!("co2");
+    db.lock().expect("db lock").bank_body = Some(foreign.to_string());
+    assert_eq!(
+        run(allowed.get_bank_match("bt-live-1")).expect_err("foreign company"),
+        malformed
+    );
+    let mut bad_payment: serde_json::Value =
+        serde_json::from_str(&bank_match_body_with("bt-live-1")).expect("fixture");
+    bad_payment["data"]["payments"][0]["amount_minor"] = serde_json::json!(0);
+    db.lock().expect("db lock").bank_body = Some(bad_payment.to_string());
+    assert_eq!(
+        run(allowed.get_bank_match("bt-live-1")).expect_err("bad payment"),
+        FinanceError::Unavailable("malformed payment candidate".to_owned())
+    );
+    db.lock().expect("db lock").bank_body = None;
+    assert!(run(allowed.get_bank_match("bt-live-1")).is_ok());
+}
+
+fn accrual_schedule_json(id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "description": "Live rent accrual",
+        "debit_account_id": "acct-debit",
+        "credit_account_id": "acct-credit",
+        "debit_code": "6100",
+        "debit_name": "Rent expense",
+        "credit_code": "2100",
+        "credit_name": "Accrued liabilities",
+        "currency": "THB",
+        "total_minor": 120000,
+        "start_date": "2027-01-01",
+        "end_date": "2027-12-01",
+        "next_run_date": "2027-02-01",
+        "frequency": "monthly",
+        "status": "active",
+        "version": 3,
+        "created_by": "user-live-1"
+    })
+}
+
+fn accrual_run_json(id: &str, schedule_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "schedule_id": schedule_id,
+        "description": "Live rent accrual run",
+        "period_start": "2027-02-01",
+        "period_end": "2027-02-28",
+        "amount_minor": 10000,
+        "currency": "THB",
+        "journal_id": "journal-live-1",
+        "schedule_version": 3,
+        "status": "prepared",
+        "version": 1,
+        "prepared_by": "user-live-2"
+    })
+}
+
+fn accrual_workspace_body() -> String {
+    serde_json::json!({
+        "data": {
+            "schedules": [
+                accrual_schedule_json("sched-live-1"),
+                accrual_schedule_json("sched-live-2")
+            ],
+            "runs": [
+                accrual_run_json("run-live-1", "sched-live-1"),
+                accrual_run_json("run-live-2", "sched-live-2")
+            ],
+            "accounts": [
+                {"id": "acct-debit", "code": "6100", "name": "Rent expense", "currency": "THB"},
+                {"id": "acct-credit", "code": "2100", "name": "Accrued liabilities", "currency": "THB"}
+            ]
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn live_accrual_schedule_detail_allow_deny_missing_and_malformed() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-token"));
+    let anon = port(addr, None);
+    let workspace = run(allowed.get_accrual_workspace()).expect("workspace");
+    assert_eq!(workspace.schedules.len(), 2);
+    assert_eq!(workspace.runs.len(), 2);
+    assert_eq!(workspace.accounts.len(), 2);
+    assert!(!workspace.access.read);
+    assert!(!workspace.access.write);
+    assert_eq!(workspace.current_user_id, None);
+    let outcome = run(allowed.get_accrual_schedule_detail("  sched-live-1  ")).expect("allow");
+    let AccrualScheduleDetailOutcome::Found(detail) = outcome else {
+        panic!("expected found accrual schedule detail");
+    };
+    assert_eq!(detail.schedule.id, "sched-live-1");
+    assert_eq!(detail.schedule.description, "Live rent accrual");
+    assert_eq!(detail.schedule.debit_account_id, "acct-debit");
+    assert_eq!(detail.schedule.credit_account_id, "acct-credit");
+    assert_eq!(detail.schedule.currency, "THB");
+    assert_eq!(detail.schedule.total_minor, 120000);
+    assert_eq!(detail.schedule.frequency, "monthly");
+    assert_eq!(detail.schedule.status, "active");
+    assert_eq!(detail.schedule.version, 3);
+    assert_eq!(detail.schedule.created_by, "user-live-1");
+    assert_eq!(detail.runs.len(), 1);
+    assert_eq!(detail.runs[0].id, "run-live-1");
+    assert_eq!(detail.runs[0].schedule_id, "sched-live-1");
+    assert_eq!(detail.runs[0].amount_minor, 10000);
+    assert_eq!(detail.runs[0].status, "prepared");
+    assert!(!detail.access.read);
+    assert!(!detail.access.write);
+    assert_eq!(detail.access.role, None);
+    assert_eq!(detail.current_user_id, None);
+    assert_eq!(
+        db.lock().expect("db lock").accrual_hits.clone(),
+        vec![
+            "/api/v1/holdings/acme/finance/accrual-schedules".to_owned(),
+            "/api/v1/holdings/acme/finance/accrual-schedules".to_owned()
+        ]
+    );
+    let seen = db.lock().expect("db lock").seen_company.clone();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|company| company == "co1"));
+    assert_eq!(
+        run(allowed.get_accrual_schedule_detail("sched-gone")).expect("missing"),
+        AccrualScheduleDetailOutcome::Missing
+    );
+    assert_eq!(
+        run(denied.get_accrual_schedule_detail("sched-live-1")).expect("deny"),
+        AccrualScheduleDetailOutcome::Denied
+    );
+    assert_eq!(
+        run(anon.get_accrual_schedule_detail("sched-live-1")).expect("anon"),
+        AccrualScheduleDetailOutcome::Denied
+    );
+    let hits = db.lock().expect("db lock").accrual_hits.len();
+    assert_eq!(
+        run(allowed.get_accrual_schedule_detail("  ")).expect_err("empty id"),
+        FinanceError::Invalid("accrual schedule id is required".to_owned())
+    );
+    assert_eq!(db.lock().expect("db lock").accrual_hits.len(), hits);
+    let mut duplicate: serde_json::Value =
+        serde_json::from_str(&accrual_workspace_body()).expect("fixture");
+    let row = duplicate["data"]["schedules"][0].clone();
+    duplicate["data"]["schedules"]
+        .as_array_mut()
+        .expect("schedules")
+        .push(row);
+    db.lock().expect("db lock").accrual_body = Some(duplicate.to_string());
+    assert_eq!(
+        run(allowed.get_accrual_schedule_detail("sched-live-1"))
+            .expect("duplicate"),
+        AccrualScheduleDetailOutcome::Duplicate
+    );
+    let mut bad: serde_json::Value =
+        serde_json::from_str(&accrual_workspace_body()).expect("fixture");
+    bad["data"]["schedules"][0]["status"] = serde_json::json!("bogus");
+    db.lock().expect("db lock").accrual_body = Some(bad.to_string());
+    assert_eq!(
+        run(allowed.get_accrual_schedule_detail("sched-live-1")).expect_err("bad status"),
+        FinanceError::Unavailable("malformed accrual workspace".to_owned())
+    );
+    let mut foreign: serde_json::Value =
+        serde_json::from_str(&accrual_workspace_body()).expect("fixture");
+    foreign["data"]["schedules"][0]["company_id"] = serde_json::json!("co2");
+    db.lock().expect("db lock").accrual_body = Some(foreign.to_string());
+    assert_eq!(
+        run(allowed.get_accrual_schedule_detail("sched-live-1"))
+            .expect_err("foreign company"),
+        FinanceError::Unavailable(
+            "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                .to_owned()
+        )
+    );
+    db.lock().expect("db lock").accrual_body = None;
+    assert!(matches!(
+        run(allowed.get_accrual_schedule_detail("sched-live-1")).expect("allow again"),
+        AccrualScheduleDetailOutcome::Found(_)
+    ));
+}
+
+fn book_rule_json(id: &str, company_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "company_id": company_id,
+        "primary_chart_id": "chart-1",
+        "secondary_chart_id": "chart-2",
+        "primary_name": "Main",
+        "secondary_name": "Second",
+        "effective_date": "2026-01-01",
+        "status": "approved",
+        "version": 2,
+        "prepared_by": "user-live-1",
+        "reviewed_by": "user-live-2",
+        "reason": "Statutory ledger",
+        "opening_hash": "hash-live-1"
+    })
+}
+
+fn book_workspace_body() -> String {
+    serde_json::json!({
+        "data": {
+            "definitions": [{
+                "id": "dim-live-1",
+                "company_id": "co1",
+                "code": "region",
+                "name": "Region",
+                "required": 1,
+                "status": "active",
+                "version": 1
+            }],
+            "values": [{
+                "id": "val-live-1",
+                "dimension_id": "dim-live-1",
+                "company_id": "co1",
+                "code": "north",
+                "name": "North",
+                "status": "active",
+                "version": 1
+            }],
+            "rules": [book_rule_json("rule-live-1", "co1")],
+            "mappings": [{
+                "rule_id": "rule-live-1",
+                "primary_account_id": "acct-1",
+                "secondary_account_id": "acct-2"
+            }],
+            "charts": [
+                {"id": "chart-1", "name": "Main", "base_currency": "THB"},
+                {"id": "chart-2", "name": "Second", "base_currency": "THB"}
+            ],
+            "accounts": [
+                {"id": "acct-1", "chart_id": "chart-1", "code": "1000", "name": "Cash"},
+                {"id": "acct-2", "chart_id": "chart-2", "code": "1000", "name": "Cash"}
+            ],
+            "periods": [{
+                "id": "per-live-1",
+                "name": "2026-01",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-31"
+            }]
+        },
+        "context": {"role": "finance_maker", "permissions": ["finance.read", "finance.write"]}
+    })
+    .to_string()
+}
+
+#[test]
+fn live_book_workspace_allow_deny_and_malformed() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-token"));
+    let anon = port(addr, None);
+    let forbidden =
+        FinanceError::Forbidden("Your selected role does not grant Finance access.".to_owned());
+    let malformed = FinanceError::Unavailable("malformed book workspace".to_owned());
+    let workspace = run(allowed.get_book_workspace()).expect("workspace");
+    assert_eq!(workspace.rules.len(), 1);
+    assert_eq!(workspace.rules[0].id, "rule-live-1");
+    assert_eq!(workspace.rules[0].company_id, "co1");
+    assert_eq!(workspace.rules[0].primary_chart_id, "chart-1");
+    assert_eq!(workspace.rules[0].secondary_chart_id, "chart-2");
+    assert_eq!(workspace.rules[0].primary_name, "Main");
+    assert_eq!(workspace.rules[0].secondary_name, "Second");
+    assert_eq!(workspace.rules[0].effective_date, "2026-01-01");
+    assert_eq!(workspace.rules[0].status, "approved");
+    assert_eq!(workspace.rules[0].version, 2);
+    assert_eq!(workspace.rules[0].prepared_by, "user-live-1");
+    assert_eq!(workspace.mappings.len(), 1);
+    assert_eq!(workspace.mappings[0].rule_id, "rule-live-1");
+    assert_eq!(workspace.mappings[0].primary_account_id, "acct-1");
+    assert_eq!(workspace.mappings[0].secondary_account_id, "acct-2");
+    assert_eq!(workspace.definitions.len(), 1);
+    assert_eq!(workspace.definitions[0].code, "region");
+    assert!(workspace.definitions[0].required);
+    assert_eq!(workspace.values.len(), 1);
+    assert_eq!(workspace.values[0].dimension_id, "dim-live-1");
+    assert_eq!(workspace.charts.len(), 2);
+    assert_eq!(workspace.accounts.len(), 2);
+    assert_eq!(workspace.periods.len(), 1);
+    assert_eq!(workspace.periods[0].start_date, "2026-01-01");
+    assert!(workspace.access.read);
+    assert!(workspace.access.write);
+    assert_eq!(workspace.access.role.as_deref(), Some("finance_maker"));
+    assert_eq!(
+        db.lock().expect("db lock").book_hits.clone(),
+        vec!["/api/v1/holdings/acme/finance/book-mappings".to_owned()]
+    );
+    let seen = db.lock().expect("db lock").seen_company.clone();
+    assert!(seen.iter().all(|company| company == "co1"));
+    assert_eq!(
+        run(denied.get_book_workspace()).expect_err("deny"),
+        forbidden
+    );
+    assert_eq!(
+        run(anon.get_book_workspace()).expect_err("anon"),
+        FinanceError::Unauthorized
+    );
+    let mut orphan: serde_json::Value =
+        serde_json::from_str(&book_workspace_body()).expect("fixture");
+    orphan["data"]["mappings"][0]["rule_id"] = serde_json::json!("rule-gone");
+    db.lock().expect("db lock").book_body = Some(orphan.to_string());
+    assert_eq!(
+        run(allowed.get_book_workspace()).expect_err("orphan mapping"),
+        malformed
+    );
+    let mut bad_status: serde_json::Value =
+        serde_json::from_str(&book_workspace_body()).expect("fixture");
+    bad_status["data"]["rules"][0]["status"] = serde_json::json!("posted");
+    db.lock().expect("db lock").book_body = Some(bad_status.to_string());
+    assert_eq!(
+        run(allowed.get_book_workspace()).expect_err("bad status"),
+        malformed
+    );
+    db.lock().expect("db lock").book_body = None;
+    assert_eq!(run(allowed.get_book_workspace()).expect("allow again").rules.len(), 1);
+}
+
+#[test]
+fn live_book_record_selection_foreign_denial_and_section() {
+    let (addr, db) = start();
+    let allowed = port(addr, Some("Bearer [REDACTED]"));
+    let denied = port(addr, Some("Bearer denied-token"));
+    let anon = port(addr, None);
+    let forbidden =
+        FinanceError::Forbidden("Your selected role does not grant Finance access.".to_owned());
+    let record = run(allowed.get_book_record("  rule-live-1  ")).expect("record");
+    assert_eq!(record.rule.id, "rule-live-1");
+    assert_eq!(record.rule.company_id, "co1");
+    assert_eq!(record.rule.status, "approved");
+    assert_eq!(record.rule.version, 2);
+    assert_eq!(record.mappings.len(), 1);
+    assert_eq!(record.mappings[0].primary_account_id, "acct-1");
+    assert_eq!(record.mappings[0].secondary_account_id, "acct-2");
+    assert_eq!(record.accounts.len(), 2);
+    assert!(record.access.read);
+    assert!(record.can_write());
+    assert!(!record.can_approve(Some("user-live-2")));
+    assert_eq!(
+        db.lock().expect("db lock").book_hits.clone(),
+        vec!["/api/v1/holdings/acme/finance/book-mappings".to_owned()]
+    );
+    assert_eq!(
+        run(allowed.get_book_record("rule-gone")).expect_err("missing"),
+        FinanceError::NotFound
+    );
+    let mut foreign: serde_json::Value =
+        serde_json::from_str(&book_workspace_body()).expect("fixture");
+    foreign["data"]["rules"] = serde_json::json!([book_rule_json("rule-live-1", "co2")]);
+    db.lock().expect("db lock").book_body = Some(foreign.to_string());
+    assert_eq!(
+        run(allowed.get_book_record("rule-live-1")).expect_err("foreign company"),
+        FinanceError::NotFound
+    );
+    db.lock().expect("db lock").book_body = None;
+    assert_eq!(
+        run(denied.get_book_record("rule-live-1")).expect_err("deny"),
+        forbidden
+    );
+    assert_eq!(
+        run(anon.get_book_record("rule-live-1")).expect_err("anon"),
+        FinanceError::Unauthorized
+    );
+    let hits = db.lock().expect("db lock").book_hits.len();
+    assert_eq!(
+        run(allowed.get_book_record("  ")).expect_err("empty id"),
+        FinanceError::Invalid("book rule id is required".to_owned())
+    );
+    assert_eq!(db.lock().expect("db lock").book_hits.len(), hits);
+    let mut duplicate: serde_json::Value =
+        serde_json::from_str(&book_workspace_body()).expect("fixture");
+    let row = duplicate["data"]["rules"][0].clone();
+    duplicate["data"]["rules"]
+        .as_array_mut()
+        .expect("rules")
+        .push(row);
+    db.lock().expect("db lock").book_body = Some(duplicate.to_string());
+    assert_eq!(
+        run(allowed.get_book_record("rule-live-1")).expect_err("duplicate"),
+        FinanceError::Unavailable("malformed book record".to_owned())
+    );
+    db.lock().expect("db lock").book_body = None;
+    assert_eq!(
+        run(allowed.get_book_record("rule-live-1")).expect("allow again").rule.id,
+        "rule-live-1"
+    );
+    assert_eq!(book_record_section(None).expect("default"), "overview");
+    assert_eq!(
+        book_record_section(Some("overview")).expect("overview"),
+        "overview"
+    );
+    assert_eq!(
+        book_record_section(Some("history")).expect_err("unknown section"),
+        FinanceError::NotFound
+    );
 }

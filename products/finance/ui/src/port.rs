@@ -38,6 +38,33 @@ pub struct InvoicePage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentInvoice {
+    pub id: String,
+    pub number: String,
+    pub counterparty: String,
+    pub kind: String,
+    pub state: String,
+    pub due_date: Option<String>,
+    pub total_minor: i64,
+    pub outstanding_minor: Option<i64>,
+    pub currency: String,
+}
+
+impl DocumentInvoice {
+    pub fn is_open(&self) -> bool {
+        matches!(self.state.as_str(), "posted" | "partially_paid")
+            && self.outstanding_minor.is_some_and(|value| value > 0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentInvoicePage {
+    pub items: Vec<DocumentInvoice>,
+    pub next_cursor: Option<String>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalPage {
     pub items: Vec<Journal>,
     pub next_cursor: Option<String>,
@@ -69,6 +96,443 @@ impl Access {
     pub fn can_pay(&self) -> bool {
         self.write && self.pay
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+    pub role: String,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub selected_version: Option<i64>,
+    pub valid: bool,
+    pub options: Vec<WorkRoleOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleSelected {
+    pub assignment_id: String,
+    pub revision: i64,
+    pub href: String,
+    pub company_id: String,
+}
+
+fn work_role_id_ok(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 128
+}
+
+fn work_role_href_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.starts_with('/')
+        && !value.starts_with("//")
+        && !value.contains('\\')
+        && value.chars().all(|ch| ch != ' ' && !ch.is_control())
+}
+
+pub fn work_role_visible(choices: &WorkRoleChoices, company_id: &str) -> Vec<WorkRoleOption> {
+    if !work_role_id_ok(company_id) || choices.company_id != company_id || choices.revision < 0 {
+        return Vec::new();
+    }
+    choices
+        .options
+        .iter()
+        .filter(|option| {
+            work_role_id_ok(&option.assignment_id)
+                && (1..=9_007_199_254_740_991).contains(&option.assignment_version)
+                && !option.label.trim().is_empty()
+                && work_role_href_ok(&option.href)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn work_role_none_visible(
+    value: Option<&Result<WorkRoleChoices, FinanceError>>,
+    company_id: &str,
+) -> bool {
+    match value {
+        Some(Ok(choices)) => work_role_visible(choices, company_id).is_empty(),
+        Some(Err(FinanceError::Forbidden(_) | FinanceError::NotFound)) => true,
+        _ => false,
+    }
+}
+
+pub fn work_role_pick_valid(
+    choices: &WorkRoleChoices,
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    revision == choices.revision
+        && work_role_visible(choices, company_id).iter().any(|option| {
+            option.assignment_id == assignment_id
+                && option.assignment_version == assignment_version
+        })
+}
+
+pub fn work_role_selected_href(choices: &WorkRoleChoices, company_id: &str) -> Option<String> {
+    if !choices.valid {
+        return None;
+    }
+    let selected_id = choices.selected_id.as_deref()?;
+    let selected_version = choices.selected_version?;
+    work_role_visible(choices, company_id)
+        .iter()
+        .find(|option| {
+            option.assignment_id == selected_id
+                && option.assignment_version == selected_version
+        })
+        .map(|option| option.href.clone())
+}
+
+fn work_role_select_input_ok(
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    work_role_id_ok(company_id)
+        && work_role_id_ok(assignment_id)
+        && (1..=9_007_199_254_740_991).contains(&assignment_version)
+        && (0..9_007_199_254_740_991).contains(&revision)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinanceLogin {
+    pub next: Option<String>,
+    pub expired_session: bool,
+    pub registration: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinanceEntryChoice {
+    pub product_id: String,
+    pub href: String,
+    pub holding_slug: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FinanceEntry {
+    Direct(String),
+    Choices(Vec<FinanceEntryChoice>),
+    SignInRequired,
+    NotFound,
+}
+
+fn finance_pct_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn finance_normalize_path(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let segments: Vec<&str> = path.split('/').collect();
+    for (index, segment) in segments.iter().enumerate().skip(1) {
+        let lowered = segment.replace("%2e", ".").replace("%2E", ".");
+        if lowered == "." {
+            if index + 1 == segments.len() {
+                out.push("");
+            }
+        } else if lowered == ".." {
+            out.pop();
+            if index + 1 == segments.len() {
+                out.push("");
+            }
+        } else {
+            out.push(segment);
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+fn finance_login_stripped(path: &str, suffix: &str) -> String {
+    let fragment_start = suffix.find('#').unwrap_or(suffix.len());
+    let (before, fragment) = suffix.split_at(fragment_start);
+    let Some(query) = before.strip_prefix('?') else {
+        return format!("{path}{suffix}");
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or_default();
+            let decoded = finance_pct_decode(name).unwrap_or_else(|| name.to_owned());
+            !["code", "state", "token", "session_token", "_rsc"]
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&decoded))
+        })
+        .collect();
+    if kept.is_empty() {
+        format!("{path}{fragment}")
+    } else {
+        format!("{path}?{}{fragment}", kept.join("&"))
+    }
+}
+
+pub fn finance_login_return(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if value.encode_utf16().count() > 2000
+        || !value.starts_with('/')
+        || value.chars().any(|ch| ch <= '\u{20}')
+    {
+        return None;
+    }
+    let path_end = value.find(|ch| ch == '?' || ch == '#').unwrap_or(value.len());
+    let (raw_path, suffix) = value.split_at(path_end);
+    if !raw_path.starts_with("/holdings/") && !raw_path.starts_with("/platform/") {
+        return None;
+    }
+    if raw_path.contains('\\') {
+        return None;
+    }
+    let bytes = raw_path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3]) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    if byte == 0x2f || byte == 0x5c || byte <= 0x1f {
+                        return None;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    let path = finance_normalize_path(raw_path);
+    let rest = path
+        .strip_prefix("/holdings/")
+        .or_else(|| path.strip_prefix("/platform/"))?;
+    match rest.split('/').next() {
+        Some(first) if !first.is_empty() => {}
+        _ => return None,
+    }
+    Some(finance_login_stripped(&path, suffix))
+}
+
+pub fn finance_login(
+    next: Option<&str>,
+    reason: Option<&str>,
+    registration: bool,
+) -> FinanceLogin {
+    FinanceLogin {
+        next: finance_login_return(next),
+        expired_session: reason == Some("sign_in"),
+        registration,
+    }
+}
+
+fn finance_entry_slug_ok(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+}
+
+fn finance_authority_origin(authority: &str) -> Option<String> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let inside = &rest[..end];
+        if inside.is_empty()
+            || !inside
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '.' | '%' | '-' | '_'))
+        {
+            return None;
+        }
+        let after = &rest[end + 1..];
+        let port = if after.is_empty() {
+            None
+        } else {
+            Some(after.strip_prefix(':')?)
+        };
+        (format!("[{}]", inside.to_lowercase()), port)
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((value, value_port))
+                if value_port.is_empty()
+                    || value_port.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                (
+                    value,
+                    if value_port.is_empty() {
+                        None
+                    } else {
+                        Some(value_port)
+                    },
+                )
+            }
+            _ => (authority, None),
+        };
+        if host.is_empty()
+            || host.chars().any(|ch| {
+                ch <= ' '
+                    || ch == '\u{7f}'
+                    || matches!(ch, '#' | '/' | ':' | '<' | '>' | '?' | '[' | '\\' | ']' | '^' | '|' | '%')
+            })
+        {
+            return None;
+        }
+        (host.to_lowercase(), port)
+    };
+    let port = match port {
+        None => None,
+        Some(value) => {
+            let number: u32 = value.parse().ok()?;
+            if number > 65535 {
+                return None;
+            }
+            if number == 443 {
+                None
+            } else {
+                Some(number)
+            }
+        }
+    };
+    Some(match port {
+        Some(number) => format!("https://{host}:{number}"),
+        None => format!("https://{host}"),
+    })
+}
+
+fn finance_expected_origin(value: &str) -> Option<String> {
+    if value
+        .chars()
+        .any(|ch| ch <= ' ' || ch == '\u{7f}' || ch == '\\')
+    {
+        return None;
+    }
+    let rest = value.get(8..).filter(|_| {
+        value
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    })?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority
+        .chars()
+        .any(|ch| matches!(ch, '/' | '?' | '#' | '@'))
+    {
+        return None;
+    }
+    finance_authority_origin(authority)
+}
+
+fn finance_href_origin(href: &str) -> Option<String> {
+    let rest = href.get(8..).filter(|_| {
+        href.get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    })?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    finance_authority_origin(authority)
+}
+
+fn finance_entry_href_ok(href: &str) -> bool {
+    if href.is_empty()
+        || href.chars().count() > 4096
+        || href.starts_with("//")
+        || href
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '\\' || ch.is_control() || ch == '\u{7f}')
+    {
+        return false;
+    }
+    if let Some(path) = href.strip_prefix('/') {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        return finance_normalize_path(&format!("/{path}")) != "/";
+    }
+    if let Some(rest) = href.get(8..).filter(|_| {
+        href.get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    }) {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let after = rest.get(authority.len()..).unwrap_or_default();
+        let pathname = after.split(['?', '#']).next().unwrap_or_default();
+        return finance_authority_origin(authority).is_some()
+            && finance_normalize_path(pathname) != "/";
+    }
+    false
+}
+
+pub fn finance_entry_visible(choices: &[FinanceEntryChoice]) -> Vec<FinanceEntryChoice> {
+    choices
+        .iter()
+        .filter(|choice| {
+            choice.product_id == "finance"
+                && finance_entry_slug_ok(&choice.holding_slug)
+                && finance_entry_href_ok(&choice.href)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn finance_entry(
+    host: Option<&str>,
+    signed_in: bool,
+    choices: &[FinanceEntryChoice],
+    holding: Option<(&str, &str)>,
+) -> FinanceEntry {
+    if host != Some("finance") {
+        return FinanceEntry::NotFound;
+    }
+    if !signed_in {
+        return FinanceEntry::SignInRequired;
+    }
+    let visible = finance_entry_visible(choices);
+    let finance_count = choices
+        .iter()
+        .filter(|choice| choice.product_id == "finance")
+        .count();
+    let (holding_valid, holding_slug, expected_origin) = match holding {
+        None => (true, None, None),
+        Some((slug, origin)) if finance_entry_slug_ok(slug) => {
+            match finance_expected_origin(origin) {
+                Some(expected) => (true, Some(slug), Some(expected)),
+                None => (false, None, None),
+            }
+        }
+        Some(_) => (false, None, None),
+    };
+    if finance_count == 1 && holding_valid {
+        if let [choice] = visible.as_slice() {
+            let slug_ok = holding_slug.map_or(true, |slug| choice.holding_slug == slug);
+            let origin_ok = choice.href.starts_with('/')
+                || match (&expected_origin, finance_href_origin(&choice.href)) {
+                    (None, _) => true,
+                    (Some(expected), Some(actual)) => expected == &actual,
+                    (Some(_), None) => false,
+                };
+            if slug_ok && origin_ok {
+                return FinanceEntry::Direct(choice.href.clone());
+            }
+        }
+    }
+    FinanceEntry::Choices(visible)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,9 +748,17 @@ pub struct RefundInstruction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundSourcePurchase {
+    pub capability: String,
+    pub settle_existing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefundDetail {
     pub refund: Refund,
     pub instructions: Vec<RefundInstruction>,
+    pub return_date: Option<String>,
+    pub source_purchase: Option<RefundSourcePurchase>,
     pub can_approve: bool,
     pub can_pay: bool,
     pub can_review_exception: bool,
@@ -425,6 +897,25 @@ pub struct SupplierBatchPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBatchInstruction {
+    pub id: String,
+    pub batch_id: String,
+    pub invoice_id: String,
+    pub invoice_number: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBatchDetail {
+    pub batch: SupplierBatch,
+    pub items: Vec<SupplierBatchInstruction>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentAllocation {
     pub id: String,
     pub invoice_id: String,
@@ -508,8 +999,36 @@ pub struct CreatedExpense {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseRow {
+    pub id: String,
+    pub claimant_name: String,
+    pub merchant: Option<String>,
+    pub receipt_reference: Option<String>,
+    pub business_purpose: String,
+    pub expense_date: Option<String>,
+    pub amount_minor: Option<i64>,
+    pub tax_minor: i64,
+    pub currency: Option<String>,
+    pub status: String,
+}
+
+impl ExpenseRow {
+    pub fn total_minor(&self) -> Option<i64> {
+        self.amount_minor?.checked_add(self.tax_minor)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpensePage {
+    pub items: Vec<ExpenseRow>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookRule {
     pub id: String,
+    pub company_id: String,
+    pub prepared_by: String,
     pub primary_chart_id: String,
     pub secondary_chart_id: String,
     pub primary_name: String,
@@ -600,6 +1119,34 @@ pub struct BookWorkspace {
     pub accounts: Vec<BookAccount>,
     pub periods: Vec<BookPeriod>,
     pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookRecord {
+    pub rule: BookRule,
+    pub mappings: Vec<BookMapping>,
+    pub accounts: Vec<BookAccount>,
+    pub access: Access,
+}
+
+impl BookRecord {
+    pub fn can_write(&self) -> bool {
+        self.access.can_write()
+    }
+
+    pub fn can_approve(&self, viewer_id: Option<&str>) -> bool {
+        self.access.can_approve()
+            && self.rule.status == "draft"
+            && viewer_id.is_some_and(|viewer| viewer != self.rule.prepared_by)
+    }
+}
+
+pub fn book_record_section(section: Option<&str>) -> Result<&'static str, FinanceError> {
+    match section {
+        None | Some("overview") => Ok("overview"),
+        _ => Err(FinanceError::NotFound),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -876,6 +1423,299 @@ pub enum AccrualRunDetailOutcome {
     Missing,
     Denied,
     Duplicate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationRun {
+    pub id: String,
+    pub holding_id: String,
+    pub presentation_currency: String,
+    pub as_of_date: String,
+    pub status: String,
+    pub source_hash: String,
+    pub version: i64,
+    pub created_by: String,
+    pub reviewed_by: String,
+    pub approved_by: String,
+    pub published_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationElimination {
+    pub id: String,
+    pub run_id: String,
+    pub source_transaction_id: String,
+    pub debit_account_id: String,
+    pub credit_account_id: String,
+    pub description: String,
+    pub amount_minor: i64,
+    pub status: String,
+    pub version: i64,
+    pub approved_by: String,
+    pub posted_by: String,
+    pub consolidation_journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationAccount {
+    pub id: String,
+    pub company_id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationWorkspace {
+    pub runs: Vec<ConsolidationRun>,
+    pub eliminations: Vec<ConsolidationElimination>,
+    pub accounts: Vec<ConsolidationAccount>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntercompanyTransaction {
+    pub id: String,
+    pub source_company_id: String,
+    pub target_company_id: String,
+    pub reference: String,
+    pub currency: String,
+    pub amount_minor: i64,
+    pub status: String,
+    pub version: i64,
+    pub source_journal_id: String,
+    pub target_journal_id: String,
+    pub created_by: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEntity {
+    pub company_id: String,
+    pub reporting_name: String,
+    pub functional_currency: String,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailableCompany {
+    pub company_id: String,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupFinanceWorkspace {
+    pub runs: Vec<ConsolidationRun>,
+    pub eliminations: Vec<ConsolidationElimination>,
+    pub accounts: Vec<ConsolidationAccount>,
+    pub transactions: Vec<IntercompanyTransaction>,
+    pub entities: Vec<GroupEntity>,
+    pub available_companies: Vec<AvailableCompany>,
+    pub status_counts: Vec<(String, i64)>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+impl GroupFinanceWorkspace {
+    pub fn can_read(&self) -> bool {
+        self.access.read
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.access.can_write()
+    }
+
+    pub fn can_approve(&self) -> bool {
+        self.access.can_approve()
+    }
+
+    pub fn can_pay(&self) -> bool {
+        self.access.can_pay()
+    }
+
+    pub fn status_count(&self, status: &str) -> i64 {
+        self.status_counts
+            .iter()
+            .find(|(name, _)| name == status)
+            .map(|(_, count)| *count)
+            .unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationEliminationDetail {
+    pub elimination: ConsolidationElimination,
+    pub run: ConsolidationRun,
+    pub eliminations: Vec<ConsolidationElimination>,
+    pub accounts: Vec<ConsolidationAccount>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConsolidationEliminationDetailOutcome {
+    Found(ConsolidationEliminationDetail),
+    Missing,
+    Denied,
+    Duplicate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEditionSourceLine {
+    pub id: String,
+    pub account_id: String,
+    pub code: String,
+    pub name: String,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+    pub base_debit_minor: i64,
+    pub base_credit_minor: i64,
+    pub dimension_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEditionSourceJournal {
+    pub edition_id: String,
+    pub edition_number: i64,
+    pub edition_status: String,
+    pub company_id: String,
+    pub reporting_name: String,
+    pub chart_name: String,
+    pub base_currency: String,
+    pub journal_id: String,
+    pub entry_date: String,
+    pub journal_version: i64,
+    pub journal_status: String,
+    pub memo: String,
+    pub source_type: String,
+    pub source_id: Option<String>,
+    pub currency: String,
+    pub lines: Vec<GroupEditionSourceLine>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupEditionSourceJournalOutcome {
+    Found(GroupEditionSourceJournal),
+    Missing,
+    Denied,
+    Duplicate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupSourceContext {
+    Drawer,
+    FullPage,
+}
+
+impl GroupSourceContext {
+    pub fn destination(self) -> Option<&'static str> {
+        match self {
+            Self::Drawer => None,
+            Self::FullPage => Some("finance/accounting"),
+        }
+    }
+}
+
+pub fn group_source_record_section(section: Option<&str>) -> Result<&'static str, FinanceError> {
+    match section {
+        None | Some("overview") => Ok("overview"),
+        _ => Err(FinanceError::NotFound),
+    }
+}
+
+pub fn group_source_edition_id(value: Option<&str>) -> Result<&str, FinanceError> {
+    match value {
+        Some(value) if (1..=180).contains(&value.chars().count()) => Ok(value),
+        _ => Err(FinanceError::Invalid(
+            "group edition id is required".into(),
+        )),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSourceRecord {
+    pub journal: GroupEditionSourceJournal,
+    pub name: String,
+}
+
+impl GroupSourceRecord {
+    pub fn can_read(&self) -> bool {
+        self.journal.access.read
+    }
+
+    pub fn balanced(&self) -> bool {
+        !self.journal.lines.is_empty()
+            && self
+                .journal
+                .lines
+                .iter()
+                .map(|line| i128::from(line.debit_minor))
+                .sum::<i128>()
+                == self
+                    .journal
+                    .lines
+                    .iter()
+                    .map(|line| i128::from(line.credit_minor))
+                    .sum::<i128>()
+    }
+}
+
+pub fn group_source_record_of(
+    outcome: GroupEditionSourceJournalOutcome,
+) -> Result<GroupSourceRecord, FinanceError> {
+    match outcome {
+        GroupEditionSourceJournalOutcome::Found(journal) => {
+            if !journal.access.read {
+                return Err(FinanceError::Forbidden(
+                    "Group reporting requires Holding Finance authority.".into(),
+                ));
+            }
+            if journal.lines.is_empty() {
+                return Err(FinanceError::Unavailable(
+                    "malformed group source record".into(),
+                ));
+            }
+            let name = format!(
+                "{} · {} · Retained journal",
+                journal.reporting_name, journal.entry_date
+            );
+            Ok(GroupSourceRecord { journal, name })
+        }
+        GroupEditionSourceJournalOutcome::Missing => Err(FinanceError::NotFound),
+        GroupEditionSourceJournalOutcome::Denied => Err(FinanceError::Forbidden(
+            "Group reporting requires Holding Finance authority.".into(),
+        )),
+        GroupEditionSourceJournalOutcome::Duplicate => Err(FinanceError::Unavailable(
+            "duplicate group source record".into(),
+        )),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEdition {
+    pub id: String,
+    pub holding_id: String,
+    pub company_id: String,
+    pub edition: i64,
+    pub start_date: String,
+    pub end_date: String,
+    pub currency: String,
+    pub version: i64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEditionPage {
+    pub items: Vec<GroupEdition>,
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1221,6 +2061,38 @@ pub struct AssetPolicyWorkspace {
     pub periods: Vec<PeriodRef>,
     pub access: Access,
     pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetPolicyRunDetail {
+    pub run: AssetPolicyRun,
+    pub policy: AssetPolicy,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetPolicyRunDetailOutcome {
+    Found(AssetPolicyRunDetail),
+    Missing,
+    Denied,
+    Duplicate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetPolicyDetail {
+    pub policy: AssetPolicy,
+    pub runs: Vec<AssetPolicyRun>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetPolicyDetailOutcome {
+    Found(AssetPolicyDetail),
+    Missing,
+    Denied,
+    Duplicate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1640,6 +2512,22 @@ pub struct InstrumentWorkspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstrumentRunDetail {
+    pub run: InstrumentRun,
+    pub edition: Option<InstrumentEdition>,
+    pub access: Access,
+    pub viewer_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstrumentRunDetailOutcome {
+    Found(InstrumentRunDetail),
+    Missing,
+    Denied,
+    Duplicate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstrumentPrepareInput {
     pub kind: String,
     pub number: String,
@@ -1849,6 +2737,7 @@ pub struct TaxWorkspace {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrialBalanceRow {
+    pub id: String,
     pub code: String,
     pub name: String,
     pub category: String,
@@ -1936,6 +2825,12 @@ pub struct TodayTeam {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodayWaiting {
+    pub items: Vec<TodayTeamItem>,
+    pub unavailable_sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementPackage {
     pub id: String,
     pub start_date: String,
@@ -1947,6 +2842,108 @@ pub struct StatementPackage {
     pub status: String,
     pub version: i64,
     pub prepared_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementSourceRecord {
+    pub package: StatementPackage,
+    pub chart_id: String,
+    pub access: Access,
+}
+
+impl StatementSourceRecord {
+    pub fn can_read(&self) -> bool {
+        self.access.read
+    }
+
+    pub fn is_issued(&self) -> bool {
+        self.package.status == "issued"
+    }
+}
+
+pub fn statement_source_record_section(
+    section: Option<&str>,
+) -> Result<&'static str, FinanceError> {
+    match section {
+        None | Some("overview") => Ok("overview"),
+        _ => Err(FinanceError::NotFound),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinanceReportContext {
+    Drawer,
+    FullPage,
+}
+
+impl FinanceReportContext {
+    pub fn destination(self) -> Option<&'static str> {
+        match self {
+            Self::Drawer => None,
+            Self::FullPage => Some("finance/accounting"),
+        }
+    }
+}
+
+pub fn finance_report_record_section(
+    section: Option<&str>,
+) -> Result<&'static str, FinanceError> {
+    match section {
+        None | Some("overview") => Ok("overview"),
+        _ => Err(FinanceError::NotFound),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinanceReportRecord {
+    pub name: String,
+    pub reported_total: String,
+    pub rows: Vec<TrialBalanceRow>,
+    pub access: Access,
+}
+
+impl FinanceReportRecord {
+    pub fn can_read(&self) -> bool {
+        self.access.read
+    }
+
+    pub fn is_income(&self) -> bool {
+        matches!(self.name.as_str(), "revenue" | "expenses")
+    }
+}
+
+pub fn finance_report_record_of(
+    report: &FinancialReport,
+    id: &str,
+) -> Result<FinanceReportRecord, FinanceError> {
+    if !report.access.read {
+        return Err(FinanceError::Forbidden(
+            "Your role cannot view financial report sources.".into(),
+        ));
+    }
+    let (name, categories, reported_total): (&str, &[&str], &str) = match id.trim() {
+        "assets" => ("assets", &["asset"], &report.balance_sheet.assets),
+        "liabilities" => ("liabilities", &["liability"], &report.balance_sheet.liabilities),
+        "equity" => (
+            "equity",
+            &["equity", "revenue", "other_income", "expense", "other_expense"],
+            &report.balance_sheet.equity,
+        ),
+        "revenue" => ("revenue", &["revenue"], &report.profit_and_loss.revenue),
+        "expenses" => ("expenses", &["expense"], &report.profit_and_loss.expenses),
+        _ => return Err(FinanceError::NotFound),
+    };
+    Ok(FinanceReportRecord {
+        name: name.to_owned(),
+        reported_total: reported_total.to_owned(),
+        rows: report
+            .trial_balance
+            .iter()
+            .filter(|row| categories.contains(&row.category.as_str()))
+            .cloned()
+            .collect(),
+        access: report.access.clone(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1989,6 +2986,300 @@ pub struct TaxPackageDetail {
     pub events: Vec<TaxPackageEvent>,
     pub current_register_matches: bool,
     pub pending_corrections: i64,
+    pub access: Access,
+    pub viewer_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocument {
+    pub id: String,
+    pub company_id: String,
+    pub kind: String,
+    pub document_number: String,
+    pub issue_date: String,
+    pub payment_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub assessment_id: Option<String>,
+    pub previous_document_id: Option<String>,
+    pub edition: i64,
+    pub payer_identity_id: String,
+    pub payee_identity_id: String,
+    pub source_fingerprint: String,
+    pub export_sha256: String,
+    pub reason: String,
+    pub issued_by: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocumentParty {
+    pub id: String,
+    pub legal_name: String,
+    pub tax_id: String,
+    pub address: String,
+    pub branch_code: String,
+    pub signer_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocumentItem {
+    pub description: String,
+    pub quantity: Option<String>,
+    pub unit_price_minor: Option<i64>,
+    pub income_minor: i64,
+    pub tax_minor: i64,
+    pub section: Option<String>,
+    pub category: Option<String>,
+    pub rate_bps: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocumentSnapshot {
+    pub kind: String,
+    pub document_number: String,
+    pub issue_date: String,
+    pub payment_date: Option<String>,
+    pub form_kind: Option<String>,
+    pub payer: ThaiDocumentParty,
+    pub payee: ThaiDocumentParty,
+    pub income_minor: i64,
+    pub tax_minor: i64,
+    pub gross_minor: i64,
+    pub items: Vec<ThaiDocumentItem>,
+    pub edition: i64,
+    pub reason: String,
+    pub previous_document_number: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocumentEvent {
+    pub id: String,
+    pub company_id: String,
+    pub document_id: String,
+    pub action: String,
+    pub replacement_document_id: Option<String>,
+    pub reason: String,
+    pub actor_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocumentChange {
+    pub id: String,
+    pub company_id: String,
+    pub document_id: String,
+    pub corrected_payer_identity_id: String,
+    pub corrected_payee_identity_id: String,
+    pub issue_date: String,
+    pub reason: String,
+    pub status: String,
+    pub replacement_document_id: Option<String>,
+    pub prepared_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocumentIdentity {
+    pub id: String,
+    pub party_id: Option<String>,
+    pub legal_name: String,
+    pub tax_id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiDocumentDetail {
+    pub document: ThaiDocument,
+    pub snapshot: ThaiDocumentSnapshot,
+    pub source_party_id: Option<String>,
+    pub events: Vec<ThaiDocumentEvent>,
+    pub changes: Vec<ThaiDocumentChange>,
+    pub identities: Vec<ThaiDocumentIdentity>,
+    pub access: Access,
+    pub viewer_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiTaxIdentity {
+    pub id: String,
+    pub party_id: Option<String>,
+    pub legal_name: String,
+    pub tax_id: String,
+    pub address: String,
+    pub branch_code: String,
+    pub entity_kind: String,
+    pub vat_registered: bool,
+    pub vat_registration_evidence: Option<String>,
+    pub effective_from: String,
+    pub effective_to: String,
+    pub previous_identity_id: Option<String>,
+    pub signer_name: Option<String>,
+    pub signer_authority: Option<String>,
+    pub signature_link_id: Option<String>,
+    pub signature_sha256: Option<String>,
+    pub rule_pack_version: String,
+    pub evidence_ref: String,
+    pub status: String,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiTaxParty {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThaiTaxIdentityWorkspace {
+    pub identities: Vec<ThaiTaxIdentity>,
+    pub parties: Vec<ThaiTaxParty>,
+    pub rule_pack_version: String,
+    pub rule_pack_certified: bool,
+    pub access: Access,
+    pub viewer_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingIdentity {
+    pub id: String,
+    pub party_id: Option<String>,
+    pub legal_name: String,
+    pub tax_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingAssessment {
+    pub id: String,
+    pub payment_id: String,
+    pub payment_number: String,
+    pub payment_status: String,
+    pub payer_identity_id: String,
+    pub payer_identity_version: i64,
+    pub payee_identity_id: String,
+    pub payee_identity_version: i64,
+    pub liability_account_id: String,
+    pub liability_account_version: i64,
+    pub payment_date: String,
+    pub form_kind: String,
+    pub gross_minor: i64,
+    pub income_minor: i64,
+    pub tax_minor: i64,
+    pub source_fingerprint: String,
+    pub rule_pack_version: String,
+    pub rule_pack_digest: String,
+    pub status: String,
+    pub prepared_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingDocument {
+    pub id: String,
+    pub document_number: String,
+    pub document_kind: String,
+    pub payment_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub issue_date: String,
+    pub edition: i64,
+    pub previous_document_id: Option<String>,
+    pub export_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub chart_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingPayment {
+    pub id: String,
+    pub company_id: Option<String>,
+    pub payment_number: String,
+    pub party_id: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingInvoiceLine {
+    pub id: String,
+    pub description: String,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingInvoice {
+    pub id: String,
+    pub invoice_number: String,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+    pub total_minor: i64,
+    pub outstanding_minor: i64,
+    pub line_revision: i64,
+    pub lines: Vec<WithholdingInvoiceLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingWorkspace {
+    pub identities: Vec<WithholdingIdentity>,
+    pub assessments: Vec<WithholdingAssessment>,
+    pub documents: Vec<WithholdingDocument>,
+    pub accounts: Vec<WithholdingAccount>,
+    pub payment: Option<WithholdingPayment>,
+    pub invoices: Vec<WithholdingInvoice>,
+    pub rule_pack_version: String,
+    pub rule_pack_certified: bool,
+    pub access: Access,
+    pub viewer_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingPackage {
+    pub id: String,
+    pub month: String,
+    pub form_kind: String,
+    pub previous_package_id: Option<String>,
+    pub edition: i64,
+    pub tax_minor: i64,
+    pub monthly_tax_minor: i64,
+    pub chart_id: String,
+    pub source_fingerprint: String,
+    pub status: String,
+    pub prepared_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+    pub remittance_id: Option<String>,
+    pub remittance_version: Option<i64>,
+    pub remittance_status: Option<String>,
+    pub bank_transaction_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingBankCandidate {
+    pub id: String,
+    pub version: i64,
+    pub transaction_date: String,
+    pub external_id: String,
+    pub amount_minor: i64,
+    pub bank_account: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithholdingMonthWorkspace {
+    pub packages: Vec<WithholdingPackage>,
+    pub banks: Vec<WithholdingBankCandidate>,
     pub access: Access,
     pub viewer_id: Option<String>,
 }
@@ -2337,6 +3628,91 @@ pub struct DecidedBankMatchGroup {
     pub id: String,
     pub status: String,
     pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BankMatchGroupContext {
+    Drawer,
+    FullPage,
+}
+
+impl BankMatchGroupContext {
+    pub fn destination(self) -> Option<&'static str> {
+        match self {
+            Self::Drawer => None,
+            Self::FullPage => Some("finance/cash"),
+        }
+    }
+}
+
+pub fn bank_match_group_record_section(
+    section: Option<&str>,
+) -> Result<&'static str, FinanceError> {
+    match section {
+        None | Some("overview") => Ok("overview"),
+        _ => Err(FinanceError::NotFound),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankMatchGroupRecordData {
+    pub group: BankMatchGroup,
+    pub access: Access,
+    pub viewer_id: Option<String>,
+}
+
+impl BankMatchGroupRecordData {
+    pub fn can_read(&self) -> bool {
+        self.access.read
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.access.write
+    }
+
+    pub fn can_decide(&self, action: &str, viewer_id: Option<&str>) -> bool {
+        match action {
+            "confirm" | "reject" => {
+                self.access.approve
+                    && self.group.status == "proposed"
+                    && viewer_id.is_some_and(|viewer| viewer != self.group.proposed_by)
+            }
+            "reverse" => self.access.approve && self.group.status == "matched",
+            _ => false,
+        }
+    }
+}
+
+pub fn bank_match_group_record_of(
+    workspace: &BankAutomationWorkspace,
+    id: &str,
+) -> Result<BankMatchGroupRecordData, FinanceError> {
+    if !workspace.access.read {
+        return Err(FinanceError::Forbidden(
+            "Your role cannot view bank match data.".into(),
+        ));
+    }
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(FinanceError::Invalid(
+            "bank match group id is required".into(),
+        ));
+    }
+    let mut found = workspace.groups.iter().filter(|group| group.id == id);
+    let group = match (found.next(), found.next()) {
+        (None, _) => return Err(FinanceError::NotFound),
+        (Some(_), Some(_)) => {
+            return Err(FinanceError::Unavailable(
+                "duplicate bank match group record".into(),
+            ))
+        }
+        (Some(group), None) => group,
+    };
+    Ok(BankMatchGroupRecordData {
+        group: group.clone(),
+        access: workspace.access.clone(),
+        viewer_id: workspace.viewer_id.clone(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2855,6 +4231,23 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, FinanceError>> + Sen
 
 pub trait FinancePort: Send + Sync {
     fn list_invoices<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, InvoicePage>;
+    fn list_document_invoices<'a>(
+        &'a self,
+        kind: &'a str,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, DocumentInvoicePage> {
+        Box::pin(async move {
+            if !matches!(kind, "payable" | "receivable") {
+                return Err(FinanceError::Invalid(
+                    "choose payable or receivable documents".into(),
+                ));
+            }
+            let _ = cursor;
+            Err(FinanceError::Unavailable(
+                "document invoice list is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>>;
     fn list_journals<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, JournalPage>;
     fn get_journal<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Journal>>;
@@ -2863,6 +4256,33 @@ pub trait FinancePort: Send + Sync {
     }
     fn expense_access<'a>(&'a self) -> Fut<'a, Access> {
         Box::pin(async move { Ok(Access::none()) })
+    }
+    fn list_expenses<'a>(&'a self) -> Fut<'a, ExpensePage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn work_role_choices<'a>(&'a self, _company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "work role choices are not available on this connection".into(),
+            ))
+        })
+    }
+    fn select_work_role<'a>(
+        &'a self,
+        _company_id: &'a str,
+        _assignment_id: &'a str,
+        _assignment_version: i64,
+        _revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "work role selection is not available on this connection".into(),
+            ))
+        })
     }
     fn get_journal_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JournalDetail>> {
         let _ = id;
@@ -3141,6 +4561,17 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_supplier_batch_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<SupplierBatchDetail>> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "supplier batch detail is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
         let _ = id;
         Box::pin(async move {
@@ -3319,6 +4750,17 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_instrument_run_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, InstrumentRunDetailOutcome> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "instrument payment detail is not available on this connection".into(),
+            ))
+        })
+    }
     fn prepare_instrument<'a>(
         &'a self,
         input: &'a InstrumentPrepareInput,
@@ -3432,6 +4874,46 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_thai_document_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<ThaiDocumentDetail>> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "thai document detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_thai_tax_identity_workspace<'a>(
+        &'a self,
+    ) -> Fut<'a, ThaiTaxIdentityWorkspace> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "thai tax identities are not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_withholding_workspace<'a>(
+        &'a self,
+        payment_id: Option<&'a str>,
+    ) -> Fut<'a, WithholdingWorkspace> {
+        let _ = payment_id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "withholding workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_withholding_month_workspace<'a>(
+        &'a self,
+    ) -> Fut<'a, WithholdingMonthWorkspace> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "withholding month workspace is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_financial_report<'a>(
         &'a self,
         chart_id: Option<&'a str>,
@@ -3457,6 +4939,13 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "today team is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_today_waiting<'a>(&'a self) -> Fut<'a, TodayWaiting> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "today waiting is not available on this connection".into(),
             ))
         })
     }
@@ -3725,6 +5214,17 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_bank_match_group_record<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, BankMatchGroupRecordData> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "bank match group record is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_business_contract_workspace<'a>(
         &'a self,
     ) -> Fut<'a, BusinessContractWorkspace> {
@@ -3908,6 +5408,72 @@ pub trait FinancePort: Send + Sync {
             Err(FinanceError::Unavailable(
                 "book workspace is not available on this connection".into(),
             ))
+        })
+    }
+    fn get_book_record<'a>(&'a self, id: &'a str) -> Fut<'a, BookRecord> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "book record is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_statement_source_record<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, StatementSourceRecord> {
+        Box::pin(async move {
+            let id = id.trim();
+            if id.is_empty() {
+                return Err(FinanceError::Invalid(
+                    "statement source id is required".into(),
+                ));
+            }
+            let access = self.access().await?;
+            if !access.read {
+                return Err(FinanceError::Forbidden(
+                    "Your role cannot view statement source accounts.".into(),
+                ));
+            }
+            let charts = self.list_charts().await?;
+            let mut found: Option<StatementSourceRecord> = None;
+            let mut denied: Option<FinanceError> = None;
+            for chart in &charts {
+                if chart.status != "active" {
+                    continue;
+                }
+                let packages = match self.list_statement_packages(&chart.id).await {
+                    Ok(packages) => packages,
+                    Err(error @ FinanceError::Forbidden(_)) => {
+                        if denied.is_none() {
+                            denied = Some(error);
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                match statement_source_record_of(&packages, &chart.id, &access, id) {
+                    Ok(record) => {
+                        if found.is_some() {
+                            return Err(FinanceError::Unavailable(
+                                "duplicate statement source record".into(),
+                            ));
+                        }
+                        found = Some(record);
+                    }
+                    Err(FinanceError::NotFound) => continue,
+                    Err(error @ FinanceError::Forbidden(_)) => {
+                        if denied.is_none() {
+                            denied = Some(error);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            match found {
+                Some(record) => Ok(record),
+                None => Err(denied.unwrap_or(FinanceError::NotFound)),
+            }
         })
     }
     fn create_book_rule<'a>(
@@ -4164,6 +5730,43 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_consolidation_elimination_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, ConsolidationEliminationDetailOutcome> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "consolidation elimination detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_group_finance_workspace<'a>(&'a self) -> Fut<'a, GroupFinanceWorkspace> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group finance workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_group_edition_source_journal<'a>(
+        &'a self,
+        edition_id: &'a str,
+        journal_id: &'a str,
+    ) -> Fut<'a, GroupEditionSourceJournalOutcome> {
+        let _ = (edition_id, journal_id);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group edition source journal is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_group_editions<'a>(&'a self) -> Fut<'a, GroupEditionPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group editions are not available on this connection".into(),
+            ))
+        })
+    }
     fn get_year_closing_workspace<'a>(
         &'a self,
         chart_id: &'a str,
@@ -4354,6 +5957,28 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "asset policy workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_asset_policy_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, AssetPolicyDetailOutcome> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "asset policy detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_asset_policy_run_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, AssetPolicyRunDetailOutcome> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "asset policy run detail is not available on this connection".into(),
             ))
         })
     }
@@ -4631,6 +6256,116 @@ impl<T: Transport> HttpFinancePort<T> {
         .into_error())
     }
 
+    fn roles_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/assignments/active",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn role_headers(&self, company_id: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| {
+                !name.to_ascii_lowercase().starts_with("x-erpx-context-")
+                    && !name.to_ascii_lowercase().starts_with("x-erpx-workspace-")
+                    && !name.eq_ignore_ascii_case("x-erpx-requested-company")
+                    && !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("origin")
+            })
+            .collect();
+        out.push(("x-erpx-context-company".to_owned(), company_id.to_owned()));
+        out.push((
+            "x-erpx-requested-company".to_owned(),
+            company_id.to_owned(),
+        ));
+        out
+    }
+
+    fn role_origin(&self) -> Option<String> {
+        let (scheme, rest) = self.base.split_once("://")?;
+        if scheme.is_empty() {
+            return None;
+        }
+        let authority = rest.split('/').next()?;
+        if authority.is_empty() {
+            None
+        } else {
+            Some(format!("{scheme}://{authority}"))
+        }
+    }
+
+    fn role_stamp(&self) -> String {
+        ContextIdentity::stamp_with_user(&self.held_context(), self.context_user.as_deref())
+    }
+
+    fn role_reply(
+        &self,
+        stamp: &str,
+        reply: Result<TransportResponse, String>,
+    ) -> Result<TransportResponse, FinanceError> {
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                });
+            }
+        };
+        if !self.stamp_live(stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn check_role_company(&self, company_id: &str) -> Result<(), FinanceError> {
+        if self.slug.is_empty() {
+            return Err(FinanceError::Invalid("holding slug is required".into()));
+        }
+        if !work_role_id_ok(company_id) {
+            return Err(FinanceError::Invalid("company id is required".into()));
+        }
+        Ok(())
+    }
+
+    fn get_work_roles(&self, company_id: &str) -> Result<TransportResponse, FinanceError> {
+        self.check_role_company(company_id)?;
+        let stamp = self.role_stamp();
+        let reply = self
+            .transport
+            .get(&self.roles_url(), &self.role_headers(company_id));
+        self.role_reply(&stamp, reply)
+    }
+
+    fn post_work_role(
+        &self,
+        company_id: &str,
+        body: &str,
+    ) -> Result<TransportResponse, FinanceError> {
+        self.check_role_company(company_id)?;
+        let stamp = self.role_stamp();
+        let mut headers = self.role_headers(company_id);
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        if let Some(origin) = self.role_origin() {
+            headers.push(("origin".to_owned(), origin));
+        }
+        let reply = self.transport.post(&self.roles_url(), &headers, body);
+        self.role_reply(&stamp, reply)
+    }
+
     fn get_expenses(&self, suffix: &str) -> Result<TransportResponse, FinanceError> {
         if self.slug.is_empty() {
             return Err(FinanceError::Invalid("holding slug is required".into()));
@@ -4801,10 +6536,33 @@ impl<T: Transport> HttpFinancePort<T> {
         &self,
         cursor: Option<&str>,
     ) -> Result<(Vec<Value>, Option<String>, Access), FinanceError> {
-        let suffix = format!("/invoices{}", cursor_suffix(cursor));
+        self.invoice_rows_suffix(&format!("/invoices{}", cursor_suffix(cursor)))
+    }
+
+    fn invoice_rows_suffix(
+        &self,
+        suffix: &str,
+    ) -> Result<(Vec<Value>, Option<String>, Access), FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
         let reply = self.get(&suffix)?;
+        invoice_page_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
         let rows = rows_of(&data, "items", "invoice")?.clone();
+        for row in &rows {
+            match row.get("company_id") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(owner)) if !owner.is_empty() => {
+                    if company.as_deref().is_some_and(|want| want != owner.as_str()) {
+                        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+                    }
+                }
+                _ => {
+                    return Err(FinanceError::Unavailable("malformed invoice row".into()));
+                }
+            }
+        }
         let next = cursor_of(&data, "invoice")?;
         let access = access_of_body(&reply.body).unwrap_or_default();
         Ok((rows, next, access))
@@ -4819,6 +6577,10 @@ impl<T: Transport> HttpFinancePort<T> {
                     .ok_or_else(|| FinanceError::Unavailable("malformed invoice row".into()))
             })
             .collect::<Result<Vec<Invoice>, FinanceError>>()?;
+        let mut seen = std::collections::HashSet::new();
+        if items.iter().any(|item| !seen.insert(item.id.clone())) {
+            return Err(FinanceError::Unavailable("malformed invoice row".into()));
+        }
         Ok(InvoicePage {
             items,
             next_cursor: next,
@@ -4826,11 +6588,56 @@ impl<T: Transport> HttpFinancePort<T> {
         })
     }
 
+    fn document_invoice_page_data(
+        &self,
+        kind: &str,
+        cursor: Option<&str>,
+    ) -> Result<DocumentInvoicePage, FinanceError> {
+        if !matches!(kind, "payable" | "receivable") {
+            return Err(FinanceError::Invalid(
+                "choose payable or receivable documents".into(),
+            ));
+        }
+        let cursor_part = match cursor.filter(|value| !value.is_empty()) {
+            Some(value) => format!("&cursor={}", escape(value)),
+            None => String::new(),
+        };
+        let suffix = format!("/invoices?kind={kind}{cursor_part}");
+        let (rows, next, access) = self.invoice_rows_suffix(&suffix)?;
+        let malformed = || FinanceError::Unavailable("malformed document invoice row".into());
+        let items = rows
+            .iter()
+            .map(|row| document_invoice_of(row, kind).ok_or_else(malformed))
+            .collect::<Result<Vec<DocumentInvoice>, FinanceError>>()?;
+        let mut seen = std::collections::HashSet::new();
+        if items.iter().any(|item| !seen.insert(item.id.clone())) {
+            return Err(malformed());
+        }
+        Ok(DocumentInvoicePage {
+            items,
+            next_cursor: next,
+            access,
+        })
+    }
+
     fn journal_page(&self, cursor: Option<&str>) -> Result<JournalPage, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
         let suffix = format!("/journals{}", cursor_suffix(cursor));
         let reply = self.get(&suffix)?;
+        let access = scoped_access_of(
+            &reply.body,
+            company.as_deref(),
+            user.as_deref(),
+            "journal row",
+        )?;
         let data = data_of(&reply.body)?;
-        let items = rows_of(&data, "journals", "journal")?
+        let rows = rows_of(&data, "journals", "journal")?;
+        for row in rows {
+            row_company_scoped(row, company.as_deref(), "journal row")?;
+        }
+        let items = rows
             .iter()
             .map(|row| {
                 let total = req_minor(row, "debit")
@@ -4842,24 +6649,50 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok(JournalPage {
             items,
             next_cursor: cursor_of(&data, "journal")?,
-            access: access_of_body(&reply.body).unwrap_or_default(),
+            access,
         })
     }
 
     fn bank_page(&self, cursor: Option<&str>) -> Result<BankPage, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
         let suffix = match cursor.filter(|value| !value.is_empty()) {
             Some(value) => format!("/bank?view=unmatched&transactionCursor={}", escape(value)),
             None => "/bank?view=unmatched".to_owned(),
         };
         let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
         let data = data_of(&reply.body)?;
-        let items = rows_of(&data, "transactions", "bank transaction")?
-            .iter()
-            .map(|row| {
-                bank_txn_of(row)
-                    .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction".into()))
-            })
-            .collect::<Result<Vec<BankTransaction>, FinanceError>>()?;
+        let rows = rows_of(&data, "transactions", "bank transaction")?;
+        for row in rows {
+            match row.get("company_id") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(owner)) if !owner.is_empty() => {
+                    if company.as_deref().is_some_and(|wanted| wanted != owner) {
+                        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+                    }
+                }
+                _ => {
+                    return Err(FinanceError::Unavailable(
+                        "malformed bank transaction".into(),
+                    ))
+                }
+            }
+        }
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let txn = bank_txn_of(row)
+                .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction".into()))?;
+            if items.iter().any(|seen: &BankTransaction| seen.id == txn.id) {
+                return Err(FinanceError::Unavailable(
+                    "malformed bank transaction".into(),
+                ));
+            }
+            items.push(txn);
+        }
         let page = data
             .get("transactionPage")
             .filter(|value| !value.is_null())
@@ -4872,10 +6705,24 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn bank_match(&self, id: &str) -> Result<BankMatch, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "bank transaction id is required".into(),
+            ));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
         let suffix = format!("/bank?match={}", escape(id));
-        let reply = self.get(&suffix)?;
+        let Some(reply) = self.get_opt(&suffix, &["BANK_TRANSACTION_NOT_FOUND"])? else {
+            return Err(FinanceError::NotFound);
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
         let data = data_of(&reply.body)?;
-        let mut found = bank_match_of(&data, id)?;
+        let mut found = bank_match_of(&data, id, company.as_deref())?;
         found.access = access_of_body(&reply.body).unwrap_or_default();
         Ok(found)
     }
@@ -4884,17 +6731,27 @@ impl<T: Transport> HttpFinancePort<T> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("invoice id is required".into()));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
         let suffix = format!("/invoices/{}/workspace", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["INVOICE_NOT_FOUND"])? else {
             return Ok(None);
         };
+        let access = scoped_access_of(
+            &reply.body,
+            company.as_deref(),
+            user.as_deref(),
+            "invoice row",
+        )?;
         let data = data_of(&reply.body)?;
         let raw = data
             .get("invoice")
             .filter(|value| !value.is_null())
             .ok_or_else(|| FinanceError::Unavailable("malformed invoice row".into()))?;
+        row_company_scoped(raw, company.as_deref(), "invoice row")?;
         let mut detail = invoice_detail_of(raw, id)?;
-        detail.access = access_of_body(&reply.body).unwrap_or_default();
+        detail.access = access;
         Ok(Some(detail))
     }
 
@@ -4902,13 +6759,25 @@ impl<T: Transport> HttpFinancePort<T> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("journal id is required".into()));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
         let suffix = format!("/journals/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["JOURNAL_NOT_FOUND"])? else {
             return Ok(None);
         };
+        let access = scoped_access_of(
+            &reply.body,
+            company.as_deref(),
+            user.as_deref(),
+            "journal",
+        )?;
         let data = data_of(&reply.body)?;
+        if let Some(raw) = data.get("journal") {
+            row_company_scoped(raw, company.as_deref(), "journal")?;
+        }
         let mut detail = journal_detail_of(&data, id)?;
-        detail.access = access_of_body(&reply.body).unwrap_or_default();
+        detail.access = access;
         Ok(Some(detail))
     }
 
@@ -5114,6 +6983,32 @@ impl<T: Transport> HttpFinancePort<T> {
         })
     }
 
+    fn supplier_batch_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<SupplierBatchDetail>, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("supplier batch id is required".into()));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
+        let suffix = format!("/supplier-batches/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["BATCH_NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        supplier_batch_context_of(&reply.body, user.as_deref())?;
+        let data = data_of(&reply.body)?;
+        let mut detail = supplier_batch_detail_of(&data, id, company.as_deref())?;
+        detail.access = supplier_batch_access_of_body(&reply.body);
+        Ok(Some(detail))
+    }
+
     fn expense_access_data(&self) -> Result<Access, FinanceError> {
         if !self.expense_context_ready() {
             return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
@@ -5128,16 +7023,64 @@ impl<T: Transport> HttpFinancePort<T> {
         expense_access_of_body(&reply.body, company.as_deref())
     }
 
+    fn expense_page_data(&self) -> Result<ExpensePage, FinanceError> {
+        if !self.expense_context_ready() {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get_expenses("")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let access = expense_access_of_body(&reply.body, company.as_deref())?;
+        let data = data_of(&reply.body)?;
+        let rows = rows_of(&data, "expenses", "expense")?;
+        for row in rows {
+            match row.get("company_id") {
+                Some(Value::String(owner)) if !owner.is_empty() => {
+                    if company.as_deref() != Some(owner.as_str()) {
+                        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+                    }
+                }
+                _ => {
+                    return Err(FinanceError::Unavailable("malformed expense row".into()));
+                }
+            }
+        }
+        let items = rows
+            .iter()
+            .map(|row| {
+                expense_row_of(row)
+                    .ok_or_else(|| FinanceError::Unavailable("malformed expense row".into()))
+            })
+            .collect::<Result<Vec<ExpenseRow>, FinanceError>>()?;
+        let mut seen = std::collections::HashSet::new();
+        if items.iter().any(|item| !seen.insert(item.id.clone())) {
+            return Err(FinanceError::Unavailable("malformed expense row".into()));
+        }
+        Ok(ExpensePage { items, access })
+    }
+
     fn payment_by_id(&self, id: &str) -> Result<Option<PaymentDetail>, FinanceError> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("payment id is required".into()));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let suffix = format!("/payments/{}/workspace", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["PAYMENT_NOT_FOUND"])? else {
             return Ok(None);
         };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        payment_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
-        let mut detail = payment_detail_of(&data, id)?;
+        let mut detail = payment_detail_of(&data, id, company.as_deref())?;
         detail.access = access_of_body(&reply.body).unwrap_or_default();
         detail.current_user_id = context_user_id(&reply.body);
         Ok(Some(detail))
@@ -5211,16 +7154,21 @@ impl<T: Transport> HttpFinancePort<T> {
             ("content-type".to_owned(), "application/json".to_owned()),
             ("idempotency-key".to_owned(), key.to_owned()),
         ];
+        let unknown = |error: FinanceError| match error {
+            FinanceError::Unavailable(message) => FinanceError::Unavailable(format!(
+                "{message}; expense create outcome unknown; retry with the same idempotency key"
+            )),
+            other => other,
+        };
         let reply = match self.post_expenses("", &body, &extra) {
             Ok(reply) => reply,
-            Err(FinanceError::Unavailable(message)) => {
-                return Err(FinanceError::Unavailable(format!(
-                    "{message}; expense create outcome unknown; retry with the same idempotency key"
-                )));
-            }
-            Err(error) => return Err(error),
+            Err(error) => return Err(unknown(error)),
         };
-        created_expense_of(&data_of(&reply.body)?)
+        created_expense_of(
+            &data_of(&reply.body).map_err(|error| unknown(error))?,
+            key,
+        )
+        .map_err(|error| unknown(error))
     }
 
     fn fixed_asset_page(&self) -> Result<FixedAssetPage, FinanceError> {
@@ -5432,6 +7380,27 @@ impl<T: Transport> HttpFinancePort<T> {
         )
     }
 
+    fn instrument_detail_source(&self) -> Result<Option<InstrumentWorkspace>, FinanceError> {
+        match self.instrument_workspace_data() {
+            Ok(workspace) => Ok(Some(workspace)),
+            Err(FinanceError::Forbidden(_) | FinanceError::Unauthorized) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn instrument_run_detail(&self, id: &str) -> Result<InstrumentRunDetailOutcome, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "instrument payment id is required".into(),
+            ));
+        }
+        match self.instrument_detail_source()? {
+            Some(workspace) => instrument_run_detail_of(&workspace, id),
+            None => Ok(InstrumentRunDetailOutcome::Denied),
+        }
+    }
+
     fn instrument_post(
         &self,
         suffix: &str,
@@ -5573,7 +7542,15 @@ impl<T: Transport> HttpFinancePort<T> {
             suffix.push('?');
             suffix.push_str(&query.join("&"));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        financial_report_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
         financial_report_of(&data, access_of_body(&reply.body).unwrap_or_default())
     }
@@ -5584,7 +7561,7 @@ impl<T: Transport> HttpFinancePort<T> {
         today_of(&data)
     }
 
-    fn today_team_data(&self) -> Result<TodayTeam, FinanceError> {
+    fn today_work_reply(&self) -> Result<(String, Option<String>), FinanceError> {
         let held = self.held_context();
         let company = held.as_ref().map(|context| context.company().to_owned());
         let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
@@ -5592,13 +7569,31 @@ impl<T: Transport> HttpFinancePort<T> {
         if !self.stamp_live(&stamp) {
             return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
         }
-        today_team_of(&reply.body, company.as_deref())
+        Ok((reply.body, company))
+    }
+
+    fn today_team_data(&self) -> Result<TodayTeam, FinanceError> {
+        let (body, company) = self.today_work_reply()?;
+        today_team_of(&body, company.as_deref())
+    }
+
+    fn today_waiting_data(&self) -> Result<TodayWaiting, FinanceError> {
+        let (body, company) = self.today_work_reply()?;
+        today_waiting_of(&body, company.as_deref())
     }
 
     fn statement_packages_data(
         &self,
         chart_id: &str,
     ) -> Result<Vec<StatementPackage>, FinanceError> {
+        Ok(self.statement_packages_reply(chart_id, Access::none())?.0)
+    }
+
+    fn statement_packages_reply(
+        &self,
+        chart_id: &str,
+        fallback: Access,
+    ) -> Result<(Vec<StatementPackage>, Access, String), FinanceError> {
         let chart_id = chart_id.trim();
         if chart_id.is_empty() {
             return Err(FinanceError::Invalid("chart is required".into()));
@@ -5606,7 +7601,82 @@ impl<T: Transport> HttpFinancePort<T> {
         let suffix = format!("/statement-packages?chartId={}", escape(chart_id));
         let reply = self.get(&suffix)?;
         let data = data_of(&reply.body)?;
-        statement_packages_of(&data)
+        let packages = statement_packages_of(&data)?;
+        let access = access_of_body(&reply.body).unwrap_or(fallback);
+        Ok((packages, access, reply.body))
+    }
+
+    fn statement_source_record(&self, id: &str) -> Result<StatementSourceRecord, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "statement source id is required".into(),
+            ));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        if company.is_none() {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
+        let reply = self.get("/charts")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        statement_context_of(&reply.body, company.as_deref(), user.as_deref())?;
+        let fallback = access_of_body(&reply.body).unwrap_or_default();
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing chart list".into()))?;
+        let mut found: Option<StatementSourceRecord> = None;
+        let mut denied: Option<FinanceError> = None;
+        for row in rows {
+            let chart = chart_of(row)
+                .ok_or_else(|| FinanceError::Unavailable("malformed chart row".into()))?;
+            if chart.status != "active" {
+                continue;
+            }
+            let (packages, access, body) = match self.statement_packages_reply(&chart.id, fallback.clone()) {
+                Ok(reply) => reply,
+                Err(error @ FinanceError::Forbidden(_)) => {
+                    if denied.is_none() {
+                        denied = Some(error);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if !self.stamp_live(&stamp) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+            statement_context_of(&body, company.as_deref(), user.as_deref())?;
+            match statement_source_record_of(&packages, &chart.id, &access, id) {
+                Ok(record) => {
+                    if found.is_some() {
+                        return Err(FinanceError::Unavailable(
+                            "duplicate statement source record".into(),
+                        ));
+                    }
+                    found = Some(record);
+                }
+                Err(FinanceError::NotFound) => continue,
+                Err(error @ FinanceError::Forbidden(_)) => {
+                    if denied.is_none() {
+                        denied = Some(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        match found {
+            Some(record) => Ok(record),
+            None => Err(denied.unwrap_or(FinanceError::NotFound)),
+        }
     }
 
     fn tax_workspace_data(
@@ -5630,7 +7700,15 @@ impl<T: Transport> HttpFinancePort<T> {
             suffix.push('?');
             suffix.push_str(&query.join("&"));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
         tax_workspace_of(
             &data,
@@ -5649,10 +7727,21 @@ impl<T: Transport> HttpFinancePort<T> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("tax entry id is required".into()));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let suffix = format!("/tax-entries/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["TAX_ENTRY_NOT_FOUND"])? else {
+            if !self.stamp_live(&stamp) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
             return Ok(None);
         };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         Ok(Some(tax_entry_detail_of(
             &data_of(&reply.body)?,
             id,
@@ -5669,10 +7758,21 @@ impl<T: Transport> HttpFinancePort<T> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("tax correction id is required".into()));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let suffix = format!("/vat-corrections/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["VAT_CORRECTION_NOT_FOUND"])? else {
+            if !self.stamp_live(&stamp) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
             return Ok(None);
         };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         Ok(Some(tax_correction_detail_of(
             &data_of(&reply.body)?,
             id,
@@ -5689,16 +7789,122 @@ impl<T: Transport> HttpFinancePort<T> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("tax package id is required".into()));
         }
-        let suffix = format!("/vat-packages/{}/entries", escape(id));
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
+        let suffix = format!("/vat-packages/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["VAT_PACKAGE_NOT_FOUND"])? else {
+            if !self.stamp_live(&stamp) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
             return Ok(None);
         };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         Ok(Some(tax_package_detail_of(
             &data_of(&reply.body)?,
             id,
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
         )?))
+    }
+
+    fn thai_document_detail(
+        &self,
+        id: &str,
+    ) -> Result<Option<ThaiDocumentDetail>, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("thai document id is required".into()));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let suffix = format!("/thai-documents/{}", escape(id));
+        let Some(reply) = self.get_opt(&suffix, &["THAI_DOCUMENT_NOT_FOUND"])? else {
+            if !self.stamp_live(&stamp) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+            return Ok(None);
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), self.context_user.as_deref())?;
+        Ok(Some(thai_document_detail_of(
+            &data_of(&reply.body)?,
+            id,
+            company.as_deref(),
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+        )?))
+    }
+
+    fn thai_tax_identity_workspace(
+        &self,
+    ) -> Result<ThaiTaxIdentityWorkspace, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get("/tax-identities")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), self.context_user.as_deref())?;
+        thai_tax_identity_workspace_of(
+            &data_of(&reply.body)?,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+            company.as_deref(),
+        )
+    }
+
+    fn withholding_workspace(
+        &self,
+        payment_id: Option<&str>,
+    ) -> Result<WithholdingWorkspace, FinanceError> {
+        let payment_id = payment_id.map(str::trim).filter(|value| !value.is_empty());
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let suffix = match payment_id {
+            Some(payment) => format!("/withholding?paymentId={}", escape(payment)),
+            None => "/withholding".to_owned(),
+        };
+        let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), self.context_user.as_deref())?;
+        withholding_workspace_of(
+            &data_of(&reply.body)?,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+            company.as_deref(),
+            payment_id,
+        )
+    }
+
+    fn withholding_month_workspace(
+        &self,
+    ) -> Result<WithholdingMonthWorkspace, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get("/withholding-months")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        tax_context_of(&reply.body, company.as_deref(), self.context_user.as_deref())?;
+        withholding_month_workspace_of(
+            &data_of(&reply.body)?,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+            company.as_deref(),
+        )
     }
 
     fn tax_post(
@@ -5881,6 +8087,10 @@ impl<T: Transport> HttpFinancePort<T> {
         invoice_cursor: Option<&str>,
         case_cursor: Option<&str>,
     ) -> Result<CollectionWorkspace, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let mut query: Vec<String> = Vec::new();
         if let Some(value) = as_of {
             query.push(format!("asOf={}", escape(value)));
@@ -5897,11 +8107,17 @@ impl<T: Transport> HttpFinancePort<T> {
             format!("/collection-cases?{}", query.join("&"))
         };
         let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        collection_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
         collection_workspace_of(
             &data,
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
+            as_of,
+            company.as_deref(),
         )
     }
 
@@ -5918,7 +8134,18 @@ impl<T: Transport> HttpFinancePort<T> {
         if let Some(value) = as_of {
             suffix.push_str(&format!("&asOf={}", escape(value)));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
         let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        cash_forecast_context_of(
+            &reply.body,
+            company.as_deref(),
+            self.context_user.as_deref(),
+        )?;
         let data = data_of(&reply.body)?;
         cash_forecast_of(
             &data,
@@ -6077,13 +8304,59 @@ impl<T: Transport> HttpFinancePort<T> {
         decided_bank_match_group_of(&data_of(&reply.body)?, id, expected_version, action)
     }
 
+    fn bank_match_group_record(
+        &self,
+        id: &str,
+    ) -> Result<BankMatchGroupRecordData, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "bank match group id is required".into(),
+            ));
+        }
+        let mut cursor: Option<String> = None;
+        let mut seen: Vec<String> = Vec::new();
+        loop {
+            let workspace = self.bank_automation_workspace_data(
+                None,
+                None,
+                None,
+                None,
+                None,
+                cursor.as_deref(),
+            )?;
+            match bank_match_group_record_of(&workspace, id) {
+                Ok(record) => return Ok(record),
+                Err(FinanceError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+            let Some(next) = workspace.group_page.next_cursor else {
+                return Err(FinanceError::NotFound);
+            };
+            if seen.contains(&next) {
+                return Err(FinanceError::Unavailable(
+                    "bank match group pagination did not advance".into(),
+                ));
+            }
+            seen.push(next.clone());
+            cursor = Some(next);
+        }
+    }
+
     fn business_contract_workspace_data(&self) -> Result<BusinessContractWorkspace, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
         let reply = self.get("/business-contracts")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
         let data = data_of(&reply.body)?;
         business_contract_workspace_of(
             &data,
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
+            company.as_deref(),
         )
     }
 
@@ -6156,13 +8429,28 @@ impl<T: Transport> HttpFinancePort<T> {
         push(&mut query, "currency", &filters.currency);
         push(&mut query, "queue", &filters.queue);
         push(&mut query, "cursor", &filters.cursor);
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
         let suffix = format!("/sales/invoices?{}", query.join("&"));
         let reply = self.get(&suffix)?;
+        let access = scoped_access_of(
+            &reply.body,
+            company.as_deref(),
+            user.as_deref(),
+            "sales invoice list",
+        )?;
         let data = data_of(&reply.body)?;
-        sales_invoice_list_of(
-            &data,
-            access_of_body(&reply.body).unwrap_or_default(),
-        )
+        if let Some(rows) = data
+            .get("page")
+            .and_then(|page| page.get("items"))
+            .and_then(Value::as_array)
+        {
+            for row in rows {
+                row_company_scoped(row, company.as_deref(), "sales invoice list")?;
+            }
+        }
+        sales_invoice_list_of(&data, access)
     }
 
     fn create_sales_invoice_record(
@@ -6176,10 +8464,19 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn sales_defaults_workspace_data(&self) -> Result<SalesDefaultsWorkspaceData, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let reply = self.get("/sales/defaults")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        sales_defaults_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
         sales_defaults_workspace_of(
             &data,
+            company.as_deref(),
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
         )
@@ -6193,7 +8490,10 @@ impl<T: Transport> HttpFinancePort<T> {
         let body = sales_defaults_prepare_body(input).map_err(FinanceError::Invalid)?;
         let reply = self.tax_post("/sales/defaults", &body, key)?;
         let outcome = sales_defaults_outcome_of(&data_of(&reply.body)?)?;
-        if outcome.status != "draft" || outcome.version != 1 {
+        if outcome.id != format!("sales-defaults-{key}")
+            || outcome.status != "draft"
+            || outcome.version != 1
+        {
             return Err(FinanceError::Unavailable("malformed prepared sales defaults".into()));
         }
         Ok(outcome)
@@ -6328,7 +8628,21 @@ impl<T: Transport> HttpFinancePort<T> {
     fn book_workspace(&self) -> Result<BookWorkspace, FinanceError> {
         let reply = self.get("/book-mappings")?;
         let data = data_of(&reply.body)?;
-        book_workspace_of(&data, access_of_body(&reply.body).unwrap_or_default())
+        book_workspace_of(
+            &data,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+        )
+    }
+
+    fn book_record(&self, id: &str) -> Result<BookRecord, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("book rule id is required".into()));
+        }
+        let company = self.held_context().map(|context| context.company().to_owned());
+        let workspace = self.book_workspace()?;
+        book_record_of(&workspace, id, company.as_deref())
     }
 
     fn create_book(
@@ -6395,11 +8709,28 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn due_page(&self) -> Result<DueDraftPage, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
         let reply = self.get("/due-drafts")?;
+        invoice_page_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
         let rows = data
             .as_array()
             .ok_or_else(|| FinanceError::Unavailable("missing due draft list".into()))?;
+        for row in rows {
+            match row.get("company_id") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(owner)) if !owner.is_empty() => {
+                    if company.as_deref().is_some_and(|want| want != owner.as_str()) {
+                        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+                    }
+                }
+                _ => {
+                    return Err(FinanceError::Unavailable("malformed due draft row".into()));
+                }
+            }
+        }
         let items = rows
             .iter()
             .map(|row| {
@@ -6558,13 +8889,23 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn accrual_workspace(&self) -> Result<AccrualWorkspace, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
         let reply = self.get("/accrual-schedules")?;
+        let access = scoped_access_of(
+            &reply.body,
+            company.as_deref(),
+            user.as_deref(),
+            "accrual workspace",
+        )?;
         let data = data_of(&reply.body)?;
-        accrual_workspace_of(
-            &data,
-            access_of_body(&reply.body).unwrap_or_default(),
-            context_user_id(&reply.body),
-        )
+        if let Some(rows) = data.get("schedules").and_then(Value::as_array) {
+            for row in rows {
+                row_company_scoped(row, company.as_deref(), "accrual workspace")?;
+            }
+        }
+        accrual_workspace_of(&data, access, context_user_id(&reply.body))
     }
 
     fn create_accrual(
@@ -6683,7 +9024,7 @@ impl<T: Transport> HttpFinancePort<T> {
             ));
         }
         match self.accrual_detail_source()? {
-            Some(workspace) => Ok(accrual_schedule_detail_of(&workspace, id)),
+            Some(workspace) => accrual_schedule_detail_of(&workspace, id),
             None => Ok(AccrualScheduleDetailOutcome::Denied),
         }
     }
@@ -6694,9 +9035,183 @@ impl<T: Transport> HttpFinancePort<T> {
             return Err(FinanceError::Invalid("accrual run id is required".into()));
         }
         match self.accrual_detail_source()? {
-            Some(workspace) => Ok(accrual_run_detail_of(&workspace, id)),
+            Some(workspace) => accrual_run_detail_of(&workspace, id),
             None => Ok(AccrualRunDetailOutcome::Denied),
         }
+    }
+
+    fn consolidation_workspace(&self) -> Result<ConsolidationWorkspace, FinanceError> {
+        Ok(self.consolidation_workspace_reply()?.0)
+    }
+
+    fn consolidation_workspace_reply(
+        &self,
+    ) -> Result<(ConsolidationWorkspace, String), FinanceError> {
+        let reply = self.get("/consolidation-runs")?;
+        let data = data_of(&reply.body)?;
+        let mut access = access_of_body(&reply.body).unwrap_or_default();
+        let flag = |key: &str| data.get(key).and_then(Value::as_bool);
+        match (flag("canWrite"), flag("canApprove")) {
+            (Some(write), Some(approve)) => {
+                access.write = write;
+                access.approve = approve;
+            }
+            _ => {
+                return Err(FinanceError::Unavailable(
+                    "malformed consolidation workspace".into(),
+                ));
+            }
+        }
+        let workspace =
+            consolidation_workspace_of(&data, access, context_user_id(&reply.body))?;
+        Ok((workspace, reply.body))
+    }
+
+    fn group_finance_workspace_data(&self) -> Result<GroupFinanceWorkspace, FinanceError> {
+        let malformed = || FinanceError::Unavailable("malformed group finance workspace".into());
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
+        let (consolidation, consolidation_body) = self.consolidation_workspace_reply()?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        financial_report_context_of(
+            &consolidation_body,
+            company.as_deref(),
+            user.as_deref(),
+        )?;
+        let mut holding_id: Option<&str> = None;
+        for run in &consolidation.runs {
+            match holding_id {
+                None => holding_id = Some(run.holding_id.as_str()),
+                Some(seen) if seen == run.holding_id => {}
+                Some(_) => return Err(malformed()),
+            }
+        }
+        let reply = self.get("/intercompany")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        financial_report_context_of(&reply.body, company.as_deref(), user.as_deref())?;
+        let data = data_of(&reply.body)?;
+        let claimed_company = data
+            .get("companyId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        if company.as_deref() != Some(claimed_company) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let flag = |key: &str| data.get(key).and_then(Value::as_bool);
+        let (Some(intercompany_write), Some(intercompany_approve)) =
+            (flag("canWrite"), flag("canApprove"))
+        else {
+            return Err(malformed());
+        };
+        if intercompany_write != consolidation.access.write
+            || intercompany_approve != consolidation.access.approve
+        {
+            return Err(malformed());
+        }
+        let intercompany =
+            intercompany_workspace_of(&data, access_of_body(&reply.body).unwrap_or_default())?;
+        let mut access = consolidation.access.clone();
+        access.read = access.read && intercompany.access.read;
+        access.pay = intercompany.access.pay;
+        access.role = access.role.or(intercompany.access.role);
+        Ok(GroupFinanceWorkspace {
+            runs: consolidation.runs,
+            eliminations: consolidation.eliminations,
+            accounts: consolidation.accounts,
+            transactions: intercompany.transactions,
+            entities: intercompany.entities,
+            available_companies: intercompany.available_companies,
+            status_counts: intercompany.status_counts,
+            access,
+            current_user_id: consolidation.current_user_id,
+        })
+    }
+
+    fn consolidation_detail_source(&self) -> Result<Option<ConsolidationWorkspace>, FinanceError> {
+        match self.consolidation_workspace() {
+            Ok(workspace) => Ok(Some(workspace)),
+            Err(FinanceError::Forbidden(_) | FinanceError::Unauthorized) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn consolidation_elimination_detail(
+        &self,
+        id: &str,
+    ) -> Result<ConsolidationEliminationDetailOutcome, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "consolidation elimination id is required".into(),
+            ));
+        }
+        match self.consolidation_detail_source()? {
+            Some(workspace) => consolidation_elimination_detail_of(&workspace, id),
+            None => Ok(ConsolidationEliminationDetailOutcome::Denied),
+        }
+    }
+
+    fn group_edition_source_journal(
+        &self,
+        edition_id: &str,
+        journal_id: &str,
+    ) -> Result<GroupEditionSourceJournalOutcome, FinanceError> {
+        let edition_id = edition_id.trim();
+        let journal_id = journal_id.trim();
+        if edition_id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "group edition id is required".into(),
+            ));
+        }
+        if journal_id.is_empty() {
+            return Err(FinanceError::Invalid("source journal id is required".into()));
+        }
+        let stamp =
+            ContextIdentity::stamp_with_user(&self.held_context(), self.context_user.as_deref());
+        let reply = match self.get("/group-editions") {
+            Ok(reply) => reply,
+            Err(FinanceError::Forbidden(_) | FinanceError::Unauthorized) => {
+                return Ok(GroupEditionSourceJournalOutcome::Denied);
+            }
+            Err(error) => return Err(error),
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let data = data_of(&reply.body)?;
+        group_edition_source_journal_of(
+            &data,
+            edition_id,
+            journal_id,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+        )
+    }
+
+    fn group_editions_page(&self) -> Result<GroupEditionPage, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get("/group-editions")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if company.as_deref().is_none_or(|value| value.is_empty()) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let data = data_of(&reply.body)?;
+        group_edition_page_of(
+            &data,
+            company.as_deref(),
+            access_of_body(&reply.body).unwrap_or_default(),
+        )
     }
 
     fn year_workspace(&self, chart_id: &str) -> Result<YearClosingWorkspace, FinanceError> {
@@ -6762,16 +9277,31 @@ impl<T: Transport> HttpFinancePort<T> {
 
     fn profile_workspace_load(&self) -> Result<AccountingProfileWorkspace, FinanceError> {
         let malformed = || FinanceError::Unavailable("malformed accounting profile workspace".into());
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
         let profiles_reply = self.get("/accounting-profiles")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        invoice_page_context_of(&profiles_reply.body, company.as_deref(), user.as_deref())?;
         let profiles_data = data_of(&profiles_reply.body)?;
         let profile_rows = profiles_data
             .as_array()
             .ok_or_else(|| FinanceError::Unavailable("missing accounting profile list".into()))?;
+        for row in profile_rows {
+            row_company_scoped(row, company.as_deref(), "accounting profile row")?;
+        }
         let profiles = profile_rows
             .iter()
             .map(|row| accounting_profile_of(row).ok_or_else(malformed))
             .collect::<Result<Vec<AccountingProfile>, FinanceError>>()?;
         let charts_reply = self.get("/charts")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        invoice_page_context_of(&charts_reply.body, company.as_deref(), user.as_deref())?;
         let charts_data = data_of(&charts_reply.body)?;
         let chart_rows = charts_data
             .as_array()
@@ -7005,14 +9535,21 @@ impl<T: Transport> HttpFinancePort<T> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("calculation run id is required".into()));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
         let suffix = format!("/calculation-runs/{}", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["CALCULATION_NOT_FOUND"])? else {
             return Ok(None);
         };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
         let data = data_of(&reply.body)?;
         Ok(Some(calc_detail_of(
             &data,
             id,
+            company.as_deref(),
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
         )?))
@@ -7054,6 +9591,43 @@ impl<T: Transport> HttpFinancePort<T> {
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
         )
+    }
+
+    fn asset_detail_source(&self) -> Result<Option<AssetPolicyWorkspace>, FinanceError> {
+        match self.asset_workspace_load() {
+            Ok(workspace) => Ok(Some(workspace)),
+            Err(FinanceError::Forbidden(_) | FinanceError::Unauthorized) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn asset_policy_detail(
+        &self,
+        id: &str,
+    ) -> Result<AssetPolicyDetailOutcome, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "asset policy id is required".into(),
+            ));
+        }
+        match self.asset_detail_source()? {
+            Some(workspace) => asset_policy_detail_of(&workspace, id),
+            None => Ok(AssetPolicyDetailOutcome::Denied),
+        }
+    }
+
+    fn asset_run_detail(&self, id: &str) -> Result<AssetPolicyRunDetailOutcome, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "asset policy run id is required".into(),
+            ));
+        }
+        match self.asset_detail_source()? {
+            Some(workspace) => asset_run_detail_of(&workspace, id),
+            None => Ok(AssetPolicyRunDetailOutcome::Denied),
+        }
     }
 
     fn asset_prepare_call(
@@ -7223,6 +9797,32 @@ fn opt_str(row: &Value, key: &str) -> Option<String> {
         Some(Value::String(value)) => Some(value.clone()),
         Some(_) => None,
     }
+}
+
+fn document_invoice_of(row: &Value, kind: &str) -> Option<DocumentInvoice> {
+    let row_kind = req_text(row, "kind")?;
+    if row_kind != kind {
+        return None;
+    }
+    let due_date = opt_text(row, "due_date")?;
+    if due_date.as_deref().is_some_and(|value| !valid_date(value)) {
+        return None;
+    }
+    let outstanding_minor = match row.get("outstanding_minor") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(req_minor(row, "outstanding_minor").filter(|value| *value >= 0)?),
+    };
+    Some(DocumentInvoice {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        number: req_text(row, "invoice_number")?,
+        counterparty: req_text(row, "party_name")?,
+        kind: row_kind,
+        state: req_text(row, "status").filter(|value| !value.is_empty())?,
+        due_date,
+        total_minor: req_minor(row, "total_minor")?,
+        outstanding_minor,
+        currency: req_text(row, "currency")?,
+    })
 }
 
 fn invoice_of(row: &Value) -> Option<Invoice> {
@@ -7398,6 +9998,107 @@ fn invoice_detail_of(row: &Value, id: &str) -> Result<InvoiceDetail, FinanceErro
         source_type: opt_str(row, "source_type").ok_or_else(malformed)?,
         access: Access::none(),
     })
+}
+
+fn invoice_page_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed invoice page".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = match root.get("context") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(value) => value,
+    };
+    if !context.is_object() {
+        return Err(malformed());
+    }
+    match context.get("companyId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(claimed)) if !claimed.is_empty() => {
+            if company.is_some_and(|want| want != claimed.as_str()) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    match context.get("userId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(claimed)) if !claimed.is_empty() => {
+            if user.is_some_and(|want| want != claimed.as_str()) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    Ok(())
+}
+
+fn scoped_access_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+    label: &str,
+) -> Result<Access, FinanceError> {
+    let malformed = || FinanceError::Unavailable(format!("malformed {label}"));
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = match root.get("context") {
+        None | Some(Value::Null) => return Ok(Access::none()),
+        Some(value) => value,
+    };
+    if !context.is_object() {
+        return Err(malformed());
+    }
+    match context.get("companyId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(claimed)) if !claimed.is_empty() => {
+            if company.is_some_and(|want| want != claimed.as_str()) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    match context.get("userId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(claimed)) if !claimed.is_empty() => {
+            if user.is_some_and(|want| want != claimed.as_str()) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    match context.get("permissions") {
+        Some(Value::Array(_)) => {
+            access_of_body(body).ok_or_else(malformed)
+        }
+        Some(_) => Err(malformed()),
+        None => {
+            if company.is_some() || user.is_some() {
+                Err(malformed())
+            } else {
+                Ok(Access::none())
+            }
+        }
+    }
+}
+
+fn row_company_scoped(
+    row: &Value,
+    company: Option<&str>,
+    label: &str,
+) -> Result<(), FinanceError> {
+    match row.get("company_id") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(owner)) if !owner.is_empty() => {
+            if company.is_some_and(|want| want != owner.as_str()) {
+                Err(FinanceError::Unavailable(STALE_SCOPE.into()))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Err(FinanceError::Unavailable(format!("malformed {label}"))),
+    }
 }
 
 fn voided_of(data: &Value, id: &str) -> Result<Voided, FinanceError> {
@@ -7801,20 +10502,30 @@ fn payment_candidate_of(row: &Value) -> Result<PaymentCandidate, FinanceError> {
     })
 }
 
-fn bank_match_of(data: &Value, id: &str) -> Result<BankMatch, FinanceError> {
+fn bank_match_of(data: &Value, id: &str, company: Option<&str>) -> Result<BankMatch, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed bank match".into());
     let raw = data
         .get("selectedTransaction")
         .filter(|v| !v.is_null())
         .ok_or_else(malformed)?;
+    match raw.get("company_id") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(owner)) if !owner.is_empty() => {
+            if company.is_some_and(|wanted| wanted != owner) {
+                return Err(malformed());
+            }
+        }
+        _ => return Err(malformed()),
+    }
     let selected = bank_txn_of(raw).ok_or_else(malformed)?;
     if selected.id != id {
         return Err(malformed());
     }
-    let payments = rows_of(data, "payments", "payment candidate")?
-        .iter()
-        .map(payment_candidate_of)
-        .collect::<Result<Vec<PaymentCandidate>, FinanceError>>()?;
+    let mut payments = Vec::new();
+    for row in rows_of(data, "payments", "payment candidate")? {
+        row_company_scoped(row, company, "payment candidate")?;
+        payments.push(payment_candidate_of(row)?);
+    }
     Ok(BankMatch {
         selected,
         payments,
@@ -7958,6 +10669,81 @@ fn supplier_batches_of(
     Ok(out)
 }
 
+fn supplier_batch_instruction_of(row: &Value) -> Option<SupplierBatchInstruction> {
+    Some(SupplierBatchInstruction {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        batch_id: req_text(row, "batch_id").filter(|value| !value.is_empty())?,
+        invoice_id: req_text(row, "invoice_id").filter(|value| !value.is_empty())?,
+        invoice_number: opt_str(row, "invoice_number")?,
+        amount_minor: req_minor(row, "amount_minor").filter(|value| *value > 0)?,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        status: req_text(row, "status").filter(|value| {
+            matches!(
+                value.as_str(),
+                "reserved" | "exported" | "unknown" | "failed" | "confirmed" | "cancelled"
+            )
+        })?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn supplier_batch_detail_of(
+    data: &Value,
+    id: &str,
+    company: Option<&str>,
+) -> Result<SupplierBatchDetail, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed supplier batch workspace".into());
+    let raw = data
+        .get("batch")
+        .filter(|value| !value.is_null())
+        .ok_or_else(malformed)?;
+    let batch = supplier_batch_of(raw).ok_or_else(malformed)?;
+    if batch.id != id {
+        return Err(malformed());
+    }
+    if company != Some(batch.company_id.as_str()) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    let rows = rows_of(data, "items", "supplier batch instruction")?;
+    if rows.len() > 200 {
+        return Err(malformed());
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = supplier_batch_instruction_of(row).ok_or_else(malformed)?;
+        if item.batch_id != id {
+            return Err(malformed());
+        }
+        if items.iter().any(|seen: &SupplierBatchInstruction| seen.id == item.id) {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(SupplierBatchDetail {
+        batch,
+        items,
+        access: Access::none(),
+    })
+}
+
+fn supplier_batch_context_of(body: &str, user: Option<&str>) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed supplier batch workspace".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "userId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if let Some(user) = user {
+        if user != claimed {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    Ok(())
+}
+
 fn allocation_of(row: &Value) -> Option<PaymentAllocation> {
     Some(PaymentAllocation {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
@@ -7969,7 +10755,34 @@ fn allocation_of(row: &Value) -> Option<PaymentAllocation> {
     })
 }
 
-fn payment_detail_of(data: &Value, id: &str) -> Result<PaymentDetail, FinanceError> {
+fn payment_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed payment workspace".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "companyId").ok_or_else(malformed)?;
+    if company != Some(claimed) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    if let Some(user) = user {
+        if text_of(context, "userId") != Some(user) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    Ok(())
+}
+
+fn payment_detail_of(
+    data: &Value,
+    id: &str,
+    company: Option<&str>,
+) -> Result<PaymentDetail, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed payment workspace".into());
     let raw = data
         .get("payment")
@@ -7978,6 +10791,12 @@ fn payment_detail_of(data: &Value, id: &str) -> Result<PaymentDetail, FinanceErr
     let payment = payment_of(raw).ok_or_else(malformed)?;
     if payment.id != id {
         return Err(malformed());
+    }
+    let owner = req_text(raw, "company_id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if company != Some(owner.as_str()) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
     }
     let withheld_minor = match raw.get("withheld_minor") {
         None | Some(Value::Null) => 0,
@@ -8335,7 +11154,7 @@ pub fn expense_create_body(input: &ExpenseCreateInput) -> Result<String, String>
     Ok(body.to_string())
 }
 
-fn created_expense_of(data: &Value) -> Result<CreatedExpense, FinanceError> {
+fn created_expense_of(data: &Value, key: &str) -> Result<CreatedExpense, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed created expense".into());
     let stage = opt_present_text(data, "stage").map_err(|_| malformed())?;
     if stage.as_deref().is_some_and(|value| value != "draft") {
@@ -8350,10 +11169,10 @@ fn created_expense_of(data: &Value) -> Result<CreatedExpense, FinanceError> {
             .ok_or_else(malformed)?,
         stage,
         version: req_minor(data, "version")
-            .filter(|value| *value >= 1)
+            .filter(|value| *value == 1)
             .ok_or_else(malformed)?,
     };
-    if created.status != "draft" {
+    if created.status != "draft" || created.id != format!("expense-{key}") {
         return Err(malformed());
     }
     Ok(created)
@@ -8409,12 +11228,34 @@ fn refund_detail_of(data: &Value, id: &str) -> Result<RefundDetail, FinanceError
         .iter()
         .map(|row| instruction_of(row).ok_or_else(malformed))
         .collect::<Result<Vec<RefundInstruction>, FinanceError>>()?;
+    let return_date = match opt_text(raw, "return_date").ok_or_else(malformed)? {
+        None => None,
+        Some(date) if valid_date(&date) => Some(date),
+        Some(_) => return Err(malformed()),
+    };
+    let source_purchase = match data.get("sourcePurchase") {
+        None | Some(Value::Null) => None,
+        Some(source) => Some(RefundSourcePurchase {
+            capability: source
+                .get("capability")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?
+                .to_owned(),
+            settle_existing: source
+                .get("settleExisting")
+                .and_then(Value::as_bool)
+                .ok_or_else(malformed)?,
+        }),
+    };
     let flag = |key: &str| -> Result<bool, FinanceError> {
         data.get(key).and_then(Value::as_bool).ok_or_else(malformed)
     };
     Ok(RefundDetail {
         refund,
         instructions,
+        return_date,
+        source_purchase,
         can_approve: flag("canApprove")?,
         can_pay: flag("canPay")?,
         can_review_exception: flag("canReviewException")?,
@@ -8639,6 +11480,8 @@ fn book_rule_of(row: &Value) -> Option<BookRule> {
     }
     Some(BookRule {
         id,
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
         primary_chart_id,
         secondary_chart_id,
         primary_name: req_text(row, "primary_name").filter(|value| !value.is_empty())?,
@@ -8746,7 +11589,11 @@ fn book_period_of(row: &Value) -> Option<BookPeriod> {
     })
 }
 
-fn book_workspace_of(data: &Value, access: Access) -> Result<BookWorkspace, FinanceError> {
+fn book_workspace_of(
+    data: &Value,
+    access: Access,
+    current_user_id: Option<String>,
+) -> Result<BookWorkspace, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed book workspace".into());
     let rules = rows_of(data, "rules", "book rule")?
         .iter()
@@ -8797,6 +11644,62 @@ fn book_workspace_of(data: &Value, access: Access) -> Result<BookWorkspace, Fina
         accounts,
         periods,
         access,
+        current_user_id,
+    })
+}
+
+fn book_record_of(
+    workspace: &BookWorkspace,
+    id: &str,
+    company_id: Option<&str>,
+) -> Result<BookRecord, FinanceError> {
+    if !workspace.access.read {
+        return Err(FinanceError::Forbidden(
+            "Your role cannot view book rules.".into(),
+        ));
+    }
+    let malformed = || FinanceError::Unavailable("malformed book record".into());
+    let mut found = workspace.rules.iter().filter(|rule| rule.id == id);
+    let rule = match (found.next(), found.next()) {
+        (None, _) => return Err(FinanceError::NotFound),
+        (Some(_), Some(_)) => return Err(malformed()),
+        (Some(rule), None) => rule,
+    };
+    if company_id.is_some_and(|company| company != rule.company_id) {
+        return Err(FinanceError::NotFound);
+    }
+    let mappings: Vec<BookMapping> = workspace
+        .mappings
+        .iter()
+        .filter(|mapping| mapping.rule_id == id)
+        .cloned()
+        .collect();
+    let account_ok = |account_id: &str, chart_id: &str| {
+        workspace
+            .accounts
+            .iter()
+            .any(|account| account.id == account_id && account.chart_id == chart_id)
+    };
+    if mappings.iter().any(|mapping| {
+        !account_ok(&mapping.primary_account_id, &rule.primary_chart_id)
+            || !account_ok(&mapping.secondary_account_id, &rule.secondary_chart_id)
+    }) {
+        return Err(malformed());
+    }
+    let accounts = workspace
+        .accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == rule.primary_chart_id
+                || account.chart_id == rule.secondary_chart_id
+        })
+        .cloned()
+        .collect();
+    Ok(BookRecord {
+        rule: rule.clone(),
+        mappings,
+        accounts,
+        access: workspace.access.clone(),
     })
 }
 
@@ -10048,7 +12951,7 @@ fn instrument_account_of(row: &Value) -> Option<InstrumentAccount> {
     Some(InstrumentAccount {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
         chart_id: req_text(row, "chart_id").filter(|value| !value.is_empty())?,
-        chart_name: req_text(row, "chart_name").unwrap_or_default(),
+        chart_name: req_text(row, "chart_name")?,
         code: req_text(row, "code")?,
         name: req_text(row, "name")?,
         currency: opt_str(row, "currency")
@@ -10959,6 +13862,15 @@ fn tax_rows<T, F: Fn(&Value) -> Option<T>>(
     rows.iter().map(&parse).collect()
 }
 
+fn tax_foreign_chart(data: &Value, key: &str, chart_id: &str) -> bool {
+    data.get(key).and_then(Value::as_array).is_some_and(|rows| {
+        rows.iter().any(|row| {
+            opt_str(row, "chart_id")
+                .is_some_and(|chart| !chart.is_empty() && chart != chart_id)
+        })
+    })
+}
+
 fn tax_workspace_of(
     data: &Value,
     access: Access,
@@ -10989,19 +13901,58 @@ fn tax_workspace_of(
     };
     if chart_id.is_some_and(|want| workspace.chart_id != want)
         || filing_month.is_some_and(|want| workspace.filing_month != want)
+        || tax_foreign_chart(data, "entries", &workspace.chart_id)
+        || tax_foreign_chart(data, "corrections", &workspace.chart_id)
+        || workspace
+            .packages
+            .iter()
+            .any(|package| {
+                package
+                    .chart_id
+                    .as_deref()
+                    .is_some_and(|chart| chart != workspace.chart_id)
+            })
     {
         return Err(malformed());
     }
     Ok(workspace)
 }
 
+fn tax_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed tax register".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "companyId").ok_or_else(malformed)?;
+    if company != Some(claimed) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    if let Some(user) = user {
+        if text_of(context, "userId") != Some(user) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    Ok(())
+}
+
 fn trial_balance_row_of(row: &Value) -> Option<TrialBalanceRow> {
     let minor = |key: &str| -> Option<i64> {
         let text = req_text(row, key)?;
-        let value: i64 = text.trim().parse().ok()?;
+        let digits = text.strip_prefix('-').unwrap_or(text.as_str());
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let value: i64 = text.parse().ok()?;
         (value >= -MAX_MINOR && value <= MAX_MINOR).then_some(value)
     };
     Some(TrialBalanceRow {
+        id: req_text(row, "id")?.trim().to_owned(),
         code: req_text(row, "code")?.trim().to_owned(),
         name: req_text(row, "name")?,
         category: req_text(row, "category")?,
@@ -11009,16 +13960,23 @@ fn trial_balance_row_of(row: &Value) -> Option<TrialBalanceRow> {
         credit_minor: minor("credit")?,
         balance_minor: minor("balance")?,
     })
-    .filter(|parsed| !parsed.code.is_empty())
+    .filter(|parsed| !parsed.id.is_empty() && !parsed.code.is_empty())
+}
+
+fn money_ok(text: &str) -> bool {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let Some((whole, fraction)) = unsigned.split_once('.') else {
+        return false;
+    };
+    !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (whole == "0" || !whole.starts_with('0'))
+        && fraction.len() == 2
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn report_amount(row: &Value, key: &str) -> Option<String> {
-    req_text(row, key).filter(|value| {
-        !value.is_empty()
-            && value
-                .chars()
-                .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == '-')
-    })
+    req_text(row, key).filter(|value| money_ok(value))
 }
 
 fn financial_report_of(data: &Value, access: Access) -> Result<FinancialReport, FinanceError> {
@@ -11030,6 +13988,9 @@ fn financial_report_of(data: &Value, access: Access) -> Result<FinancialReport, 
         .get("trialBalance")
         .and_then(Value::as_array)
         .ok_or_else(malformed)?;
+    if trial.len() > 10_000 {
+        return Err(malformed());
+    }
     let mut trial_balance = Vec::with_capacity(trial.len());
     for row in trial {
         trial_balance.push(trial_balance_row_of(row).ok_or_else(malformed)?);
@@ -11037,13 +13998,22 @@ fn financial_report_of(data: &Value, access: Access) -> Result<FinancialReport, 
     let date = |key: &str| -> Result<Option<String>, FinanceError> {
         match opt_str(dates, key) {
             Some(value) if value.is_empty() => Ok(None),
-            Some(value) => Ok(Some(value)),
-            None => Err(malformed()),
+            Some(value) if valid_date(&value) => Ok(Some(value)),
+            _ => Err(malformed()),
         }
     };
+    let start_date = date("startDate")?;
+    let end_date = date("endDate")?;
+    if start_date
+        .as_deref()
+        .zip(end_date.as_deref())
+        .is_some_and(|(start, end)| start > end)
+    {
+        return Err(malformed());
+    }
     Ok(FinancialReport {
-        start_date: date("startDate")?,
-        end_date: date("endDate")?,
+        start_date,
+        end_date,
         balance_sheet: ReportBalanceSheet {
             assets: report_amount(sheet, "assets").ok_or_else(malformed)?,
             liabilities: report_amount(sheet, "liabilities").ok_or_else(malformed)?,
@@ -11218,7 +14188,10 @@ fn today_team_item_of(row: &Value) -> Option<TodayTeamItem> {
     })
 }
 
-fn today_team_of(body: &str, company: Option<&str>) -> Result<TodayTeam, FinanceError> {
+fn today_snapshot_of(
+    body: &str,
+    company: Option<&str>,
+) -> Result<(Vec<TodayTeamItem>, Vec<String>), FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed finance today team".into());
     let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
     let context = root
@@ -11236,15 +14209,25 @@ fn today_team_of(body: &str, company: Option<&str>) -> Result<TodayTeam, Finance
         .ok_or_else(malformed)?;
     let mut items = Vec::new();
     for row in rows {
-        let item = today_team_item_of(row).ok_or_else(malformed)?;
-        if FINANCE_TEAM_KINDS.contains(&item.kind.as_str())
-            && item.queue != "completed"
-            && (item.relationships.iter().any(|value| value == "team")
-                || item.category.as_deref() == Some("setup"))
-        {
-            items.push(item);
-        }
+        items.push(today_team_item_of(row).ok_or_else(malformed)?);
     }
+    let mut unavailable_sources = Vec::new();
+    match data.get("unavailableSources") {
+        Some(Value::Array(rows)) => {
+            for source in rows {
+                let source = source
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(malformed)?;
+                unavailable_sources.push(source.to_owned());
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    Ok((items, unavailable_sources))
+}
+
+fn sort_today_items(items: &mut Vec<TodayTeamItem>) {
     items.sort_by(|left, right| {
         right
             .updated_at
@@ -11266,20 +14249,38 @@ fn today_team_of(body: &str, company: Option<&str>) -> Result<TodayTeam, Finance
     });
     let mut seen = std::collections::HashSet::new();
     items.retain(|item| seen.insert(format!("{}:{}", item.kind, item.id)));
-    let mut unavailable_sources = Vec::new();
-    match data.get("unavailableSources") {
-        Some(Value::Array(rows)) => {
-            for source in rows {
-                let source = source
-                    .as_str()
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(malformed)?;
-                unavailable_sources.push(source.to_owned());
-            }
-        }
-        _ => return Err(malformed()),
-    }
+}
+
+fn today_team_of(body: &str, company: Option<&str>) -> Result<TodayTeam, FinanceError> {
+    let (rows, unavailable_sources) = today_snapshot_of(body, company)?;
+    let mut items: Vec<TodayTeamItem> = rows
+        .into_iter()
+        .filter(|item| {
+            FINANCE_TEAM_KINDS.contains(&item.kind.as_str())
+                && item.queue != "completed"
+                && (item.relationships.iter().any(|value| value == "team")
+                    || item.category.as_deref() == Some("setup"))
+        })
+        .collect();
+    sort_today_items(&mut items);
     Ok(TodayTeam {
+        items,
+        unavailable_sources,
+    })
+}
+
+fn today_waiting_of(body: &str, company: Option<&str>) -> Result<TodayWaiting, FinanceError> {
+    let (rows, unavailable_sources) = today_snapshot_of(body, company)?;
+    let mut items: Vec<TodayTeamItem> = rows
+        .into_iter()
+        .filter(|item| {
+            FINANCE_TEAM_KINDS.contains(&item.kind.as_str())
+                && item.queue == "waiting"
+                && item.relationships.iter().any(|value| value != "team")
+        })
+        .collect();
+    sort_today_items(&mut items);
+    Ok(TodayWaiting {
         items,
         unavailable_sources,
     })
@@ -11396,6 +14397,682 @@ fn tax_package_detail_of(
         pending_corrections: req_minor(data, "pendingCorrections")
             .filter(|value| *value >= 0)
             .ok_or_else(malformed)?,
+        access,
+        viewer_id,
+    })
+}
+
+fn thai_sha_ok(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn thai_tax_id_ok(value: &str) -> bool {
+    value.len() == 13 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn thai_document_of(row: &Value) -> Option<ThaiDocument> {
+    let kind = req_text(row, "document_kind").filter(|value| {
+        matches!(value.as_str(), "withholding_certificate" | "tax_invoice")
+    })?;
+    Some(ThaiDocument {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        kind,
+        document_number: req_text(row, "document_number").filter(|value| !value.is_empty())?,
+        issue_date: req_text(row, "issue_date").filter(|value| valid_date(value))?,
+        payment_id: opt_text(row, "payment_id")?,
+        invoice_id: opt_text(row, "invoice_id")?,
+        assessment_id: opt_text(row, "assessment_id")?,
+        previous_document_id: opt_text(row, "previous_document_id")?,
+        edition: req_minor(row, "edition").filter(|value| *value >= 1)?,
+        payer_identity_id: req_text(row, "payer_identity_id").filter(|value| !value.is_empty())?,
+        payee_identity_id: req_text(row, "payee_identity_id").filter(|value| !value.is_empty())?,
+        source_fingerprint: req_text(row, "source_fingerprint")
+            .filter(|value| thai_sha_ok(value))?,
+        export_sha256: req_text(row, "export_sha256").filter(|value| thai_sha_ok(value))?,
+        reason: req_text(row, "reason")?,
+        issued_by: req_text(row, "issued_by").filter(|value| !value.is_empty())?,
+        created_at: req_minor(row, "created_at").filter(|value| *value >= 0)?,
+    })
+}
+
+fn thai_document_party_of(row: &Value) -> Option<ThaiDocumentParty> {
+    Some(ThaiDocumentParty {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        legal_name: req_text(row, "legal_name").filter(|value| !value.is_empty())?,
+        tax_id: req_text(row, "tax_id").filter(|value| thai_tax_id_ok(value))?,
+        address: req_text(row, "address")?,
+        branch_code: req_text(row, "branch_code").filter(|value| {
+            value.len() == 5 && value.bytes().all(|byte| byte.is_ascii_digit())
+        })?,
+        signer_name: opt_text(row, "signer_name")?,
+    })
+}
+
+fn thai_document_item_of(row: &Value) -> Option<ThaiDocumentItem> {
+    let opt_minor = |key: &str| -> Option<Option<i64>> {
+        match row.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(_) => req_minor(row, key).filter(|value| *value >= 0).map(Some),
+        }
+    };
+    Some(ThaiDocumentItem {
+        description: req_text(row, "description").filter(|value| !value.is_empty())?,
+        quantity: opt_text(row, "quantity")?,
+        unit_price_minor: opt_minor("unitPriceMinor")?,
+        income_minor: req_minor(row, "incomeMinor").filter(|value| *value >= 0)?,
+        tax_minor: req_minor(row, "taxMinor").filter(|value| *value >= 0)?,
+        section: opt_text(row, "section")?,
+        category: opt_text(row, "category")?,
+        rate_bps: opt_minor("rateBps")?,
+    })
+}
+
+fn thai_document_snapshot_of(row: &Value) -> Option<ThaiDocumentSnapshot> {
+    if req_text(row, "schema").as_deref() != Some("finance.thai.document.v1") {
+        return None;
+    }
+    let kind = req_text(row, "kind").filter(|value| {
+        matches!(value.as_str(), "withholding_certificate" | "tax_invoice")
+    })?;
+    let form_kind = opt_text(row, "formKind")?;
+    if form_kind.as_deref().is_some_and(|value| !matches!(value, "PND3" | "PND53")) {
+        return None;
+    }
+    let payment_date = opt_text(row, "paymentDate")?;
+    if payment_date.as_deref().is_some_and(|value| !valid_date(value)) {
+        return None;
+    }
+    Some(ThaiDocumentSnapshot {
+        kind,
+        document_number: req_text(row, "documentNumber").filter(|value| !value.is_empty())?,
+        issue_date: req_text(row, "issueDate").filter(|value| valid_date(value))?,
+        payment_date,
+        form_kind,
+        payer: thai_document_party_of(row.get("payer")?)?,
+        payee: thai_document_party_of(row.get("payee")?)?,
+        income_minor: req_minor(row, "incomeMinor").filter(|value| *value >= 0)?,
+        tax_minor: req_minor(row, "taxMinor").filter(|value| *value >= 0)?,
+        gross_minor: req_minor(row, "grossMinor").filter(|value| *value >= 0)?,
+        items: tax_rows(row, "items", thai_document_item_of)?,
+        edition: req_minor(row, "edition").filter(|value| *value >= 1)?,
+        reason: req_text(row, "reason")?,
+        previous_document_number: opt_text(row, "previousDocumentNumber")?,
+    })
+}
+
+fn thai_document_event_of(row: &Value) -> Option<ThaiDocumentEvent> {
+    Some(ThaiDocumentEvent {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        document_id: req_text(row, "document_id").filter(|value| !value.is_empty())?,
+        action: req_text(row, "action")
+            .filter(|value| matches!(value.as_str(), "issued" | "superseded" | "cancelled"))?,
+        replacement_document_id: opt_text(row, "replacement_document_id")?,
+        reason: req_text(row, "reason")?,
+        actor_id: req_text(row, "actor_id").filter(|value| !value.is_empty())?,
+        created_at: req_minor(row, "created_at").filter(|value| *value >= 0)?,
+    })
+}
+
+fn thai_document_change_of(row: &Value) -> Option<ThaiDocumentChange> {
+    let change = ThaiDocumentChange {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        document_id: req_text(row, "document_id").filter(|value| !value.is_empty())?,
+        corrected_payer_identity_id: req_text(row, "corrected_payer_identity_id")
+            .filter(|value| !value.is_empty())?,
+        corrected_payee_identity_id: req_text(row, "corrected_payee_identity_id")
+            .filter(|value| !value.is_empty())?,
+        issue_date: req_text(row, "issue_date").filter(|value| valid_date(value))?,
+        reason: req_text(row, "reason")?,
+        status: req_text(row, "status")
+            .filter(|value| matches!(value.as_str(), "draft" | "issued" | "rejected" | "cancelled"))?,
+        replacement_document_id: opt_text(row, "replacement_document_id")?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
+        reviewed_by: opt_text(row, "reviewed_by")?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    };
+    if change.status == "issued"
+        && (change.replacement_document_id.is_none() || change.reviewed_by.is_none())
+    {
+        return None;
+    }
+    Some(change)
+}
+
+fn thai_document_identity_of(row: &Value) -> Option<ThaiDocumentIdentity> {
+    Some(ThaiDocumentIdentity {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        party_id: opt_text(row, "party_id")?,
+        legal_name: req_text(row, "legal_name").filter(|value| !value.is_empty())?,
+        tax_id: req_text(row, "tax_id").filter(|value| thai_tax_id_ok(value))?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn thai_source_bound(row: &Value, key: &str, want: &Option<String>) -> bool {
+    match row.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(value)) if !value.is_empty() => want.as_deref() == Some(value.as_str()),
+        Some(Value::String(_)) => true,
+        Some(_) => false,
+    }
+}
+
+fn thai_document_detail_of(
+    data: &Value,
+    id: &str,
+    company: Option<&str>,
+    access: Access,
+    viewer_id: Option<String>,
+) -> Result<ThaiDocumentDetail, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed thai document detail".into());
+    let document = thai_document_of(data.get("document").ok_or_else(malformed)?)
+        .ok_or_else(malformed)?;
+    if document.id != id {
+        return Err(malformed());
+    }
+    if company.is_some_and(|want| want != document.company_id.as_str()) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    let kind_ok = if document.kind == "withholding_certificate" {
+        document.payment_id.is_some() && document.assessment_id.is_some()
+    } else {
+        document.invoice_id.is_some()
+    };
+    if !kind_ok {
+        return Err(malformed());
+    }
+    let snapshot_raw = data.get("snapshot").ok_or_else(malformed)?;
+    let snapshot = thai_document_snapshot_of(snapshot_raw).ok_or_else(malformed)?;
+    if snapshot.kind != document.kind
+        || snapshot.document_number != document.document_number
+        || snapshot.issue_date != document.issue_date
+        || snapshot.edition != document.edition
+        || snapshot.payer.id != document.payer_identity_id
+        || snapshot.payee.id != document.payee_identity_id
+        || snapshot.items.is_empty()
+        || document.previous_document_id.is_some() != snapshot.previous_document_number.is_some()
+    {
+        return Err(malformed());
+    }
+    let source = snapshot_raw.get("source").ok_or_else(malformed)?;
+    if !thai_source_bound(source, "paymentId", &document.payment_id)
+        || !thai_source_bound(source, "invoiceId", &document.invoice_id)
+        || !thai_source_bound(source, "assessmentId", &document.assessment_id)
+    {
+        return Err(malformed());
+    }
+    let events = tax_rows(data, "events", thai_document_event_of).ok_or_else(malformed)?;
+    if events
+        .iter()
+        .any(|event| event.document_id != id || event.company_id != document.company_id)
+    {
+        return Err(malformed());
+    }
+    let changes = tax_rows(data, "changes", thai_document_change_of).ok_or_else(malformed)?;
+    if changes
+        .iter()
+        .any(|change| change.document_id != id || change.company_id != document.company_id)
+    {
+        return Err(malformed());
+    }
+    let identities = tax_rows(data, "identities", thai_document_identity_of)
+        .ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if events.iter().any(|event| !seen.insert(event.id.clone()))
+        || changes.iter().any(|change| !seen.insert(change.id.clone()))
+        || identities.iter().any(|identity| !seen.insert(identity.id.clone()))
+    {
+        return Err(malformed());
+    }
+    let source_party_id = match data.get("sourcePartyId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return Err(malformed()),
+    };
+    Ok(ThaiDocumentDetail {
+        document,
+        snapshot,
+        source_party_id,
+        events,
+        changes,
+        identities,
+        access,
+        viewer_id,
+    })
+}
+
+fn thai_rule_pack_of(data: &Value) -> Option<(String, bool)> {
+    let pack = data.get("rulePack")?;
+    if req_text(pack, "adapter").as_deref() != Some("thai-domestic-nonpayroll-wht-v1")
+        || req_text(pack, "filingMode").as_deref() != Some("ordinary")
+    {
+        return None;
+    }
+    let version = req_text(pack, "version").filter(|value| !value.is_empty())?;
+    let from = req_text(pack, "effectiveFrom").filter(|value| valid_date(value))?;
+    let to = req_text(pack, "effectiveTo").filter(|value| valid_date(value))?;
+    let currency = req_text(pack, "currency")
+        .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic()))?;
+    if from > to || currency != "THB" {
+        return None;
+    }
+    Some((version, pack.get("certified")?.as_bool()?))
+}
+
+fn thai_tax_identity_status_ok(value: &str) -> bool {
+    matches!(value, "draft" | "approved" | "rejected" | "cancelled" | "superseded")
+}
+
+fn thai_tax_identity_of(row: &Value) -> Option<ThaiTaxIdentity> {
+    let branch = req_text(row, "branch_code")?;
+    if !(branch.len() == 5 && branch.bytes().all(|byte| byte.is_ascii_digit())) {
+        return None;
+    }
+    let effective_from = req_text(row, "effective_from").filter(|value| valid_date(value))?;
+    let effective_to = req_text(row, "effective_to").filter(|value| valid_date(value))?;
+    if effective_from > effective_to {
+        return None;
+    }
+    let status = req_text(row, "status").filter(|value| thai_tax_identity_status_ok(value))?;
+    let signature_sha256 = opt_text(row, "signature_sha256")?;
+    if signature_sha256
+        .as_deref()
+        .is_some_and(|value| !thai_sha_ok(value))
+    {
+        return None;
+    }
+    let reviewed_by = opt_text(row, "reviewed_by")?;
+    if matches!(status.as_str(), "approved" | "superseded") && reviewed_by.is_none() {
+        return None;
+    }
+    Some(ThaiTaxIdentity {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        party_id: opt_text(row, "party_id")?,
+        legal_name: req_text(row, "legal_name").filter(|value| !value.is_empty())?,
+        tax_id: req_text(row, "tax_id").filter(|value| thai_tax_id_ok(value))?,
+        address: req_text(row, "address").filter(|value| !value.is_empty())?,
+        branch_code: branch,
+        entity_kind: req_text(row, "entity_kind")
+            .filter(|value| matches!(value.as_str(), "domestic_company" | "resident_individual"))?,
+        vat_registered: row.get("vat_registered")?.as_bool()?,
+        vat_registration_evidence: opt_text(row, "vat_registration_evidence")?,
+        effective_from,
+        effective_to,
+        previous_identity_id: opt_text(row, "previous_identity_id")?,
+        signer_name: opt_text(row, "signer_name")?,
+        signer_authority: opt_text(row, "signer_authority")?,
+        signature_link_id: opt_text(row, "signature_link_id")?,
+        signature_sha256,
+        rule_pack_version: req_text(row, "rule_pack_version")
+            .filter(|value| !value.is_empty())?,
+        evidence_ref: req_text(row, "evidence_ref").filter(|value| !value.is_empty())?,
+        status,
+        created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
+        reviewed_by,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn thai_tax_party_of(row: &Value) -> Option<ThaiTaxParty> {
+    Some(ThaiTaxParty {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        kind: req_text(row, "kind").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn thai_tax_identity_workspace_of(
+    data: &Value,
+    access: Access,
+    viewer_id: Option<String>,
+    company: Option<&str>,
+) -> Result<ThaiTaxIdentityWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed thai tax identities".into());
+    let (rule_pack_version, rule_pack_certified) =
+        thai_rule_pack_of(data).ok_or_else(malformed)?;
+    let identities = tax_rows(data, "identities", thai_tax_identity_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if identities.iter().any(|identity| !seen.insert(identity.id.as_str())) {
+        return Err(malformed());
+    }
+    let parties = tax_rows(data, "parties", thai_tax_party_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if parties.iter().any(|party| !seen.insert(party.id.as_str())) {
+        return Err(malformed());
+    }
+    let _ = company;
+    Ok(ThaiTaxIdentityWorkspace {
+        identities,
+        parties,
+        rule_pack_version,
+        rule_pack_certified,
+        access,
+        viewer_id,
+    })
+}
+
+fn withholding_identity_of(row: &Value) -> Option<WithholdingIdentity> {
+    Some(WithholdingIdentity {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        party_id: opt_text(row, "party_id")?,
+        legal_name: req_text(row, "legal_name").filter(|value| !value.is_empty())?,
+        tax_id: req_text(row, "tax_id").filter(|value| thai_tax_id_ok(value))?,
+        status: req_text(row, "status").filter(|value| value == "approved")?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn withholding_assessment_of(row: &Value) -> Option<WithholdingAssessment> {
+    let gross = req_minor(row, "gross_minor").filter(|value| *value > 0)?;
+    let income = req_minor(row, "income_minor").filter(|value| *value > 0)?;
+    let tax = req_minor(row, "tax_minor").filter(|value| *value >= 0 && *value < gross)?;
+    if income > gross {
+        return None;
+    }
+    Some(WithholdingAssessment {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        payment_id: req_text(row, "payment_id").filter(|value| !value.is_empty())?,
+        payment_number: req_text(row, "payment_number")
+            .filter(|value| !value.is_empty())?,
+        payment_status: req_text(row, "payment_status")
+            .filter(|value| !value.is_empty())?,
+        payer_identity_id: req_text(row, "payer_identity_id")
+            .filter(|value| !value.is_empty())?,
+        payer_identity_version: req_minor(row, "payer_identity_version")
+            .filter(|value| *value >= 1)?,
+        payee_identity_id: req_text(row, "payee_identity_id")
+            .filter(|value| !value.is_empty())?,
+        payee_identity_version: req_minor(row, "payee_identity_version")
+            .filter(|value| *value >= 1)?,
+        liability_account_id: req_text(row, "liability_account_id")
+            .filter(|value| !value.is_empty())?,
+        liability_account_version: req_minor(row, "liability_account_version")
+            .filter(|value| *value >= 1)?,
+        payment_date: req_text(row, "payment_date").filter(|value| valid_date(value))?,
+        form_kind: req_text(row, "form_kind")
+            .filter(|value| matches!(value.as_str(), "PND3" | "PND53"))?,
+        gross_minor: gross,
+        income_minor: income,
+        tax_minor: tax,
+        source_fingerprint: req_text(row, "source_fingerprint")
+            .filter(|value| thai_sha_ok(value))?,
+        rule_pack_version: req_text(row, "rule_pack_version")
+            .filter(|value| !value.is_empty())?,
+        rule_pack_digest: req_text(row, "rule_pack_digest")
+            .filter(|value| thai_sha_ok(value))?,
+        status: req_text(row, "status").filter(|value| {
+            matches!(
+                value.as_str(),
+                "draft" | "approved" | "rejected" | "cancelled" | "consumed" | "reversed"
+            )
+        })?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
+        reviewed_by: opt_text(row, "reviewed_by")?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
+fn withholding_document_of(row: &Value) -> Option<WithholdingDocument> {
+    Some(WithholdingDocument {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        document_number: req_text(row, "document_number")
+            .filter(|value| !value.is_empty())?,
+        document_kind: req_text(row, "document_kind").filter(|value| {
+            matches!(value.as_str(), "withholding_certificate" | "tax_invoice")
+        })?,
+        payment_id: opt_text(row, "payment_id")?,
+        invoice_id: opt_text(row, "invoice_id")?,
+        issue_date: req_text(row, "issue_date").filter(|value| valid_date(value))?,
+        edition: req_minor(row, "edition").filter(|value| *value >= 1)?,
+        previous_document_id: opt_text(row, "previous_document_id")?,
+        export_sha256: req_text(row, "export_sha256").filter(|value| thai_sha_ok(value))?,
+    })
+}
+
+fn withholding_account_of(row: &Value) -> Option<WithholdingAccount> {
+    Some(WithholdingAccount {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+        chart_id: req_text(row, "chart_id").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn withholding_payment_of(row: &Value) -> Option<WithholdingPayment> {
+    Some(WithholdingPayment {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        company_id: opt_text(row, "company_id")?,
+        payment_number: req_text(row, "payment_number")
+            .filter(|value| !value.is_empty())?,
+        party_id: req_text(row, "party_id").filter(|value| !value.is_empty())?,
+        amount_minor: req_minor(row, "amount_minor").filter(|value| *value >= 1)?,
+        currency: req_text(row, "currency")
+            .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic()))?,
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn withholding_invoice_line_of(row: &Value) -> Option<WithholdingInvoiceLine> {
+    Some(WithholdingInvoiceLine {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        description: req_text(row, "description")?,
+        subtotal_minor: req_minor(row, "subtotal_minor")?,
+        tax_minor: req_minor(row, "tax_minor")?,
+    })
+}
+
+fn withholding_invoice_of(row: &Value) -> Option<WithholdingInvoice> {
+    Some(WithholdingInvoice {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        invoice_number: req_text(row, "invoice_number")
+            .filter(|value| !value.is_empty())?,
+        subtotal_minor: req_minor(row, "subtotal_minor")?,
+        tax_minor: req_minor(row, "tax_minor")?,
+        total_minor: req_minor(row, "total_minor")?,
+        outstanding_minor: req_minor(row, "outstanding_minor")?,
+        line_revision: req_minor(row, "line_revision").filter(|value| *value >= 1)?,
+        lines: tax_rows(row, "lines", withholding_invoice_line_of)?,
+    })
+}
+
+fn withholding_workspace_of(
+    data: &Value,
+    access: Access,
+    viewer_id: Option<String>,
+    company: Option<&str>,
+    payment_id: Option<&str>,
+) -> Result<WithholdingWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed withholding workspace".into());
+    let (rule_pack_version, rule_pack_certified) =
+        thai_rule_pack_of(data).ok_or_else(malformed)?;
+    let identities =
+        tax_rows(data, "identities", withholding_identity_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if identities.iter().any(|row| !seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    let raw_assessments = data
+        .get("assessments")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    for row in raw_assessments {
+        let owner = req_text(row, "company_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        if company != Some(owner.as_str()) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    let assessments =
+        tax_rows(data, "assessments", withholding_assessment_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if assessments.iter().any(|row| !seen.insert(row.id.as_str()))
+        || assessments.iter().any(|row| {
+            payment_id.is_some_and(|want| row.payment_id != want)
+        })
+    {
+        return Err(malformed());
+    }
+    let documents =
+        tax_rows(data, "documents", withholding_document_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if documents.iter().any(|row| !seen.insert(row.id.as_str()))
+        || documents.iter().any(|row| {
+            payment_id.is_some_and(|want| row.payment_id.as_deref() != Some(want))
+        })
+    {
+        return Err(malformed());
+    }
+    let accounts = tax_rows(data, "accounts", withholding_account_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if accounts.iter().any(|row| !seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    let payment = match data.get("payment") {
+        None | Some(Value::Null) => {
+            if payment_id.is_some() {
+                return Err(malformed());
+            }
+            None
+        }
+        Some(row) => Some(withholding_payment_of(row).ok_or_else(malformed)?),
+    };
+    if let Some(found) = &payment {
+        if payment_id != Some(found.id.as_str())
+            || found
+                .company_id
+                .as_deref()
+                .is_some_and(|owner| company.is_some_and(|want| want != owner))
+        {
+            return Err(malformed());
+        }
+    }
+    let invoices =
+        tax_rows(data, "invoices", withholding_invoice_of).ok_or_else(malformed)?;
+    if payment.is_none() && !invoices.is_empty() {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::HashSet::new();
+    if invoices.iter().any(|row| !seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    Ok(WithholdingWorkspace {
+        identities,
+        assessments,
+        documents,
+        accounts,
+        payment,
+        invoices,
+        rule_pack_version,
+        rule_pack_certified,
+        access,
+        viewer_id,
+    })
+}
+
+fn withholding_package_of(row: &Value) -> Option<WithholdingPackage> {
+    let tax_minor = req_minor(row, "tax_minor").filter(|value| *value > 0)?;
+    let monthly = req_minor(row, "monthly_tax_minor").filter(|value| *value >= tax_minor)?;
+    let remittance_id = opt_text(row, "remittance_id")?;
+    let remittance_version = match row.get("remittance_version") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_i64().filter(|number| *number >= 1)?),
+    };
+    let remittance_status = opt_text(row, "remittance_status")?;
+    let bank_transaction_id = opt_text(row, "bank_transaction_id")?;
+    let remitted = [
+        remittance_id.is_some(),
+        remittance_version.is_some(),
+        remittance_status.is_some(),
+        bank_transaction_id.is_some(),
+    ];
+    if remitted.iter().any(|flag| *flag) && !remitted.iter().all(|flag| *flag) {
+        return None;
+    }
+    if remittance_status
+        .as_deref()
+        .is_some_and(|status| !matches!(status, "confirmed" | "reversed"))
+    {
+        return None;
+    }
+    Some(WithholdingPackage {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        month: req_text(row, "month").filter(|value| tax_month_ok(value))?,
+        form_kind: req_text(row, "form_kind")
+            .filter(|value| matches!(value.as_str(), "PND3" | "PND53"))?,
+        previous_package_id: opt_text(row, "previous_package_id")?,
+        edition: req_minor(row, "edition").filter(|value| *value >= 1)?,
+        tax_minor,
+        monthly_tax_minor: monthly,
+        chart_id: req_text(row, "chart_id").filter(|value| !value.is_empty())?,
+        source_fingerprint: req_text(row, "source_fingerprint")
+            .filter(|value| thai_sha_ok(value))?,
+        status: req_text(row, "status").filter(|value| {
+            matches!(
+                value.as_str(),
+                "draft" | "approved" | "rejected" | "cancelled" | "settled" | "reversed"
+            )
+        })?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
+        reviewed_by: opt_text(row, "reviewed_by")?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        remittance_id,
+        remittance_version,
+        remittance_status,
+        bank_transaction_id,
+    })
+}
+
+fn withholding_bank_candidate_of(row: &Value) -> Option<WithholdingBankCandidate> {
+    Some(WithholdingBankCandidate {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        transaction_date: req_text(row, "transaction_date")
+            .filter(|value| valid_date(value))?,
+        external_id: req_text(row, "external_id")?,
+        amount_minor: req_minor(row, "amount_minor")?,
+        bank_account: req_text(row, "bank_account")
+            .filter(|value| !value.is_empty())?,
+    })
+}
+
+fn withholding_month_workspace_of(
+    data: &Value,
+    access: Access,
+    viewer_id: Option<String>,
+    company: Option<&str>,
+) -> Result<WithholdingMonthWorkspace, FinanceError> {
+    let malformed =
+        || FinanceError::Unavailable("malformed withholding month workspace".into());
+    let raw_packages = data
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    for row in raw_packages {
+        let owner = req_text(row, "company_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        if company != Some(owner.as_str()) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    let packages =
+        tax_rows(data, "packages", withholding_package_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if packages.iter().any(|row| !seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    let banks = tax_rows(data, "banks", withholding_bank_candidate_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if banks.iter().any(|row| !seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    Ok(WithholdingMonthWorkspace {
+        packages,
+        banks,
         access,
         viewer_id,
     })
@@ -11859,34 +15536,124 @@ fn collection_page_of(row: &Value) -> Option<CollectionPage> {
     })
 }
 
+fn collection_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed collection workspace".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "companyId").ok_or_else(malformed)?;
+    if company != Some(claimed) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    if let Some(user) = user {
+        if text_of(context, "userId") != Some(user) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    Ok(())
+}
+
 fn collection_workspace_of(
     data: &Value,
     access: Access,
     viewer_id: Option<String>,
+    as_of: Option<&str>,
+    company: Option<&str>,
 ) -> Result<CollectionWorkspace, FinanceError> {
     let malformed =
         || FinanceError::Unavailable("malformed collection workspace".into());
     let pages = data.get("pages").ok_or_else(malformed)?;
-    Ok(CollectionWorkspace {
+    let case_rows = data
+        .get("cases")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    for row in case_rows {
+        let owner = req_text(row, "company_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        if company != Some(owner.as_str()) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    let workspace = CollectionWorkspace {
         as_of: req_text(data, "asOf")
             .filter(|value| valid_date(value))
             .ok_or_else(malformed)?,
-        invoices: tax_rows(data, "invoices", collection_invoice_of)
-            .ok_or_else(malformed)?,
-        cases: tax_rows(data, "cases", collection_case_of).ok_or_else(malformed)?,
+        invoices: {
+            let invoices =
+                tax_rows(data, "invoices", collection_invoice_of).ok_or_else(malformed)?;
+            let mut seen = std::collections::HashSet::new();
+            if invoices.iter().any(|invoice| !seen.insert(invoice.id.as_str())) {
+                return Err(malformed());
+            }
+            invoices
+        },
+        cases: {
+            let cases = tax_rows(data, "cases", collection_case_of).ok_or_else(malformed)?;
+            let mut seen = std::collections::HashSet::new();
+            if cases.iter().any(|case| !seen.insert(case.id.as_str())) {
+                return Err(malformed());
+            }
+            cases
+        },
         invoice_page: collection_page_of(pages.get("invoices").ok_or_else(malformed)?)
             .ok_or_else(malformed)?,
         case_page: collection_page_of(pages.get("cases").ok_or_else(malformed)?)
             .ok_or_else(malformed)?,
         access,
         viewer_id,
-    })
+    };
+    if as_of.is_some_and(|want| workspace.as_of != want.trim()) {
+        return Err(malformed());
+    }
+    Ok(workspace)
 }
 
 fn signed_money_ok(text: &str) -> bool {
     let trimmed = text.trim();
     let unsigned = trimmed.strip_prefix('-').unwrap_or(trimmed);
     instrument_money_minor(unsigned).is_some()
+}
+
+fn cash_forecast_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed cash forecast".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = match root.get("context") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(value) => value,
+    };
+    if !context.is_object() {
+        return Err(malformed());
+    }
+    match context.get("companyId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(claimed)) if !claimed.is_empty() => {
+            if company.is_some_and(|want| want != claimed.as_str()) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    match context.get("userId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(claimed)) if !claimed.is_empty() => {
+            if user.is_some_and(|want| want != claimed.as_str()) {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    Ok(())
 }
 
 fn cash_forecast_of(
@@ -12640,7 +16407,7 @@ fn business_bill_of(row: &Value) -> Option<BusinessBill> {
         prior_invoice_date: req_text(&input, "invoiceDate").filter(|value| valid_date(value))?,
         prior_due_date: req_text(&input, "dueDate").filter(|value| valid_date(value))?,
         prior_usage_units,
-        prior_usage_evidence: opt_str(&input, "usageEvidence").unwrap_or_default(),
+        prior_usage_evidence: opt_str(&input, "usageEvidence")?,
     })
 }
 
@@ -12738,11 +16505,37 @@ fn business_contract_workspace_of(
     data: &Value,
     access: Access,
     viewer_id: Option<String>,
+    company: Option<&str>,
 ) -> Result<BusinessContractWorkspace, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed business contract workspace".into());
+    for key in ["contracts", "bills", "recognitions", "corrections"] {
+        if let Some(rows) = data.get(key).and_then(Value::as_array) {
+            for row in rows {
+                match row.get("company_id") {
+                    None | Some(Value::Null) => {}
+                    Some(_) => {
+                        let owner = req_text(row, "company_id")
+                            .filter(|value| !value.is_empty())
+                            .ok_or_else(malformed)?;
+                        if company != Some(owner.as_str()) {
+                            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let bills = tax_rows(data, "bills", business_bill_of).ok_or_else(malformed)?;
+    if bills
+        .iter()
+        .enumerate()
+        .any(|(i, bill)| bills[..i].iter().any(|seen| seen.id == bill.id))
+    {
+        return Err(malformed());
+    }
     Ok(BusinessContractWorkspace {
         contracts: tax_rows(data, "contracts", business_contract_of).ok_or_else(malformed)?,
-        bills: tax_rows(data, "bills", business_bill_of).ok_or_else(malformed)?,
+        bills,
         recognitions: tax_rows(data, "recognitions", business_recognition_of)
             .ok_or_else(malformed)?,
         accounts: tax_rows(data, "accounts", contract_account_of).ok_or_else(malformed)?,
@@ -13235,7 +17028,13 @@ fn sales_invoice_row_of(row: &Value) -> Option<SalesInvoiceRow> {
     })
 }
 
-fn sales_money_row_of(row: &Value) -> Option<SalesMoneyRow> {
+fn sales_money_row_of(row: &Value, required: &[&str]) -> Option<SalesMoneyRow> {
+    for key in required {
+        match row.get(*key) {
+            Some(value) if value.as_i64().is_some_and(|number| number >= 0) => {}
+            _ => return None,
+        }
+    }
     Some(SalesMoneyRow {
         currency: req_text(row, "currency").filter(|value| value.chars().count() == 3)?,
         awaiting_minor: match row.get("awaiting_minor") {
@@ -13258,11 +17057,29 @@ fn sales_invoice_list_of(
     access: Access,
 ) -> Result<SalesInvoiceListData, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed sales invoice list".into());
+    if data
+        .get("query")
+        .and_then(|query| query.get("tab"))
+        .and_then(Value::as_str)
+        != Some("invoices")
+    {
+        return Err(malformed());
+    }
     let page = data.get("page").ok_or_else(malformed)?;
+    let items = tax_rows(page, "items", sales_invoice_row_of).ok_or_else(malformed)?;
+    if items.len() > 30 {
+        return Err(malformed());
+    }
     Ok(SalesInvoiceListData {
-        items: tax_rows(page, "items", sales_invoice_row_of).ok_or_else(malformed)?,
-        summary: tax_rows(data, "summary", sales_money_row_of).ok_or_else(malformed)?,
-        received: tax_rows(data, "received", sales_money_row_of).ok_or_else(malformed)?,
+        items,
+        summary: tax_rows(data, "summary", |row| {
+            sales_money_row_of(row, &["awaiting_minor", "overdue_minor"])
+        })
+        .ok_or_else(malformed)?,
+        received: tax_rows(data, "received", |row| {
+            sales_money_row_of(row, &["received_minor"])
+        })
+        .ok_or_else(malformed)?,
         next_cursor: opt_str(page, "nextCursor").filter(|value| !value.is_empty()),
         previous_cursor: opt_str(page, "previousCursor").filter(|value| !value.is_empty()),
         has_more: page
@@ -13353,8 +17170,32 @@ fn sales_defaults_issue_of(row: &Value) -> Option<SalesDefaultsIssue> {
     })
 }
 
+fn sales_defaults_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed sales defaults workspace".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "companyId").ok_or_else(malformed)?;
+    if company != Some(claimed) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    if let Some(user) = user {
+        if text_of(context, "userId") != Some(user) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    Ok(())
+}
+
 fn sales_defaults_workspace_of(
     data: &Value,
+    company: Option<&str>,
     access: Access,
     viewer_id: Option<String>,
 ) -> Result<SalesDefaultsWorkspaceData, FinanceError> {
@@ -13374,8 +17215,30 @@ fn sales_defaults_workspace_of(
                 .to_owned(),
         );
     }
+    let edition_rows = data
+        .get("editions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    for row in edition_rows {
+        let owner = req_text(row, "company_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        if company != Some(owner.as_str()) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    let editions = tax_rows(data, "editions", sales_defaults_edition_of).ok_or_else(malformed)?;
+    for (index, usable) in usable_defaults.iter().enumerate() {
+        if usable_defaults[..index].contains(usable)
+            || !editions
+                .iter()
+                .any(|edition| edition.id == *usable && edition.status == "approved")
+        {
+            return Err(malformed());
+        }
+    }
     Ok(SalesDefaultsWorkspaceData {
-        editions: tax_rows(data, "editions", sales_defaults_edition_of).ok_or_else(malformed)?,
+        editions,
         charts: tax_rows(options, "charts", sales_chart_of).ok_or_else(malformed)?,
         accounts: tax_rows(options, "accounts", sales_account_of).ok_or_else(malformed)?,
         parties: tax_rows(options, "parties", sales_party_of).ok_or_else(malformed)?,
@@ -13424,10 +17287,10 @@ fn sales_receipt_detail_of(data: &Value, id: &str) -> Option<SalesReceiptDetail>
         status,
         company_name: req_text(snapshot, "companyName")?,
         customer_name: req_text(snapshot, "customerName")?,
-        customer_code: req_text(snapshot, "customerCode").unwrap_or_default(),
-        snapshot_date: req_text(snapshot, "date").unwrap_or_default(),
-        bank_reference: req_text(snapshot, "bankReference").unwrap_or_default(),
-        journal_id: req_text(snapshot, "journalId").unwrap_or_default(),
+        customer_code: req_text(snapshot, "customerCode")?,
+        snapshot_date: req_text(snapshot, "date")?,
+        bank_reference: req_text(snapshot, "bankReference")?,
+        journal_id: req_text(snapshot, "journalId")?,
         allocations,
     })
     .filter(|detail| detail.id == id)
@@ -13457,17 +17320,20 @@ fn currency_upper_ok(text: &str) -> bool {
     text.chars().count() == 3 && text.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|character: char| {
+        matches!(character, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    })
+}
+
 fn quantity_ok(text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() || text.len() > 32 {
+    let text = js_trim(text);
+    if text.is_empty() || text.chars().count() > 64 {
         return false;
     }
     let (whole, fraction) = match text.split_once('.') {
         Some((whole, fraction)) => {
-            if fraction.is_empty()
-                || fraction.len() > 6
-                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-            {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
                 return false;
             }
             (whole, fraction)
@@ -13477,7 +17343,25 @@ fn quantity_ok(text: &str) -> bool {
     if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
-    whole.bytes().any(|byte| byte != b'0') || fraction.bytes().any(|byte| byte != b'0')
+    if fraction.len() > 3 && fraction.bytes().skip(3).any(|byte| byte != b'0') {
+        return false;
+    }
+    let Ok(whole) = whole.parse::<i128>() else {
+        return false;
+    };
+    let retained = &fraction[..fraction.len().min(3)];
+    let fraction_units: i128 = if retained.is_empty() {
+        0
+    } else {
+        match format!("{retained:0<3}").parse() {
+            Ok(value) => value,
+            Err(_) => return false,
+        }
+    };
+    whole
+        .checked_mul(1000)
+        .and_then(|value| value.checked_add(fraction_units))
+        .is_some_and(|value| value > 0 && value <= i128::from(MAX_MINOR))
 }
 
 pub fn validate_sales_invoice_create(input: &SalesInvoiceCreateInput) -> Result<(), String> {
@@ -13532,7 +17416,7 @@ pub fn sales_invoice_create_body(input: &SalesInvoiceCreateInput) -> Result<Stri
         "completionNote": input.completion_note.trim(),
         "lines": input.lines.iter().map(|line| serde_json::json!({
             "description": line.description.trim(),
-            "quantity": line.quantity.trim(),
+            "quantity": js_trim(&line.quantity),
             "unitPrice": line.unit_price.trim(),
             "taxBps": line.tax_bps,
         })).collect::<Vec<_>>(),
@@ -14271,6 +18155,10 @@ fn accrual_run_of(row: &Value) -> Option<AccrualRun> {
     if !matches!(status.as_str(), "prepared" | "posted" | "rejected") {
         return None;
     }
+    let currency = req_text(row, "currency")?;
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
     Some(AccrualRun {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
         schedule_id: req_text(row, "schedule_id").filter(|value| !value.is_empty())?,
@@ -14278,7 +18166,7 @@ fn accrual_run_of(row: &Value) -> Option<AccrualRun> {
         period_start: req_text(row, "period_start").filter(|value| valid_date(value))?,
         period_end: req_text(row, "period_end").filter(|value| valid_date(value))?,
         amount_minor: req_minor(row, "amount_minor").filter(|value| *value >= 1)?,
-        currency: req_text(row, "currency")?,
+        currency,
         journal_id: opt_str(row, "journal_id")?,
         schedule_version: req_minor(row, "schedule_version").filter(|value| *value >= 1)?,
         status,
@@ -14328,37 +18216,68 @@ fn accrual_workspace_of(
     })
 }
 
+const ACCRUAL_SCHEDULE_WORKSPACE_CAP: usize = 100;
+const ACCRUAL_RUN_WORKSPACE_CAP: usize = 200;
+
 fn accrual_schedule_detail_of(
     workspace: &AccrualWorkspace,
     id: &str,
-) -> AccrualScheduleDetailOutcome {
+) -> Result<AccrualScheduleDetailOutcome, FinanceError> {
     let mut found = workspace
         .schedules
         .iter()
         .filter(|schedule| schedule.id == id);
     let schedule = match (found.next(), found.next()) {
-        (None, _) => return AccrualScheduleDetailOutcome::Missing,
-        (Some(_), Some(_)) => return AccrualScheduleDetailOutcome::Duplicate,
+        (None, _) => {
+            return if workspace.schedules.len() >= ACCRUAL_SCHEDULE_WORKSPACE_CAP {
+                Err(FinanceError::Unavailable(
+                    "accrual schedule detail is not available in the truncated accrual workspace"
+                        .into(),
+                ))
+            } else {
+                Ok(AccrualScheduleDetailOutcome::Missing)
+            };
+        }
+        (Some(_), Some(_)) => return Ok(AccrualScheduleDetailOutcome::Duplicate),
         (Some(schedule), None) => schedule,
     };
-    AccrualScheduleDetailOutcome::Found(AccrualScheduleDetail {
-        schedule: schedule.clone(),
-        runs: workspace
-            .runs
-            .iter()
-            .filter(|run| run.schedule_id == id)
-            .cloned()
-            .collect(),
-        access: workspace.access.clone(),
-        current_user_id: workspace.current_user_id.clone(),
-    })
+    if workspace.runs.len() >= ACCRUAL_RUN_WORKSPACE_CAP {
+        return Err(FinanceError::Unavailable(
+            "accrual schedule detail is not available in the truncated accrual workspace".into(),
+        ));
+    }
+    Ok(AccrualScheduleDetailOutcome::Found(
+        AccrualScheduleDetail {
+            schedule: schedule.clone(),
+            runs: workspace
+                .runs
+                .iter()
+                .filter(|run| run.schedule_id == id)
+                .cloned()
+                .collect(),
+            access: workspace.access.clone(),
+            current_user_id: workspace.current_user_id.clone(),
+        },
+    ))
 }
 
-fn accrual_run_detail_of(workspace: &AccrualWorkspace, id: &str) -> AccrualRunDetailOutcome {
+fn accrual_run_detail_of(
+    workspace: &AccrualWorkspace,
+    id: &str,
+) -> Result<AccrualRunDetailOutcome, FinanceError> {
     let mut found = workspace.runs.iter().filter(|run| run.id == id);
     let run = match (found.next(), found.next()) {
-        (None, _) => return AccrualRunDetailOutcome::Missing,
-        (Some(_), Some(_)) => return AccrualRunDetailOutcome::Duplicate,
+        (None, _) => {
+            return if workspace.runs.len() >= ACCRUAL_RUN_WORKSPACE_CAP {
+                Err(FinanceError::Unavailable(
+                    "accrual run detail is not available in the truncated accrual workspace"
+                        .into(),
+                ))
+            } else {
+                Ok(AccrualRunDetailOutcome::Missing)
+            };
+        }
+        (Some(_), Some(_)) => return Ok(AccrualRunDetailOutcome::Duplicate),
         (Some(run), None) => run,
     };
     let mut schedules = workspace
@@ -14366,16 +18285,571 @@ fn accrual_run_detail_of(workspace: &AccrualWorkspace, id: &str) -> AccrualRunDe
         .iter()
         .filter(|schedule| schedule.id == run.schedule_id);
     let schedule = match (schedules.next(), schedules.next()) {
-        (None, _) => None,
+        (None, _) => {
+            if workspace.schedules.len() >= ACCRUAL_SCHEDULE_WORKSPACE_CAP {
+                return Err(FinanceError::Unavailable(
+                    "accrual schedule detail is not available in the truncated accrual workspace"
+                        .into(),
+                ));
+            }
+            None
+        }
         (Some(schedule), None) => Some(schedule.clone()),
-        (Some(_), Some(_)) => return AccrualRunDetailOutcome::Duplicate,
+        (Some(_), Some(_)) => return Ok(AccrualRunDetailOutcome::Duplicate),
     };
-    AccrualRunDetailOutcome::Found(AccrualRunDetail {
+    Ok(AccrualRunDetailOutcome::Found(AccrualRunDetail {
         run: run.clone(),
         schedule,
         access: workspace.access.clone(),
         current_user_id: workspace.current_user_id.clone(),
+    }))
+}
+
+const INSTRUMENT_EDITION_WORKSPACE_CAP: usize = 500;
+const INSTRUMENT_RUN_WORKSPACE_CAP: usize = 500;
+
+fn instrument_run_detail_of(
+    workspace: &InstrumentWorkspace,
+    id: &str,
+) -> Result<InstrumentRunDetailOutcome, FinanceError> {
+    let mut found = workspace.runs.iter().filter(|run| run.id == id);
+    let run = match (found.next(), found.next()) {
+        (None, _) => {
+            return if workspace.runs.len() >= INSTRUMENT_RUN_WORKSPACE_CAP {
+                Err(FinanceError::Unavailable(
+                    "instrument payment detail is not available in the truncated instrument workspace"
+                        .into(),
+                ))
+            } else {
+                Ok(InstrumentRunDetailOutcome::Missing)
+            };
+        }
+        (Some(_), Some(_)) => return Ok(InstrumentRunDetailOutcome::Duplicate),
+        (Some(run), None) => run,
+    };
+    let mut editions = workspace
+        .editions
+        .iter()
+        .filter(|edition| edition.id == run.instrument_id);
+    let edition = match (editions.next(), editions.next()) {
+        (None, _) => {
+            if workspace.editions.len() >= INSTRUMENT_EDITION_WORKSPACE_CAP {
+                return Err(FinanceError::Unavailable(
+                    "instrument payment detail is not available in the truncated instrument workspace"
+                        .into(),
+                ));
+            }
+            None
+        }
+        (Some(edition), None) => Some(edition.clone()),
+        (Some(_), Some(_)) => return Ok(InstrumentRunDetailOutcome::Duplicate),
+    };
+    Ok(InstrumentRunDetailOutcome::Found(InstrumentRunDetail {
+        run: run.clone(),
+        edition,
+        access: workspace.access.clone(),
+        viewer_id: workspace.viewer_id.clone(),
+    }))
+}
+
+fn consolidation_run_of(row: &Value) -> Option<ConsolidationRun> {
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "draft" | "review" | "approved" | "published") {
+        return None;
+    }
+    let currency = req_text(row, "presentation_currency")?;
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(ConsolidationRun {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        holding_id: req_text(row, "holding_id").filter(|value| !value.is_empty())?,
+        presentation_currency: currency,
+        as_of_date: req_text(row, "as_of_date").filter(|value| valid_date(value))?,
+        status,
+        source_hash: req_text(row, "source_hash")?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
+        reviewed_by: opt_str(row, "reviewed_by")?,
+        approved_by: opt_str(row, "approved_by")?,
+        published_by: opt_str(row, "published_by")?,
     })
+}
+
+fn consolidation_elimination_of(row: &Value) -> Option<ConsolidationElimination> {
+    let status = req_text(row, "status")?;
+    if !matches!(status.as_str(), "proposed" | "approved" | "posted") {
+        return None;
+    }
+    Some(ConsolidationElimination {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        run_id: req_text(row, "run_id").filter(|value| !value.is_empty())?,
+        source_transaction_id: opt_str(row, "source_transaction_id")?,
+        debit_account_id: req_text(row, "debit_account_id").filter(|value| !value.is_empty())?,
+        credit_account_id: req_text(row, "credit_account_id").filter(|value| !value.is_empty())?,
+        description: req_text(row, "description")?,
+        amount_minor: req_minor(row, "amount_minor").filter(|value| *value >= 1)?,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        approved_by: opt_str(row, "approved_by")?,
+        posted_by: opt_str(row, "posted_by")?,
+        consolidation_journal_id: opt_str(row, "consolidation_journal_id")?,
+    })
+}
+
+fn consolidation_account_of(row: &Value) -> Option<ConsolidationAccount> {
+    Some(ConsolidationAccount {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        chart_id: req_text(row, "chart_id").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name")?,
+        currency: req_text(row, "currency")?,
+        base_currency: req_text(row, "base_currency")?,
+    })
+}
+
+fn consolidation_workspace_of(
+    data: &Value,
+    access: Access,
+    current_user_id: Option<String>,
+) -> Result<ConsolidationWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed consolidation workspace".into());
+    let rows = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| FinanceError::Unavailable(format!("missing consolidation {key} list")))
+    };
+    let mut runs = Vec::new();
+    let mut eliminations = Vec::new();
+    for row in rows("runs")? {
+        let run = consolidation_run_of(row).ok_or_else(malformed)?;
+        let attached = row
+            .get("eliminations")
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        for elimination in attached {
+            let elimination = consolidation_elimination_of(elimination).ok_or_else(malformed)?;
+            if elimination.run_id != run.id {
+                return Err(malformed());
+            }
+            eliminations.push(elimination);
+        }
+        runs.push(run);
+    }
+    let accounts = rows("accounts")?
+        .iter()
+        .map(|row| consolidation_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<ConsolidationAccount>, FinanceError>>()?;
+    Ok(ConsolidationWorkspace {
+        runs,
+        eliminations,
+        accounts,
+        access,
+        current_user_id,
+    })
+}
+
+struct IntercompanyWorkspace {
+    transactions: Vec<IntercompanyTransaction>,
+    entities: Vec<GroupEntity>,
+    available_companies: Vec<AvailableCompany>,
+    status_counts: Vec<(String, i64)>,
+    access: Access,
+}
+
+fn intercompany_transaction_of(row: &Value) -> Option<IntercompanyTransaction> {
+    let status = req_text(row, "status")?;
+    if !matches!(
+        status.as_str(),
+        "unmatched" | "matched" | "settled" | "eliminated"
+    ) {
+        return None;
+    }
+    let currency = req_text(row, "currency")?;
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(IntercompanyTransaction {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        source_company_id: req_text(row, "source_company_id").filter(|value| !value.is_empty())?,
+        target_company_id: req_text(row, "target_company_id").filter(|value| !value.is_empty())?,
+        reference: req_text(row, "reference").filter(|value| !value.is_empty())?,
+        currency,
+        amount_minor: req_minor(row, "amount_minor").filter(|value| *value >= 0)?,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        source_journal_id: opt_str(row, "source_journal_id")?,
+        target_journal_id: opt_str(row, "target_journal_id")?,
+        created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
+        created_at: req_minor(row, "created_at")?,
+    })
+}
+
+fn group_entity_of(row: &Value) -> Option<GroupEntity> {
+    let currency = req_text(row, "functional_currency")?;
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(GroupEntity {
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        reporting_name: req_text(row, "reporting_name").filter(|value| !value.is_empty())?,
+        functional_currency: currency,
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
+        updated_at: req_minor(row, "updated_at")?,
+    })
+}
+
+fn available_company_of(row: &Value) -> Option<AvailableCompany> {
+    Some(AvailableCompany {
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        display_name: req_text(row, "display_name").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn intercompany_workspace_of(
+    data: &Value,
+    access: Access,
+) -> Result<IntercompanyWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group finance workspace".into());
+    let rows = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .filter(|values| values.len() <= 10_000)
+            .ok_or_else(|| FinanceError::Unavailable(format!("missing intercompany {key} list")))
+    };
+    let transactions = rows("transactions")?
+        .iter()
+        .map(|row| intercompany_transaction_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<IntercompanyTransaction>, FinanceError>>()?;
+    let entities = rows("entities")?
+        .iter()
+        .map(|row| group_entity_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<GroupEntity>, FinanceError>>()?;
+    let available_companies = rows("availableCompanies")?
+        .iter()
+        .map(|row| available_company_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<AvailableCompany>, FinanceError>>()?;
+    let counts = data
+        .get("statusCounts")
+        .and_then(Value::as_object)
+        .filter(|values| values.len() <= 64)
+        .ok_or_else(malformed)?;
+    let mut status_counts = Vec::with_capacity(counts.len());
+    for (name, value) in counts {
+        let count = value
+            .as_i64()
+            .filter(|count| *count >= 0)
+            .ok_or_else(malformed)?;
+        status_counts.push((name.clone(), count));
+    }
+    let mut tallied: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
+    for transaction in &transactions {
+        *tallied.entry(transaction.status.as_str()).or_default() += 1;
+    }
+    if status_counts.len() != tallied.len()
+        || status_counts
+            .iter()
+            .any(|(name, count)| tallied.get(name.as_str()) != Some(count))
+    {
+        return Err(malformed());
+    }
+    Ok(IntercompanyWorkspace {
+        transactions,
+        entities,
+        available_companies,
+        status_counts,
+        access,
+    })
+}
+
+fn consolidation_elimination_detail_of(
+    workspace: &ConsolidationWorkspace,
+    id: &str,
+) -> Result<ConsolidationEliminationDetailOutcome, FinanceError> {
+    let at_cap = workspace.runs.len() >= 50;
+    let missing = || {
+        if at_cap {
+            Err(FinanceError::Unavailable(
+                "consolidation run list may be truncated".into(),
+            ))
+        } else {
+            Ok(ConsolidationEliminationDetailOutcome::Missing)
+        }
+    };
+    let mut found = workspace
+        .eliminations
+        .iter()
+        .filter(|elimination| elimination.id == id);
+    let elimination = match (found.next(), found.next()) {
+        (None, _) => return missing(),
+        (Some(_), Some(_)) => return Ok(ConsolidationEliminationDetailOutcome::Duplicate),
+        (Some(elimination), None) => elimination,
+    };
+    let mut runs = workspace
+        .runs
+        .iter()
+        .filter(|run| run.id == elimination.run_id);
+    let run = match (runs.next(), runs.next()) {
+        (None, _) => return missing(),
+        (Some(_), Some(_)) => return Ok(ConsolidationEliminationDetailOutcome::Duplicate),
+        (Some(run), None) => run,
+    };
+    Ok(ConsolidationEliminationDetailOutcome::Found(ConsolidationEliminationDetail {
+        elimination: elimination.clone(),
+        run: run.clone(),
+        eliminations: workspace
+            .eliminations
+            .iter()
+            .filter(|item| item.run_id == run.id)
+            .cloned()
+            .collect(),
+        accounts: workspace.accounts.clone(),
+        access: workspace.access.clone(),
+        current_user_id: workspace.current_user_id.clone(),
+    }))
+}
+
+fn group_edition_page_of(
+    data: &Value,
+    company: Option<&str>,
+    access: Access,
+) -> Result<GroupEditionPage, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "editions", "group edition")?;
+    let mut items: Vec<GroupEdition> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = GroupEdition {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            holding_id: req_text(row, "holding_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            company_id: req_text(row, "company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            edition: req_minor(row, "edition")
+                .filter(|value| *value >= 1)
+                .ok_or_else(malformed)?,
+            start_date: req_text(row, "start_date")
+                .filter(|value| valid_date(value))
+                .ok_or_else(malformed)?,
+            end_date: req_text(row, "end_date")
+                .filter(|value| valid_date(value))
+                .ok_or_else(malformed)?,
+            currency: req_text(row, "currency")
+                .filter(|value| {
+                    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+                })
+                .ok_or_else(malformed)?,
+            version: req_minor(row, "version")
+                .filter(|value| *value >= 1)
+                .ok_or_else(malformed)?,
+            status: req_text(row, "status")
+                .filter(|value| {
+                    matches!(
+                        value.as_str(),
+                        "draft" | "approved" | "rejected" | "superseded"
+                    )
+                })
+                .ok_or_else(malformed)?,
+        };
+        if company != Some(item.company_id.as_str()) {
+            return Err(malformed());
+        }
+        if items.iter().any(|seen| seen.id == item.id) {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(GroupEditionPage { items, access })
+}
+
+fn group_edition_source_journal_of(
+    data: &Value,
+    edition_id: &str,
+    journal_id: &str,
+    access: Access,
+    current_user_id: Option<String>,
+) -> Result<GroupEditionSourceJournalOutcome, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition source journal".into());
+    let editions = rows_of(data, "editions", "group edition")?;
+    let mut found = None;
+    for row in editions {
+        let id = req_text(row, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?;
+        if id == edition_id {
+            if found.is_some() {
+                return Ok(GroupEditionSourceJournalOutcome::Duplicate);
+            }
+            found = Some(row);
+        }
+    }
+    let Some(edition) = found else {
+        return if editions.len() >= 100 {
+            Err(FinanceError::Unavailable(
+                "group edition list may be truncated".into(),
+            ))
+        } else {
+            Ok(GroupEditionSourceJournalOutcome::Missing)
+        };
+    };
+    let edition_status = req_text(edition, "status").ok_or_else(malformed)?;
+    if !matches!(
+        edition_status.as_str(),
+        "draft" | "approved" | "rejected" | "superseded"
+    ) {
+        return Err(malformed());
+    }
+    let edition_number = req_minor(edition, "edition")
+        .filter(|value| *value >= 1)
+        .ok_or_else(malformed)?;
+    req_text(edition, "company_id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let proof_text = req_text(edition, "source_json")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let proof: Value = serde_json::from_str(&proof_text).map_err(|_| malformed())?;
+    let entities = proof
+        .get("entities")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut matched: Option<&Value> = None;
+    let mut matched_lines: Vec<&Value> = Vec::new();
+    for entity in entities {
+        let lines = entity
+            .get("lines")
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        let mut own = Vec::new();
+        for line in lines {
+            let line_journal = req_text(line, "journal_id").ok_or_else(malformed)?;
+            if line_journal == journal_id {
+                own.push(line);
+            }
+        }
+        if !own.is_empty() {
+            if matched.is_some() {
+                return Ok(GroupEditionSourceJournalOutcome::Duplicate);
+            }
+            matched = Some(entity);
+            matched_lines = own;
+        }
+    }
+    let Some(entity) = matched else {
+        return Ok(GroupEditionSourceJournalOutcome::Missing);
+    };
+    let registration = entity.get("registration").ok_or_else(malformed)?;
+    let company_id = req_text(registration, "company_id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let reporting_name = req_text(registration, "reporting_name")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let chart_name = req_text(registration, "chart_name")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let base_currency = req_text(registration, "base_currency").ok_or_else(malformed)?;
+    if base_currency.len() != 3 || !base_currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(malformed());
+    }
+    let mut lines = Vec::with_capacity(matched_lines.len());
+    let mut header: Option<(String, i64, String, String, String, Option<String>, String)> = None;
+    for line in matched_lines {
+        let dimension_json = req_text(line, "dimension_json").ok_or_else(malformed)?;
+        let parsed: Value = serde_json::from_str(&dimension_json).map_err(|_| malformed())?;
+        if !parsed.is_object() {
+            return Err(malformed());
+        }
+        let status = req_text(line, "status").ok_or_else(malformed)?;
+        if !matches!(status.as_str(), "posted" | "reversed") {
+            return Err(malformed());
+        }
+        let entry_date = req_text(line, "entry_date")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?;
+        let version = req_minor(line, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?;
+        let currency = req_text(line, "currency").ok_or_else(malformed)?;
+        if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Err(malformed());
+        }
+        let source_id = match line.get("source_id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+            Some(Value::String(_)) => None,
+            Some(_) => return Err(malformed()),
+        };
+        let memo = opt_str(line, "memo").ok_or_else(malformed)?;
+        let source_type = req_text(line, "source_type")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        let current = (
+            entry_date.clone(),
+            version,
+            status.clone(),
+            memo.clone(),
+            source_type.clone(),
+            source_id.clone(),
+            currency.clone(),
+        );
+        match &header {
+            None => header = Some(current),
+            Some(seen) if *seen != current => return Err(malformed()),
+            Some(_) => {}
+        }
+        let minor = |key: &str| {
+            req_minor(line, key)
+                .filter(|value| *value >= 0)
+                .ok_or_else(malformed)
+        };
+        lines.push(GroupEditionSourceLine {
+            id: req_text(line, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            account_id: req_text(line, "account_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            code: req_text(line, "code").ok_or_else(malformed)?,
+            name: req_text(line, "name").ok_or_else(malformed)?,
+            debit_minor: minor("debit_minor")?,
+            credit_minor: minor("credit_minor")?,
+            base_debit_minor: minor("base_debit_minor")?,
+            base_credit_minor: minor("base_credit_minor")?,
+            dimension_json,
+        });
+    }
+    let Some((entry_date, journal_version, journal_status, memo, source_type, source_id, currency)) =
+        header
+    else {
+        return Ok(GroupEditionSourceJournalOutcome::Missing);
+    };
+    Ok(GroupEditionSourceJournalOutcome::Found(
+        GroupEditionSourceJournal {
+            edition_id: edition_id.to_owned(),
+            edition_number,
+            edition_status,
+            company_id,
+            reporting_name,
+            chart_name,
+            base_currency,
+            journal_id: journal_id.to_owned(),
+            entry_date,
+            journal_version,
+            journal_status,
+            memo,
+            source_type,
+            source_id,
+            currency,
+            lines,
+            access,
+            current_user_id,
+        },
+    ))
 }
 
 fn created_accrual_of(
@@ -14624,15 +19098,25 @@ fn statement_package_of(row: &Value) -> Option<StatementPackage> {
     ) {
         return None;
     }
+    let start_date = req_text(row, "start_date").filter(|value| valid_date(value))?;
+    let end_date = req_text(row, "end_date").filter(|value| valid_date(value))?;
+    let comparative_start_date =
+        req_text(row, "comparative_start_date").filter(|value| valid_date(value))?;
+    let comparative_end_date =
+        req_text(row, "comparative_end_date").filter(|value| valid_date(value))?;
+    if start_date > end_date
+        || comparative_start_date > comparative_end_date
+        || comparative_end_date >= start_date
+    {
+        return None;
+    }
     Some(StatementPackage {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
-        start_date: req_text(row, "start_date").filter(|value| valid_date(value))?,
-        end_date: req_text(row, "end_date").filter(|value| valid_date(value))?,
-        comparative_start_date: req_text(row, "comparative_start_date")
-            .filter(|value| valid_date(value))?,
-        comparative_end_date: req_text(row, "comparative_end_date")
-            .filter(|value| valid_date(value))?,
-        edition: req_minor(row, "edition")?,
+        start_date,
+        end_date,
+        comparative_start_date,
+        comparative_end_date,
+        edition: req_minor(row, "edition").filter(|value| *value >= 1)?,
         previous_package_id: opt_text(row, "previous_package_id")?,
         status,
         version: req_minor(row, "version").filter(|value| *value >= 1)?,
@@ -14649,6 +19133,74 @@ fn statement_packages_of(data: &Value) -> Result<Vec<StatementPackage>, FinanceE
     rows.iter()
         .map(|row| statement_package_of(row).ok_or_else(malformed))
         .collect()
+}
+
+fn statement_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed statement reply".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let Some(context) = root.get("context") else {
+        return Ok(());
+    };
+    if !context.is_object() {
+        return Err(malformed());
+    }
+    if context
+        .get("companyId")
+        .is_some_and(|value| !value.is_null())
+        && text_of(context, "companyId") != company
+    {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    if let Some(user_id) = user {
+        if context
+            .get("userId")
+            .is_some_and(|value| !value.is_null())
+            && text_of(context, "userId") != Some(user_id)
+        {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    Ok(())
+}
+
+pub fn statement_source_record_of(
+    packages: &[StatementPackage],
+    chart_id: &str,
+    access: &Access,
+    id: &str,
+) -> Result<StatementSourceRecord, FinanceError> {
+    let chart_id = chart_id.trim();
+    if chart_id.is_empty() {
+        return Err(FinanceError::Invalid("chart is required".into()));
+    }
+    if !access.read {
+        return Err(FinanceError::Forbidden(
+            "Your role cannot view statement source accounts.".into(),
+        ));
+    }
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(FinanceError::NotFound);
+    }
+    let mut found = packages.iter().filter(|package| package.id == id);
+    let package = match (found.next(), found.next()) {
+        (None, _) => return Err(FinanceError::NotFound),
+        (Some(_), Some(_)) => {
+            return Err(FinanceError::Unavailable(
+                "duplicate statement source record".into(),
+            ))
+        }
+        (Some(package), None) => package,
+    };
+    Ok(StatementSourceRecord {
+        package: package.clone(),
+        chart_id: chart_id.to_owned(),
+        access: access.clone(),
+    })
 }
 
 fn year_closing_of(row: &Value) -> Option<YearClosing> {
@@ -15433,6 +19985,7 @@ fn calc_event_of(row: &Value) -> Option<CalcEvent> {
 fn calc_detail_of(
     data: &Value,
     id: &str,
+    company: Option<&str>,
     access: Access,
     current_user_id: Option<String>,
 ) -> Result<CalcDetail, FinanceError> {
@@ -15440,6 +19993,12 @@ fn calc_detail_of(
     let run = calc_run_of(data).ok_or_else(malformed)?;
     if run.id != id {
         return Err(malformed());
+    }
+    let owner = req_text(data, "company_id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if company.is_some_and(|wanted| wanted != owner.as_str()) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
     }
     let text_of = |key: &str| {
         data.get(key)
@@ -15458,16 +20017,14 @@ fn calc_detail_of(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    let events = rows_of(data, "events", "calculation event")?
-        .iter()
-        .map(|row| {
-            let event = calc_event_of(row).ok_or_else(malformed)?;
-            if event.run_id != id {
-                return Err(malformed());
-            }
-            Ok(event)
-        })
-        .collect::<Result<Vec<CalcEvent>, FinanceError>>()?;
+    let mut events = Vec::new();
+    for row in rows_of(data, "events", "calculation event")? {
+        let event = calc_event_of(row).ok_or_else(malformed)?;
+        if event.run_id != id || events.iter().any(|seen: &CalcEvent| seen.id == event.id) {
+            return Err(malformed());
+        }
+        events.push(event);
+    }
     Ok(CalcDetail {
         run,
         input,
@@ -15804,6 +20361,90 @@ fn asset_policy_workspace_of(
         access,
         current_user_id,
     })
+}
+
+const ASSET_POLICY_WORKSPACE_CAP: usize = 500;
+
+fn asset_policy_detail_of(
+    workspace: &AssetPolicyWorkspace,
+    id: &str,
+) -> Result<AssetPolicyDetailOutcome, FinanceError> {
+    let mut found = workspace.policies.iter().filter(|policy| policy.id == id);
+    let policy = match (found.next(), found.next()) {
+        (None, _) => {
+            return if workspace.policies.len() >= ASSET_POLICY_WORKSPACE_CAP {
+                Err(FinanceError::Unavailable(
+                    "asset policy detail is not available in the truncated asset policy workspace"
+                        .into(),
+                ))
+            } else {
+                Ok(AssetPolicyDetailOutcome::Missing)
+            };
+        }
+        (Some(_), Some(_)) => return Ok(AssetPolicyDetailOutcome::Duplicate),
+        (Some(policy), None) => policy,
+    };
+    if workspace.runs.len() >= ASSET_POLICY_WORKSPACE_CAP {
+        return Err(FinanceError::Unavailable(
+            "asset policy detail is not available in the truncated asset policy workspace".into(),
+        ));
+    }
+    Ok(AssetPolicyDetailOutcome::Found(AssetPolicyDetail {
+        policy: policy.clone(),
+        runs: workspace
+            .runs
+            .iter()
+            .filter(|run| run.policy_id == id)
+            .cloned()
+            .collect(),
+        access: workspace.access.clone(),
+        current_user_id: workspace.current_user_id.clone(),
+    }))
+}
+
+fn asset_run_detail_of(
+    workspace: &AssetPolicyWorkspace,
+    id: &str,
+) -> Result<AssetPolicyRunDetailOutcome, FinanceError> {
+    let mut found = workspace.runs.iter().filter(|run| run.id == id);
+    let run = match (found.next(), found.next()) {
+        (None, _) => {
+            return if workspace.runs.len() >= ASSET_POLICY_WORKSPACE_CAP {
+                Err(FinanceError::Unavailable(
+                    "asset policy run detail is not available in the truncated asset policy workspace"
+                        .into(),
+                ))
+            } else {
+                Ok(AssetPolicyRunDetailOutcome::Missing)
+            };
+        }
+        (Some(_), Some(_)) => return Ok(AssetPolicyRunDetailOutcome::Duplicate),
+        (Some(run), None) => run,
+    };
+    let mut policies = workspace
+        .policies
+        .iter()
+        .filter(|policy| policy.id == run.policy_id);
+    let policy = match (policies.next(), policies.next()) {
+        (None, _) => {
+            return if workspace.policies.len() >= ASSET_POLICY_WORKSPACE_CAP {
+                Err(FinanceError::Unavailable(
+                    "asset policy detail is not available in the truncated asset policy workspace"
+                        .into(),
+                ))
+            } else {
+                Ok(AssetPolicyRunDetailOutcome::Missing)
+            };
+        }
+        (Some(_), Some(_)) => return Ok(AssetPolicyRunDetailOutcome::Duplicate),
+        (Some(policy), None) => policy.clone(),
+    };
+    Ok(AssetPolicyRunDetailOutcome::Found(AssetPolicyRunDetail {
+        run: run.clone(),
+        policy,
+        access: workspace.access.clone(),
+        current_user_id: workspace.current_user_id.clone(),
+    }))
 }
 
 fn asset_result_head(data: &Value) -> Option<(String, String, i64)> {
@@ -16406,6 +21047,31 @@ fn supplier_batch_access_of_body(body: &str) -> Access {
     }
 }
 
+fn expense_row_of(row: &Value) -> Option<ExpenseRow> {
+    let expense_date = opt_text(row, "expense_date")?;
+    if expense_date.as_deref().is_some_and(|value| !valid_date(value)) {
+        return None;
+    }
+    let amount_minor = match row.get("amount_minor") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(
+            req_minor(row, "amount_minor").filter(|value| *value > 0)?,
+        ),
+    };
+    Some(ExpenseRow {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        claimant_name: opt_str(row, "legal_name")?,
+        merchant: opt_text(row, "merchant")?,
+        receipt_reference: opt_text(row, "receipt_reference")?,
+        business_purpose: opt_str(row, "business_purpose")?,
+        expense_date,
+        amount_minor,
+        tax_minor: req_minor(row, "tax_minor").filter(|value| *value >= 0)?,
+        currency: opt_text(row, "currency")?,
+        status: req_text(row, "status").filter(|value| !value.is_empty())?,
+    })
+}
+
 fn expense_access_of_body(body: &str, company: Option<&str>) -> Result<Access, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed expense access reply".into());
     let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
@@ -16442,6 +21108,29 @@ fn expense_access_of_body(body: &str, company: Option<&str>) -> Result<Access, F
     })
 }
 
+fn financial_report_context_of(
+    body: &str,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed financial report reply".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "companyId").ok_or_else(malformed)?;
+    if company != Some(claimed) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    if let Some(user) = user {
+        if text_of(context, "userId") != Some(user) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+    }
+    Ok(())
+}
+
 fn context_user_id(body: &str) -> Option<String> {
     let root: Value = serde_json::from_str(body).ok()?;
     let context = root.get("context")?;
@@ -16450,6 +21139,103 @@ fn context_user_id(body: &str) -> Option<String> {
 
 fn data_of(body: &str) -> Result<Value, FinanceError> {
     data_envelope(body).map_err(FinanceError::Unavailable)
+}
+
+fn work_role_option_of(row: &Value) -> Option<WorkRoleOption> {
+    Some(WorkRoleOption {
+        assignment_id: req_text(row, "id")?,
+        assignment_version: row.get("version")?.as_i64()?,
+        label: req_text(row, "label")?,
+        role: req_text(row, "role")?,
+        href: req_text(row, "href")?,
+    })
+}
+
+fn work_role_choices_of(data: &Value, company_id: &str) -> Option<WorkRoleChoices> {
+    if data.get("companyId")?.as_str()? != company_id {
+        return None;
+    }
+    let revision = data.get("revision")?.as_i64()?;
+    if !(0..=9_007_199_254_740_991).contains(&revision) {
+        return None;
+    }
+    let valid = data.get("valid")?.as_bool()?;
+    let rows = data.get("options")?.as_array()?;
+    let mut options = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for row in rows {
+        match row.get("companyId").and_then(Value::as_str) {
+            Some(seen) if seen == company_id => {}
+            Some(_) => continue,
+            None => return None,
+        }
+        let option = work_role_option_of(row)?;
+        if !seen_ids.insert(option.assignment_id.clone()) {
+            return None;
+        }
+        options.push(option);
+    }
+    let (selected_id, selected_version) = if valid {
+        let selected_id = data.get("assignmentId")?.as_str()?;
+        let selected_version = data.get("assignmentVersion")?.as_i64()?;
+        if !work_role_id_ok(selected_id)
+            || !(1..=9_007_199_254_740_991).contains(&selected_version)
+            || !options.iter().any(|option| {
+                option.assignment_id == selected_id
+                    && option.assignment_version == selected_version
+            })
+        {
+            return None;
+        }
+        (Some(selected_id.to_owned()), Some(selected_version))
+    } else {
+        if data
+            .get("assignmentId")
+            .is_some_and(|value| !value.is_null())
+            || data
+                .get("assignmentVersion")
+                .is_some_and(|value| !value.is_null())
+        {
+            return None;
+        }
+        (None, None)
+    };
+    Some(WorkRoleChoices {
+        company_id: company_id.to_owned(),
+        revision,
+        selected_id,
+        selected_version,
+        valid,
+        options,
+    })
+}
+
+fn work_role_selected_of(
+    data: &Value,
+    company_id: &str,
+    requested_id: &str,
+) -> Option<WorkRoleSelected> {
+    if data.get("companyId")?.as_str()? != company_id {
+        return None;
+    }
+    let assignment_id = req_text(data, "assignmentId")?;
+    if assignment_id.as_str() != requested_id {
+        return None;
+    }
+    let revision = data.get("revision")?.as_i64()?;
+    let href = req_text(data, "href")?;
+    if !work_role_id_ok(&assignment_id)
+        || !(0..=9_007_199_254_740_991).contains(&revision)
+        || !work_role_href_ok(&href)
+    {
+        return None;
+    }
+    Some(WorkRoleSelected {
+        assignment_id,
+        revision,
+        href,
+        company_id: company_id.to_owned(),
+    })
 }
 
 impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
@@ -16467,8 +21253,56 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.expense_access_data() })
     }
 
+    fn list_expenses<'a>(&'a self) -> Fut<'a, ExpensePage> {
+        Box::pin(async move { self.expense_page_data() })
+    }
+
+    fn work_role_choices<'a>(&'a self, company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            let reply = self.get_work_roles(company_id)?;
+            let data = data_of(&reply.body)?;
+            work_role_choices_of(&data, company_id).ok_or_else(|| {
+                FinanceError::Unavailable("malformed work role choices".into())
+            })
+        })
+    }
+
+    fn select_work_role<'a>(
+        &'a self,
+        company_id: &'a str,
+        assignment_id: &'a str,
+        assignment_version: i64,
+        revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async move {
+            if !work_role_select_input_ok(company_id, assignment_id, assignment_version, revision)
+            {
+                return Err(FinanceError::Invalid("invalid work role selection".into()));
+            }
+            let body = serde_json::json!({
+                "assignmentId": assignment_id,
+                "assignmentVersion": assignment_version,
+                "revision": revision,
+            })
+            .to_string();
+            let reply = self.post_work_role(company_id, &body)?;
+            let data = data_of(&reply.body)?;
+            work_role_selected_of(&data, company_id, assignment_id).ok_or_else(|| {
+                FinanceError::Unavailable("malformed work role selection".into())
+            })
+        })
+    }
+
     fn list_invoices<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
         Box::pin(async move { self.invoice_page(cursor) })
+    }
+
+    fn list_document_invoices<'a>(
+        &'a self,
+        kind: &'a str,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, DocumentInvoicePage> {
+        Box::pin(async move { self.document_invoice_page_data(kind, cursor) })
     }
 
     fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>> {
@@ -16693,14 +21527,7 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
     }
 
     fn get_bank_match<'a>(&'a self, id: &'a str) -> Fut<'a, BankMatch> {
-        Box::pin(async move {
-            if id.is_empty() {
-                return Err(FinanceError::Invalid(
-                    "bank transaction id is required".into(),
-                ));
-            }
-            self.bank_match(id)
-        })
+        Box::pin(async move { self.bank_match(id) })
     }
 
     fn reconcile_bank<'a>(
@@ -16852,6 +21679,13 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.supplier_batch_page() })
     }
 
+    fn get_supplier_batch_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<SupplierBatchDetail>> {
+        Box::pin(async move { self.supplier_batch_by_id(id) })
+    }
+
     fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
         Box::pin(async move { self.payment_by_id(id) })
     }
@@ -16976,6 +21810,13 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.instrument_workspace_data() })
     }
 
+    fn get_instrument_run_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, InstrumentRunDetailOutcome> {
+        Box::pin(async move { self.instrument_run_detail(id) })
+    }
+
     fn prepare_instrument<'a>(
         &'a self,
         input: &'a InstrumentPrepareInput,
@@ -17057,6 +21898,32 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.tax_package_detail(id) })
     }
 
+    fn get_thai_document_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<ThaiDocumentDetail>> {
+        Box::pin(async move { self.thai_document_detail(id) })
+    }
+
+    fn get_thai_tax_identity_workspace<'a>(
+        &'a self,
+    ) -> Fut<'a, ThaiTaxIdentityWorkspace> {
+        Box::pin(async move { self.thai_tax_identity_workspace() })
+    }
+
+    fn get_withholding_workspace<'a>(
+        &'a self,
+        payment_id: Option<&'a str>,
+    ) -> Fut<'a, WithholdingWorkspace> {
+        Box::pin(async move { self.withholding_workspace(payment_id) })
+    }
+
+    fn get_withholding_month_workspace<'a>(
+        &'a self,
+    ) -> Fut<'a, WithholdingMonthWorkspace> {
+        Box::pin(async move { self.withholding_month_workspace() })
+    }
+
     fn get_financial_report<'a>(
         &'a self,
         chart_id: Option<&'a str>,
@@ -17077,11 +21944,22 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.today_team_data() })
     }
 
+    fn get_today_waiting<'a>(&'a self) -> Fut<'a, TodayWaiting> {
+        Box::pin(async move { self.today_waiting_data() })
+    }
+
     fn list_statement_packages<'a>(
         &'a self,
         chart_id: &'a str,
     ) -> Fut<'a, Vec<StatementPackage>> {
         Box::pin(async move { self.statement_packages_data(chart_id) })
+    }
+
+    fn get_statement_source_record<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, StatementSourceRecord> {
+        Box::pin(async move { self.statement_source_record(id) })
     }
 
     fn prepare_tax_entry<'a>(
@@ -17248,6 +22126,13 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         })
     }
 
+    fn get_bank_match_group_record<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, BankMatchGroupRecordData> {
+        Box::pin(async move { self.bank_match_group_record(id) })
+    }
+
     fn create_bank_csv_mapping<'a>(
         &'a self,
         input: &'a BankCsvMappingInput,
@@ -17411,6 +22296,10 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
 
     fn get_book_workspace<'a>(&'a self) -> Fut<'a, BookWorkspace> {
         Box::pin(async move { self.book_workspace() })
+    }
+
+    fn get_book_record<'a>(&'a self, id: &'a str) -> Fut<'a, BookRecord> {
+        Box::pin(async move { self.book_record(id) })
     }
 
     fn create_book_rule<'a>(
@@ -17588,6 +22477,29 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.accrual_run_detail(id) })
     }
 
+    fn get_consolidation_elimination_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, ConsolidationEliminationDetailOutcome> {
+        Box::pin(async move { self.consolidation_elimination_detail(id) })
+    }
+
+    fn get_group_finance_workspace<'a>(&'a self) -> Fut<'a, GroupFinanceWorkspace> {
+        Box::pin(async move { self.group_finance_workspace_data() })
+    }
+
+    fn get_group_edition_source_journal<'a>(
+        &'a self,
+        edition_id: &'a str,
+        journal_id: &'a str,
+    ) -> Fut<'a, GroupEditionSourceJournalOutcome> {
+        Box::pin(async move { self.group_edition_source_journal(edition_id, journal_id) })
+    }
+
+    fn get_group_editions<'a>(&'a self) -> Fut<'a, GroupEditionPage> {
+        Box::pin(async move { self.group_editions_page() })
+    }
+
     fn get_year_closing_workspace<'a>(
         &'a self,
         chart_id: &'a str,
@@ -17723,6 +22635,20 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
 
     fn get_asset_policy_workspace<'a>(&'a self) -> Fut<'a, AssetPolicyWorkspace> {
         Box::pin(async move { self.asset_workspace_load() })
+    }
+
+    fn get_asset_policy_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, AssetPolicyDetailOutcome> {
+        Box::pin(async move { self.asset_policy_detail(id) })
+    }
+
+    fn get_asset_policy_run_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, AssetPolicyRunDetailOutcome> {
+        Box::pin(async move { self.asset_run_detail(id) })
     }
 
     fn prepare_asset_policy<'a>(
@@ -17878,6 +22804,133 @@ mod detail_tests {
     }
 
     #[test]
+    fn scoped_paths_reject_foreign_and_unpermitted_replies() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let held = |body: String| {
+            get_port(vec![reply(&body)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        };
+        let journal_page = r#"{"data":{"journals":[{"id":"j1","company_id":"co-b","journal_number":"JV-1","memo":"Opening","status":"posted","debit":5000,"currency":"THB"}],"nextCursor":null},"context":{"permissions":["finance.read"]}}"#;
+        assert_eq!(
+            run(held(journal_page.to_owned()).list_journals(None)).expect_err("foreign journal row"),
+            stale
+        );
+        let mut sales: Value =
+            serde_json::from_str(&sales_invoice_list_body()).expect("sales body");
+        sales["context"]["companyId"] = serde_json::json!("co-b");
+        assert_eq!(
+            run(held(sales.to_string()).get_sales_invoice_list(&SalesListFilters::default()))
+                .expect_err("foreign sales context"),
+            stale
+        );
+        let mut accrual: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("accrual body");
+        accrual["context"]
+            .as_object_mut()
+            .expect("accrual context")
+            .remove("permissions");
+        assert_eq!(
+            run(held(accrual.to_string()).get_accrual_workspace())
+                .expect_err("accrual missing permissions"),
+            FinanceError::Unavailable("malformed accrual workspace".into())
+        );
+        let mut invoice_row = invoice_row("inv1");
+        invoice_row["company_id"] = serde_json::json!("co-b");
+        let invoice_body = serde_json::json!({
+            "data": {"invoice": invoice_row},
+            "context": {"companyId": "co-a", "permissions": ["finance.read"]}
+        })
+        .to_string();
+        assert_eq!(
+            run(held(invoice_body).get_invoice_detail("inv1")).expect_err("foreign invoice row"),
+            stale
+        );
+        let journal_detail = r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"draft","currency":"THB"},"lines":[{"account_id":"a1","debit_minor":100},{"account_id":"a2","debit_minor":0,"credit_minor":100}]},"context":{"userId":"u-2","permissions":["finance.read"]}}"#;
+        assert_eq!(
+            run(held(journal_detail.to_owned()).with_context_user("u-1").get_journal_detail("j1"))
+                .expect_err("foreign journal user"),
+            stale
+        );
+    }
+
+    #[test]
+    fn invoice_page_checks_stamped_context_and_row_company() {
+        fn held(body: String) -> HttpFinancePort<QueueFake> {
+            get_port(vec![reply(&body)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        }
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let row = r#"{"id":"inv1","company_id":"co-a","invoice_number":"INV-1","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft"}"#;
+        let allow = format!(
+            r#"{{"data":{{"items":[{row}],"nextCursor":"cur2"}},"context":{{"companyId":"co-a","userId":"u-1","role":"accountant","permissions":["finance.read"]}}}}"#
+        );
+        let (port, seen) = get_port(vec![reply(&allow)]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("u-1");
+        let page = run(port.list_invoices(Some("cur1"))).expect("allow");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "inv1");
+        assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+        assert!(page.access.read);
+        assert_eq!(
+            seen.lock().expect("lock")[0],
+            "http://bank.test/api/v1/holdings/acme/finance/invoices?cursor=cur1"
+        );
+        let unstamped = r#"{"data":{"items":[],"nextCursor":null},"context":{}}"#;
+        assert!(run(held(unstamped.to_owned()).list_invoices(None))
+            .expect("unstamped allow")
+            .items
+            .is_empty());
+        let foreign_context = format!(
+            r#"{{"data":{{"items":[{row}],"nextCursor":null}},"context":{{"companyId":"co-b","userId":"u-1","permissions":["finance.read"]}}}}"#
+        );
+        assert_eq!(
+            run(held(foreign_context).with_context_user("u-1").list_invoices(None))
+                .expect_err("foreign context"),
+            stale
+        );
+        let foreign_user = format!(
+            r#"{{"data":{{"items":[{row}],"nextCursor":null}},"context":{{"companyId":"co-a","userId":"u-2","permissions":["finance.read"]}}}}"#
+        );
+        assert_eq!(
+            run(held(foreign_user).with_context_user("u-1").list_invoices(None))
+                .expect_err("foreign user"),
+            stale
+        );
+        let foreign_row = format!(
+            r#"{{"data":{{"items":[{{"id":"inv1","company_id":"co-b","invoice_number":"INV-1","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft"}}],"nextCursor":null}},"context":{{"companyId":"co-a","permissions":["finance.read"]}}}}"#
+        );
+        assert_eq!(
+            run(held(foreign_row).list_invoices(None)).expect_err("foreign row"),
+            stale
+        );
+        let bad_stamp = r#"{"data":{"items":[],"nextCursor":null},"context":{"companyId":7,"permissions":[]}}"#;
+        assert_eq!(
+            run(held(bad_stamp.to_owned()).list_invoices(None)).expect_err("bad stamp"),
+            FinanceError::Unavailable("malformed invoice page".into())
+        );
+    }
+
+    #[test]
+    fn invoice_page_rejects_duplicate_rows() {
+        let row = r#"{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft"}"#;
+        let body = format!(
+            r#"{{"data":{{"items":[{row},{row}],"nextCursor":null}},"context":{{"permissions":["finance.read"]}}}}"#
+        );
+        let (port, _) = get_port(vec![reply(&body)]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert_eq!(
+            run(port.list_invoices(None)).expect_err("duplicate"),
+            FinanceError::Unavailable("malformed invoice row".into())
+        );
+    }
+
+    #[test]
     fn parses_voided_result_and_rejects_mismatch() {
         let body = r#"{"data":{"id":"inv1","status":"voided","version":4},"context":{}}"#;
         let voided = voided_of(&data(body), "inv1").expect("voided");
@@ -17983,6 +23036,353 @@ mod detail_tests {
         assert!(calls[0].0.ends_with("/finance/invoices/inv1/void"));
         assert_eq!(calls[0].1, r#"{"expectedVersion":3}"#);
         assert_eq!(calls[0].2, key);
+    }
+
+    struct RoleFake {
+        status: u16,
+        body: String,
+        seen: std::sync::Arc<
+            std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+        >,
+    }
+
+    impl Transport for RoleFake {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.seen.lock().expect("lock").push((
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.seen.lock().expect("lock").push((
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    fn role_port(
+        status: u16,
+        body: &str,
+    ) -> (
+        HttpFinancePort<RoleFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "https://acme.example.test",
+            "acme",
+            vec![
+                ("x-erpx-context-company".to_owned(), "co-old".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "co-old".to_owned()),
+            ],
+            RoleFake {
+                status,
+                body: body.to_owned(),
+                seen: seen.clone(),
+            },
+        )
+        .with_context(Context::new("co-old", "as-old", 1, 1, None, None).expect("stale context"));
+        (port, seen)
+    }
+
+    fn scoped_role_port(
+        status: u16,
+        body: &str,
+    ) -> (
+        HttpFinancePort<RoleFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "https://acme.example.test",
+            "acme",
+            vec![
+                ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+            ],
+            RoleFake {
+                status,
+                body: body.to_owned(),
+                seen: seen.clone(),
+            },
+        )
+        .with_context(
+            Context::new(
+                "co-old",
+                "as-old",
+                1,
+                1,
+                Some("bkk".to_owned()),
+                Some("fin".to_owned()),
+            )
+            .expect("scoped context"),
+        );
+        (port, seen)
+    }
+
+    fn role_values(headers: &[(String, String)], name: &str) -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+
+    #[test]
+    fn work_role_choices_scoped_to_requested_company() {
+        let body = r#"{"data":{"valid":true,"revision":7,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","userId":"u1","options":[{"id":"a1","version":2,"role":"accountant","companyId":"co1","branchId":null,"modules":["finance"],"scopeKind":"holding","scopeNodeId":null,"label":"Accountant","validUntil":9999999999999,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/home"},{"id":"a9","version":1,"role":"purchaser","companyId":"co2","branchId":null,"modules":[],"scopeKind":"holding","scopeNodeId":null,"label":"Foreign role","validUntil":9999999999999,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/home"},{"id":"a2","version":1,"role":"clerk","companyId":"co1","branchId":null,"modules":[],"scopeKind":"branch","scopeNodeId":null,"label":" ","validUntil":9999999999999,"branchSlug":"main","departmentSlug":null,"href":"https://evil.example/home"}]}}"#;
+        let (port, seen) = role_port(200, body);
+        let choices = run(port.work_role_choices("co1")).expect("choices");
+        assert_eq!(choices.company_id, "co1");
+        assert_eq!(choices.revision, 7);
+        assert_eq!(choices.selected_id.as_deref(), Some("a1"));
+        assert_eq!(choices.selected_version, Some(2));
+        assert!(choices.valid);
+        let good = WorkRoleOption {
+            assignment_id: "a1".to_owned(),
+            assignment_version: 2,
+            label: "Accountant".to_owned(),
+            role: "accountant".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        assert_eq!(work_role_visible(&choices, "co1"), vec![good]);
+        assert!(work_role_visible(&choices, "co-old").is_empty());
+        assert!(work_role_visible(&choices, "co2").is_empty());
+        assert!(work_role_pick_valid(&choices, "co1", "a1", 2, 7));
+        assert!(!work_role_pick_valid(&choices, "co1", "a1", 1, 7));
+        assert!(!work_role_pick_valid(&choices, "co1", "a1", 2, 6));
+        assert!(!work_role_pick_valid(&choices, "co1", "a9", 1, 7));
+        assert_eq!(
+            work_role_selected_href(&choices, "co1"),
+            Some("/holdings/acme/home".to_owned())
+        );
+        let revoked = WorkRoleChoices {
+            valid: false,
+            ..choices.clone()
+        };
+        assert_eq!(work_role_selected_href(&revoked, "co1"), None);
+        let ready = Ok(choices);
+        assert!(!work_role_none_visible(Some(&ready), "co1"));
+        assert!(work_role_none_visible(Some(&ready), "co-other"));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/api/v1/holdings/acme/assignments/active"));
+        assert_eq!(role_values(&calls[0].1, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(
+            role_values(&calls[0].1, "x-erpx-requested-company"),
+            vec!["co1"]
+        );
+        assert!(role_values(&calls[0].1, "x-erpx-context-assignment").is_empty());
+    }
+
+    #[test]
+    fn work_role_choices_error_mapping_matches_chooser() {
+        let (signed_out, _) = role_port(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+        );
+        let out = run(signed_out.work_role_choices("co1"));
+        assert_eq!(out, Err(FinanceError::Unauthorized));
+        assert!(!work_role_none_visible(Some(&out), "co1"));
+        let (denied, _) = role_port(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no role"}}"#,
+        );
+        let denied_out = run(denied.work_role_choices("co1"));
+        assert!(matches!(denied_out, Err(FinanceError::Forbidden(_))));
+        assert!(work_role_none_visible(Some(&denied_out), "co1"));
+        let (missing, _) = role_port(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"missing"}}"#,
+        );
+        let missing_out = run(missing.work_role_choices("co1"));
+        assert_eq!(missing_out, Err(FinanceError::NotFound));
+        assert!(work_role_none_visible(Some(&missing_out), "co1"));
+        let (foreign, _) = role_port(
+            200,
+            r#"{"data":{"valid":true,"revision":1,"assignmentVersion":null,"assignmentId":null,"companyId":"co2","userId":"u1","options":[]}}"#,
+        );
+        assert!(matches!(
+            run(foreign.work_role_choices("co1")).expect_err("foreign company"),
+            FinanceError::Unavailable(_)
+        ));
+        let (malformed, _) = role_port(
+            200,
+            r#"{"data":{"valid":true,"revision":1,"assignmentVersion":null,"assignmentId":null,"companyId":"co1","userId":"u1","options":[{"id":"a1","version":1,"role":"clerk","label":"Clerk"}]}}"#,
+        );
+        assert!(matches!(
+            run(malformed.work_role_choices("co1")).expect_err("malformed option"),
+            FinanceError::Unavailable(_)
+        ));
+        let (blank, blank_calls) = role_port(200, "{}");
+        assert!(matches!(
+            run(blank.work_role_choices("")).expect_err("blank company"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(blank_calls.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn work_role_choices_reject_incoherent_selection_duplicates_and_unscoped_options() {
+        let option = r#"{"id":"a1","version":2,"role":"clerk","companyId":"co1","label":"Clerk","href":"/holdings/acme/home"}"#;
+        for body in [
+            format!(r#"{{"data":{{"valid":true,"revision":7,"assignmentVersion":1,"assignmentId":"a9","companyId":"co1","options":[{option}]}}}}"#),
+            format!(r#"{{"data":{{"valid":false,"revision":7,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","options":[{option}]}}}}"#),
+            format!(r#"{{"data":{{"valid":true,"revision":7,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","options":[{option},{option}]}}}}"#),
+            r#"{"data":{"valid":true,"revision":7,"assignmentVersion":1,"assignmentId":"a1","companyId":"co1","options":[{"id":"a1","version":1,"role":"clerk","label":"Clerk","href":"/holdings/acme/home"}]}}"#.to_owned(),
+            format!(r#"{{"data":{{"valid":true,"revision":-1,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","options":[{option}]}}}}"#),
+        ] {
+            let (port, _) = role_port(200, &body);
+            assert!(matches!(
+                run(port.work_role_choices("co1")).expect_err("incoherent choices"),
+                FinanceError::Unavailable(_)
+            ));
+        }
+        let (unselected, _) = role_port(
+            200,
+            &format!(r#"{{"data":{{"valid":false,"revision":7,"assignmentVersion":null,"assignmentId":null,"companyId":"co1","options":[{option}]}}}}"#),
+        );
+        let choices = run(unselected.work_role_choices("co1")).expect("unselected choices");
+        assert_eq!(choices.selected_id, None);
+        assert_eq!(choices.selected_version, None);
+        for body in [
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"https://evil.example/home","companyId":"co1"}}"#,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/\\evil.example/home","companyId":"co1"}}"#,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/\\\\evil.example/home","companyId":"co1"}}"#,
+            r#"{"data":{"assignmentId":"a1","revision":-1,"href":"/holdings/acme/home","companyId":"co1"}}"#,
+            r#"{"data":{"assignmentId":"","revision":8,"href":"/holdings/acme/home","companyId":"co1"}}"#,
+            r#"{"data":{"assignmentId":"a9","revision":8,"href":"/holdings/acme/home","companyId":"co1"}}"#,
+        ] {
+            let (port, _) = role_port(200, body);
+            assert!(matches!(
+                run(port.select_work_role("co1", "a1", 2, 7)).expect_err("incoherent selection"),
+                FinanceError::Unavailable(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn select_work_role_posts_versioned_pick_and_maps_stale_conflict() {
+        let (ok, seen) = role_port(
+            200,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co1","userId":"u1","appliesToWorkspace":true}}"#,
+        );
+        let selected = run(ok.select_work_role("co1", "a1", 2, 7)).expect("selected");
+        assert_eq!(
+            selected,
+            WorkRoleSelected {
+                assignment_id: "a1".to_owned(),
+                revision: 8,
+                href: "/holdings/acme/home".to_owned(),
+                company_id: "co1".to_owned(),
+            }
+        );
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/api/v1/holdings/acme/assignments/active"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&calls[0].2).expect("body"),
+            serde_json::json!({"assignmentId":"a1","assignmentVersion":2,"revision":7})
+        );
+        assert_eq!(role_values(&calls[0].1, "content-type"), vec!["application/json"]);
+        assert_eq!(
+            role_values(&calls[0].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+        assert_eq!(role_values(&calls[0].1, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(
+            role_values(&calls[0].1, "x-erpx-requested-company"),
+            vec!["co1"]
+        );
+        assert!(role_values(&calls[0].1, "x-erpx-context-assignment").is_empty());
+        assert!(role_values(&calls[0].1, "idempotency-key").is_empty());
+        drop(calls);
+        let (stale, _) = role_port(
+            409,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#,
+        );
+        assert!(matches!(
+            run(stale.select_work_role("co1", "a1", 2, 7)).expect_err("stale pick"),
+            FinanceError::Conflict(_)
+        ));
+        let (foreign, _) = role_port(
+            200,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co2","userId":"u1","appliesToWorkspace":true}}"#,
+        );
+        assert!(matches!(
+            run(foreign.select_work_role("co1", "a1", 2, 7)).expect_err("foreign select"),
+            FinanceError::Unavailable(_)
+        ));
+        for (company, assignment, version, revision) in [
+            ("", "a1", 2, 7),
+            ("co1", "", 2, 7),
+            ("co1", "a1", 0, 7),
+            ("co1", "a1", 2, -1),
+        ] {
+            let (invalid, invalid_calls) = role_port(200, "{}");
+            assert!(matches!(
+                run(invalid.select_work_role(company, assignment, version, revision))
+                    .expect_err("invalid pick"),
+                FinanceError::Invalid(_)
+            ));
+            assert!(invalid_calls.lock().expect("lock").is_empty());
+        }
+    }
+
+    #[test]
+    fn work_role_headers_drop_stale_workspace_selectors() {
+        let (get_port, get_seen) = scoped_role_port(
+            200,
+            r#"{"data":{"valid":false,"revision":7,"assignmentVersion":null,"assignmentId":null,"companyId":"co1","options":[]}}"#,
+        );
+        run(get_port.work_role_choices("co1")).expect("choices");
+        let calls = get_seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(role_values(&calls[0].1, "x-erpx-workspace-branch").is_empty());
+        assert!(role_values(&calls[0].1, "x-erpx-workspace-department").is_empty());
+        drop(calls);
+        let (post_port, post_seen) = scoped_role_port(
+            200,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co1"}}"#,
+        );
+        run(post_port.select_work_role("co1", "a1", 2, 7)).expect("selected");
+        let calls = post_seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(role_values(&calls[0].1, "x-erpx-workspace-branch").is_empty());
+        assert!(role_values(&calls[0].1, "x-erpx-workspace-department").is_empty());
     }
 
     fn payment_create_input() -> PaymentCreateInput {
@@ -18220,23 +23620,28 @@ mod detail_tests {
 
     #[test]
     fn created_expense_parser_requires_draft_shape() {
-        let body = r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":1},"context":{}}"#;
-        let created = created_expense_of(&data(body)).expect("created");
-        assert_eq!(created.id, "expense-1");
+        let key = "expense-create-0123456789abcdef";
+        let body = r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"draft","stage":"draft","version":1},"context":{}}"#;
+        let created = created_expense_of(&data(body), key).expect("created");
+        assert_eq!(created.id, "expense-expense-create-0123456789abcdef");
         assert_eq!(created.stage.as_deref(), Some("draft"));
-        let no_stage = r#"{"data":{"id":"expense-1","status":"draft","version":1},"context":{}}"#;
+        let no_stage = r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"draft","version":1},"context":{}}"#;
         assert_eq!(
-            created_expense_of(&data(no_stage)).expect("created").stage,
+            created_expense_of(&data(no_stage), key).expect("created").stage,
             None
         );
-        let approved = r#"{"data":{"id":"expense-1","status":"approved","stage":"draft","version":1},"context":{}}"#;
-        assert!(created_expense_of(&data(approved)).is_err());
-        let wrong_stage = r#"{"data":{"id":"expense-1","status":"draft","stage":"payment","version":1},"context":{}}"#;
-        assert!(created_expense_of(&data(wrong_stage)).is_err());
-        let bad_version = r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":0},"context":{}}"#;
-        assert!(created_expense_of(&data(bad_version)).is_err());
+        let approved = r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"approved","stage":"draft","version":1},"context":{}}"#;
+        assert!(created_expense_of(&data(approved), key).is_err());
+        let wrong_stage = r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"draft","stage":"payment","version":1},"context":{}}"#;
+        assert!(created_expense_of(&data(wrong_stage), key).is_err());
+        let bad_version = r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"draft","stage":"draft","version":0},"context":{}}"#;
+        assert!(created_expense_of(&data(bad_version), key).is_err());
+        let later_version = r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"draft","stage":"draft","version":2},"context":{}}"#;
+        assert!(created_expense_of(&data(later_version), key).is_err());
+        let wrong_id = r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":1},"context":{}}"#;
+        assert!(created_expense_of(&data(wrong_id), key).is_err());
         let missing = r#"{"data":{"status":"draft","stage":"draft","version":1},"context":{}}"#;
-        assert!(created_expense_of(&data(missing)).is_err());
+        assert!(created_expense_of(&data(missing), key).is_err());
     }
 
     #[test]
@@ -18248,7 +23653,7 @@ mod detail_tests {
             Vec::new(),
             Fake {
                 status: 201,
-                body: r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":1},"context":{}}"#
+                body: r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"draft","stage":"draft","version":1},"context":{}}"#
                     .to_owned(),
                 seen: seen.clone(),
             },
@@ -18259,7 +23664,7 @@ mod detail_tests {
         .with_context_user("u-1");
         let key = "expense-create-0123456789abcdef";
         let created = run(port.create_expense(&expense_create_input(), key)).expect("created");
-        assert_eq!(created.id, "expense-1");
+        assert_eq!(created.id, "expense-expense-create-0123456789abcdef");
         assert_eq!(created.status, "draft");
         assert_eq!(created.version, 1);
         let calls = seen.lock().expect("lock");
@@ -18319,6 +23724,40 @@ mod detail_tests {
             matches!(&err, FinanceError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
             "{err}"
         );
+    }
+
+    #[test]
+    fn fin_expense_create_ack_readback_failure_unknown_outcome() {
+        for body in [
+            r#"{"data":{"id":"expense-other","status":"draft","version":1},"context":{}}"#,
+            r#"{"data":{"id":"expense-expense-create-0123456789abcdef","status":"approved","version":1},"context":{}}"#,
+            "not-an-envelope",
+        ] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 201,
+                    body: body.to_owned(),
+                    seen: seen.clone(),
+                },
+            )
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+            )
+            .with_context_user("u-1");
+            let err = run(port.create_expense(&expense_create_input(), "expense-create-0123456789abcdef"))
+                .expect_err("ack readback failure");
+            assert!(
+                matches!(&err, FinanceError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
+                "{body}: {err}"
+            );
+            let calls = seen.lock().expect("lock");
+            assert_eq!(calls.len(), 1, "{body}");
+            assert_eq!(calls[0].2, "expense-create-0123456789abcdef", "{body}");
+        }
     }
 
     fn fixed_asset_row(id: &str) -> Value {
@@ -18594,10 +24033,13 @@ mod detail_tests {
                     {"id": "acct-sales", "code": "4000", "name": "Sales", "category": "revenue", "debit": "0", "credit": "5000", "balance": "-5000"}
                 ]
             },
-            "context": {"permissions": ["finance.read"], "role": "accountant"}
+            "context": {"companyId": "co-a", "userId": "u-1", "permissions": ["finance.read"], "role": "accountant"}
         })
         .to_string();
         let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("u-1");
         let report = run(port.get_financial_report(
             Some("chart-1"),
             None,
@@ -18611,6 +24053,8 @@ mod detail_tests {
         assert_eq!(report.balance_sheet.unclosed_profit, "50.00");
         assert_eq!(report.profit_and_loss.net_profit, "50.00");
         assert_eq!(report.trial_balance.len(), 2);
+        assert_eq!(report.trial_balance[0].id, "acct-cash");
+        assert_eq!(report.trial_balance[1].id, "acct-sales");
         assert_eq!(report.trial_balance[0].code, "1000");
         assert_eq!(report.trial_balance[0].balance_minor, 100_000);
         assert_eq!(report.trial_balance[1].balance_minor, -5_000);
@@ -18624,12 +24068,113 @@ mod detail_tests {
 
     #[test]
     fn financial_report_rejects_malformed_rows() {
-        let bad_trial = r#"{"data":{"dates":{"startDate":null,"endDate":null},"balanceSheet":{"assets":"0.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"},"profitAndLoss":{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"},"trialBalance":[{"code":"1000","name":"Cash","category":"asset","debit":"soon","credit":"0","balance":"0"}]},"context":{}}"#;
+        let bad_trial = r#"{"data":{"dates":{"startDate":null,"endDate":null},"balanceSheet":{"assets":"0.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"},"profitAndLoss":{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"},"trialBalance":[{"id":"acct-cash","code":"1000","name":"Cash","category":"asset","debit":"soon","credit":"0","balance":"0"}]},"context":{}}"#;
         assert!(financial_report_of(&data(bad_trial), Access::default()).is_err());
         let bad_amount = r#"{"data":{"dates":{"startDate":null,"endDate":null},"balanceSheet":{"assets":"1,000.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"},"profitAndLoss":{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"},"trialBalance":[]},"context":{}}"#;
         assert!(financial_report_of(&data(bad_amount), Access::default()).is_err());
         let missing = r#"{"data":{"dates":{"startDate":null,"endDate":null},"trialBalance":[]},"context":{}}"#;
         assert!(financial_report_of(&data(missing), Access::default()).is_err());
+        for assets in ["1.2.3", "12.3", "007.00", "12", ".50"] {
+            let body = format!(
+                r#"{{"data":{{"dates":{{"startDate":null,"endDate":null}},"balanceSheet":{{"assets":"{assets}","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"}},"profitAndLoss":{{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"}},"trialBalance":[]}},"context":{{}}}}"#
+            );
+            assert!(
+                financial_report_of(&data(&body), Access::default()).is_err(),
+                "{assets}"
+            );
+        }
+        for debit in ["+100", " 100", "100 "] {
+            let body = format!(
+                r#"{{"data":{{"dates":{{"startDate":null,"endDate":null}},"balanceSheet":{{"assets":"0.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"}},"profitAndLoss":{{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"}},"trialBalance":[{{"id":"acct-cash","code":"1000","name":"Cash","category":"asset","debit":"{debit}","credit":"0","balance":"0"}}]}},"context":{{}}}}"#
+            );
+            assert!(
+                financial_report_of(&data(&body), Access::default()).is_err(),
+                "{debit:?}"
+            );
+        }
+        for row in [
+            r#"{"code":"1000","name":"Cash","category":"asset","debit":"100000","credit":"0","balance":"100000"}"#,
+            r#"{"id":"","code":"1000","name":"Cash","category":"asset","debit":"100000","credit":"0","balance":"100000"}"#,
+            r#"{"id":"  ","code":"1000","name":"Cash","category":"asset","debit":"100000","credit":"0","balance":"100000"}"#,
+        ] {
+            let body = format!(
+                r#"{{"data":{{"dates":{{"startDate":null,"endDate":null}},"balanceSheet":{{"assets":"0.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"}},"profitAndLoss":{{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"}},"trialBalance":[{row}]}}}}"#
+            );
+            assert!(
+                financial_report_of(&data(&body), Access::default()).is_err(),
+                "{row}"
+            );
+        }
+        for (start, end) in [
+            ("2026-02-30", "2026-03-01"),
+            ("Jan 2026", "2026-03-01"),
+            ("2026-03-01", "2026-01-01"),
+        ] {
+            let body = format!(
+                r#"{{"data":{{"dates":{{"startDate":"{start}","endDate":"{end}"}},"balanceSheet":{{"assets":"0.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"}},"profitAndLoss":{{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"}},"trialBalance":[]}},"context":{{}}}}"#
+            );
+            assert!(
+                financial_report_of(&data(&body), Access::default()).is_err(),
+                "{start}..{end}"
+            );
+        }
+    }
+
+    #[test]
+    fn financial_report_rejects_mismatched_context() {
+        let body = |company: &str, user: &str| {
+            serde_json::json!({
+                "data": {
+                    "dates": {"startDate": null, "endDate": null},
+                    "balanceSheet": {"assets": "0.00", "liabilities": "0.00", "equity": "0.00", "recordedEquity": "0.00", "unclosedProfit": "0.00"},
+                    "profitAndLoss": {"revenue": "0.00", "expenses": "0.00", "otherIncome": "0.00", "otherExpenses": "0.00", "netProfit": "0.00"},
+                    "trialBalance": []
+                },
+                "context": {"companyId": company, "userId": user, "permissions": ["finance.read"]}
+            })
+            .to_string()
+        };
+        let held = || {
+            get_port(vec![reply(&body("co-b", "u-1"))]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        };
+        let wrong_company = held();
+        assert_eq!(
+            run(wrong_company.get_financial_report(None, None, None, None))
+                .expect_err("wrong company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let wrong_user = get_port(vec![reply(&body("co-a", "u-2"))])
+            .0
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("u-1");
+        assert_eq!(
+            run(wrong_user.get_financial_report(None, None, None, None))
+                .expect_err("wrong user"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let no_held = get_port(vec![reply(&body("co-a", "u-1"))]).0;
+        assert_eq!(
+            run(no_held.get_financial_report(None, None, None, None)).expect_err("no held context"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(financial_report_context_of(
+            r#"{"data":{},"context":{"permissions":[]}}"#,
+            Some("co-a"),
+            None
+        )
+        .is_err());
+        assert!(financial_report_context_of(r#"{"data":{}}"#, Some("co-a"), None).is_err());
+        assert!(financial_report_context_of(
+            &body("co-a", "u-1"),
+            Some("co-a"),
+            Some("u-1")
+        )
+        .is_ok());
+        assert!(
+            financial_report_context_of(&body("co-a", "u-2"), Some("co-a"), Some("u-1")).is_err()
+        );
     }
 
     #[test]
@@ -18746,6 +24291,73 @@ mod detail_tests {
     }
 
     #[test]
+    fn today_waiting_parses_waiting_filter_and_calls_work_route() {
+        let body = serde_json::json!({
+            "data": {
+                "items": [
+                    {"id": "inv-2", "type": "invoice", "queue": "waiting", "canAct": null, "actionKind": "approval", "relationships": ["approval"], "updatedAt": 200, "sourceId": "inv-2", "href": "finance/invoices/inv-2"},
+                    {"id": "j-1", "type": "journal", "queue": "waiting", "canAct": null, "actionKind": "work", "relationships": [], "updatedAt": 300, "sourceId": null, "href": "finance/accounting/j-1", "category": "setup", "setupReason": "Chart required"},
+                    {"id": "inv-1", "type": "invoice", "queue": "todo", "canAct": true, "actionKind": null, "relationships": ["assigned"], "updatedAt": 400, "sourceId": null, "href": "finance/invoices/inv-1"},
+                    {"id": "exp-1", "type": "expense", "queue": "waiting", "canAct": null, "actionKind": null, "relationships": ["team"], "updatedAt": 500, "sourceId": null, "href": "expenses/exp-1"},
+                    {"id": "inv-2", "type": "invoice", "queue": "waiting", "canAct": null, "actionKind": "approval", "relationships": ["requested"], "updatedAt": 100, "sourceId": "inv-2", "href": "finance/invoices/inv-2"},
+                    {"id": "t-1", "type": "support_ticket", "queue": "waiting", "canAct": null, "actionKind": null, "relationships": ["assigned"], "updatedAt": 600, "sourceId": null, "href": "support/t-1"},
+                    {"id": "rf-1", "type": "refund", "queue": "waiting", "canAct": null, "actionKind": null, "relationships": ["assigned", "team"], "updatedAt": 150, "sourceId": null, "href": "finance/refunds/rf-1"}
+                ],
+                "unavailableSources": ["journals"]
+            },
+            "context": {"companyId": "co-a", "holdingId": "hold-1", "userId": "u-1", "assignmentId": "asg-a", "revision": 1, "expiresAt": 9}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        );
+        let waiting = run(port.get_today_waiting()).expect("waiting");
+        assert_eq!(waiting.items.len(), 2);
+        assert_eq!(waiting.items[0].id, "inv-2");
+        assert_eq!(waiting.items[0].queue, "waiting");
+        assert_eq!(waiting.items[1].id, "rf-1");
+        assert_eq!(waiting.unavailable_sources, vec!["journals".to_owned()]);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/work/native-snapshot"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn today_waiting_rejects_wrong_company_and_malformed_rows() {
+        let body = |company: &str, queue: &str| {
+            serde_json::json!({
+                "data": {
+                    "items": [
+                        {"id": "inv-1", "type": "invoice", "queue": queue, "canAct": null, "actionKind": null, "relationships": ["assigned"], "updatedAt": 1, "sourceId": null, "href": "finance/invoices/inv-1"}
+                    ],
+                    "unavailableSources": []
+                },
+                "context": {"companyId": company}
+            })
+            .to_string()
+        };
+        let (port, _seen) = get_port(vec![reply(&body("co-b", "waiting"))]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        );
+        assert_eq!(
+            run(port.get_today_waiting()).expect_err("wrong company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(matches!(
+            today_waiting_of(&body("co-a", "later"), Some("co-a")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            today_waiting_of(&body("co-a", "waiting"), None),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let no_context = r#"{"data":{"items":[],"unavailableSources":[]}}"#;
+        assert!(today_waiting_of(no_context, Some("co-a")).is_err());
+    }
+
+    #[test]
     fn statement_packages_parses_rows_and_calls_reporting_route() {
         let body = serde_json::json!({
             "data": {
@@ -18781,6 +24393,436 @@ mod detail_tests {
         assert!(statement_packages_of(&data(bad_date)).is_err());
         let missing = r#"{"data":{"closings":[],"accounts":[]},"context":{}}"#;
         assert!(statement_packages_of(&data(missing)).is_err());
+    }
+
+    #[test]
+    fn statement_packages_rejects_bad_edition_and_date_order() {
+        let zero_edition = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":0,"previous_package_id":null,"status":"draft","version":1,"prepared_by":"user-1"}]},"context":{}}"#;
+        assert!(statement_packages_of(&data(zero_edition)).is_err());
+        let reversed = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-31","end_date":"2026-01-01","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"draft","version":1,"prepared_by":"user-1"}]},"context":{}}"#;
+        assert!(statement_packages_of(&data(reversed)).is_err());
+        let overlapping = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-12-01","comparative_end_date":"2026-01-01","edition":1,"previous_package_id":null,"status":"draft","version":1,"prepared_by":"user-1"}]},"context":{}}"#;
+        assert!(statement_packages_of(&data(overlapping)).is_err());
+    }
+
+    #[test]
+    fn statement_source_record_found_tenant_and_permission() {
+        let package = |id: &str, status: &str| StatementPackage {
+            id: id.to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-01-31".to_owned(),
+            edition: 1,
+            previous_package_id: None,
+            status: status.to_owned(),
+            version: 2,
+            prepared_by: "user-1".to_owned(),
+        };
+        let access = Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        };
+        let packages = vec![package("pkg-1", "issued"), package("pkg-2", "draft")];
+        let record = statement_source_record_of(&packages, "chart-1", &access, " pkg-1 ")
+            .expect("record");
+        assert_eq!(record.package.id, "pkg-1");
+        assert_eq!(record.chart_id, "chart-1");
+        assert!(record.can_read() && record.is_issued());
+        let draft =
+            statement_source_record_of(&packages, "chart-1", &access, "pkg-2").expect("draft");
+        assert!(!draft.is_issued());
+        assert!(matches!(
+            statement_source_record_of(&packages, "chart-1", &Access::none(), "pkg-1"),
+            Err(FinanceError::Forbidden(_))
+        ));
+        assert_eq!(
+            statement_source_record_of(&packages, "chart-1", &access, "pkg-404")
+                .expect_err("missing"),
+            FinanceError::NotFound
+        );
+        assert_eq!(
+            statement_source_record_of(&packages, "chart-1", &access, "  ").expect_err("blank"),
+            FinanceError::NotFound
+        );
+        assert!(matches!(
+            statement_source_record_of(&packages, " ", &access, "pkg-1"),
+            Err(FinanceError::Invalid(_))
+        ));
+        let duplicates = vec![package("pkg-1", "issued"), package("pkg-1", "draft")];
+        assert!(matches!(
+            statement_source_record_of(&duplicates, "chart-1", &access, "pkg-1"),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(statement_source_record_section(None).expect("default"), "overview");
+        assert_eq!(
+            statement_source_record_section(Some("overview")).expect("overview"),
+            "overview"
+        );
+        assert_eq!(
+            statement_source_record_section(Some("history")).expect_err("section"),
+            FinanceError::NotFound
+        );
+    }
+
+    #[test]
+    fn finance_report_record_sections_categories_and_permissions() {
+        assert_eq!(
+            finance_report_record_section(None).expect("default"),
+            "overview"
+        );
+        assert_eq!(
+            finance_report_record_section(Some("overview")).expect("overview"),
+            "overview"
+        );
+        assert_eq!(
+            finance_report_record_section(Some("history")).expect_err("unknown section"),
+            FinanceError::NotFound
+        );
+        assert_eq!(FinanceReportContext::Drawer.destination(), None);
+        assert_eq!(
+            FinanceReportContext::FullPage.destination(),
+            Some("finance/accounting")
+        );
+        let row = |id: &str, category: &str| TrialBalanceRow {
+            id: id.to_owned(),
+            code: id.to_owned(),
+            name: id.to_owned(),
+            category: category.to_owned(),
+            debit_minor: 0,
+            credit_minor: 0,
+            balance_minor: 0,
+        };
+        let report = |read: bool| FinancialReport {
+            start_date: None,
+            end_date: None,
+            balance_sheet: ReportBalanceSheet {
+                assets: "1000.00".into(),
+                liabilities: "250.00".into(),
+                equity: "750.00".into(),
+                recorded_equity: "700.00".into(),
+                unclosed_profit: "50.00".into(),
+            },
+            profit_and_loss: ReportProfitAndLoss {
+                revenue: "50.00".into(),
+                expenses: "20.00".into(),
+                other_income: "0.00".into(),
+                other_expenses: "0.00".into(),
+                net_profit: "30.00".into(),
+            },
+            trial_balance: vec![
+                row("a1", "asset"),
+                row("l1", "liability"),
+                row("e1", "equity"),
+                row("r1", "revenue"),
+                row("oi1", "other_income"),
+                row("x1", "expense"),
+                row("ox1", "other_expense"),
+            ],
+            access: Access {
+                read,
+                ..Access::default()
+            },
+        };
+        fn ids<'a>(record: &'a FinanceReportRecord) -> Vec<&'a str> {
+            record
+                .rows
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>()
+        }
+        let assets = finance_report_record_of(&report(true), "assets").expect("assets");
+        assert_eq!(assets.reported_total, "1000.00");
+        assert_eq!(ids(&assets), ["a1"]);
+        assert!(!assets.is_income() && assets.can_read());
+        let equity = finance_report_record_of(&report(true), "equity").expect("equity");
+        assert_eq!(equity.reported_total, "750.00");
+        assert_eq!(ids(&equity), ["e1", "r1", "oi1", "x1", "ox1"]);
+        let revenue = finance_report_record_of(&report(true), "revenue").expect("revenue");
+        assert_eq!(revenue.reported_total, "50.00");
+        assert_eq!(ids(&revenue), ["r1"]);
+        assert!(revenue.is_income());
+        let expenses = finance_report_record_of(&report(true), "expenses").expect("expenses");
+        assert_eq!(expenses.reported_total, "20.00");
+        assert_eq!(ids(&expenses), ["x1"]);
+        assert!(expenses.is_income());
+        assert_eq!(
+            finance_report_record_of(&report(true), "liabilities")
+                .expect("liabilities")
+                .reported_total,
+            "250.00"
+        );
+        assert_eq!(
+            finance_report_record_of(&report(true), "cash").expect_err("unknown record"),
+            FinanceError::NotFound
+        );
+        assert_eq!(
+            finance_report_record_of(&report(true), "  ").expect_err("blank record"),
+            FinanceError::NotFound
+        );
+        assert!(matches!(
+            finance_report_record_of(&report(false), "assets"),
+            Err(FinanceError::Forbidden(_))
+        ));
+    }
+
+    fn held_port(
+        replies: Vec<Result<TransportResponse, String>>,
+    ) -> (
+        HttpFinancePort<QueueFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (port, seen) = get_port(replies);
+        (
+            port.with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context")),
+            seen,
+        )
+    }
+
+    #[test]
+    fn statement_source_record_reads_real_envelope_and_default_denies() {
+        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
+        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
+        let (port, seen) = held_port(vec![reply(charts), reply(packages)]);
+        let record = run(port.get_statement_source_record("pkg-1")).expect("record");
+        assert_eq!(record.package.id, "pkg-1");
+        assert_eq!(record.chart_id, "chart-1");
+        assert!(record.can_read() && record.is_issued());
+        {
+            let calls = seen.lock().expect("lock");
+            assert_eq!(calls.len(), 2);
+            assert!(
+                calls[1].ends_with("/finance/statement-packages?chartId=chart-1"),
+                "{}",
+                calls[1]
+            );
+        }
+        let denied = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]},"context":{"companyId":"co-a","permissions":[],"role":"accountant"}}"#;
+        let (port, _) = held_port(vec![reply(charts), reply(denied)]);
+        assert!(matches!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("denied"),
+            FinanceError::Forbidden(_)
+        ));
+        let empty = r#"{"data":{"packages":[]}}"#;
+        let (port, _) = held_port(vec![reply(charts), reply(empty)]);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-404")).expect_err("missing"),
+            FinanceError::NotFound
+        );
+        let (port, seen) = held_port(vec![reply(charts)]);
+        assert!(matches!(
+            run(port.get_statement_source_record("")).expect_err("empty id"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+        let error = run(SummaryOnly.get_statement_source_record("pkg-1")).expect_err("default");
+        assert!(matches!(error, FinanceError::Forbidden(_)));
+    }
+
+    #[test]
+    fn statement_source_record_defers_forbidden_across_charts() {
+        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"},{"id":"chart-2","name":"Alt","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
+        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
+        let denied = || err_reply(403, "FORBIDDEN", "No access.");
+        let (port, _) = held_port(vec![reply(charts), denied(), reply(packages)]);
+        let record = run(port.get_statement_source_record("pkg-1")).expect("record in readable chart");
+        assert_eq!(record.chart_id, "chart-2");
+        let (port, _) = held_port(vec![reply(charts), reply(packages), denied()]);
+        let record = run(port.get_statement_source_record("pkg-1")).expect("found before denied chart");
+        assert_eq!(record.chart_id, "chart-1");
+        let (port, _) = held_port(vec![reply(charts), denied(), denied()]);
+        assert!(matches!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("denied everywhere"),
+            FinanceError::Forbidden(_)
+        ));
+    }
+
+    #[test]
+    fn statement_source_record_requires_held_and_matching_company() {
+        let charts = |company: &str| {
+            serde_json::json!({
+                "data": [{"id": "chart-1", "name": "Main", "base_currency": "THB", "status": "active"}],
+                "context": {"companyId": company, "permissions": ["finance.read"], "role": "accountant"}
+            })
+            .to_string()
+        };
+        let packages = |company: &str, user: &str| {
+            serde_json::json!({
+                "data": {"packages": [{"id": "pkg-1", "start_date": "2026-01-01", "end_date": "2026-01-31", "comparative_start_date": "2025-01-01", "comparative_end_date": "2025-01-31", "edition": 1, "previous_package_id": null, "status": "issued", "version": 2, "prepared_by": "user-1"}]},
+                "context": {"companyId": company, "userId": user, "permissions": ["finance.read"], "role": "accountant"}
+            })
+            .to_string()
+        };
+        let (port, seen) = get_port(vec![reply(&charts("co-a")), reply(&packages("co-a", "u-1"))]);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("no held context"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+        let (port, _) = held_port(vec![reply(&charts("co-b"))]);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("wrong company charts"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let (port, _) = held_port(vec![
+            reply(&charts("co-a")),
+            reply(&packages("co-b", "u-1")),
+        ]);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1"))
+                .expect_err("wrong company packages"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let (port, _) = held_port(vec![
+            reply(&charts("co-a")),
+            reply(&packages("co-a", "u-2")),
+        ]);
+        let port = port.with_context_user("u-1");
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("wrong user packages"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+    }
+
+    #[test]
+    fn statement_source_record_mid_scan_switch_is_stale() {
+        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"},{"id":"chart-2","name":"Alt","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
+        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        )));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transport = SwitchFake {
+            replies: std::sync::Arc::new(std::sync::Mutex::new(
+                vec![reply(charts), reply(packages)].into_iter().collect(),
+            )),
+            seen: seen.clone(),
+            shared: shared.clone(),
+            calls: std::sync::Arc::new(std::sync::Mutex::new(0)),
+            switch_after: 2,
+            next: Context::new("co-b", "asg-a", 1, 1, None, None).expect("context"),
+        };
+        let port = HttpFinancePort::new("http://bank.test", "acme", Vec::new(), transport)
+            .with_shared_context(shared);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("mid-scan switch"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn statement_source_record_charts_access_covers_contextless_packages_after_denied_chart() {
+        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"},{"id":"chart-2","name":"Alt","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
+        let denied = r#"{"data":{"packages":[]},"context":{"companyId":"co-a","permissions":[],"role":"accountant"}}"#;
+        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
+        let (port, _) = held_port(vec![reply(charts), reply(denied), reply(packages)]);
+        let record = run(port.get_statement_source_record("pkg-1")).expect("found in second chart");
+        assert_eq!(record.chart_id, "chart-2");
+        assert!(record.can_read());
+    }
+
+    #[test]
+    fn statement_source_record_rejected_charts_access_does_not_poison_retry() {
+        let wrong = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"}],"context":{"companyId":"co-b","permissions":["finance.read"],"role":"accountant"}}"#;
+        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"}]}"#;
+        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
+        let (port, _) = held_port(vec![reply(wrong), reply(charts), reply(packages)]);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("wrong company charts"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(matches!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("poisoned retry"),
+            FinanceError::Forbidden(_)
+        ));
+    }
+
+    #[test]
+    fn statement_source_record_default_composes_list_scan() {
+        let pkg = |id: &str| StatementPackage {
+            id: id.to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-01-31".to_owned(),
+            edition: 1,
+            previous_package_id: None,
+            status: "issued".to_owned(),
+            version: 2,
+            prepared_by: "user-1".to_owned(),
+        };
+        let chart = |id: &str, status: &str| ChartRef {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            base_currency: "THB".to_owned(),
+            status: status.to_owned(),
+        };
+        let read = Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        };
+        let scan = |access: Access,
+                    charts: Vec<ChartRef>,
+                    packages: Vec<(String, Vec<StatementPackage>)>,
+                    denied: Vec<String>| StmtOnly {
+            access,
+            charts,
+            packages,
+            denied,
+        };
+        let two = vec![chart("chart-1", "active"), chart("chart-2", "active")];
+        let port = scan(
+            read.clone(),
+            two.clone(),
+            vec![("chart-2".to_owned(), vec![pkg("pkg-1")])],
+            vec![],
+        );
+        let record = run(port.get_statement_source_record("pkg-1")).expect("found in second chart");
+        assert_eq!(record.chart_id, "chart-2");
+        assert!(record.can_read());
+        let port = scan(
+            read.clone(),
+            two.clone(),
+            vec![("chart-2".to_owned(), vec![pkg("pkg-1")])],
+            vec!["chart-1".to_owned()],
+        );
+        let record = run(port.get_statement_source_record("pkg-1")).expect("denied chart deferred");
+        assert_eq!(record.chart_id, "chart-2");
+        let port = scan(read.clone(), two.clone(), vec![], vec!["chart-1".to_owned(), "chart-2".to_owned()]);
+        assert!(matches!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("denied everywhere"),
+            FinanceError::Forbidden(_)
+        ));
+        let port = scan(
+            read.clone(),
+            two.clone(),
+            vec![
+                ("chart-1".to_owned(), vec![pkg("pkg-1")]),
+                ("chart-2".to_owned(), vec![pkg("pkg-1")]),
+            ],
+            vec![],
+        );
+        assert!(matches!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("duplicate"),
+            FinanceError::Unavailable(_)
+        ));
+        let port = scan(read.clone(), vec![chart("chart-0", "archived")], vec![("chart-0".to_owned(), vec![pkg("pkg-1")])], vec![]);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("inactive skipped"),
+            FinanceError::NotFound
+        );
+        let port = scan(Access::none(), two, vec![("chart-1".to_owned(), vec![pkg("pkg-1")])], vec![]);
+        assert!(matches!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("no read access"),
+            FinanceError::Forbidden(_)
+        ));
     }
 
     #[test]
@@ -19098,6 +25140,106 @@ mod detail_tests {
             run(port.get_instrument_workspace()).expect_err("kind mismatch"),
             FinanceError::Unavailable("malformed instrument workspace".into())
         );
+        let mut body: Value = serde_json::from_str(&instrument_workspace_body()).expect("json");
+        body["data"]["accounts"][0]
+            .as_object_mut()
+            .expect("account")
+            .remove("chart_name");
+        let (port, _seen) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_instrument_workspace()).expect_err("missing chart name"),
+            FinanceError::Unavailable("malformed instrument workspace".into())
+        );
+    }
+
+    #[test]
+    fn instrument_run_detail_found_missing_denied_and_duplicate() {
+        let (port, _) = get_port(vec![reply(&instrument_workspace_body())]);
+        let outcome = run(port.get_instrument_run_detail("run-1")).expect("found");
+        let InstrumentRunDetailOutcome::Found(detail) = outcome else {
+            panic!("expected found instrument run detail");
+        };
+        assert_eq!(detail.run.id, "run-1");
+        assert_eq!(detail.run.instrument_id, "inst-1");
+        assert_eq!(
+            detail.edition.map(|edition| edition.id),
+            Some("inst-1".to_owned())
+        );
+        assert_eq!(detail.viewer_id.as_deref(), Some("user-9"));
+        let (port, _) = get_port(vec![reply(&instrument_workspace_body())]);
+        assert_eq!(
+            run(port.get_instrument_run_detail("run-404")).expect("missing"),
+            InstrumentRunDetailOutcome::Missing
+        );
+        let (port, _) = get_port(vec![err_reply(401, "UNAUTHORIZED", "Sign in required.")]);
+        assert_eq!(
+            run(port.get_instrument_run_detail("run-1")).expect("denied"),
+            InstrumentRunDetailOutcome::Denied
+        );
+        let (port, _) = get_port(vec![err_reply(403, "FORBIDDEN", "Finance read permission is required.")]);
+        assert_eq!(
+            run(port.get_instrument_run_detail("run-1")).expect("forbidden"),
+            InstrumentRunDetailOutcome::Denied
+        );
+        assert!(matches!(
+            run(port.get_instrument_run_detail("  ")).expect_err("blank id"),
+            FinanceError::Invalid(_)
+        ));
+        let mut body: Value =
+            serde_json::from_str(&instrument_workspace_body()).expect("workspace json");
+        let duplicate_run = body["data"]["runs"][0].clone();
+        body["data"]["runs"]
+            .as_array_mut()
+            .expect("runs")
+            .push(duplicate_run);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_instrument_run_detail("run-1")).expect("duplicate run"),
+            InstrumentRunDetailOutcome::Duplicate
+        );
+        let mut body: Value =
+            serde_json::from_str(&instrument_workspace_body()).expect("workspace json");
+        let duplicate_edition = body["data"]["editions"][0].clone();
+        body["data"]["editions"]
+            .as_array_mut()
+            .expect("editions")
+            .push(duplicate_edition);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_instrument_run_detail("run-1")).expect("duplicate edition"),
+            InstrumentRunDetailOutcome::Duplicate
+        );
+        let mut body: Value =
+            serde_json::from_str(&instrument_workspace_body()).expect("workspace json");
+        let run_row = body["data"]["runs"][0].clone();
+        let runs = body["data"]["runs"].as_array_mut().expect("runs");
+        runs.clear();
+        for index in 0..INSTRUMENT_RUN_WORKSPACE_CAP {
+            let mut row = run_row.clone();
+            row["id"] = Value::String(format!("run-{index}"));
+            runs.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_instrument_run_detail("run-404404")).expect_err("capped runs"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut body: Value =
+            serde_json::from_str(&instrument_workspace_body()).expect("workspace json");
+        let edition_row = body["data"]["editions"][0].clone();
+        let editions = body["data"]["editions"].as_array_mut().expect("editions");
+        editions.clear();
+        for index in 0..INSTRUMENT_EDITION_WORKSPACE_CAP {
+            let mut row = edition_row.clone();
+            row["id"] = Value::String(format!("inst-other-{index}"));
+            row["content_json"] = edition_row["content_json"].clone();
+            editions.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_instrument_run_detail("run-1")).expect_err("capped editions"),
+            FinanceError::Unavailable(_)
+        ));
     }
 
     #[test]
@@ -19217,9 +25359,15 @@ mod detail_tests {
                     "ready": true
                 }
             },
-            "context": {"permissions": ["finance.read", "finance.write"], "userId": "user-9"}
+            "context": {"companyId": "co-1", "permissions": ["finance.read", "finance.write"], "userId": "user-9"}
         })
         .to_string()
+    }
+
+    fn tax_context_port(body: String) -> HttpFinancePort<QueueFake> {
+        let (port, _seen) = get_port(vec![reply(&body)]);
+        port.with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9")
     }
 
     fn tax_entry_input() -> TaxEntryPrepareInput {
@@ -19357,6 +25505,9 @@ mod detail_tests {
     #[test]
     fn tax_workspace_parses_register() {
         let (port, seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
         let ws = run(port.get_tax_workspace(None, None)).expect("workspace");
         assert_eq!(ws.chart_id, "chart-1");
         assert_eq!(ws.filing_month, "2026-02");
@@ -19380,6 +25531,9 @@ mod detail_tests {
     #[test]
     fn tax_workspace_query_and_detail_not_found() {
         let (port, seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
         let _ws = run(port.get_tax_workspace(Some("chart-1"), Some("2026-02"))).expect("ws");
         let calls = seen.lock().expect("lock");
         assert!(calls[0].ends_with("/finance/tax-register?chartId=chart-1&filingMonth=2026-02"));
@@ -19396,33 +25550,101 @@ mod detail_tests {
 
     #[test]
     fn tax_workspace_binds_requested_chart_and_month() {
-        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let port = tax_context_port(tax_workspace_body());
         let ws = run(port.get_tax_workspace(Some("chart-1"), Some("2026-02")))
             .expect("matching workspace");
         assert_eq!(ws.chart_id, "chart-1");
         assert_eq!(ws.filing_month, "2026-02");
         assert_eq!(ws.entries.len(), 1);
-        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let port = tax_context_port(tax_workspace_body());
         let ws = run(port.get_tax_workspace(Some("chart-1"), None))
             .expect("unspecified month keeps server default");
         assert_eq!(ws.filing_month, "2026-02");
         let (port, seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
         let ws = run(port.get_tax_workspace(Some("  "), Some("")))
             .expect("blank selectors keep server defaults");
         assert_eq!(ws.chart_id, "chart-1");
         assert_eq!(ws.filing_month, "2026-02");
         assert!(seen.lock().expect("lock")[0].ends_with("/finance/tax-register"));
-        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let port = tax_context_port(tax_workspace_body());
         assert_eq!(
             run(port.get_tax_workspace(Some("chart-1"), Some("2026-03")))
                 .expect_err("mismatched month"),
             FinanceError::Unavailable("malformed tax register".into())
         );
-        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let port = tax_context_port(tax_workspace_body());
         assert_eq!(
             run(port.get_tax_workspace(Some("chart-2"), Some("2026-02")))
                 .expect_err("mismatched chart"),
             FinanceError::Unavailable("malformed tax register".into())
+        );
+    }
+
+    #[test]
+    fn tax_workspace_rejects_wrong_company_user_missing_context_and_foreign_package() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let malformed = FinanceError::Unavailable("malformed tax register".into());
+        let mut wrong_company: Value =
+            serde_json::from_str(&tax_workspace_body()).expect("body");
+        wrong_company["context"]["companyId"] = serde_json::json!("co-2");
+        let port = tax_context_port(wrong_company.to_string());
+        assert_eq!(
+            run(port.get_tax_workspace(None, None)).expect_err("wrong company"),
+            stale
+        );
+        let mut wrong_user: Value = serde_json::from_str(&tax_workspace_body()).expect("body");
+        wrong_user["context"]["userId"] = serde_json::json!("user-2");
+        let port = tax_context_port(wrong_user.to_string());
+        assert_eq!(
+            run(port.get_tax_workspace(None, None)).expect_err("wrong user"),
+            stale
+        );
+        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        assert_eq!(
+            run(port.get_tax_workspace(None, None)).expect_err("no held context"),
+            stale
+        );
+        let mut missing: Value = serde_json::from_str(&tax_workspace_body()).expect("body");
+        missing["context"]
+            .as_object_mut()
+            .expect("context")
+            .remove("companyId");
+        let port = tax_context_port(missing.to_string());
+        assert_eq!(
+            run(port.get_tax_workspace(None, None)).expect_err("missing company"),
+            malformed
+        );
+        let mut foreign: Value = serde_json::from_str(&tax_workspace_body()).expect("body");
+        foreign["data"]["packages"][0]["chart_id"] = serde_json::json!("chart-2");
+        let port = tax_context_port(foreign.to_string());
+        assert_eq!(
+            run(port.get_tax_workspace(None, None)).expect_err("foreign package chart"),
+            malformed
+        );
+    }
+
+    #[test]
+    fn tax_workspace_rejects_foreign_entry_and_correction_chart() {
+        let malformed = FinanceError::Unavailable("malformed tax register".into());
+        let mut foreign_entry: Value =
+            serde_json::from_str(&tax_workspace_body()).expect("body");
+        foreign_entry["data"]["entries"][0]["chart_id"] = serde_json::json!("chart-2");
+        let port = tax_context_port(foreign_entry.to_string());
+        assert_eq!(
+            run(port.get_tax_workspace(None, None)).expect_err("foreign entry chart"),
+            malformed
+        );
+        let mut foreign_correction: Value =
+            serde_json::from_str(&tax_workspace_body()).expect("body");
+        foreign_correction["data"]["corrections"][0]["chart_id"] =
+            serde_json::json!("chart-2");
+        let port = tax_context_port(foreign_correction.to_string());
+        assert_eq!(
+            run(port.get_tax_workspace(None, None)).expect_err("foreign correction chart"),
+            malformed
         );
     }
 
@@ -19435,10 +25657,10 @@ mod detail_tests {
                 "currentId": "entry-1",
                 "currentSourceVersion": 3
             },
-            "context": {"permissions": ["finance.read"], "userId": "user-9"}
+            "context": {"companyId": "co-1", "permissions": ["finance.read"], "userId": "user-9"}
         })
         .to_string();
-        let (port, _seen) = get_port(vec![reply(&body)]);
+        let port = tax_context_port(body);
         let detail = run(port.get_tax_entry_detail("entry-1"))
             .expect("read")
             .expect("found");
@@ -19448,6 +25670,520 @@ mod detail_tests {
         assert_eq!(detail.current_source_version, Some(3));
         assert!(detail.access.read);
         assert!(!detail.access.can_write());
+    }
+
+    #[test]
+    fn tax_package_detail_parses_snapshot_and_calls_package_route() {
+        let body = serde_json::json!({
+            "data": {
+                "package": {"id":"pkg-1","filing_kind":"original","filing_month":"2026-02","chart_id":"chart-1","status":"prepared","version":1,"prepared_by":"user-1","reviewed_by":null,"approved_by":null,"review_reason":null,"filing_reference":null,"export_hash":null,"original_package_id":null,"evidence_json": serde_json::json!({"reason":"Monthly PP30 preparation"}).to_string()},
+                "snapshot": {
+                    "result": {"outputVatMinor":7000,"inputVatMinor":3500,"deductibleInputMinor":3500,"disallowedInputMinor":0,"netMinor":3500,"payableMinor":3500,"creditMinor":0},
+                    "register": [tax_entry_row("entry-1", "prepared", 1)]
+                },
+                "events": [{"id":"evt-1","version":1,"action":"prepared","actor_id":"user-1"}],
+                "currentRegisterMatches": true,
+                "pendingCorrections": 0
+            },
+            "context": {"companyId": "co-1", "permissions": ["finance.read", "finance.write"], "userId": "user-9"}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        let detail = run(port.get_tax_package_detail("pkg-1"))
+            .expect("read")
+            .expect("found");
+        assert_eq!(detail.package.id, "pkg-1");
+        assert_eq!(detail.package.reason.as_deref(), Some("Monthly PP30 preparation"));
+        assert_eq!(detail.result.payable_minor, 3500);
+        assert_eq!(detail.register.len(), 1);
+        assert_eq!(detail.register[0].id, "entry-1");
+        assert_eq!(detail.events.len(), 1);
+        assert!(detail.current_register_matches);
+        assert_eq!(detail.pending_corrections, 0);
+        assert_eq!(detail.viewer_id.as_deref(), Some("user-9"));
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].ends_with("/finance/vat-packages/pkg-1"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn tax_detail_rejects_wrong_company_response() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let entry_body = serde_json::json!({
+            "data": {
+                "entry": tax_entry_row("entry-1", "approved", 2),
+                "history": [tax_entry_row("entry-1", "approved", 2)],
+                "currentId": "entry-1",
+                "currentSourceVersion": 3
+            },
+            "context": {"companyId": "co-2", "permissions": ["finance.read"], "userId": "user-9"}
+        })
+        .to_string();
+        let port = tax_context_port(entry_body);
+        assert_eq!(
+            run(port.get_tax_entry_detail("entry-1")).expect_err("foreign entry company"),
+            stale
+        );
+        let correction_body = serde_json::json!({
+            "data": {
+                "correction": {"id":"corr-1","chart_id":"chart-1","root_entry_id":"entry-0","family_source_id":"inv-0","reason":"Correct the claim month","status":"prepared","version":1,"prepared_by":"user-2","reviewed_by":null,"review_reason":null},
+                "entries": [{"previous": tax_entry_row("entry-0", "approved", 1), "replacement": tax_entry_row("entry-1", "prepared", 1)}]
+            },
+            "context": {"companyId": "co-2", "permissions": ["finance.read"], "userId": "user-9"}
+        })
+        .to_string();
+        let port = tax_context_port(correction_body);
+        assert_eq!(
+            run(port.get_tax_correction_detail("corr-1")).expect_err("foreign correction company"),
+            stale
+        );
+        let package_body = serde_json::json!({
+            "data": {
+                "package": {"id":"pkg-1","filing_kind":"original","filing_month":"2026-02","chart_id":"chart-1","status":"prepared","version":1,"prepared_by":"user-1","reviewed_by":null,"approved_by":null,"review_reason":null,"filing_reference":null,"export_hash":null,"original_package_id":null,"evidence_json": serde_json::json!({"reason":"Monthly PP30 preparation"}).to_string()},
+                "snapshot": {
+                    "result": {"outputVatMinor":7000,"inputVatMinor":3500,"deductibleInputMinor":3500,"disallowedInputMinor":0,"netMinor":3500,"payableMinor":3500,"creditMinor":0},
+                    "register": [tax_entry_row("entry-1", "prepared", 1)]
+                },
+                "events": [{"id":"evt-1","version":1,"action":"prepared","actor_id":"user-1"}],
+                "currentRegisterMatches": true,
+                "pendingCorrections": 0
+            },
+            "context": {"companyId": "co-2", "permissions": ["finance.read"], "userId": "user-9"}
+        })
+        .to_string();
+        let port = tax_context_port(package_body);
+        assert_eq!(
+            run(port.get_tax_package_detail("pkg-1")).expect_err("foreign package company"),
+            stale
+        );
+    }
+
+    fn thai_document_body() -> String {
+        serde_json::json!({
+            "data": {
+                "document": {
+                    "id": "doc-1",
+                    "company_id": "co-1",
+                    "document_kind": "withholding_certificate",
+                    "document_number": "WHT-2026-1",
+                    "issue_date": "2026-02-01",
+                    "payment_id": "pay-1",
+                    "invoice_id": serde_json::Value::Null,
+                    "assessment_id": "assess-1",
+                    "previous_document_id": serde_json::Value::Null,
+                    "edition": 1,
+                    "payer_identity_id": "identity-payer",
+                    "payee_identity_id": "identity-payee",
+                    "source_fingerprint": "a".repeat(64),
+                    "snapshot_json": "{}",
+                    "export_sha256": "b".repeat(64),
+                    "reason": "Monthly withholding",
+                    "issued_by": "user-1",
+                    "command_id": "cmd-1",
+                    "created_at": 1700000000
+                },
+                "snapshot": {
+                    "schema": "finance.thai.document.v1",
+                    "kind": "withholding_certificate",
+                    "documentNumber": "WHT-2026-1",
+                    "issueDate": "2026-02-01",
+                    "paymentDate": "2026-02-01",
+                    "formKind": "PND53",
+                    "payer": {"id": "identity-payer", "legal_name": "Acme Co", "tax_id": "1234567890123", "address": "1 Road", "branch_code": "00000", "signer_name": "Ada"},
+                    "payee": {"id": "identity-payee", "legal_name": "Bee Co", "tax_id": "1098765432109", "address": "2 Road", "branch_code": "00001", "signer_name": serde_json::Value::Null},
+                    "incomeMinor": 100000,
+                    "taxMinor": 3000,
+                    "grossMinor": 103000,
+                    "items": [{"description": "Service fee", "incomeMinor": 100000, "taxMinor": 3000, "section": "40(8)", "category": "service", "rateBps": 300}],
+                    "source": {"paymentId": "pay-1", "assessmentId": "assess-1", "rulePackVersion": "TH-WHT-2026-10-03-r1", "rulePackDigest": "abc"},
+                    "edition": 1,
+                    "reason": "Monthly withholding"
+                },
+                "sourcePartyId": "party-1",
+                "events": [{"id": "evt-1", "document_id": "doc-1", "company_id": "co-1", "action": "issued", "replacement_document_id": serde_json::Value::Null, "reason": "Issued", "actor_id": "user-1", "command_id": "cmd-1", "created_at": 1700000000}],
+                "changes": [{"id": "change-1", "company_id": "co-1", "document_id": "doc-1", "corrected_payer_identity_id": "identity-payer", "corrected_payee_identity_id": "identity-payee", "issue_date": "2026-02-02", "reason": "Correct identity", "source_fingerprint": "a".repeat(64), "source_snapshot_json": "{}", "status": "draft", "replacement_document_id": serde_json::Value::Null, "prepared_by": "user-1", "reviewed_by": serde_json::Value::Null, "reviewed_at": serde_json::Value::Null, "version": 1, "created_at": 1700000001, "updated_at": 1700000001}],
+                "identities": [
+                    {"id": "identity-payer", "party_id": serde_json::Value::Null, "legal_name": "Acme Co", "tax_id": "1234567890123", "version": 2},
+                    {"id": "identity-payee", "party_id": "party-1", "legal_name": "Bee Co", "tax_id": "1098765432109", "version": 1}
+                ]
+            },
+            "context": {"permissions": ["finance.read"], "userId": "user-9", "companyId": "co-1", "role": "accountant"}
+        })
+        .to_string()
+    }
+
+    fn thai_context_port(body: String) -> HttpFinancePort<QueueFake> {
+        let (port, _seen) = get_port(vec![reply(&body)]);
+        port.with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9")
+    }
+
+    #[test]
+    fn thai_document_detail_parses_and_binds_identity_and_context() {
+        let (port, seen) = get_port(vec![reply(&thai_document_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        let detail = run(port.get_thai_document_detail("doc-1"))
+            .expect("read")
+            .expect("found");
+        assert_eq!(detail.document.id, "doc-1");
+        assert_eq!(detail.document.company_id, "co-1");
+        assert_eq!(detail.document.kind, "withholding_certificate");
+        assert_eq!(detail.document.document_number, "WHT-2026-1");
+        assert_eq!(detail.document.edition, 1);
+        assert_eq!(detail.document.export_sha256.len(), 64);
+        assert_eq!(detail.snapshot.payer.legal_name, "Acme Co");
+        assert_eq!(detail.snapshot.payee.tax_id, "1098765432109");
+        assert_eq!(detail.snapshot.items.len(), 1);
+        assert_eq!(detail.snapshot.items[0].description, "Service fee");
+        assert_eq!(detail.snapshot.items[0].rate_bps, Some(300));
+        assert_eq!(detail.snapshot.form_kind.as_deref(), Some("PND53"));
+        assert_eq!(detail.events.len(), 1);
+        assert_eq!(detail.events[0].action, "issued");
+        assert_eq!(detail.changes.len(), 1);
+        assert_eq!(detail.changes[0].status, "draft");
+        assert_eq!(detail.identities.len(), 2);
+        assert_eq!(detail.identities[1].party_id.as_deref(), Some("party-1"));
+        assert_eq!(detail.source_party_id.as_deref(), Some("party-1"));
+        assert!(detail.access.read);
+        assert!(!detail.access.can_write());
+        assert_eq!(detail.viewer_id.as_deref(), Some("user-9"));
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].ends_with("/finance/thai-documents/doc-1"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn thai_document_detail_not_found_denied_and_blank_stays_local() {
+        let (port, _seen) = get_port(vec![err_reply(404, "THAI_DOCUMENT_NOT_FOUND", "Not found.")]);
+        assert_eq!(run(port.get_thai_document_detail("doc-9")).expect("read"), None);
+        let (port, _seen) = get_port(vec![err_reply(
+            403,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        )]);
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("denied"),
+            FinanceError::Forbidden("Finance read permission is required.".to_owned())
+        );
+        let (port, seen) = get_port(vec![reply(&thai_document_body())]);
+        assert_eq!(
+            run(port.get_thai_document_detail("  ")).expect_err("blank"),
+            FinanceError::Invalid("thai document id is required".into())
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn thai_document_detail_mismatched_identity_and_context_fail_closed() {
+        let malformed = FinanceError::Unavailable("malformed thai document detail".into());
+        let mut wrong_id: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        wrong_id["data"]["document"]["id"] = serde_json::json!("doc-2");
+        let port = thai_context_port(wrong_id.to_string());
+        assert_eq!(run(port.get_thai_document_detail("doc-1")).expect_err("wrong id"), malformed);
+        let mut wrong_number: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        wrong_number["data"]["snapshot"]["documentNumber"] = serde_json::json!("WHT-2026-9");
+        let port = thai_context_port(wrong_number.to_string());
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("wrong number"),
+            malformed
+        );
+        let mut wrong_source: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        wrong_source["data"]["snapshot"]["source"]["paymentId"] = serde_json::json!("pay-2");
+        let port = thai_context_port(wrong_source.to_string());
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("wrong source"),
+            malformed
+        );
+        let mut foreign_event: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        foreign_event["data"]["events"][0]["company_id"] = serde_json::json!("co-2");
+        let port = thai_context_port(foreign_event.to_string());
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("foreign event"),
+            malformed
+        );
+        let mut foreign: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        foreign["data"]["document"]["company_id"] = serde_json::json!("co-2");
+        let port = thai_context_port(foreign.to_string());
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("foreign company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let mut wrong_user: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        wrong_user["context"]["userId"] = serde_json::json!("user-2");
+        let port = thai_context_port(wrong_user.to_string());
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("wrong user"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let mut wrong_company: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        wrong_company["context"]["companyId"] = serde_json::json!("co-2");
+        let port = thai_context_port(wrong_company.to_string());
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("wrong envelope company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let mut missing_user: Value = serde_json::from_str(&thai_document_body()).expect("body");
+        missing_user["context"].as_object_mut().expect("context").remove("userId");
+        let port = thai_context_port(missing_user.to_string());
+        assert_eq!(
+            run(port.get_thai_document_detail("doc-1")).expect_err("missing envelope user"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+    }
+
+    fn thai_rule_pack_json() -> serde_json::Value {
+        serde_json::json!({
+            "adapter": "thai-domestic-nonpayroll-wht-v1",
+            "version": "TH-WHT-2026-10-03-r1",
+            "effectiveFrom": "2026-01-01",
+            "effectiveTo": "2026-12-31",
+            "currency": "THB",
+            "filingMode": "ordinary",
+            "certified": false,
+            "sources": [],
+            "ordinaryVat": {"effectiveFrom": "2025-10-01", "effectiveTo": "2027-09-30", "rateBps": 700},
+            "rates": {}
+        })
+    }
+
+    fn thai_tax_identity_body() -> String {
+        serde_json::json!({
+            "data": {
+                "identities": [{
+                    "id": "identity-1", "party_id": null, "legal_name": "Acme Co",
+                    "tax_id": "1234567890123", "address": "1 Road", "branch_code": "00000",
+                    "entity_kind": "domestic_company", "vat_registered": true,
+                    "vat_registration_evidence": null, "effective_from": "2026-01-01",
+                    "effective_to": "2026-12-31", "previous_identity_id": null,
+                    "signer_name": null, "signer_authority": null, "signature_link_id": null,
+                    "signature_sha256": null, "rule_pack_version": "TH-WHT-2026-10-03-r1",
+                    "evidence_ref": "ev-1", "status": "approved", "created_by": "user-1",
+                    "reviewed_by": "user-2", "version": 2
+                }],
+                "parties": [{"id": "party-1", "name": "Bee Co", "kind": "supplier"}],
+                "signatures": [],
+                "rulePack": thai_rule_pack_json()
+            },
+            "context": {"permissions": ["finance.read"], "userId": "user-9", "companyId": "co-1", "role": "accountant"}
+        })
+        .to_string()
+    }
+
+    fn withholding_body(payment_scoped: bool) -> String {
+        let sha = "a".repeat(64);
+        let payment = if payment_scoped {
+            serde_json::json!({
+                "id": "pay-1", "company_id": "co-1", "payment_number": "PAY-1",
+                "party_id": "party-1", "amount_minor": 103000, "currency": "THB",
+                "status": "approved"
+            })
+        } else {
+            serde_json::Value::Null
+        };
+        let invoices = if payment_scoped {
+            serde_json::json!([{
+                "id": "inv-1", "invoice_number": "INV-1", "subtotal_minor": 100000,
+                "tax_minor": 7000, "total_minor": 107000, "outstanding_minor": 107000,
+                "line_revision": 2,
+                "lines": [{"id": "line-1", "description": "Service", "subtotal_minor": 100000, "tax_minor": 7000}]
+            }])
+        } else {
+            serde_json::json!([])
+        };
+        serde_json::json!({
+            "data": {
+                "identities": [{
+                    "id": "identity-1", "party_id": null, "legal_name": "Acme Co",
+                    "tax_id": "1234567890123", "status": "approved", "version": 2
+                }],
+                "assessments": [{
+                    "id": "assess-1", "company_id": "co-1", "payment_id": "pay-1",
+                    "payment_version": 3, "payer_identity_id": "identity-1",
+                    "payer_identity_version": 2, "payee_identity_id": "identity-2",
+                    "payee_identity_version": 1, "liability_account_id": "acct-1",
+                    "liability_account_version": 1, "payment_date": "2026-02-01",
+                    "form_kind": "PND53", "gross_minor": 103000, "income_minor": 100000,
+                    "tax_minor": 3000, "source_fingerprint": sha,
+                    "source_snapshot_json": "{}", "rule_pack_version": "TH-WHT-2026-10-03-r1",
+                    "rule_pack_digest": sha, "classification_evidence": "ev",
+                    "status": "draft", "prepared_by": "user-1", "reviewed_by": null,
+                    "version": 1, "payment_number": "PAY-1", "payment_status": "approved"
+                }],
+                "documents": [{
+                    "id": "doc-1", "document_number": "WHT-2026-1",
+                    "document_kind": "withholding_certificate", "payment_id": "pay-1",
+                    "invoice_id": null, "issue_date": "2026-02-02", "edition": 1,
+                    "previous_document_id": null, "export_sha256": sha
+                }],
+                "accounts": [{"id": "acct-1", "code": "2100", "name": "WHT payable", "chart_id": "chart-1"}],
+                "payment": payment,
+                "invoices": invoices,
+                "rulePack": thai_rule_pack_json()
+            },
+            "context": {"permissions": ["finance.read"], "userId": "user-9", "companyId": "co-1", "role": "accountant"}
+        })
+        .to_string()
+    }
+
+    fn withholding_month_body() -> String {
+        let sha = "b".repeat(64);
+        serde_json::json!({
+            "data": {
+                "packages": [{
+                    "id": "pkg-1", "company_id": "co-1", "month": "2026-02",
+                    "form_kind": "PND53", "previous_package_id": null, "edition": 1,
+                    "tax_minor": 3000, "monthly_tax_minor": 3000, "chart_id": "chart-1",
+                    "source_fingerprint": sha, "snapshot_json": "{}", "export_csv": "x",
+                    "export_sha256": sha, "status": "draft", "prepared_by": "user-1",
+                    "reviewed_by": null, "reason": "Monthly", "version": 1,
+                    "remittance_id": null, "remittance_version": null,
+                    "remittance_status": null, "bank_transaction_id": null
+                }],
+                "banks": [{
+                    "id": "txn-1", "version": 1, "transaction_date": "2026-02-03",
+                    "external_id": "EXT-1", "amount_minor": -3000, "bank_account": "acct-bank"
+                }]
+            },
+            "context": {"permissions": ["finance.read"], "userId": "user-9", "companyId": "co-1", "role": "accountant"}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn thai_tax_workspaces_parse_and_bind_context() {
+        let (port, seen) = get_port(vec![reply(&thai_tax_identity_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        let ws = run(port.get_thai_tax_identity_workspace()).expect("identities");
+        assert_eq!(ws.identities.len(), 1);
+        assert_eq!(ws.identities[0].tax_id, "1234567890123");
+        assert!(ws.identities[0].vat_registered);
+        assert_eq!(ws.identities[0].status, "approved");
+        assert_eq!(ws.parties.len(), 1);
+        assert_eq!(ws.rule_pack_version, "TH-WHT-2026-10-03-r1");
+        assert!(!ws.rule_pack_certified);
+        assert!(ws.access.read);
+        assert_eq!(ws.viewer_id.as_deref(), Some("user-9"));
+        assert!(seen.lock().expect("lock")[0].ends_with("/finance/tax-identities"));
+        let (port, seen) = get_port(vec![reply(&withholding_body(false))]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        let ws = run(port.get_withholding_workspace(None)).expect("withholding");
+        assert_eq!(ws.assessments[0].payment_number, "PAY-1");
+        assert_eq!(ws.assessments[0].tax_minor, 3000);
+        assert_eq!(ws.documents[0].document_kind, "withholding_certificate");
+        assert!(ws.payment.is_none());
+        assert!(seen.lock().expect("lock")[0].ends_with("/finance/withholding"));
+        let (port, seen) = get_port(vec![reply(&withholding_body(true))]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        let ws = run(port.get_withholding_workspace(Some("  pay-1  "))).expect("scoped");
+        assert_eq!(ws.payment.expect("payment").party_id, "party-1");
+        assert_eq!(ws.invoices[0].lines[0].description, "Service");
+        assert!(seen.lock().expect("lock")[0]
+            .ends_with("/finance/withholding?paymentId=pay-1"));
+        let (port, seen) = get_port(vec![reply(&withholding_month_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        let ws = run(port.get_withholding_month_workspace()).expect("months");
+        assert_eq!(ws.packages[0].month, "2026-02");
+        assert!(ws.packages[0].remittance_id.is_none());
+        assert_eq!(ws.banks[0].amount_minor, -3000);
+        assert!(seen.lock().expect("lock")[0].ends_with("/finance/withholding-months"));
+    }
+
+    #[test]
+    fn thai_tax_workspaces_fail_closed_on_context_and_shape() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let mut wrong_company: Value =
+            serde_json::from_str(&thai_tax_identity_body()).expect("body");
+        wrong_company["context"]["companyId"] = serde_json::json!("co-2");
+        let port = thai_context_port(wrong_company.to_string());
+        assert_eq!(
+            run(port.get_thai_tax_identity_workspace()).expect_err("wrong company"),
+            stale
+        );
+        let mut duplicate: Value =
+            serde_json::from_str(&thai_tax_identity_body()).expect("body");
+        let copy = duplicate["data"]["identities"][0].clone();
+        duplicate["data"]["identities"]
+            .as_array_mut()
+            .expect("identities")
+            .push(copy);
+        let port = thai_context_port(duplicate.to_string());
+        assert_eq!(
+            run(port.get_thai_tax_identity_workspace()).expect_err("duplicate"),
+            FinanceError::Unavailable("malformed thai tax identities".into())
+        );
+        let port = thai_context_port(withholding_body(false));
+        assert_eq!(
+            run(port.get_withholding_workspace(Some("pay-1"))).expect_err("missing payment"),
+            FinanceError::Unavailable("malformed withholding workspace".into())
+        );
+        let mut foreign: Value =
+            serde_json::from_str(&withholding_month_body()).expect("body");
+        foreign["data"]["packages"][0]["company_id"] = serde_json::json!("co-2");
+        let port = thai_context_port(foreign.to_string());
+        assert_eq!(
+            run(port.get_withholding_month_workspace()).expect_err("foreign package"),
+            stale
+        );
+        let mut partial: Value =
+            serde_json::from_str(&withholding_month_body()).expect("body");
+        partial["data"]["packages"][0]["remittance_id"] = serde_json::json!("remit-1");
+        let port = thai_context_port(partial.to_string());
+        assert_eq!(
+            run(port.get_withholding_month_workspace()).expect_err("partial remittance"),
+            FinanceError::Unavailable("malformed withholding month workspace".into())
+        );
+        let mut duplicate_identity: Value =
+            serde_json::from_str(&withholding_body(false)).expect("body");
+        let copy = duplicate_identity["data"]["identities"][0].clone();
+        duplicate_identity["data"]["identities"]
+            .as_array_mut()
+            .expect("identities")
+            .push(copy);
+        let port = thai_context_port(duplicate_identity.to_string());
+        assert_eq!(
+            run(port.get_withholding_workspace(None)).expect_err("duplicate identity"),
+            FinanceError::Unavailable("malformed withholding workspace".into())
+        );
+        let mut foreign_assessment: Value =
+            serde_json::from_str(&withholding_body(false)).expect("body");
+        foreign_assessment["data"]["assessments"][0]["company_id"] = serde_json::json!("co-2");
+        let port = thai_context_port(foreign_assessment.to_string());
+        assert_eq!(
+            run(port.get_withholding_workspace(None)).expect_err("foreign assessment"),
+            stale
+        );
+        let mut bad_signature: Value =
+            serde_json::from_str(&thai_tax_identity_body()).expect("body");
+        bad_signature["data"]["identities"][0]["signature_sha256"] =
+            serde_json::json!("not-a-sha-64");
+        let port = thai_context_port(bad_signature.to_string());
+        assert_eq!(
+            run(port.get_thai_tax_identity_workspace()).expect_err("bad signature sha"),
+            FinanceError::Unavailable("malformed thai tax identities".into())
+        );
+        assert!(matches!(
+            run(SummaryOnly.get_thai_tax_identity_workspace()),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(SummaryOnly.get_withholding_workspace(None)),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(SummaryOnly.get_withholding_month_workspace()),
+            Err(FinanceError::Unavailable(_))
+        ));
     }
 
     #[test]
@@ -19489,14 +26225,14 @@ mod detail_tests {
                     {"id":"inv-1","invoice_number":"INV-1","due_date":"2026-01-01","currency":"THB","outstanding_minor":107000,"version":3,"party_name":"Acme Co"}
                 ],
                 "cases": [
-                    {"id":"case-1","invoice_id":"inv-1","invoice_version":3,"current_invoice_version":3,"as_of_date":"2026-02-10","stage":"overdue_7","amount_minor":107000,"currency":"THB","message":"Please settle invoice INV-1.","status":"draft","version":1,"prepared_by":"user-1","reviewed_by":null,"review_reason":null,"parent_case_id":null,"revision_number":null,"revision_reason":null,"is_current":1}
+                    {"id":"case-1","company_id":"co-a","invoice_id":"inv-1","invoice_version":3,"current_invoice_version":3,"as_of_date":"2026-02-10","stage":"overdue_7","amount_minor":107000,"currency":"THB","message":"Please settle invoice INV-1.","status":"draft","version":1,"prepared_by":"user-1","reviewed_by":null,"review_reason":null,"parent_case_id":null,"revision_number":null,"revision_reason":null,"is_current":1}
                 ],
                 "pages": {
                     "invoices": {"nextCursor": "inv-next", "previousCursor": null},
                     "cases": {"nextCursor": null, "previousCursor": null}
                 }
             },
-            "context": {"permissions": ["finance.read", "finance.write"], "userId": "user-9"}
+            "context": {"companyId": "co-a", "permissions": ["finance.read", "finance.write"], "userId": "user-9"}
         })
         .to_string()
     }
@@ -19504,6 +26240,9 @@ mod detail_tests {
     #[test]
     fn collection_workspace_parses_pages() {
         let (port, seen) = get_port(vec![reply(&collection_workspace_body())]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        );
         let ws = run(port.get_collection_workspace(Some("2026-02-10"), None, None))
             .expect("workspace");
         assert_eq!(ws.as_of, "2026-02-10");
@@ -19516,6 +26255,110 @@ mod detail_tests {
         assert_eq!(ws.viewer_id.as_deref(), Some("user-9"));
         let calls = seen.lock().expect("lock");
         assert!(calls[0].ends_with("/finance/collection-cases?asOf=2026-02-10"));
+    }
+
+    #[test]
+    fn collection_workspace_rejects_duplicate_case_ids() {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&collection_workspace_body()).expect("body");
+        let duplicate = body["data"]["cases"][0].clone();
+        body["data"]["cases"]
+            .as_array_mut()
+            .expect("cases")
+            .push(duplicate);
+        let port = get_port(vec![reply(&body.to_string())]).0.with_context(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(
+            run(port.get_collection_workspace(None, None, None)),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn collection_workspace_rejects_duplicate_invoice_ids() {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&collection_workspace_body()).expect("body");
+        let duplicate = body["data"]["invoices"][0].clone();
+        body["data"]["invoices"]
+            .as_array_mut()
+            .expect("invoices")
+            .push(duplicate);
+        let port = get_port(vec![reply(&body.to_string())]).0.with_context(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(
+            run(port.get_collection_workspace(None, None, None)),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn collection_workspace_rejects_wrong_company_user_row_and_as_of() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let held = |body: String| {
+            get_port(vec![reply(&body)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        };
+        let wrong_company = held(collection_workspace_body().replace("co-a", "co-b"));
+        assert_eq!(
+            run(wrong_company.get_collection_workspace(None, None, None))
+                .expect_err("wrong company"),
+            stale
+        );
+        let wrong_user = held(collection_workspace_body()).with_context_user("user-1");
+        assert_eq!(
+            run(wrong_user.get_collection_workspace(None, None, None))
+                .expect_err("wrong user"),
+            stale
+        );
+        let no_held = get_port(vec![reply(&collection_workspace_body())]).0;
+        assert_eq!(
+            run(no_held.get_collection_workspace(None, None, None))
+                .expect_err("no held context"),
+            stale
+        );
+        let mut foreign: serde_json::Value =
+            serde_json::from_str(&collection_workspace_body()).expect("body");
+        foreign["data"]["cases"][0]["company_id"] = serde_json::json!("co-b");
+        let foreign_row = held(foreign.to_string());
+        assert_eq!(
+            run(foreign_row.get_collection_workspace(None, None, None))
+                .expect_err("foreign case row"),
+            stale
+        );
+        for variant in [
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!(1),
+        ] {
+            let mut bad_row: serde_json::Value =
+                serde_json::from_str(&collection_workspace_body()).expect("body");
+            bad_row["data"]["cases"][0]["company_id"] = variant;
+            assert_eq!(
+                run(held(bad_row.to_string()).get_collection_workspace(None, None, None))
+                    .expect_err("invalid case company"),
+                FinanceError::Unavailable("malformed collection workspace".to_owned())
+            );
+        }
+        let mut missing: serde_json::Value =
+            serde_json::from_str(&collection_workspace_body()).expect("body");
+        missing["data"]["cases"][0].as_object_mut().expect("row").remove("company_id");
+        assert_eq!(
+            run(held(missing.to_string()).get_collection_workspace(None, None, None))
+                .expect_err("missing case company"),
+            FinanceError::Unavailable("malformed collection workspace".to_owned())
+        );
+        let wrong_as_of = held(collection_workspace_body());
+        assert_eq!(
+            run(wrong_as_of.get_collection_workspace(Some("2026-02-11"), None, None))
+                .expect_err("wrong as-of"),
+            FinanceError::Unavailable("malformed collection workspace".to_owned())
+        );
+        assert!(collection_context_of(&collection_workspace_body(), Some("co-a"), None).is_ok());
+        assert!(collection_context_of(&collection_workspace_body(), Some("co-a"), Some("user-1")).is_err());
+        assert!(collection_context_of(r#"{"data":{},"context":{"permissions":[]}}"#, Some("co-a"), None).is_err());
     }
 
     fn bank_automation_workspace_body() -> String {
@@ -19574,6 +26417,160 @@ mod detail_tests {
         let calls = seen.lock().expect("lock");
         assert!(calls[0].ends_with(
             "/finance/bank-match-groups?chart=chart-1&q=transfer&cashCursor=cash-2"
+        ));
+    }
+
+    #[test]
+    fn bank_match_group_record_section_and_contexts() {
+        assert_eq!(
+            bank_match_group_record_section(None).expect("default"),
+            "overview"
+        );
+        assert_eq!(
+            bank_match_group_record_section(Some("overview")).expect("overview"),
+            "overview"
+        );
+        assert_eq!(
+            bank_match_group_record_section(Some("history")).expect_err("unknown section"),
+            FinanceError::NotFound
+        );
+        assert_eq!(BankMatchGroupContext::Drawer.destination(), None);
+        assert_eq!(
+            BankMatchGroupContext::FullPage.destination(),
+            Some("finance/cash")
+        );
+    }
+
+    #[test]
+    fn bank_match_group_record_found_tenant_and_permission() {
+        let (port, _) = get_port(vec![reply(&bank_automation_workspace_body())]);
+        let workspace = run(port.get_bank_automation_workspace(
+            None, None, None, None, None, None,
+        ))
+        .expect("workspace");
+        let record = bank_match_group_record_of(&workspace, "g-1").expect("record");
+        assert_eq!(record.group.id, "g-1");
+        assert_eq!(record.group.proposed_by, "user-1");
+        assert_eq!(record.viewer_id.as_deref(), Some("user-9"));
+        assert!(record.can_read() && record.can_write());
+        assert!(record.can_decide("confirm", Some("user-9")));
+        assert!(record.can_decide("reject", Some("user-9")));
+        assert!(!record.can_decide("confirm", Some("user-1")));
+        assert!(!record.can_decide("confirm", None));
+        assert!(!record.can_decide("reverse", Some("user-9")));
+        assert!(!record.can_decide("bogus", Some("user-9")));
+        assert_eq!(
+            bank_match_group_record_of(&workspace, "g-404").expect_err("missing"),
+            FinanceError::NotFound
+        );
+        assert!(matches!(
+            bank_match_group_record_of(&workspace, "  ").expect_err("blank"),
+            FinanceError::Invalid(_)
+        ));
+        let mut denied = workspace.clone();
+        denied.access.read = false;
+        assert!(matches!(
+            bank_match_group_record_of(&denied, "g-1").expect_err("denied"),
+            FinanceError::Forbidden(_)
+        ));
+        let mut no_approve = workspace.clone();
+        no_approve.access.approve = false;
+        let record = bank_match_group_record_of(&no_approve, "g-1").expect("record");
+        assert!(!record.can_decide("confirm", Some("user-9")));
+        let mut matched = workspace.clone();
+        matched.groups[0].status = "matched".to_owned();
+        let record = bank_match_group_record_of(&matched, "g-1").expect("record");
+        assert!(record.can_decide("reverse", Some("user-1")));
+        assert!(!record.can_decide("confirm", Some("user-9")));
+        let mut duplicate = workspace.clone();
+        let existing = duplicate.groups[0].clone();
+        duplicate.groups.push(existing);
+        assert!(matches!(
+            bank_match_group_record_of(&duplicate, "g-1").expect_err("duplicate"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn bank_match_group_record_reads_through_port_and_default_fails() {
+        let (port, seen) = get_port(vec![reply(&bank_automation_workspace_body())]);
+        let record = run(port.get_bank_match_group_record("g-1")).expect("record");
+        assert_eq!(record.group.id, "g-1");
+        assert_eq!(
+            seen.lock().expect("lock")[0].ends_with("/finance/bank-match-groups"),
+            true
+        );
+        let (port, _) = get_port(vec![reply(&bank_automation_workspace_body())]);
+        assert_eq!(
+            run(port.get_bank_match_group_record("g-404")).expect_err("missing"),
+            FinanceError::NotFound
+        );
+        let (port, _) = get_port(vec![reply(&bank_automation_workspace_body())]);
+        assert!(matches!(
+            run(port.get_bank_match_group_record("")).expect_err("empty id"),
+            FinanceError::Invalid(_)
+        ));
+        let error = run(SummaryOnly.get_bank_match_group_record("g-1"))
+            .expect_err("default must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    fn bank_automation_page_body(group_id: &str, next: Option<&str>) -> String {
+        let mut body: Value =
+            serde_json::from_str(&bank_automation_workspace_body()).expect("fixture");
+        body["data"]["groups"][0]["id"] = Value::String(group_id.to_owned());
+        body["data"]["pages"]["groups"]["nextCursor"] = match next {
+            Some(next) => Value::String(next.to_owned()),
+            None => Value::Null,
+        };
+        body.to_string()
+    }
+
+    fn bank_automation_denied_page_body(group_id: &str) -> String {
+        let mut body: Value =
+            serde_json::from_str(&bank_automation_page_body(group_id, None)).expect("fixture");
+        body["context"]["permissions"] = serde_json::json!(["finance.write", "finance.approve"]);
+        body.to_string()
+    }
+
+    #[test]
+    fn bank_match_group_record_walks_group_pages() {
+        let (port, seen) = get_port(vec![
+            reply(&bank_automation_page_body("g-other", Some("g-next"))),
+            reply(&bank_automation_page_body("g-1", None)),
+        ]);
+        let record = run(port.get_bank_match_group_record("g-1")).expect("record");
+        assert_eq!(record.group.id, "g-1");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].ends_with("/finance/bank-match-groups?groupCursor=g-next"));
+    }
+
+    #[test]
+    fn bank_match_group_record_page_exhaustion_loop_and_denial() {
+        let (port, _) = get_port(vec![
+            reply(&bank_automation_page_body("g-other", Some("g-next"))),
+            reply(&bank_automation_page_body("g-second", None)),
+        ]);
+        assert_eq!(
+            run(port.get_bank_match_group_record("g-404")).expect_err("exhausted"),
+            FinanceError::NotFound
+        );
+        let (port, _) = get_port(vec![
+            reply(&bank_automation_page_body("g-other", Some("g-loop"))),
+            reply(&bank_automation_page_body("g-second", Some("g-loop"))),
+        ]);
+        assert!(matches!(
+            run(port.get_bank_match_group_record("g-404")).expect_err("looping"),
+            FinanceError::Unavailable(_)
+        ));
+        let (port, _) = get_port(vec![
+            reply(&bank_automation_page_body("g-other", Some("g-next"))),
+            reply(&bank_automation_denied_page_body("g-1")),
+        ]);
+        assert!(matches!(
+            run(port.get_bank_match_group_record("g-1")).expect_err("denied"),
+            FinanceError::Forbidden(_)
         ));
     }
 
@@ -19819,6 +26816,101 @@ mod detail_tests {
     }
 
     #[test]
+    fn cash_forecast_rejects_foreign_envelope_company() {
+        fn held_forecast(company_id: Option<&str>) -> HttpFinancePort<QueueFake> {
+            let mut context = serde_json::json!({"permissions": ["finance.read"]});
+            if let Some(company_id) = company_id {
+                context["companyId"] = serde_json::json!(company_id);
+            }
+            let text = serde_json::json!({
+                "data": {
+                    "chartId": "chart-1",
+                    "asOf": "2026-02-10",
+                    "currency": "THB",
+                    "opening": "500.00",
+                    "basis": "Due dates and recorded amounts.",
+                    "months": []
+                },
+                "context": context
+            })
+            .to_string();
+            get_port(vec![reply(&text)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        }
+        assert_eq!(
+            run(held_forecast(Some("co-b")).get_cash_forecast("chart-1", None))
+                .expect_err("foreign envelope company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let owned = run(held_forecast(Some("co-a")).get_cash_forecast("chart-1", None))
+            .expect("owned envelope company");
+        assert_eq!(owned.chart_id, "chart-1");
+        let unscoped = run(held_forecast(None).get_cash_forecast("chart-1", None))
+            .expect("envelope without company claim");
+        assert_eq!(unscoped.chart_id, "chart-1");
+    }
+
+    #[test]
+    fn cash_forecast_rejects_malformed_envelope_claims() {
+        fn forecast_port(context: Value) -> HttpFinancePort<QueueFake> {
+            let text = serde_json::json!({
+                "data": {
+                    "chartId": "chart-1",
+                    "asOf": "2026-02-10",
+                    "currency": "THB",
+                    "opening": "500.00",
+                    "basis": "Due dates and recorded amounts.",
+                    "months": []
+                },
+                "context": context
+            })
+            .to_string();
+            get_port(vec![reply(&text)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        }
+        for claimed in [
+            serde_json::json!(""),
+            serde_json::json!(123),
+            serde_json::json!({"id": "co-a"}),
+        ] {
+            let err = run(
+                forecast_port(serde_json::json!({"companyId": claimed}))
+                    .get_cash_forecast("chart-1", None),
+            )
+            .expect_err("malformed company claim");
+            assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+        }
+        let err = run(
+            forecast_port(serde_json::json!("co-a")).get_cash_forecast("chart-1", None),
+        )
+        .expect_err("non-object context");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+        let foreign_user = run(
+            forecast_port(serde_json::json!({"companyId": "co-a", "userId": "user-2"}))
+                .with_context_user("user-1")
+                .get_cash_forecast("chart-1", None),
+        )
+        .expect_err("foreign envelope user");
+        assert_eq!(foreign_user, FinanceError::Unavailable(STALE_SCOPE.into()));
+        let bad_user = run(
+            forecast_port(serde_json::json!({"companyId": "co-a", "userId": 123}))
+                .with_context_user("user-1")
+                .get_cash_forecast("chart-1", None),
+        )
+        .expect_err("malformed user claim");
+        assert!(matches!(bad_user, FinanceError::Unavailable(_)), "{bad_user}");
+        let owned = run(
+            forecast_port(serde_json::json!({"companyId": "co-a", "userId": "user-1"}))
+                .with_context_user("user-1")
+                .get_cash_forecast("chart-1", None),
+        )
+        .expect("owned envelope company and user");
+        assert_eq!(owned.chart_id, "chart-1");
+    }
+
+    #[test]
     fn collection_bodies_and_keys_are_exact() {
         let prepare = CollectionPrepareInput {
             invoice_id: "inv-1".to_owned(),
@@ -20018,6 +27110,63 @@ mod detail_tests {
         assert_eq!(ws.viewer_id.as_deref(), Some("user-9"));
         let calls = seen.lock().expect("lock");
         assert!(calls[0].ends_with("/finance/business-contracts"));
+    }
+
+    #[test]
+    fn business_contract_workspace_rejects_wrong_usage_evidence_type() {
+        let mut body: Value =
+            serde_json::from_str(&business_contract_workspace_body()).expect("json");
+        body["data"]["bills"][0]["input_json"] = Value::String(
+            serde_json::json!({
+                "month": "2026-09",
+                "invoiceDate": "2026-09-16",
+                "dueDate": "2026-09-30",
+                "usageUnits": 0,
+                "usageEvidence": 5
+            })
+            .to_string(),
+        );
+        let (port, _seen) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_business_contract_workspace()).expect_err("wrong evidence type"),
+            FinanceError::Unavailable("malformed business contract workspace".into())
+        );
+    }
+
+    #[test]
+    fn business_contract_workspace_allows_held_company_and_rejects_foreign_bill() {
+        let held = |body: String| {
+            get_port(vec![reply(&body)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        };
+        let mut own: Value =
+            serde_json::from_str(&business_contract_workspace_body()).expect("json");
+        own["data"]["bills"][0]["company_id"] = serde_json::json!("co-a");
+        let ws = run(held(own.to_string()).get_business_contract_workspace())
+            .expect("held company workspace");
+        assert_eq!(ws.bills[0].id, "bill-1");
+        let mut foreign: Value =
+            serde_json::from_str(&business_contract_workspace_body()).expect("json");
+        foreign["data"]["bills"][0]["company_id"] = serde_json::json!("co-b");
+        assert_eq!(
+            run(held(foreign.to_string()).get_business_contract_workspace())
+                .expect_err("foreign bill company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+    }
+
+    #[test]
+    fn business_contract_workspace_rejects_duplicate_bill_id() {
+        let mut body: Value =
+            serde_json::from_str(&business_contract_workspace_body()).expect("json");
+        let bill = body["data"]["bills"][0].clone();
+        body["data"]["bills"].as_array_mut().expect("bills").push(bill);
+        let (port, _seen) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_business_contract_workspace()).expect_err("duplicate bill id"),
+            FinanceError::Unavailable("malformed business contract workspace".into())
+        );
     }
 
     fn flat_contract_input() -> BusinessContractPrepareInput {
@@ -20270,6 +27419,44 @@ mod detail_tests {
         assert!(calls[0].ends_with("/finance/sales/invoices?tab=invoices&q=acme&status=posted&queue=overdue"), "{}", calls[0]);
     }
 
+    #[test]
+    fn sales_invoice_list_rejects_wrong_tab_and_incomplete_money_rows() {
+        let malformed = FinanceError::Unavailable("malformed sales invoice list".into());
+        let mut wrong_tab: Value =
+            serde_json::from_str(&sales_invoice_list_body()).expect("body");
+        wrong_tab["data"]["query"]["tab"] = serde_json::json!("receipts");
+        let (port, _) = get_port(vec![reply(&wrong_tab.to_string())]);
+        assert_eq!(
+            run(port.get_sales_invoice_list(&SalesListFilters::default()))
+                .expect_err("wrong tab"),
+            malformed
+        );
+        let mut missing_overdue: Value =
+            serde_json::from_str(&sales_invoice_list_body()).expect("body");
+        missing_overdue["data"]["summary"][0]
+            .as_object_mut()
+            .expect("summary row")
+            .remove("overdue_minor");
+        let (port, _) = get_port(vec![reply(&missing_overdue.to_string())]);
+        assert_eq!(
+            run(port.get_sales_invoice_list(&SalesListFilters::default()))
+                .expect_err("missing overdue"),
+            malformed
+        );
+        let mut missing_received: Value =
+            serde_json::from_str(&sales_invoice_list_body()).expect("body");
+        missing_received["data"]["received"][0]
+            .as_object_mut()
+            .expect("received row")
+            .remove("received_minor");
+        let (port, _) = get_port(vec![reply(&missing_received.to_string())]);
+        assert_eq!(
+            run(port.get_sales_invoice_list(&SalesListFilters::default()))
+                .expect_err("missing received"),
+            malformed
+        );
+    }
+
     fn sales_defaults_body() -> String {
         serde_json::json!({
             "data": {
@@ -20284,7 +27471,7 @@ mod detail_tests {
                 "usableDefaults": ["def-1"],
                 "issues": [{"currency":"USD","message":"No approved sales defaults for USD."}]
             },
-            "context": {"permissions": ["finance.read"], "userId": "user-9"}
+            "context": {"companyId": "co-1", "permissions": ["finance.read"], "userId": "user-9"}
         })
         .to_string()
     }
@@ -20292,6 +27479,9 @@ mod detail_tests {
     #[test]
     fn sales_defaults_workspace_parses_options() {
         let (port, seen) = get_port(vec![reply(&sales_defaults_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
         let ws = run(port.get_sales_defaults_workspace()).expect("workspace");
         assert_eq!(ws.editions.len(), 1);
         assert_eq!(ws.editions[0].status, "approved");
@@ -20304,6 +27494,114 @@ mod detail_tests {
         assert_eq!(ws.viewer_id.as_deref(), Some("user-9"));
         let calls = seen.lock().expect("lock");
         assert!(calls[0].ends_with("/finance/sales/defaults"));
+    }
+
+    #[test]
+    fn sales_defaults_workspace_denies_foreign_context_and_usable() {
+        let body = |company: &str, user: &str| {
+            let mut value: Value =
+                serde_json::from_str(&sales_defaults_body()).expect("body");
+            value["context"]["companyId"] = Value::String(company.to_owned());
+            value["context"]["userId"] = Value::String(user.to_owned());
+            value.to_string()
+        };
+        let held = |reply_body: String| {
+            get_port(vec![reply(&reply_body)])
+                .0
+                .with_context(Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"))
+                .with_context_user("user-9")
+        };
+        let allowed = held(body("co-1", "user-9"));
+        let ws = run(allowed.get_sales_defaults_workspace()).expect("allowed workspace");
+        assert_eq!(ws.viewer_id.as_deref(), Some("user-9"));
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        assert_eq!(
+            run(held(body("co-b", "user-9")).get_sales_defaults_workspace())
+                .expect_err("foreign company"),
+            stale
+        );
+        assert_eq!(
+            run(held(body("co-1", "user-2")).get_sales_defaults_workspace())
+                .expect_err("foreign user"),
+            stale
+        );
+        let malformed = FinanceError::Unavailable("malformed sales defaults workspace".into());
+        let mut unknown: Value = serde_json::from_str(&sales_defaults_body()).expect("body");
+        unknown["data"]["usableDefaults"] = serde_json::json!(["def-404"]);
+        assert_eq!(
+            run(held(unknown.to_string()).get_sales_defaults_workspace())
+                .expect_err("unknown usable"),
+            malformed
+        );
+        let mut draft: Value = serde_json::from_str(&sales_defaults_body()).expect("body");
+        draft["data"]["editions"][0]["status"] = Value::String("draft".to_owned());
+        assert_eq!(
+            run(held(draft.to_string()).get_sales_defaults_workspace())
+                .expect_err("draft usable"),
+            malformed
+        );
+        let mut duplicate: Value = serde_json::from_str(&sales_defaults_body()).expect("body");
+        duplicate["data"]["usableDefaults"] = serde_json::json!(["def-1", "def-1"]);
+        assert_eq!(
+            run(held(duplicate.to_string()).get_sales_defaults_workspace())
+                .expect_err("duplicate usable"),
+            malformed
+        );
+        let mut no_context: Value = serde_json::from_str(&sales_defaults_body()).expect("body");
+        no_context
+            .as_object_mut()
+            .expect("root")
+            .remove("context");
+        assert_eq!(
+            run(held(no_context.to_string()).get_sales_defaults_workspace())
+                .expect_err("missing context"),
+            malformed
+        );
+    }
+
+    #[test]
+    fn sales_defaults_prepare_requires_exact_command_id() {
+        let input = SalesDefaultsPrepareInput {
+            chart_id: "chart-1".to_owned(),
+            currency: "THB".to_owned(),
+            receivable_account_id: "acct-ar".to_owned(),
+            revenue_account_id: "acct-rev".to_owned(),
+            tax_account_id: Some("acct-tax".to_owned()),
+            reason: "Approved company sales accounts".to_owned(),
+        };
+        let key = sales_defaults_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        for (id, allowed) in [
+            (format!("sales-defaults-{key}"), true),
+            ("sales-defaults-foreign".to_owned(), false),
+        ] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 201,
+                    body: serde_json::json!({
+                        "data": {"id": id, "status": "draft", "version": 1},
+                        "context": {}
+                    })
+                    .to_string(),
+                    seen: seen.clone(),
+                },
+            );
+            let result = run(port.prepare_sales_defaults(&input, &key));
+            if allowed {
+                assert_eq!(result.expect("prepared").id, id);
+            } else {
+                assert_eq!(
+                    result.expect_err("foreign prepared id"),
+                    FinanceError::Unavailable("malformed prepared sales defaults".into())
+                );
+            }
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0].0.ends_with("/finance/sales/defaults"), "{}", calls[0].0);
+            assert_eq!(calls[0].2, key);
+        }
     }
 
     fn sales_create_input() -> SalesInvoiceCreateInput {
@@ -20335,6 +27633,22 @@ mod detail_tests {
         let mut bad = sales_create_input();
         bad.lines[0].quantity = "0".to_owned();
         assert!(sales_invoice_create_body(&bad).is_err());
+        for quantity in ["1.0001", "0.0001", "9007199254740.992", "\u{0085}1.5"] {
+            let mut bad = sales_create_input();
+            bad.lines[0].quantity = quantity.to_owned();
+            assert!(sales_invoice_create_body(&bad).is_err(), "{quantity}");
+        }
+        for quantity in ["1.5000", "9007199254740.991", "\u{feff}1.5", "1.5\u{feff}", "\u{feff}1.1000\u{00a0}"] {
+            let mut good = sales_create_input();
+            good.lines[0].quantity = quantity.to_owned();
+            assert!(sales_invoice_create_body(&good).is_ok(), "{quantity}");
+        }
+        let mut bom = sales_create_input();
+        bom.lines[0].quantity = "\u{feff}1.5\u{00a0}".to_owned();
+        assert_eq!(
+            sales_invoice_create_body(&bom).expect("body"),
+            r#"{"completionConfirmed":true,"completionNote":"Delivered on 16 Sep and accepted","currency":"THB","dueDate":"2026-09-30","invoiceDate":"2026-09-16","lines":[{"description":"Support","quantity":"1.5","taxBps":700,"unitPrice":"100.01"}],"partyId":"party-1"}"#
+        );
         let mut bad = sales_create_input();
         bad.lines[0].tax_bps = 10001;
         assert!(sales_invoice_create_body(&bad).is_err());
@@ -20398,6 +27712,25 @@ mod detail_tests {
         assert_eq!(detail.status, "issued");
         let calls = seen.lock().expect("lock");
         assert!(calls[0].ends_with("/finance/sales/receipts/receipt-1"));
+    }
+
+    #[test]
+    fn sales_receipt_detail_rejects_incomplete_snapshot() {
+        let body = serde_json::json!({
+            "data": {
+                "sha256": "abc123",
+                "status": "issued",
+                "receipt": {"id":"receipt-1","company_id":"co-1","payment_id":"pay-1","document_number":"RCP-1","receipt_date":"2026-09-20","currency":"THB","amount_minor":10701,"snapshot_json":"{}","export_sha256":"abc123","issued_by":"user-1","issued_at":1700000000,"payment_status":"settled","payment_version":3},
+                "snapshot": {"companyName":"Acme Holding","customerName":"Acme Co","customerCode":"CUST-1","documentNumber":"RCP-1","date":"2026-09-20","currency":"THB","amountMinor":10701,"bankReference":"BANK-9","paymentId":"pay-1","paymentVersion":3,"allocations":[{"invoiceId":"inv-1","invoiceNumber":"INV-1","amountMinor":10701}]}
+            },
+            "context": {"permissions": ["finance.read"]}
+        })
+        .to_string();
+        let (port, _seen) = get_port(vec![reply(&body)]);
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("missing journal"),
+            FinanceError::Unavailable("malformed sales receipt".into())
+        );
     }
 
     #[test]
@@ -21737,12 +29070,73 @@ mod detail_tests {
                 "bank_account": "bank-1"
             }]
         });
-        let found = bank_match_of(&body, "bt1").expect("match");
+        let found = bank_match_of(&body, "bt1", None).expect("match");
         assert_eq!(found.selected.id, "bt1");
         assert_eq!(found.payments.len(), 1);
-        assert!(bank_match_of(&body, "other").is_err());
+        assert!(bank_match_of(&body, "other", None).is_err());
         let missing = serde_json::json!({"selectedTransaction": null, "payments": []});
-        assert!(bank_match_of(&missing, "bt1").is_err());
+        assert!(bank_match_of(&missing, "bt1", None).is_err());
+        let mut foreign = body.clone();
+        foreign["selectedTransaction"]["company_id"] = serde_json::json!("co-b");
+        assert!(bank_match_of(&foreign, "bt1", Some("co-a")).is_err());
+        assert!(bank_match_of(&foreign, "bt1", Some("co-b")).is_ok());
+        assert!(bank_match_of(&foreign, "bt1", None).is_ok());
+        let mut foreign_payment = body.clone();
+        foreign_payment["payments"][0]["company_id"] = serde_json::json!("co-b");
+        assert_eq!(
+            bank_match_of(&foreign_payment, "bt1", Some("co-a"))
+                .expect_err("foreign payment candidate"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(bank_match_of(&foreign_payment, "bt1", Some("co-b")).is_ok());
+        assert!(bank_match_of(&foreign_payment, "bt1", None).is_ok());
+        let mut bad_payment = body;
+        bad_payment["payments"][0]["company_id"] = serde_json::json!(123);
+        assert!(bank_match_of(&bad_payment, "bt1", Some("co-a")).is_err());
+    }
+
+    #[test]
+    fn bank_match_detail_scopes_request_and_denies_foreign_record() {
+        let body = serde_json::json!({
+            "data": {"selectedTransaction": bank_txn_json(), "payments": []},
+            "context": {}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let found = run(port.get_bank_match(" bt1 ")).expect("match");
+        assert_eq!(found.selected.id, "bt1");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/bank?match=bt1"), "{}", calls[0]);
+        drop(calls);
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let error = run(port.get_bank_match("foreign-1")).expect_err("foreign");
+        assert_eq!(
+            error,
+            FinanceError::Unavailable("malformed bank match".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        let (port, seen) = get_port(vec![]);
+        let error = run(port.get_bank_match("  ")).expect_err("blank");
+        assert_eq!(
+            error,
+            FinanceError::Invalid("bank transaction id is required".into())
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+        let (port, _seen) = get_port(vec![err_reply(
+            404,
+            "BANK_TRANSACTION_NOT_FOUND",
+            "Bank movement not found in this Company.",
+        )]);
+        assert_eq!(
+            run(port.get_bank_match("bt9")).expect_err("missing"),
+            FinanceError::NotFound
+        );
+        let (port, _seen) = get_port(vec![err_reply(403, "FORBIDDEN", "No access.")]);
+        assert_eq!(
+            run(port.get_bank_match("bt1")).expect_err("denied"),
+            FinanceError::Forbidden("No access.".to_owned())
+        );
     }
 
     #[test]
@@ -21757,6 +29151,16 @@ mod detail_tests {
         let open = r#"{"id":"bt1","status":"unmatched","version":3,"matchedType":"payment","matchedId":"pay1"}"#;
         let parsed: Value = serde_json::from_str(open).expect("json");
         assert!(reconciled_of(&parsed, "bt1", 2, "pay1").is_err());
+        for partial in [
+            serde_json::json!({"id": "bt1", "status": "matched", "version": 3, "matchedType": "payment"}),
+            serde_json::json!({"id": "bt1", "status": "matched", "version": 3, "matchedId": "pay1"}),
+            serde_json::json!({"id": "bt1", "status": "matched", "matchedType": "payment", "matchedId": "pay1"}),
+            serde_json::json!({"id": "bt1", "status": "matched", "version": 3, "matchedType": "journal", "matchedId": "pay1"}),
+            serde_json::json!({}),
+            Value::Null,
+        ] {
+            assert!(reconciled_of(&partial, "bt1", 2, "pay1").is_err());
+        }
     }
 
     #[test]
@@ -21808,6 +29212,76 @@ mod detail_tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].amount_minor, -5000);
         assert_eq!(page.next_cursor.as_deref(), Some("cur-2"));
+    }
+
+    #[test]
+    fn bank_page_denied_surfaces_as_forbidden() {
+        let (port, seen) = get_port(vec![err_reply(403, "FORBIDDEN", "No access.")]);
+        assert_eq!(
+            run(port.list_bank_transactions(None)).expect_err("denied"),
+            FinanceError::Forbidden("No access.".to_owned())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        let (port, _seen) = get_port(vec![err_reply(401, "UNAUTHORIZED", "Sign in.")]);
+        assert_eq!(
+            run(port.list_bank_transactions(None)).expect_err("unauthenticated"),
+            FinanceError::Unauthorized
+        );
+    }
+
+    #[test]
+    fn bank_page_rejects_foreign_company_and_duplicate_rows() {
+        fn held_bank_page(body: Value) -> HttpFinancePort<QueueFake> {
+            let text = serde_json::json!({
+                "data": {
+                    "transactions": [body],
+                    "transactionPage": {"items": [], "nextCursor": null, "previousCursor": null, "hasMore": false},
+                    "payments": [],
+                    "selectedTransaction": null
+                },
+                "context": {"permissions": ["finance.read"]}
+            })
+            .to_string();
+            get_port(vec![reply(&text)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        }
+        let mut owned = bank_txn_json();
+        owned["company_id"] = serde_json::json!("co-a");
+        let page = run(held_bank_page(owned.clone()).list_bank_transactions(None)).expect("owned");
+        assert_eq!(page.items.len(), 1);
+        assert!(page.access.read);
+        let mut foreign = bank_txn_json();
+        foreign["company_id"] = serde_json::json!("co-b");
+        assert_eq!(
+            run(held_bank_page(foreign).list_bank_transactions(None)).expect_err("foreign"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let text = serde_json::json!({
+            "data": {
+                "transactions": [owned.clone(), owned],
+                "transactionPage": {"items": [], "nextCursor": null, "previousCursor": null, "hasMore": false},
+                "payments": [],
+                "selectedTransaction": null
+            },
+            "context": {"permissions": ["finance.read"]}
+        })
+        .to_string();
+        let port = get_port(vec![reply(&text)]).0.with_context(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert_eq!(
+            run(port.list_bank_transactions(None)).expect_err("duplicate"),
+            FinanceError::Unavailable("malformed bank transaction".into())
+        );
+        let legacy = held_bank_page(bank_txn_json());
+        assert_eq!(
+            run(legacy.list_bank_transactions(None))
+                .expect("rows without company_id stay readable")
+                .items
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -22195,6 +29669,59 @@ mod detail_tests {
         }
     }
 
+    struct SwitchFake {
+        replies: std::sync::Arc<
+            std::sync::Mutex<std::collections::VecDeque<Result<TransportResponse, String>>>,
+        >,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        shared: std::sync::Arc<std::sync::Mutex<Option<Context>>>,
+        calls: std::sync::Arc<std::sync::Mutex<usize>>,
+        switch_after: usize,
+        next: Context,
+    }
+
+    impl Transport for SwitchFake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.seen.lock().expect("lock").push(url.to_owned());
+            let reply = self
+                .replies
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| Err("no reply queued".into()));
+            let mut calls = self.calls.lock().expect("lock");
+            *calls += 1;
+            if *calls >= self.switch_after {
+                if let Ok(mut held) = self.shared.lock() {
+                    *held = Some(self.next.clone());
+                }
+            }
+            reply
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used here".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
     fn reply(body: &str) -> Result<TransportResponse, String> {
         Ok(TransportResponse {
             status: 200,
@@ -22284,6 +29811,73 @@ mod detail_tests {
 
         fn get_journal<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Journal>> {
             Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct StmtOnly {
+        access: Access,
+        charts: Vec<ChartRef>,
+        packages: Vec<(String, Vec<StatementPackage>)>,
+        denied: Vec<String>,
+    }
+
+    impl FinancePort for StmtOnly {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn access<'a>(&'a self) -> Fut<'a, Access> {
+            let access = self.access.clone();
+            Box::pin(async move { Ok(access) })
+        }
+
+        fn list_charts<'a>(&'a self) -> Fut<'a, Vec<ChartRef>> {
+            let charts = self.charts.clone();
+            Box::pin(async move { Ok(charts) })
+        }
+
+        fn list_statement_packages<'a>(
+            &'a self,
+            chart_id: &'a str,
+        ) -> Fut<'a, Vec<StatementPackage>> {
+            let denied = self.denied.iter().any(|id| id == chart_id);
+            let packages = self
+                .packages
+                .iter()
+                .find(|(id, _)| id == chart_id)
+                .map(|(_, rows)| rows.clone())
+                .unwrap_or_default();
+            Box::pin(async move {
+                if denied {
+                    Err(FinanceError::Forbidden("No access.".to_owned()))
+                } else {
+                    Ok(packages)
+                }
+            })
         }
     }
 
@@ -22393,6 +29987,128 @@ mod detail_tests {
         let error = run(port.get_invoice_detail("")).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    fn payment_workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "payment": {
+                    "id": "pay-1",
+                    "company_id": "co-a",
+                    "payment_number": "PAY-1",
+                    "kind": "payment",
+                    "party_name": "Acme Co",
+                    "payment_date": "2026-01-15",
+                    "amount_minor": 2550,
+                    "outstanding_minor": 2550,
+                    "currency": "THB",
+                    "status": "draft",
+                    "withheld_minor": 0,
+                    "bank_account": "bank-1",
+                    "journal_id": null,
+                    "party_id": "party-1",
+                    "party_code": "P-1",
+                    "settlement_invoice_id": "inv-1",
+                    "version": 1,
+                    "created_by": "user-2",
+                    "approved_by": null,
+                    "released_by": null
+                },
+                "allocations": [
+                    {"id": "alloc-1", "invoice_id": "inv-1", "invoice_number": "INV-1", "status": "draft", "amount_minor": 2550, "created_at": 1700000000}
+                ]
+            },
+            "context": {"companyId": "co-a", "userId": "user-1", "permissions": ["finance.read", "finance.write"], "role": "accountant"}
+        })
+        .to_string()
+    }
+
+    fn payment_detail_port(body: String) -> HttpFinancePort<QueueFake> {
+        get_port(vec![reply(&body)]).0.with_context(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        )
+    }
+
+    #[test]
+    fn payment_detail_parses_exact_id_company_and_context() {
+        let (port, seen) = get_port(vec![reply(&payment_workspace_body())]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("user-1");
+        let detail = run(port.get_payment_detail("pay-1"))
+            .expect("detail")
+            .expect("found");
+        assert_eq!(detail.payment.id, "pay-1");
+        assert_eq!(detail.payment.number, "PAY-1");
+        assert_eq!(detail.version, 1);
+        assert_eq!(detail.allocations.len(), 1);
+        assert_eq!(detail.allocations[0].invoice_id, "inv-1");
+        assert_eq!(detail.current_user_id.as_deref(), Some("user-1"));
+        assert!(detail.access.read && detail.access.write);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/payments/pay-1/workspace"));
+    }
+
+    #[test]
+    fn payment_detail_rejects_foreign_context_row_and_id() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let malformed = FinanceError::Unavailable("malformed payment workspace".to_owned());
+        let foreign_context = payment_detail_port(payment_workspace_body().replace("co-a", "co-b"));
+        assert_eq!(
+            run(foreign_context.get_payment_detail("pay-1")).expect_err("foreign context"),
+            stale
+        );
+        let wrong_user = payment_detail_port(payment_workspace_body()).with_context_user("user-2");
+        assert_eq!(
+            run(wrong_user.get_payment_detail("pay-1")).expect_err("wrong user"),
+            stale
+        );
+        let no_held = get_port(vec![reply(&payment_workspace_body())]).0;
+        assert_eq!(
+            run(no_held.get_payment_detail("pay-1")).expect_err("no held context"),
+            stale
+        );
+        let mut foreign_row: serde_json::Value =
+            serde_json::from_str(&payment_workspace_body()).expect("body");
+        foreign_row["data"]["payment"]["company_id"] = serde_json::json!("co-b");
+        assert_eq!(
+            run(payment_detail_port(foreign_row.to_string()).get_payment_detail("pay-1"))
+                .expect_err("foreign row"),
+            stale
+        );
+        let mut missing: serde_json::Value =
+            serde_json::from_str(&payment_workspace_body()).expect("body");
+        missing["data"]["payment"]
+            .as_object_mut()
+            .expect("row")
+            .remove("company_id");
+        assert_eq!(
+            run(payment_detail_port(missing.to_string()).get_payment_detail("pay-1"))
+                .expect_err("missing row company"),
+            malformed
+        );
+        assert_eq!(
+            run(payment_detail_port(payment_workspace_body()).get_payment_detail("pay-2"))
+                .expect_err("id mismatch"),
+            malformed
+        );
+        assert!(payment_context_of(&payment_workspace_body(), Some("co-a"), Some("user-1")).is_ok());
+        assert!(payment_context_of(&payment_workspace_body(), Some("co-a"), Some("user-2")).is_err());
+        assert!(payment_context_of(r#"{"data":{},"context":{"permissions":[]}}"#, Some("co-a"), None).is_err());
+    }
+
+    #[test]
+    fn payment_detail_not_found_code_is_none() {
+        let (port, seen) = get_port(vec![err_reply(
+            404,
+            "PAYMENT_NOT_FOUND",
+            "Payment not found in this company.",
+        )]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"));
+        assert_eq!(run(port.get_payment_detail("pay-1")).expect("read"), None);
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]
@@ -22654,6 +30370,151 @@ mod detail_tests {
         ));
     }
 
+    fn supplier_batch_instruction_row(batch_id: &str) -> Value {
+        serde_json::json!({
+            "id": "instruction-1",
+            "batch_id": batch_id,
+            "invoice_id": "invoice-1",
+            "invoice_version": 2,
+            "amount_minor": 10000,
+            "beneficiary_name": "Seeded supplier",
+            "beneficiary_account": "SEEDED-ACCOUNT-001",
+            "status": "reserved",
+            "evidence": null,
+            "resolved_by": null,
+            "bank_reference": null,
+            "payment_id": null,
+            "bank_transaction_id": null,
+            "version": 2,
+            "created_at": 1700000000,
+            "updated_at": 1700000001,
+            "invoice_number": "INV-1",
+            "currency": "THB"
+        })
+    }
+
+    fn supplier_batch_workspace_body(batch: Value, items: Value) -> String {
+        serde_json::json!({
+            "data": {"batch": batch, "items": items, "invoices": [], "accounts": [], "periods": [], "bank": []},
+            "context": {"userId": "user-1", "canCreate": true, "canApprove": false, "canPay": true}
+        })
+        .to_string()
+    }
+
+    fn supplier_batch_detail_port(
+        reply: Result<TransportResponse, String>,
+    ) -> HttpFinancePort<QueueFake> {
+        let (port, _seen) = get_port(vec![reply]);
+        port.with_context(
+            erpx_client::Context::new("company-1", "asg-1", 1, 1, None, None).expect("context"),
+        )
+        .with_context_user("user-1")
+    }
+
+    #[test]
+    fn supplier_batch_detail_reads_exact_batch_items_and_path() {
+        let body = supplier_batch_workspace_body(
+            supplier_batch_row("batch-1"),
+            serde_json::json!([supplier_batch_instruction_row("batch-1")]),
+        );
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port
+            .with_context(
+                erpx_client::Context::new("company-1", "asg-1", 1, 1, None, None)
+                    .expect("context"),
+            )
+            .with_context_user("user-1");
+        let detail = run(port.get_supplier_batch_detail("batch-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(detail.batch.id, "batch-1");
+        assert_eq!(detail.batch.company_id, "company-1");
+        assert_eq!(detail.batch.version, 1);
+        assert_eq!(detail.items.len(), 1);
+        assert_eq!(detail.items[0].batch_id, "batch-1");
+        assert_eq!(detail.items[0].amount_minor, 10000);
+        assert_eq!(detail.items[0].invoice_number, "INV-1");
+        assert!(detail.access.can_write() && detail.access.can_pay());
+        assert!(!detail.access.can_approve() && !detail.access.read);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].ends_with("/finance/supplier-batches/batch-1"),
+            "{}",
+            calls[0]
+        );
+        assert!(!calls[0].contains('?'));
+    }
+
+    #[test]
+    fn supplier_batch_detail_rejects_mismatched_identity_and_context() {
+        let mismatched = supplier_batch_detail_port(reply(
+            &supplier_batch_workspace_body(supplier_batch_row("batch-2"), serde_json::json!([])),
+        ));
+        assert!(matches!(
+            run(mismatched.get_supplier_batch_detail("batch-1")).expect_err("id mismatch"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut foreign = supplier_batch_row("batch-1");
+        foreign["company_id"] = serde_json::json!("company-2");
+        let foreign = supplier_batch_detail_port(reply(&supplier_batch_workspace_body(
+            foreign,
+            serde_json::json!([]),
+        )));
+        assert_eq!(
+            run(foreign.get_supplier_batch_detail("batch-1")).expect_err("foreign company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let wrong_user_body = supplier_batch_workspace_body(
+            supplier_batch_row("batch-1"),
+            serde_json::json!([]),
+        )
+        .replace("\"userId\":\"user-1\"", "\"userId\":\"user-2\"");
+        let wrong_user = supplier_batch_detail_port(reply(&wrong_user_body));
+        assert_eq!(
+            run(wrong_user.get_supplier_batch_detail("batch-1")).expect_err("wrong user"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let foreign_item = supplier_batch_detail_port(reply(
+            &supplier_batch_workspace_body(
+                supplier_batch_row("batch-1"),
+                serde_json::json!([supplier_batch_instruction_row("batch-2")]),
+            ),
+        ));
+        assert!(matches!(
+            run(foreign_item.get_supplier_batch_detail("batch-1")).expect_err("foreign item"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn supplier_batch_detail_not_found_and_denied_surface() {
+        let missing = supplier_batch_detail_port(err_reply(
+            404,
+            "BATCH_NOT_FOUND",
+            "Supplier batch not found.",
+        ));
+        assert_eq!(
+            run(missing.get_supplier_batch_detail("gone")).expect("missing"),
+            None
+        );
+        let generic = supplier_batch_detail_port(err_reply(404, "NOT_FOUND", "Not found."));
+        assert_eq!(
+            run(generic.get_supplier_batch_detail("batch-1")).expect_err("generic 404"),
+            FinanceError::NotFound
+        );
+        let denied =
+            supplier_batch_detail_port(err_reply(403, "PERMISSION_REQUIRED", "Denied."));
+        assert_eq!(
+            run(denied.get_supplier_batch_detail("batch-1")).expect_err("denied"),
+            FinanceError::Forbidden("Denied.".to_owned())
+        );
+        assert!(matches!(
+            run(SummaryOnly.get_supplier_batch_detail("batch-1")).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
     #[test]
     fn expense_access_default_is_none_not_granted() {
         assert_eq!(
@@ -22754,6 +30615,160 @@ mod detail_tests {
             run(port.expense_access()).expect_err("stale tenant"),
             FinanceError::Unavailable(STALE_SCOPE.into())
         );
+    }
+
+    fn expense_list_port(body: String) -> (HttpFinancePort<QueueFake>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        (port, seen)
+    }
+
+    #[test]
+    fn expense_list_parses_rows_and_binds_tenant_and_access() {
+        let body = r#"{"data":{"expenses":[{"id":"exp-1","company_id":"co-a","legal_name":"Ada","merchant":"OfficeCo","receipt_reference":"RC-1","business_purpose":"Travel","expense_date":"2026-01-05","amount_minor":10000,"tax_minor":700,"currency":"THB","status":"in_review"},{"id":"exp-2","company_id":"co-a","legal_name":"Ada","merchant":null,"receipt_reference":null,"business_purpose":"","expense_date":null,"amount_minor":null,"tax_minor":0,"currency":null,"status":"draft"}],"options":{}},"context":{"companyId":"co-a","role":"accountant","permissions":["expense.read","expense.prepare"]}}"#;
+        let (port, seen) = expense_list_port(body.to_owned());
+        let page = run(port.list_expenses()).expect("expense list");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, "exp-1");
+        assert_eq!(page.items[0].claimant_name, "Ada");
+        assert_eq!(page.items[0].merchant.as_deref(), Some("OfficeCo"));
+        assert_eq!(page.items[0].expense_date.as_deref(), Some("2026-01-05"));
+        assert_eq!(page.items[0].total_minor(), Some(10700));
+        assert_eq!(page.items[1].status, "draft");
+        assert_eq!(page.items[1].merchant, None);
+        assert_eq!(page.items[1].amount_minor, None);
+        assert_eq!(page.items[1].total_minor(), None);
+        assert!(page.access.read && page.access.can_write());
+        assert!(!page.access.can_approve());
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/holdings/acme/expenses"), "{}", calls[0]);
+        assert!(!calls[0].contains('?'), "{}", calls[0]);
+    }
+
+    #[test]
+    fn expense_list_rejects_foreign_and_malformed_rows() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let malformed = FinanceError::Unavailable("malformed expense row".into());
+        let foreign_row = r#"{"data":{"expenses":[{"id":"exp-1","company_id":"co-b","legal_name":"Ada","merchant":"OfficeCo","receipt_reference":"RC-1","business_purpose":"Travel","expense_date":"2026-01-05","amount_minor":10000,"tax_minor":700,"currency":"THB","status":"in_review"}],"options":{}},"context":{"companyId":"co-a","role":"accountant","permissions":["expense.read"]}}"#;
+        let (port, _seen) = expense_list_port(foreign_row.to_owned());
+        assert_eq!(run(port.list_expenses()).expect_err("foreign row"), stale);
+        let foreign_context = r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-b","role":"accountant","permissions":["expense.read"]}}"#;
+        let (port, _seen) = expense_list_port(foreign_context.to_owned());
+        assert_eq!(run(port.list_expenses()).expect_err("foreign context"), stale);
+        let duplicate = r#"{"data":{"expenses":[{"id":"exp-1","company_id":"co-a","legal_name":"Ada","business_purpose":"","tax_minor":0,"status":"draft"},{"id":"exp-1","company_id":"co-a","legal_name":"Ada","business_purpose":"","tax_minor":0,"status":"draft"}],"options":{}},"context":{"companyId":"co-a","role":"accountant","permissions":["expense.read"]}}"#;
+        let (port, _seen) = expense_list_port(duplicate.to_owned());
+        assert_eq!(run(port.list_expenses()).expect_err("duplicate"), malformed);
+        let bad_date = r#"{"data":{"expenses":[{"id":"exp-1","company_id":"co-a","legal_name":"Ada","business_purpose":"","expense_date":"2026-02-30","tax_minor":0,"status":"draft"}],"options":{}},"context":{"companyId":"co-a","role":"accountant","permissions":["expense.read"]}}"#;
+        let (port, _seen) = expense_list_port(bad_date.to_owned());
+        assert_eq!(run(port.list_expenses()).expect_err("bad date"), malformed);
+        let (port, seen) = get_port(vec![reply(foreign_context)]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert_eq!(run(port.list_expenses()).expect_err("no user"), stale);
+        assert_eq!(seen.lock().expect("lock").len(), 0);
+        assert!(matches!(
+            run(SummaryOnly.list_expenses()).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn due_list_binds_tenant_context_and_rows() {
+        let authorized = |company_id: &str, context_company: &str| {
+            let body = format!(
+                r#"{{"data":[{{"id":"due-1","company_id":"{company_id}","kind":"billing","source_id":"src-1","run_on":"2026-03-01","status":"scheduled","version":1,"reason":""}}],"context":{{"companyId":"{context_company}","userId":"u-1","permissions":["finance.read","finance.write"]}}}}"#
+            );
+            let (port, _seen) = get_port(vec![reply(&body)]);
+            port.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+            .with_context_user("u-1")
+        };
+        let page = run(authorized("co-a", "co-a").list_due_drafts()).expect("due list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "due-1");
+        assert!(page.access.read && page.access.can_write());
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        assert_eq!(
+            run(authorized("co-b", "co-a").list_due_drafts()).expect_err("foreign row"),
+            stale
+        );
+        assert_eq!(
+            run(authorized("co-a", "co-b").list_due_drafts()).expect_err("foreign context"),
+            stale
+        );
+    }
+
+    #[test]
+    fn document_invoice_list_binds_kind_and_tenant_per_kind() {
+        let authorized = |row_kind: &str, company_id: &str, status: &str, outstanding: i64| {
+            let body = format!(
+                r#"{{"data":{{"items":[{{"id":"inv-1","company_id":"{company_id}","invoice_number":"INV-1","party_name":"Acme","kind":"{row_kind}","status":"{status}","due_date":"2026-03-01","total_minor":5000,"outstanding_minor":{outstanding},"currency":"THB"}}],"nextCursor":null}},"context":{{"companyId":"co-a","userId":"u-1","permissions":["finance.read"]}}}}"#
+            );
+            let (port, seen) = get_port(vec![reply(&body)]);
+            let port = port
+                .with_context(
+                    Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+                )
+                .with_context_user("u-1");
+            (port, seen)
+        };
+        let malformed =
+            FinanceError::Unavailable("malformed document invoice row".into());
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let (port, seen) = authorized("payable", "co-a", "posted", 5000);
+        let page = run(port.list_document_invoices("payable", None)).expect("payable list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].kind, "payable");
+        assert_eq!(page.items[0].due_date.as_deref(), Some("2026-03-01"));
+        assert!(page.items[0].is_open());
+        assert!(page.access.read && !page.access.can_write());
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].contains("/invoices?kind=payable"), "{}", calls[0]);
+        drop(calls);
+        let (port, _seen) = authorized("receivable", "co-a", "paid", 0);
+        let page = run(port.list_document_invoices("receivable", None)).expect("receivable list");
+        assert_eq!(page.items[0].kind, "receivable");
+        assert!(!page.items[0].is_open());
+        let (port, _seen) = authorized("receivable", "co-a", "posted", 5000);
+        assert_eq!(
+            run(port.list_document_invoices("payable", None)).expect_err("wrong kind payable"),
+            malformed
+        );
+        let (port, _seen) = authorized("payable", "co-a", "posted", 5000);
+        assert_eq!(
+            run(port.list_document_invoices("receivable", None))
+                .expect_err("wrong kind receivable"),
+            malformed
+        );
+        let (port, _seen) = authorized("payable", "co-b", "posted", 5000);
+        assert_eq!(
+            run(port.list_document_invoices("payable", None)).expect_err("foreign payable"),
+            stale
+        );
+        let (port, _seen) = authorized("receivable", "co-b", "posted", 5000);
+        assert_eq!(
+            run(port.list_document_invoices("receivable", None))
+                .expect_err("foreign receivable"),
+            stale
+        );
+        let (port, seen) = authorized("payable", "co-a", "posted", 5000);
+        assert_eq!(
+            run(port.list_document_invoices("expense", None)).expect_err("invalid kind"),
+            FinanceError::Invalid("choose payable or receivable documents".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 0);
+        assert!(matches!(
+            run(SummaryOnly.list_document_invoices("payable", None)).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
     }
 
     #[test]
@@ -22928,6 +30943,111 @@ mod detail_tests {
             FinanceError::Invalid(_)
         ));
         assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn refund_detail_carries_return_date_and_source_purchase() {
+        fn workspace(
+            return_date: Option<Value>,
+            source_purchase: Option<Value>,
+        ) -> String {
+            let mut owner = refund_row("rf1");
+            if let Some(value) = return_date {
+                owner["return_date"] = value;
+            }
+            let mut body: Value =
+                serde_json::from_str(&refund_workspace_body(owner)).expect("body");
+            body["data"]["sourcePurchase"] =
+                source_purchase.unwrap_or(Value::Null);
+            body.to_string()
+        }
+        let body = workspace(
+            Some(serde_json::json!("2026-01-20")),
+            Some(serde_json::json!({
+                "capability": "finance.sales-posting",
+                "settleExisting": false
+            })),
+        );
+        let (port, _seen) = get_port(vec![reply(&body)]);
+        let detail = run(port.get_refund_detail("rf1"))
+            .expect("refund detail")
+            .expect("some refund");
+        assert_eq!(detail.return_date.as_deref(), Some("2026-01-20"));
+        assert_eq!(
+            detail.source_purchase,
+            Some(RefundSourcePurchase {
+                capability: "finance.sales-posting".to_owned(),
+                settle_existing: false,
+            })
+        );
+        let body = workspace(
+            None,
+            Some(serde_json::json!({
+                "capability": "finance.banking",
+                "settleExisting": true
+            })),
+        );
+        let (port, _seen) = get_port(vec![reply(&body)]);
+        let detail = run(port.get_refund_detail("rf1"))
+            .expect("refund detail")
+            .expect("some refund");
+        assert_eq!(detail.return_date, None);
+        assert_eq!(
+            detail.source_purchase,
+            Some(RefundSourcePurchase {
+                capability: "finance.banking".to_owned(),
+                settle_existing: true,
+            })
+        );
+        let body = workspace(None, None);
+        let (port, _seen) = get_port(vec![reply(&body)]);
+        let detail = run(port.get_refund_detail("rf1"))
+            .expect("refund detail")
+            .expect("some refund");
+        assert_eq!(detail.return_date, None);
+        assert_eq!(detail.source_purchase, None);
+        for body in [
+            workspace(
+                Some(serde_json::json!("20/01/2026")),
+                None,
+            ),
+            workspace(
+                Some(serde_json::json!(20260120)),
+                None,
+            ),
+            workspace(
+                None,
+                Some(serde_json::json!({
+                    "capability": 3,
+                    "settleExisting": true
+                })),
+            ),
+            workspace(
+                None,
+                Some(serde_json::json!({"capability": "finance.banking"})),
+            ),
+            workspace(
+                None,
+                Some(serde_json::json!({
+                    "capability": "finance.banking",
+                    "settleExisting": "yes"
+                })),
+            ),
+            workspace(
+                None,
+                Some(serde_json::json!({
+                    "capability": "",
+                    "settleExisting": true
+                })),
+            ),
+            workspace(None, Some(serde_json::json!("finance.banking"))),
+        ] {
+            let (port, _seen) = get_port(vec![reply(&body)]);
+            assert!(matches!(
+                run(port.get_refund_detail("rf1")).expect_err("malformed"),
+                FinanceError::Unavailable(_)
+            ));
+        }
     }
 
     #[test]
@@ -23750,44 +31870,73 @@ mod detail_tests {
     }
 
     #[test]
+    fn book_workspace_carries_viewer_and_fails_closed_without_user() {
+        let mut data = book_workspace_data();
+        data["rules"][0]["status"] = serde_json::json!("draft");
+        let body = serde_json::json!({
+            "data": data,
+            "context": {
+                "userId": "user-1",
+                "role": "accountant",
+                "permissions": ["finance.read", "finance.write", "finance.approve"]
+            }
+        })
+        .to_string();
+        let (port, _) = get_port(vec![reply(&body)]);
+        let workspace = run(port.get_book_workspace()).expect("book workspace");
+        assert_eq!(workspace.current_user_id.as_deref(), Some("user-1"));
+        let record = book_record_of(&workspace, "rule-1", Some("co1")).expect("record");
+        assert!(!record.can_approve(workspace.current_user_id.as_deref()));
+        assert!(record.can_approve(Some("user-2")));
+        let (port, _) = get_port(vec![reply(&book_workspace_body())]);
+        let workspace = run(port.get_book_workspace()).expect("book workspace");
+        assert_eq!(workspace.current_user_id, None);
+        assert!(!record.can_approve(workspace.current_user_id.as_deref()));
+    }
+
+    #[test]
     fn book_workspace_rejects_malformed_sections() {
-        let missing = book_workspace_of(&serde_json::json!({"definitions": []}), Access::none())
+        let missing = book_workspace_of(
+            &serde_json::json!({"definitions": []}),
+            Access::none(),
+            None,
+        )
             .expect_err("missing sections must fail");
         assert!(matches!(missing, FinanceError::Unavailable(_)));
         let mut orphan_mapping = book_workspace_data();
         orphan_mapping["mappings"][0]["rule_id"] = serde_json::json!("gone");
         assert!(matches!(
-            book_workspace_of(&orphan_mapping, Access::none()).expect_err("orphan mapping"),
+            book_workspace_of(&orphan_mapping, Access::none(), None).expect_err("orphan mapping"),
             FinanceError::Unavailable(_)
         ));
         let mut orphan_value = book_workspace_data();
         orphan_value["values"][0]["dimension_id"] = serde_json::json!("gone");
         assert!(matches!(
-            book_workspace_of(&orphan_value, Access::none()).expect_err("orphan value"),
+            book_workspace_of(&orphan_value, Access::none(), None).expect_err("orphan value"),
             FinanceError::Unavailable(_)
         ));
         let mut bad_required = book_workspace_data();
         bad_required["definitions"][0]["required"] = serde_json::json!(2);
         assert!(matches!(
-            book_workspace_of(&bad_required, Access::none()).expect_err("bad required"),
+            book_workspace_of(&bad_required, Access::none(), None).expect_err("bad required"),
             FinanceError::Unavailable(_)
         ));
         let mut bad_currency = book_workspace_data();
         bad_currency["charts"][0]["base_currency"] = serde_json::json!("TH");
         assert!(matches!(
-            book_workspace_of(&bad_currency, Access::none()).expect_err("bad currency"),
+            book_workspace_of(&bad_currency, Access::none(), None).expect_err("bad currency"),
             FinanceError::Unavailable(_)
         ));
         let mut reversed_period = book_workspace_data();
         reversed_period["periods"][0]["end_date"] = serde_json::json!("2025-12-31");
         assert!(matches!(
-            book_workspace_of(&reversed_period, Access::none()).expect_err("reversed period"),
+            book_workspace_of(&reversed_period, Access::none(), None).expect_err("reversed period"),
             FinanceError::Unavailable(_)
         ));
         let mut same_account = book_workspace_data();
         same_account["mappings"][0]["secondary_account_id"] = serde_json::json!("acct-1");
         assert!(matches!(
-            book_workspace_of(&same_account, Access::none()).expect_err("same account"),
+            book_workspace_of(&same_account, Access::none(), None).expect_err("same account"),
             FinanceError::Unavailable(_)
         ));
     }
@@ -23820,6 +31969,251 @@ mod detail_tests {
     fn book_workspace_default_is_unavailable_not_fabricated() {
         let error = run(SummaryOnly.get_book_workspace()).expect_err("default must fail");
         assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn book_record_section_defaults_to_overview_only() {
+        assert_eq!(book_record_section(None).expect("default"), "overview");
+        assert_eq!(
+            book_record_section(Some("overview")).expect("overview"),
+            "overview"
+        );
+        assert_eq!(
+            book_record_section(Some("history")).expect_err("unknown section"),
+            FinanceError::NotFound
+        );
+    }
+
+    #[test]
+    fn group_source_section_edition_and_contexts() {
+        assert_eq!(
+            group_source_record_section(None).expect("default"),
+            "overview"
+        );
+        assert_eq!(
+            group_source_record_section(Some("overview")).expect("overview"),
+            "overview"
+        );
+        assert_eq!(
+            group_source_record_section(Some("history")).expect_err("unknown section"),
+            FinanceError::NotFound
+        );
+        assert_eq!(
+            group_source_edition_id(Some("edition-1")).expect("edition"),
+            "edition-1"
+        );
+        assert!(matches!(
+            group_source_edition_id(None),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            group_source_edition_id(Some("")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            group_source_edition_id(Some(&"e".repeat(181))),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(GroupSourceContext::Drawer.destination(), None);
+        assert_eq!(
+            GroupSourceContext::FullPage.destination(),
+            Some("finance/accounting")
+        );
+    }
+
+    #[test]
+    fn group_source_record_found_missing_denied_duplicate() {
+        let journal = |read: bool, lines: Vec<GroupEditionSourceLine>| GroupEditionSourceJournal {
+            edition_id: "edition-1".to_owned(),
+            edition_number: 1,
+            edition_status: "approved".to_owned(),
+            company_id: "co-1".to_owned(),
+            reporting_name: "Acme Holding".to_owned(),
+            chart_name: "Standard chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            journal_id: "journal-1".to_owned(),
+            entry_date: "2026-01-15".to_owned(),
+            journal_version: 2,
+            journal_status: "posted".to_owned(),
+            memo: "Opening retained journal".to_owned(),
+            source_type: "manual".to_owned(),
+            source_id: None,
+            currency: "THB".to_owned(),
+            lines,
+            access: Access {
+                read,
+                write: false,
+                approve: false,
+                pay: false,
+                role: Some("accountant".to_owned()),
+            },
+            current_user_id: Some("user-9".to_owned()),
+        };
+        let line = |id: &str, debit: i64, credit: i64| GroupEditionSourceLine {
+            id: id.to_owned(),
+            account_id: "acct-1".to_owned(),
+            code: "1000".to_owned(),
+            name: "Cash".to_owned(),
+            debit_minor: debit,
+            credit_minor: credit,
+            base_debit_minor: debit,
+            base_credit_minor: credit,
+            dimension_json: "{}".to_owned(),
+        };
+        let record = group_source_record_of(GroupEditionSourceJournalOutcome::Found(journal(
+            true,
+            vec![line("line-1", 10_000, 0), line("line-2", 0, 10_000)],
+        )))
+        .expect("record");
+        assert_eq!(record.name, "Acme Holding · 2026-01-15 · Retained journal");
+        assert_eq!(record.journal.journal_id, "journal-1");
+        assert_eq!(record.journal.lines.len(), 2);
+        assert!(record.can_read() && record.balanced());
+        assert!(matches!(
+            group_source_record_of(GroupEditionSourceJournalOutcome::Found(journal(
+                false,
+                vec![line("line-1", 1, 1)],
+            ))),
+            Err(FinanceError::Forbidden(_))
+        ));
+        assert!(matches!(
+            group_source_record_of(GroupEditionSourceJournalOutcome::Found(journal(
+                true,
+                Vec::new(),
+            ))),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            group_source_record_of(GroupEditionSourceJournalOutcome::Found(journal(
+                false,
+                Vec::new(),
+            ))),
+            Err(FinanceError::Forbidden(_))
+        ));
+        assert_eq!(
+            group_source_record_of(GroupEditionSourceJournalOutcome::Missing)
+                .expect_err("missing"),
+            FinanceError::NotFound
+        );
+        assert!(matches!(
+            group_source_record_of(GroupEditionSourceJournalOutcome::Denied),
+            Err(FinanceError::Forbidden(_))
+        ));
+        assert!(matches!(
+            group_source_record_of(GroupEditionSourceJournalOutcome::Duplicate),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn book_record_found_tenant_and_permission() {
+        let mut data = book_workspace_data();
+        data["rules"][0]["status"] = serde_json::json!("draft");
+        let access = Access {
+            read: true,
+            write: true,
+            approve: true,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        };
+        let workspace = book_workspace_of(&data, access, None).expect("workspace");
+        let record = book_record_of(&workspace, "rule-1", Some("co1")).expect("record");
+        assert_eq!(record.rule.company_id, "co1");
+        assert_eq!(record.rule.prepared_by, "user-1");
+        assert_eq!(record.mappings.len(), 1);
+        assert_eq!(record.accounts.len(), 2);
+        assert!(record.access.read && record.can_write());
+        assert!(record.can_approve(Some("user-2")));
+        assert!(!record.can_approve(Some("user-1")));
+        assert!(!record.can_approve(None));
+        assert_eq!(
+            book_record_of(&workspace, "rule-1", Some("co2")).expect_err("foreign tenant"),
+            FinanceError::NotFound
+        );
+        assert_eq!(
+            book_record_of(&workspace, "rule-404", Some("co1")).expect_err("missing"),
+            FinanceError::NotFound
+        );
+        let mut read_only = workspace.clone();
+        read_only.access.approve = false;
+        let record = book_record_of(&read_only, "rule-1", Some("co1")).expect("record");
+        assert!(!record.can_approve(Some("user-2")));
+        let mut approved = book_workspace_data();
+        approved["rules"][0]["status"] = serde_json::json!("approved");
+        let workspace =
+            book_workspace_of(&approved, workspace.access.clone(), None).expect("workspace");
+        let record = book_record_of(&workspace, "rule-1", Some("co1")).expect("record");
+        assert!(!record.can_approve(Some("user-2")));
+    }
+
+    #[test]
+    fn book_record_rejects_duplicate_and_foreign_mapping() {
+        let read_access = Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: None,
+        };
+        let mut data = book_workspace_data();
+        let duplicate = data["rules"][0].clone();
+        data["rules"]
+            .as_array_mut()
+            .expect("rules")
+            .push(duplicate);
+        let workspace = book_workspace_of(&data, read_access.clone(), None).expect("workspace");
+        assert!(matches!(
+            book_record_of(&workspace, "rule-1", None).expect_err("duplicate"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut data = book_workspace_data();
+        data["accounts"][1]["chart_id"] = serde_json::json!("chart-9");
+        let workspace = book_workspace_of(&data, read_access, None).expect("workspace");
+        assert!(matches!(
+            book_record_of(&workspace, "rule-1", Some("co1")).expect_err("foreign mapping"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn book_record_reads_through_port_and_default_fails() {
+        let (port, seen) = get_port(vec![reply(&book_workspace_body())]);
+        let record = run(port.get_book_record("rule-1")).expect("record");
+        assert_eq!(record.rule.id, "rule-1");
+        assert_eq!(record.mappings.len(), 1);
+        assert_eq!(record.accounts.len(), 2);
+        assert_eq!(
+            seen.lock().expect("lock")[0].ends_with("/finance/book-mappings"),
+            true
+        );
+        let (port, _) = get_port(vec![reply(&book_workspace_body())]);
+        assert_eq!(
+            run(port.get_book_record("rule-404")).expect_err("missing"),
+            FinanceError::NotFound
+        );
+        let (port, _) = get_port(vec![reply(&book_workspace_body())]);
+        assert!(matches!(
+            run(port.get_book_record("")).expect_err("empty id"),
+            FinanceError::Invalid(_)
+        ));
+        let error = run(SummaryOnly.get_book_record("rule-1")).expect_err("default must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn book_record_rejects_without_read_access() {
+        let workspace =
+            book_workspace_of(&book_workspace_data(), Access::none(), None).expect("workspace");
+        assert!(matches!(
+            book_record_of(&workspace, "rule-1", Some("co1")).expect_err("no read access"),
+            FinanceError::Forbidden(_)
+        ));
+        let body = serde_json::json!({ "data": book_workspace_data() }).to_string();
+        let (port, _) = get_port(vec![reply(&body)]);
+        assert!(matches!(
+            run(port.get_book_record("rule-1")).expect_err("no read context"),
+            FinanceError::Forbidden(_)
+        ));
     }
 
     fn accrual_input() -> AccrualScheduleInput {
@@ -24203,6 +32597,43 @@ mod detail_tests {
             run(port.get_accrual_schedule_detail("sched-1")).expect("duplicate"),
             AccrualScheduleDetailOutcome::Duplicate
         );
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        let schedule_row = body["data"]["schedules"][0].clone();
+        let schedules = body["data"]["schedules"].as_array_mut().expect("schedules");
+        schedules.clear();
+        for index in 0..ACCRUAL_SCHEDULE_WORKSPACE_CAP {
+            let mut row = schedule_row.clone();
+            row["id"] = Value::String(format!("sched-{index}"));
+            schedules.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_accrual_schedule_detail("sched-404")).expect_err("capped schedules"),
+            FinanceError::Unavailable(_)
+        ));
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        let outcome =
+            run(port.get_accrual_schedule_detail("sched-7")).expect("found in capped schedules");
+        assert!(matches!(
+            outcome,
+            AccrualScheduleDetailOutcome::Found(_)
+        ));
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        let run_row = body["data"]["runs"][0].clone();
+        let runs = body["data"]["runs"].as_array_mut().expect("runs");
+        runs.clear();
+        for index in 0..ACCRUAL_RUN_WORKSPACE_CAP {
+            let mut row = run_row.clone();
+            row["id"] = Value::String(format!("run-{index}"));
+            runs.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_accrual_schedule_detail("sched-1")).expect_err("capped runs"),
+            FinanceError::Unavailable(_)
+        ));
     }
 
     #[test]
@@ -24231,6 +32662,14 @@ mod detail_tests {
         );
         let mut body: Value =
             serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        body["data"]["runs"][0]["currency"] = Value::String("THB!".into());
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_accrual_run_detail("run-1")).expect_err("bad currency"),
+            FinanceError::Unavailable(_)
+        ));
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
         let duplicate_run = body["data"]["runs"][0].clone();
         body["data"]["runs"]
             .as_array_mut()
@@ -24253,6 +32692,622 @@ mod detail_tests {
             run(port.get_accrual_run_detail("run-1")).expect("duplicate schedule"),
             AccrualRunDetailOutcome::Duplicate
         );
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        let run_row = body["data"]["runs"][0].clone();
+        let runs = body["data"]["runs"].as_array_mut().expect("runs");
+        runs.clear();
+        for index in 0..ACCRUAL_RUN_WORKSPACE_CAP {
+            let mut row = run_row.clone();
+            row["id"] = Value::String(format!("run-{index}"));
+            runs.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_accrual_run_detail("run-404")).expect_err("capped runs"),
+            FinanceError::Unavailable(_)
+        ));
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        let outcome = run(port.get_accrual_run_detail("run-7")).expect("found in capped runs");
+        assert!(matches!(outcome, AccrualRunDetailOutcome::Found(_)));
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        body["data"]["runs"][0]["schedule_id"] = Value::String("sched-404".into());
+        let schedule_row = body["data"]["schedules"][0].clone();
+        let schedules = body["data"]["schedules"].as_array_mut().expect("schedules");
+        schedules.clear();
+        for index in 0..ACCRUAL_SCHEDULE_WORKSPACE_CAP {
+            let mut row = schedule_row.clone();
+            row["id"] = Value::String(format!("sched-{index}"));
+            schedules.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_accrual_run_detail("run-1")).expect_err("capped schedules"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    fn consolidation_workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "runs": [{
+                    "id": "run-cons-1",
+                    "holding_id": "holding-1",
+                    "presentation_currency": "THB",
+                    "as_of_date": "2026-01-31",
+                    "status": "draft",
+                    "source_snapshot_json": "{}",
+                    "source_hash": "abc123",
+                    "version": 1,
+                    "created_by": "user-1",
+                    "reviewed_by": null,
+                    "approved_by": null,
+                    "published_by": null,
+                    "eliminations": [{
+                        "id": "elim-1",
+                        "run_id": "run-cons-1",
+                        "source_transaction_id": "inter-1",
+                        "debit_account_id": "acct-debit",
+                        "credit_account_id": "acct-credit",
+                        "description": "Settle intercompany balance",
+                        "amount_minor": 250000,
+                        "status": "proposed",
+                        "version": 1,
+                        "approved_by": null,
+                        "posted_by": null,
+                        "consolidation_journal_id": null
+                    }]
+                }],
+                "accounts": [{
+                    "id": "acct-debit", "company_id": "co-1", "chart_id": "chart-1",
+                    "code": "6100", "name": "Rent expense", "currency": "THB", "base_currency": "THB"
+                }],
+                "canWrite": true,
+                "canApprove": false
+            },
+            "context": {"role": "accountant", "userId": "user-9", "permissions": ["finance.read"]}
+        })
+        .to_string()
+    }
+
+    fn intercompany_workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "companyId": "co-a",
+                "transactions": [{
+                    "id": "inter-1",
+                    "source_company_id": "co-a",
+                    "target_company_id": "co-b",
+                    "reference": "IC-001",
+                    "currency": "THB",
+                    "amount_minor": 250000,
+                    "status": "unmatched",
+                    "version": 2,
+                    "source_journal_id": "journal-1",
+                    "target_journal_id": null,
+                    "created_by": "user-1",
+                    "created_at": 1767225600000_i64
+                }],
+                "entities": [{
+                    "company_id": "co-b",
+                    "reporting_name": "Acme Subsidiary",
+                    "functional_currency": "THB",
+                    "status": "active",
+                    "version": 1,
+                    "created_by": "user-1",
+                    "updated_at": 1767225600000_i64
+                }],
+                "availableCompanies": [{"company_id": "co-b", "display_name": "Acme Subsidiary"}],
+                "canWrite": true,
+                "canApprove": false,
+                "canPay": false,
+                "statusCounts": {"unmatched": 1}
+            },
+            "context": {"companyId": "co-a", "role": "accountant", "userId": "user-9", "permissions": ["finance.read", "finance.write"]}
+        })
+        .to_string()
+    }
+
+    fn group_workspace_port(
+        intercompany: &str,
+    ) -> (HttpFinancePort<QueueFake>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (port, seen) = get_port(vec![
+            reply(&group_consolidation_body()),
+            reply(intercompany),
+        ]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        (port, seen)
+    }
+
+    fn group_consolidation_body() -> String {
+        let mut root: Value =
+            serde_json::from_str(&consolidation_workspace_body()).expect("consolidation json");
+        root["context"]["companyId"] = Value::String("co-a".into());
+        root["context"]["permissions"] =
+            serde_json::json!(["finance.read", "finance.write"]);
+        root.to_string()
+    }
+
+    fn intercompany_body_with(mutate: impl FnOnce(&mut Value)) -> String {
+        let mut root: Value =
+            serde_json::from_str(&intercompany_workspace_body()).expect("intercompany json");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn group_finance_workspace_parses_both_routes_and_merges_access() {
+        let (port, seen) = group_workspace_port(&intercompany_workspace_body());
+        let workspace = run(port.get_group_finance_workspace()).expect("workspace");
+        assert_eq!(workspace.runs.len(), 1);
+        assert_eq!(workspace.runs[0].id, "run-cons-1");
+        assert_eq!(workspace.eliminations.len(), 1);
+        assert_eq!(workspace.accounts.len(), 1);
+        assert_eq!(workspace.transactions.len(), 1);
+        assert_eq!(workspace.transactions[0].id, "inter-1");
+        assert_eq!(workspace.transactions[0].reference, "IC-001");
+        assert_eq!(workspace.transactions[0].amount_minor, 250_000);
+        assert_eq!(workspace.transactions[0].source_journal_id, "journal-1");
+        assert_eq!(workspace.transactions[0].target_journal_id, "");
+        assert_eq!(workspace.entities.len(), 1);
+        assert_eq!(workspace.entities[0].company_id, "co-b");
+        assert_eq!(workspace.available_companies.len(), 1);
+        assert_eq!(workspace.status_count("unmatched"), 1);
+        assert_eq!(workspace.status_count("matched"), 0);
+        assert!(workspace.can_read() && workspace.can_write());
+        assert!(!workspace.can_approve() && !workspace.can_pay());
+        assert_eq!(workspace.current_user_id.as_deref(), Some("user-9"));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].ends_with("/finance/consolidation-runs"), "{}", calls[0]);
+        assert!(calls[1].ends_with("/finance/intercompany"), "{}", calls[1]);
+    }
+
+    #[test]
+    fn group_finance_workspace_rejects_wrong_tenant_and_bad_rows() {
+        let wrong_context = intercompany_body_with(|root| {
+            root["context"]["companyId"] = Value::String("co-b".into());
+        });
+        let (port, _) = group_workspace_port(&wrong_context);
+        assert_eq!(
+            run(port.get_group_finance_workspace()).expect_err("wrong context company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let wrong_data = intercompany_body_with(|root| {
+            root["data"]["companyId"] = Value::String("co-b".into());
+        });
+        let (port, _) = group_workspace_port(&wrong_data);
+        assert_eq!(
+            run(port.get_group_finance_workspace()).expect_err("wrong data company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        for broken in [
+            intercompany_body_with(|root| {
+                root["data"]["transactions"][0]["status"] = Value::String("posted".into());
+            }),
+            intercompany_body_with(|root| {
+                root["data"]["transactions"][0]["amount_minor"] = Value::from(-1);
+            }),
+            intercompany_body_with(|root| {
+                root["data"]["transactions"][0]["currency"] = Value::String("THB1".into());
+            }),
+            intercompany_body_with(|root| {
+                root["data"]["statusCounts"]["unmatched"] = Value::from(2);
+            }),
+            intercompany_body_with(|root| {
+                root["data"]["canWrite"] = Value::Bool(false);
+            }),
+        ] {
+            let (port, _) = group_workspace_port(&broken);
+            assert!(
+                run(port.get_group_finance_workspace()).is_err(),
+                "{broken}"
+            );
+        }
+        let no_held = get_port(vec![
+            reply(&group_consolidation_body()),
+            reply(&intercompany_workspace_body()),
+        ])
+        .0;
+        assert_eq!(
+            run(no_held.get_group_finance_workspace()).expect_err("no held context"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(matches!(
+            run(SummaryOnly.get_group_finance_workspace()).expect_err("default port"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn consolidation_elimination_detail_found_missing_denied_and_duplicate() {
+        let (port, seen) = get_port(vec![reply(&consolidation_workspace_body())]);
+        let outcome = run(port.get_consolidation_elimination_detail("  elim-1  ")).expect("found");
+        let ConsolidationEliminationDetailOutcome::Found(detail) = outcome else {
+            panic!("expected found elimination detail");
+        };
+        assert_eq!(detail.elimination.id, "elim-1");
+        assert_eq!(detail.elimination.amount_minor, 250_000);
+        assert_eq!(detail.elimination.source_transaction_id, "inter-1");
+        assert_eq!(detail.run.id, "run-cons-1");
+        assert_eq!(detail.run.presentation_currency, "THB");
+        assert_eq!(detail.eliminations.len(), 1);
+        assert_eq!(detail.accounts.len(), 1);
+        assert_eq!(detail.accounts[0].base_currency, "THB");
+        assert!(detail.access.read && detail.access.write && !detail.access.approve);
+        assert_eq!(detail.current_user_id.as_deref(), Some("user-9"));
+        assert!(
+            seen.lock()
+                .expect("lock")[0]
+                .ends_with("/finance/consolidation-runs")
+        );
+        let (port, _) = get_port(vec![reply(&consolidation_workspace_body())]);
+        assert_eq!(
+            run(port.get_consolidation_elimination_detail("elim-404")).expect("missing"),
+            ConsolidationEliminationDetailOutcome::Missing
+        );
+        let (port, _) = get_port(vec![err_reply(
+            403,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        )]);
+        assert_eq!(
+            run(port.get_consolidation_elimination_detail("elim-1")).expect("denied"),
+            ConsolidationEliminationDetailOutcome::Denied
+        );
+        let mut body: Value =
+            serde_json::from_str(&consolidation_workspace_body()).expect("workspace json");
+        let duplicate = body["data"]["runs"][0]["eliminations"][0].clone();
+        body["data"]["runs"][0]["eliminations"]
+            .as_array_mut()
+            .expect("eliminations")
+            .push(duplicate);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_consolidation_elimination_detail("elim-1")).expect("duplicate"),
+            ConsolidationEliminationDetailOutcome::Duplicate
+        );
+        let mut body: Value =
+            serde_json::from_str(&consolidation_workspace_body()).expect("workspace json");
+        let mut duplicate_run = body["data"]["runs"][0].clone();
+        duplicate_run["eliminations"] = serde_json::json!([]);
+        body["data"]["runs"]
+            .as_array_mut()
+            .expect("runs")
+            .push(duplicate_run);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_consolidation_elimination_detail("elim-1")).expect("duplicate run"),
+            ConsolidationEliminationDetailOutcome::Duplicate
+        );
+    }
+
+    #[test]
+    fn consolidation_elimination_detail_at_run_cap_is_unavailable_not_missing() {
+        let mut body: Value =
+            serde_json::from_str(&consolidation_workspace_body()).expect("workspace json");
+        let template = body["data"]["runs"][0].clone();
+        for index in 2..=50 {
+            let mut filler = template.clone();
+            filler["id"] = serde_json::json!(format!("run-cons-{index}"));
+            filler["eliminations"] = serde_json::json!([]);
+            body["data"]["runs"]
+                .as_array_mut()
+                .expect("runs")
+                .push(filler);
+        }
+        assert_eq!(
+            body["data"]["runs"].as_array().expect("runs").len(),
+            50
+        );
+        let text = body.to_string();
+        let (port, _) = get_port(vec![reply(&text)]);
+        assert!(matches!(
+            run(port.get_consolidation_elimination_detail("elim-404")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let (port, _) = get_port(vec![reply(&text)]);
+        let outcome = run(port.get_consolidation_elimination_detail("elim-1"))
+            .expect("found at cap");
+        assert!(matches!(
+            outcome,
+            ConsolidationEliminationDetailOutcome::Found(_)
+        ));
+    }
+
+    fn group_edition_workspace_body() -> String {
+        let line = |id: &str, journal_id: &str, debit: i64, credit: i64| {
+            serde_json::json!({
+                "id": id,
+                "account_id": format!("acct-{id}"),
+                "code": "1000",
+                "name": "Cash",
+                "debit_minor": debit,
+                "credit_minor": credit,
+                "base_debit_minor": debit,
+                "base_credit_minor": credit,
+                "dimension_json": "{\"costCenter\":\"ops\"}",
+                "journal_id": journal_id,
+                "version": 2,
+                "entry_date": "2026-01-15",
+                "status": "posted",
+                "source_type": "manual",
+                "source_id": null,
+                "currency": "THB",
+                "memo": "Opening retained journal",
+                "category": "asset",
+                "account_version": 1
+            })
+        };
+        let proof = serde_json::json!({
+            "entities": [{
+                "registration": {
+                    "id": "entity-1",
+                    "company_id": "co-1",
+                    "reporting_name": "Acme Holding",
+                    "functional_currency": "THB",
+                    "version": 1,
+                    "chart_name": "Standard chart",
+                    "base_currency": "THB",
+                    "chart_status": "active"
+                },
+                "lines": [
+                    line("line-1", "journal-1", 10000, 0),
+                    line("line-2", "journal-1", 0, 10000),
+                    line("line-3", "journal-2", 500, 0)
+                ]
+            }],
+            "adjustments": [],
+            "eliminations": [],
+            "acquisitions": []
+        });
+        serde_json::json!({
+            "data": {
+                "editions": [{
+                    "id": "edition-1",
+                    "holding_id": "holding-1",
+                    "company_id": "co-1",
+                    "parent_id": null,
+                    "root_id": "edition-1",
+                    "edition": 1,
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-01-31",
+                    "currency": "THB",
+                    "version": 2,
+                    "status": "approved",
+                    "content_json": "{}",
+                    "source_json": proof.to_string(),
+                    "result_json": "{}",
+                    "source_hash": "hash-1"
+                }],
+                "ownership": [],
+                "acquisitions": [],
+                "entities": [],
+                "pairs": [],
+                "charts": [],
+                "periods": [],
+                "accounts": [],
+                "documents": [],
+                "calculations": []
+            },
+            "context": {"role": "accountant", "userId": "user-9", "permissions": ["finance.read"]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn group_edition_source_journal_found_missing_denied_and_duplicate() {
+        let (port, seen) = get_port(vec![reply(&group_edition_workspace_body())]);
+        let outcome =
+            run(port.get_group_edition_source_journal("  edition-1  ", "  journal-1  "))
+                .expect("found");
+        let GroupEditionSourceJournalOutcome::Found(detail) = outcome else {
+            panic!("expected found group edition source journal");
+        };
+        assert_eq!(detail.edition_id, "edition-1");
+        assert_eq!(detail.edition_number, 1);
+        assert_eq!(detail.edition_status, "approved");
+        assert_eq!(detail.company_id, "co-1");
+        assert_eq!(detail.reporting_name, "Acme Holding");
+        assert_eq!(detail.chart_name, "Standard chart");
+        assert_eq!(detail.base_currency, "THB");
+        assert_eq!(detail.journal_id, "journal-1");
+        assert_eq!(detail.entry_date, "2026-01-15");
+        assert_eq!(detail.journal_version, 2);
+        assert_eq!(detail.journal_status, "posted");
+        assert_eq!(detail.memo, "Opening retained journal");
+        assert_eq!(detail.source_type, "manual");
+        assert_eq!(detail.source_id, None);
+        assert_eq!(detail.currency, "THB");
+        assert_eq!(detail.lines.len(), 2);
+        assert_eq!(detail.lines[0].id, "line-1");
+        assert_eq!(detail.lines[0].debit_minor, 10_000);
+        assert_eq!(detail.lines[1].credit_minor, 10_000);
+        assert_eq!(detail.lines[0].dimension_json, "{\"costCenter\":\"ops\"}");
+        assert!(detail.access.read);
+        assert_eq!(detail.current_user_id.as_deref(), Some("user-9"));
+        assert!(
+            seen.lock()
+                .expect("lock")[0]
+                .ends_with("/finance/group-editions")
+        );
+        let (port, _) = get_port(vec![reply(&group_edition_workspace_body())]);
+        assert_eq!(
+            run(port.get_group_edition_source_journal("edition-1", "journal-404"))
+                .expect("missing journal"),
+            GroupEditionSourceJournalOutcome::Missing
+        );
+        let (port, _) = get_port(vec![reply(&group_edition_workspace_body())]);
+        assert_eq!(
+            run(port.get_group_edition_source_journal("edition-404", "journal-1"))
+                .expect("missing edition"),
+            GroupEditionSourceJournalOutcome::Missing
+        );
+        let (port, _) = get_port(vec![err_reply(
+            403,
+            "HOLDING_FINANCE_REQUIRED",
+            "Group reporting requires Holding Finance authority.",
+        )]);
+        assert_eq!(
+            run(port.get_group_edition_source_journal("edition-1", "journal-1"))
+                .expect("denied"),
+            GroupEditionSourceJournalOutcome::Denied
+        );
+        let mut body: Value =
+            serde_json::from_str(&group_edition_workspace_body()).expect("workspace json");
+        let duplicate = body["data"]["editions"][0].clone();
+        body["data"]["editions"]
+            .as_array_mut()
+            .expect("editions")
+            .push(duplicate);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_group_edition_source_journal("edition-1", "journal-1"))
+                .expect("duplicate"),
+            GroupEditionSourceJournalOutcome::Duplicate
+        );
+    }
+
+    #[test]
+    fn group_edition_source_journal_at_cap_and_malformed_are_unavailable() {
+        let mut body: Value =
+            serde_json::from_str(&group_edition_workspace_body()).expect("workspace json");
+        let template = body["data"]["editions"][0].clone();
+        for index in 2..=100 {
+            let mut filler = template.clone();
+            filler["id"] = serde_json::json!(format!("edition-{index}"));
+            body["data"]["editions"]
+                .as_array_mut()
+                .expect("editions")
+                .push(filler);
+        }
+        assert_eq!(body["data"]["editions"].as_array().expect("editions").len(), 100);
+        let text = body.to_string();
+        let (port, _) = get_port(vec![reply(&text)]);
+        assert!(matches!(
+            run(port.get_group_edition_source_journal("edition-404", "journal-1")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let (port, _) = get_port(vec![reply(&text)]);
+        assert!(matches!(
+            run(port.get_group_edition_source_journal("edition-1", "journal-1")),
+            Ok(GroupEditionSourceJournalOutcome::Found(_))
+        ));
+        let mut body: Value =
+            serde_json::from_str(&group_edition_workspace_body()).expect("workspace json");
+        let proof: Value =
+            serde_json::from_str(body["data"]["editions"][0]["source_json"].as_str().expect("proof"))
+                .expect("proof json");
+        let mut broken = proof.clone();
+        broken["entities"][0]["lines"][0]["journal_id"] = serde_json::json!(7);
+        body["data"]["editions"][0]["source_json"] = serde_json::json!(broken.to_string());
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_group_edition_source_journal("edition-1", "journal-1")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let (port, seen) = get_port(vec![reply(&group_edition_workspace_body())]);
+        assert!(matches!(
+            run(port.get_group_edition_source_journal("  ", "journal-1")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+        let error = run(SummaryOnly.get_group_edition_source_journal("edition-1", "journal-1"))
+            .expect_err("default must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn group_editions_page_found_denied_and_malformed() {
+        let (port, seen) = get_port(vec![reply(&group_edition_workspace_body())]);
+        let port = port.with_context(
+            Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        let page = run(port.get_group_editions()).expect("found");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "edition-1");
+        assert_eq!(page.items[0].holding_id, "holding-1");
+        assert_eq!(page.items[0].company_id, "co-1");
+        assert_eq!(page.items[0].edition, 1);
+        assert_eq!(page.items[0].start_date, "2026-01-01");
+        assert_eq!(page.items[0].end_date, "2026-01-31");
+        assert_eq!(page.items[0].currency, "THB");
+        assert_eq!(page.items[0].version, 2);
+        assert_eq!(page.items[0].status, "approved");
+        assert!(page.access.read);
+        assert!(
+            seen.lock()
+                .expect("lock")[0]
+                .ends_with("/finance/group-editions")
+        );
+        let (port, _) = get_port(vec![err_reply(
+            403,
+            "HOLDING_FINANCE_REQUIRED",
+            "Group reporting requires Holding Finance authority.",
+        )]);
+        assert!(matches!(
+            run(port.get_group_editions()),
+            Err(FinanceError::Forbidden(_))
+        ));
+        let (port, _) = get_port(vec![reply(&group_edition_workspace_body())]);
+        let port = port.with_context(
+            Context::new("co-2", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(
+            run(port.get_group_editions()),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let (port, _) = get_port(vec![reply(&group_edition_workspace_body())]);
+        assert_eq!(
+            run(port.get_group_editions()).expect_err("no held context"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let mut body: Value =
+            serde_json::from_str(&group_edition_workspace_body()).expect("workspace json");
+        let duplicate = body["data"]["editions"][0].clone();
+        body["data"]["editions"]
+            .as_array_mut()
+            .expect("editions")
+            .push(duplicate);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        let port = port.with_context(
+            Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(
+            run(port.get_group_editions()),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let error = run(SummaryOnly.get_group_editions()).expect_err("default must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn consolidation_elimination_detail_rejects_blank_malformed_and_default() {
+        let (port, seen) = get_port(vec![reply(&consolidation_workspace_body())]);
+        assert!(matches!(
+            run(port.get_consolidation_elimination_detail("  ")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+        let mut body: Value =
+            serde_json::from_str(&consolidation_workspace_body()).expect("workspace json");
+        body["data"]["runs"][0]["eliminations"][0]["run_id"] = serde_json::json!("run-other");
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_consolidation_elimination_detail("elim-1")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let mut body: Value =
+            serde_json::from_str(&consolidation_workspace_body()).expect("workspace json");
+        body["data"]["runs"][0]["eliminations"][0]["status"] = serde_json::json!("bogus");
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(run(port.get_consolidation_elimination_detail("elim-1")).is_err());
+        let error = run(SummaryOnly.get_consolidation_elimination_detail("elim-1"))
+            .expect_err("default must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
     }
 
     #[test]
@@ -24955,6 +34010,78 @@ mod detail_tests {
     }
 
     #[test]
+    fn profile_workspace_rejects_foreign_company_user_and_row_replies() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let charts = r#"{"data":[{"id":"chart-1","name":"Main ledger","base_currency":"THB","status":"active"}]}"#.to_owned();
+        let held = || {
+            Context::new("company-1", "asg-1", 1, 1, None, None).expect("context")
+        };
+        let foreign_company = format!(
+            r#"{{"data":[{}],"context":{{"companyId":"co-b","userId":"reviewer-1","permissions":["finance.read"]}}}}"#,
+            profile_row_body()
+        );
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            ProfileGetFake {
+                profiles: foreign_company,
+                charts: charts.clone(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(held())
+        .with_context_user("reviewer-1");
+        assert_eq!(
+            run(port.get_accounting_profile_workspace()).expect_err("foreign company envelope"),
+            stale
+        );
+        let foreign_user = format!(
+            r#"{{"data":[{}],"context":{{"companyId":"company-1","userId":"u-2","permissions":["finance.read"]}}}}"#,
+            profile_row_body()
+        );
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            ProfileGetFake {
+                profiles: foreign_user,
+                charts: charts.clone(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(held())
+        .with_context_user("u-1");
+        assert_eq!(
+            run(port.get_accounting_profile_workspace()).expect_err("foreign user envelope"),
+            stale
+        );
+        let foreign_row = profile_row_body().replace(
+            r#""company_id":"company-1""#,
+            r#""company_id":"co-b""#,
+        );
+        let matched_envelope = format!(
+            r#"{{"data":[{foreign_row}],"context":{{"companyId":"company-1","userId":"reviewer-1","permissions":["finance.read"]}}}}"#
+        );
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            ProfileGetFake {
+                profiles: matched_envelope,
+                charts,
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(held())
+        .with_context_user("reviewer-1");
+        assert_eq!(
+            run(port.get_accounting_profile_workspace()).expect_err("foreign profile row"),
+            stale
+        );
+    }
+
+    #[test]
     fn profile_prepare_body_validation_and_key() {
         let input = profile_input();
         assert_eq!(
@@ -25627,7 +34754,7 @@ mod detail_tests {
     fn calc_detail_body(status: &str, version: i64, engine: &str) -> String {
         serde_json::json!({
             "data": {
-                "id": "run-1", "kind": "allocation", "status": status, "version": version,
+                "id": "run-1", "company_id": "company-1", "kind": "allocation", "status": status, "version": version,
                 "currency": "THB", "currency_scale": 2, "policy_id": null,
                 "policy_version": 1, "period_id": "period-1", "source_hash": "hash-1",
                 "prepared_by": "preparer-1", "reviewed_by": null, "approved_by": null,
@@ -25709,6 +34836,53 @@ mod detail_tests {
         assert_eq!(run(port.get_calc_detail("run-1")).expect("missing"), None);
         let (port, _) = get_port(vec![err_reply(404, "NOT_FOUND", "Not found.")]);
         assert!(run(port.get_calc_detail("run-1")).is_err());
+    }
+
+    #[test]
+    fn calc_detail_tenant_permission_and_duplicate_events() {
+        let scoped = |reply: Result<TransportResponse, String>| {
+            let (port, _seen) = get_port(vec![reply]);
+            port.with_context(
+                erpx_client::Context::new("company-1", "asg-1", 1, 1, None, None)
+                    .expect("context"),
+            )
+            .with_context_user("reviewer-1")
+        };
+        let own = scoped(reply(&calc_detail_body("reviewed", 2, "allocation-v1")));
+        let detail = run(own.get_calc_detail("run-1"))
+            .expect("own company read")
+            .expect("found");
+        assert_eq!(detail.run.id, "run-1");
+        assert!(detail.access.read);
+        let mut foreign_body: Value =
+            serde_json::from_str(&calc_detail_body("reviewed", 2, "allocation-v1")).expect("body");
+        foreign_body["data"]["company_id"] = Value::String("company-2".into());
+        let foreign = scoped(reply(&foreign_body.to_string()));
+        assert_eq!(
+            run(foreign.get_calc_detail("run-1")).expect_err("foreign company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let mut duplicate_body: Value =
+            serde_json::from_str(&calc_detail_body("reviewed", 2, "allocation-v1")).expect("body");
+        let event = duplicate_body["data"]["events"][0].clone();
+        duplicate_body["data"]["events"]
+            .as_array_mut()
+            .expect("events")
+            .push(event);
+        let duplicate = scoped(reply(&duplicate_body.to_string()));
+        assert!(matches!(
+            run(duplicate.get_calc_detail("run-1")).expect_err("duplicate event"),
+            FinanceError::Unavailable(_)
+        ));
+        let denied = scoped(err_reply(
+            403,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+        assert_eq!(
+            run(denied.get_calc_detail("run-1")).expect_err("denied"),
+            FinanceError::Forbidden("Finance read permission is required.".to_owned())
+        );
     }
 
     #[test]
@@ -25934,6 +35108,212 @@ mod detail_tests {
         assert!(matches!(
             run(port.get_asset_policy_workspace()).expect_err("denied"),
             FinanceError::Forbidden(_)
+        ));
+    }
+
+    #[test]
+    fn asset_run_detail_found_missing_denied_and_duplicate() {
+        let (port, seen) = get_port(vec![reply(&asset_workspace_body())]);
+        let outcome = run(port.get_asset_policy_run_detail("  run-1  ")).expect("found");
+        let AssetPolicyRunDetailOutcome::Found(detail) = outcome else {
+            panic!("expected found asset run detail");
+        };
+        assert_eq!(detail.run.id, "run-1");
+        assert_eq!(detail.run.policy_id, "pol-1");
+        assert_eq!(detail.run.journal_ids, vec!["journal-1".to_owned()]);
+        assert_eq!(detail.policy.id, "pol-1");
+        assert_eq!(detail.policy.asset_id, "asset-1");
+        assert!(detail.access.read && detail.access.write && detail.access.approve);
+        assert_eq!(detail.current_user_id.as_deref(), Some("reviewer-1"));
+        assert!(
+            seen.lock()
+                .expect("lock")[0]
+                .ends_with("/finance/asset-policies")
+        );
+        let (port, _) = get_port(vec![reply(&asset_workspace_body())]);
+        assert_eq!(
+            run(port.get_asset_policy_run_detail("run-404")).expect("missing"),
+            AssetPolicyRunDetailOutcome::Missing
+        );
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        body["data"]["runs"][0]["policy_id"] = Value::String("pol-404".into());
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_asset_policy_run_detail("run-1")).expect("missing policy"),
+            AssetPolicyRunDetailOutcome::Missing
+        );
+        let (port, _) = get_port(vec![err_reply(
+            403,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        )]);
+        assert_eq!(
+            run(port.get_asset_policy_run_detail("run-1")).expect("denied"),
+            AssetPolicyRunDetailOutcome::Denied
+        );
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        let duplicate_run = body["data"]["runs"][0].clone();
+        body["data"]["runs"]
+            .as_array_mut()
+            .expect("runs")
+            .push(duplicate_run);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_asset_policy_run_detail("run-1")).expect("duplicate run"),
+            AssetPolicyRunDetailOutcome::Duplicate
+        );
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        let duplicate_policy = body["data"]["policies"][0].clone();
+        body["data"]["policies"]
+            .as_array_mut()
+            .expect("policies")
+            .push(duplicate_policy);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_asset_policy_run_detail("run-1")).expect("duplicate policy"),
+            AssetPolicyRunDetailOutcome::Duplicate
+        );
+        let (port, _) = get_port(vec![reply(&asset_workspace_body())]);
+        assert!(matches!(
+            run(port.get_asset_policy_run_detail("")).expect_err("empty id"),
+            FinanceError::Invalid(_)
+        ));
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        let run_row = body["data"]["runs"][0].clone();
+        let runs = body["data"]["runs"].as_array_mut().expect("runs");
+        runs.clear();
+        for index in 0..ASSET_POLICY_WORKSPACE_CAP {
+            let mut row = run_row.clone();
+            row["id"] = Value::String(format!("run-{index}"));
+            runs.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_asset_policy_run_detail("run-404404")).expect_err("capped runs"),
+            FinanceError::Unavailable(_)
+        ));
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        let outcome =
+            run(port.get_asset_policy_run_detail("run-7")).expect("found in capped runs");
+        assert!(matches!(
+            outcome,
+            AssetPolicyRunDetailOutcome::Found(_)
+        ));
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        body["data"]["runs"][0]["policy_id"] = Value::String("pol-404404".into());
+        let policy_row = body["data"]["policies"][0].clone();
+        let policies = body["data"]["policies"].as_array_mut().expect("policies");
+        policies.clear();
+        for index in 0..ASSET_POLICY_WORKSPACE_CAP {
+            let mut row = policy_row.clone();
+            row["id"] = Value::String(format!("pol-{index}"));
+            policies.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_asset_policy_run_detail("run-1")).expect_err("capped policies"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn asset_policy_detail_found_missing_denied_and_duplicate() {
+        let (port, seen) = get_port(vec![reply(&asset_workspace_body())]);
+        let outcome = run(port.get_asset_policy_detail("  pol-1  ")).expect("found");
+        let AssetPolicyDetailOutcome::Found(detail) = outcome else {
+            panic!("expected found asset policy detail");
+        };
+        assert_eq!(detail.policy.id, "pol-1");
+        assert_eq!(detail.policy.asset_id, "asset-1");
+        assert_eq!(detail.policy.status, "active");
+        assert_eq!(detail.runs.len(), 1);
+        assert_eq!(detail.runs[0].id, "run-1");
+        assert_eq!(detail.runs[0].policy_id, "pol-1");
+        assert!(detail.access.read && detail.access.write && detail.access.approve);
+        assert_eq!(detail.current_user_id.as_deref(), Some("reviewer-1"));
+        assert!(
+            seen.lock()
+                .expect("lock")[0]
+                .ends_with("/finance/asset-policies")
+        );
+        let (port, _) = get_port(vec![reply(&asset_workspace_body())]);
+        assert_eq!(
+            run(port.get_asset_policy_detail("pol-404")).expect("missing"),
+            AssetPolicyDetailOutcome::Missing
+        );
+        let (port, _) = get_port(vec![err_reply(
+            403,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        )]);
+        assert_eq!(
+            run(port.get_asset_policy_detail("pol-1")).expect("denied"),
+            AssetPolicyDetailOutcome::Denied
+        );
+        let (port, _) = get_port(vec![err_reply(
+            401,
+            "FINANCE_UNAUTHENTICATED",
+            "Finance sign-in is required.",
+        )]);
+        assert_eq!(
+            run(port.get_asset_policy_detail("pol-1")).expect("signed out"),
+            AssetPolicyDetailOutcome::Denied
+        );
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        let duplicate = body["data"]["policies"][0].clone();
+        body["data"]["policies"]
+            .as_array_mut()
+            .expect("policies")
+            .push(duplicate);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_asset_policy_detail("pol-1")).expect("duplicate"),
+            AssetPolicyDetailOutcome::Duplicate
+        );
+        let (port, _) = get_port(vec![reply(&asset_workspace_body())]);
+        assert!(matches!(
+            run(port.get_asset_policy_detail("")).expect_err("empty id"),
+            FinanceError::Invalid(_)
+        ));
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        let policy_row = body["data"]["policies"][0].clone();
+        let policies = body["data"]["policies"].as_array_mut().expect("policies");
+        policies.clear();
+        for index in 0..ASSET_POLICY_WORKSPACE_CAP {
+            let mut row = policy_row.clone();
+            row["id"] = Value::String(format!("pol-{index}"));
+            policies.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_asset_policy_detail("pol-404404")).expect_err("capped policies"),
+            FinanceError::Unavailable(_)
+        ));
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        let outcome =
+            run(port.get_asset_policy_detail("pol-7")).expect("found in capped policies");
+        assert!(matches!(outcome, AssetPolicyDetailOutcome::Found(_)));
+        let mut body: Value =
+            serde_json::from_str(&asset_workspace_body()).expect("workspace json");
+        let run_row = body["data"]["runs"][0].clone();
+        let runs = body["data"]["runs"].as_array_mut().expect("runs");
+        runs.clear();
+        for index in 0..ASSET_POLICY_WORKSPACE_CAP {
+            let mut row = run_row.clone();
+            row["id"] = Value::String(format!("run-{index}"));
+            runs.push(row);
+        }
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert!(matches!(
+            run(port.get_asset_policy_detail("pol-1")).expect_err("capped runs"),
+            FinanceError::Unavailable(_)
         ));
     }
 
@@ -26204,6 +35584,14 @@ mod detail_tests {
             FinanceError::Unavailable(_)
         ));
         assert!(matches!(
+            run(SummaryOnly.get_asset_policy_detail("pol-1")).expect_err("default policy detail"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(SummaryOnly.get_asset_policy_run_detail("run-1")).expect_err("default run detail"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
             run(SummaryOnly.prepare_asset_policy(
                 &asset_prepare_input(),
                 &asset_prepare_key(nonce).expect("key")
@@ -26282,5 +35670,214 @@ mod detail_tests {
             run(SummaryOnly.decide_calc("run-1", "review", 1, "Reviewed the allocation now", &review)).expect_err("default decide"),
             FinanceError::Unavailable(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod finance_entry_tests {
+    use super::*;
+
+    fn choice(product_id: &str, href: &str, holding_slug: &str) -> FinanceEntryChoice {
+        FinanceEntryChoice {
+            product_id: product_id.to_owned(),
+            href: href.to_owned(),
+            holding_slug: holding_slug.to_owned(),
+        }
+    }
+
+    #[test]
+    fn finance_login_return_accepts_tenant_path_and_strips_secrets() {
+        assert_eq!(
+            finance_login_return(Some("/holdings/acme/finance?code=x&tab=invoices#top")).as_deref(),
+            Some("/holdings/acme/finance?tab=invoices#top")
+        );
+        assert_eq!(
+            finance_login_return(Some("/holdings/acme/finance?%63ode=z&Token=y&tab=a")).as_deref(),
+            Some("/holdings/acme/finance?tab=a")
+        );
+        assert_eq!(
+            finance_login(Some("/platform/admin/users"), Some("sign_in"), true),
+            FinanceLogin {
+                next: Some("/platform/admin/users".to_owned()),
+                expired_session: true,
+                registration: true,
+            }
+        );
+    }
+
+    #[test]
+    fn finance_login_return_rejects_open_redirect_and_encoded_separators() {
+        for rejected in [
+            "https://evil.example/phish",
+            "//evil.example/phish",
+            "/\\evil.example",
+            "/holdings/acme%2ffinance",
+            "/holdings/%2e%2e/finance",
+            "/holdings/",
+            "/login",
+            "",
+        ] {
+            assert_eq!(finance_login_return(Some(rejected)), None, "{rejected}");
+        }
+        assert_eq!(finance_login_return(None), None);
+        assert_eq!(
+            finance_login(Some("//evil.example"), Some("sso_expired"), false).next,
+            None
+        );
+    }
+
+    #[test]
+    fn finance_entry_directs_sole_finance_workspace_only() {
+        let sole = [choice("finance", "/holdings/acme/finance", "acme")];
+        assert_eq!(
+            finance_entry(Some("finance"), true, &sole, None),
+            FinanceEntry::Direct("/holdings/acme/finance".to_owned())
+        );
+    }
+
+    #[test]
+    fn finance_entry_hides_chooser_from_anonymous_and_other_hosts() {
+        let sole = [choice("finance", "/holdings/acme/finance", "acme")];
+        assert_eq!(
+            finance_entry(Some("finance"), false, &sole, None),
+            FinanceEntry::SignInRequired
+        );
+        for host in [
+            None,
+            Some("account"),
+            Some("apps"),
+            Some("admin"),
+            Some("portal"),
+            Some("sales"),
+        ] {
+            assert_eq!(finance_entry(host, true, &sole, None), FinanceEntry::NotFound, "{host:?}");
+        }
+    }
+
+    #[test]
+    fn finance_entry_filters_cross_product_and_malformed_choices() {
+        let choices = [
+            choice("sales", "/holdings/acme/sales", "acme"),
+            choice("finance", "//evil.example/finance", "acme"),
+            choice("finance", "/holdings/acme/finance", "Bad Slug"),
+            choice("finance", "/holdings/acme/finance", "acme"),
+            choice("finance", "/holdings/globex/finance", "globex"),
+        ];
+        assert_eq!(
+            finance_entry(Some("finance"), true, &choices, None),
+            FinanceEntry::Choices(vec![
+                choice("finance", "/holdings/acme/finance", "acme"),
+                choice("finance", "/holdings/globex/finance", "globex"),
+            ])
+        );
+        assert_eq!(
+            finance_entry(Some("finance"), true, &[], None),
+            FinanceEntry::Choices(Vec::new())
+        );
+    }
+
+    #[test]
+    fn finance_login_return_matches_safe_return_path_parity() {
+        assert_eq!(
+            finance_login_return(Some("/holdings/acme/finance?q=a\\b")).as_deref(),
+            Some("/holdings/acme/finance?q=a\\b")
+        );
+        assert_eq!(
+            finance_login_return(Some("/holdings/acme/./finance")).as_deref(),
+            Some("/holdings/acme/finance")
+        );
+        assert_eq!(
+            finance_login_return(Some("/holdings/../platform/home")).as_deref(),
+            Some("/platform/home")
+        );
+        assert_eq!(
+            finance_login_return(Some("/holdings/acme/finance?q=a\u{a0}b")).as_deref(),
+            Some("/holdings/acme/finance?q=a\u{a0}b")
+        );
+        assert_eq!(
+            finance_login_return(Some("/holdings/acme/./finance?code=x&tab=a")).as_deref(),
+            Some("/holdings/acme/finance?tab=a")
+        );
+        assert_eq!(finance_login_return(Some("/holdings/acme\\finance")), None);
+        assert_eq!(finance_login_return(Some("/holdings/acme/%09finance")), None);
+        assert_eq!(finance_login_return(Some("/holdings/acme/\rhome")), None);
+    }
+
+    #[test]
+    fn finance_entry_keeps_chooser_when_second_finance_choice_is_malformed() {
+        let choices = [
+            choice("finance", "/holdings/acme/finance", "acme"),
+            choice("finance", "//evil.example/finance", "acme"),
+        ];
+        assert_eq!(
+            finance_entry(Some("finance"), true, &choices, None),
+            FinanceEntry::Choices(vec![choice(
+                "finance",
+                "/holdings/acme/finance",
+                "acme"
+            )])
+        );
+    }
+
+    #[test]
+    fn finance_entry_holding_binding_gates_direct() {
+        let absolute = [choice(
+            "finance",
+            "https://acme.example/holdings/acme/finance",
+            "acme",
+        )];
+        assert_eq!(
+            finance_entry(
+                Some("finance"),
+                true,
+                &absolute,
+                Some(("acme", "https://acme.example"))
+            ),
+            FinanceEntry::Direct("https://acme.example/holdings/acme/finance".to_owned())
+        );
+        assert_eq!(
+            finance_entry(
+                Some("finance"),
+                true,
+                &absolute,
+                Some(("acme", "https://ACME.example:443/"))
+            ),
+            FinanceEntry::Direct("https://acme.example/holdings/acme/finance".to_owned())
+        );
+        for holding in [
+            Some(("acme", "https://globex.example")),
+            Some(("globex", "https://acme.example")),
+            Some(("acme", "http://acme.example")),
+            Some(("acme", "https://acme.example/foo")),
+            Some(("acme", "https://acme.example?next=/")),
+            Some(("Bad Slug", "https://acme.example")),
+        ] {
+            assert_eq!(
+                finance_entry(Some("finance"), true, &absolute, holding),
+                FinanceEntry::Choices(absolute.to_vec()),
+                "{holding:?}"
+            );
+        }
+        assert_eq!(
+            finance_entry(Some("finance"), true, &absolute, None),
+            FinanceEntry::Direct("https://acme.example/holdings/acme/finance".to_owned())
+        );
+        for href in [
+            "https://acme.example?next=%2F",
+            "https://acme.example/?next=%2F",
+            "https://acme.example/#top",
+        ] {
+            let root = [choice("finance", href, "acme")];
+            assert_eq!(
+                finance_entry(
+                    Some("finance"),
+                    true,
+                    &root,
+                    Some(("acme", "https://acme.example"))
+                ),
+                FinanceEntry::Choices(Vec::new()),
+                "{href}"
+            );
+        }
     }
 }
