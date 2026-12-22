@@ -1006,7 +1006,7 @@ mod tests {
         );
     }
 
-    const PIN_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"c\",\"kind\":\"condition\",\"config\":{\"conditionId\":\"route-1\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"c\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"a\",\"to\":\"e\",\"kind\":\"next\"}]}";
+    const PIN_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"c\",\"kind\":\"condition\",\"config\":{\"conditionId\":\"route-1\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"c\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"a\",\"to\":\"e\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"c\",\"to\":\"e\",\"kind\":\"next\"}]}";
 
     fn pinned_run(version: i64, tenant: &str, graph: &str, revision: u64) -> GraphRun {
         let checkpoint = CheckpointState::for_document(
