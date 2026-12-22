@@ -149,7 +149,7 @@ async fn trial_query(
          'balance',(COALESCE(SUM(l.base_debit_minor),0)-COALESCE(SUM(l.base_credit_minor),0))::text))::text \
          FROM finance_journal_lines l \
          JOIN finance_journals j ON j.id=l.journal_id \
-         JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id \
+         JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id \
          WHERE j.company_id=$1 AND j.status IN ('posted','reversed') \
            AND ($2::text IS NULL OR j.chart_id=$2) \
            AND ($3::text IS NULL OR j.entry_date>=$3) \
