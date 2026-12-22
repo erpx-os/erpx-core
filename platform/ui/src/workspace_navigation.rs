@@ -756,6 +756,7 @@ impl NavState {
         if scope_changed {
             self.pinned = None;
             self.current = None;
+            self.revision = self.revision.saturating_add(1);
         }
         if let Some(saved) = preference {
             if saved.applies_to(&self.scope) && !saved.is_stale(self.revision) {
@@ -1403,7 +1404,7 @@ mod tests {
         assert_eq!(nav.current(), None);
         assert!(report.pinned_cleared);
         assert!(report.current_cleared);
-        assert_eq!(nav.revision(), 1);
+        assert_eq!(nav.revision(), 2);
         assert_eq!(
             nav.select("finance", NOW),
             Err(NavError::Denied("finance".to_owned()))
@@ -1412,6 +1413,36 @@ mod tests {
         nav.set_scope(nav.scope().clone(), Some(&fresh), NOW);
         assert_eq!(nav.pinned(), Some("home"));
         assert_eq!(nav.revision(), 5);
+    }
+
+    #[test]
+    fn cached_start_page_does_not_reopen_after_organization_branch_or_role_change() {
+        for changed in [
+            NavScope::new("us-1", "co-other", Some("bangkok".to_owned()), "payroll_approver")
+                .unwrap(),
+            NavScope::new("us-1", "co-acme", Some("north".to_owned()), "payroll_approver")
+                .unwrap(),
+            NavScope::new("us-1", "co-acme", Some("bangkok".to_owned()), "reviewer").unwrap(),
+        ] {
+            let mut nav = state();
+            nav.pin("payroll", NOW).unwrap();
+            nav.select("payroll", NOW).unwrap();
+            assert_eq!(nav.revision(), 1);
+            let cached = NavPreference::new(changed.clone(), Some("payroll".to_owned()), 1);
+            let report = nav.set_scope(changed.clone(), Some(&cached), NOW);
+            assert_eq!(nav.pinned(), None);
+            assert_eq!(nav.current(), None);
+            assert!(report.pinned_cleared && report.current_cleared);
+            assert_eq!(nav.revision(), 2);
+            let fresh = NavPreference::new(changed.clone(), Some("payroll".to_owned()), 5);
+            nav.set_scope(changed, Some(&fresh), NOW);
+            assert_eq!(nav.pinned(), Some("payroll"));
+            assert_eq!(nav.revision(), 5);
+            let back = NavPreference::new(scope(), Some("payroll".to_owned()), 1);
+            nav.set_scope(scope(), Some(&back), NOW);
+            assert_eq!(nav.pinned(), None);
+            assert_eq!(nav.current(), None);
+        }
     }
 
     #[test]
