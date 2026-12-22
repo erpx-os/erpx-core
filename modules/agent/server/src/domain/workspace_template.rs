@@ -1,4 +1,6 @@
-use super::supplementary_menu::{ApprovedFields, MenuDefinition, MenuDefinitionState};
+use super::supplementary_menu::{
+    ApprovedFields, MenuDefinition, MenuDefinitionState, core_reference,
+};
 use super::workspace_components::{
     WIDGET_REGISTRY_VERSION, WidgetPropertyKind, approved_widget, bounded_workspace_value,
     supported_widget,
@@ -238,6 +240,13 @@ fn forbidden_content() -> BusinessError {
     BusinessError::invalid(
         "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
         "A portable workspace template carries allowlisted layout only, without identity, secrets, data, or active actions.",
+    )
+}
+
+fn core_ref() -> BusinessError {
+    BusinessError::invalid(
+        "WORKSPACE_DOCUMENT_CORE_REFERENCE",
+        "A portable workspace template may reference only its own extension pages, components, and approved menu fields, never a Core route or binding.",
     )
 }
 
@@ -562,6 +571,15 @@ fn core_segment(segment: &str) -> bool {
         || segment.contains(".core.")
 }
 
+fn core_forbidden(value: &str) -> bool {
+    let Some(decoded) = fully_decoded_form(value) else {
+        return true;
+    };
+    core_reference(&decoded)
+        || decoded.split('/').any(core_segment)
+        || core_segment(&decoded)
+}
+
 fn nested_reference_forbidden(value: &str) -> bool {
     let Some(decoded) = fully_decoded_form(value) else {
         return true;
@@ -778,6 +796,9 @@ fn scan_template_private(
 }
 
 fn validate_components(node: &DocumentNode) -> Result<(), BusinessError> {
+    if core_forbidden(&node.component) {
+        return Err(core_ref());
+    }
     if !supported_widget(&node.component) && node.component != "section" && node.component != "text"
     {
         return Err(invalid(
@@ -789,6 +810,9 @@ fn validate_components(node: &DocumentNode) -> Result<(), BusinessError> {
             "Provide a bounded id for every node in a portable workspace template.",
         ));
     }
+    if core_forbidden(&node.id) {
+        return Err(core_ref());
+    }
     if let Some(field) = &node.field {
         if field.trim().is_empty() || field.chars().count() > MAX_ID_LEN {
             return Err(invalid(
@@ -797,6 +821,9 @@ fn validate_components(node: &DocumentNode) -> Result<(), BusinessError> {
         }
         if forbidden_string(field) || decoded_forbidden(field) {
             return Err(forbidden_content());
+        }
+        if core_forbidden(field) {
+            return Err(core_ref());
         }
     }
     if let Some(label) = &node.label {
@@ -823,9 +850,15 @@ fn validate_components(node: &DocumentNode) -> Result<(), BusinessError> {
         if forbidden_key(name) || decoded_key_forbidden(name) {
             return Err(forbidden_content());
         }
+        if core_forbidden(name) {
+            return Err(core_ref());
+        }
         if let NodePropValue::Text(text) = value {
             if forbidden_string(text) || decoded_forbidden(text) {
                 return Err(forbidden_content());
+            }
+            if name == "field" && core_forbidden(text) {
+                return Err(core_ref());
             }
             if approved_widget(&node.component).is_some_and(|widget| {
                 widget.properties.iter().any(|spec| {
@@ -922,6 +955,9 @@ impl WorkspaceTemplate {
                 return Err(invalid(
                     "Provide bounded identifiers, titles, and routes for every portable workspace template page.",
                 ));
+            }
+            if core_forbidden(&page.id) || core_forbidden(&page.route) {
+                return Err(core_ref());
             }
             if page.children.is_empty() {
                 return Err(invalid(
@@ -1060,6 +1096,9 @@ pub fn import_template(
         if forbidden_string(target) || decoded_forbidden(target) {
             return Err(forbidden_content());
         }
+        if core_forbidden(target) {
+            return Err(core_ref());
+        }
     }
     let mut used_pages: BTreeSet<String> = BTreeSet::new();
     let mut used_nodes: BTreeSet<String> = BTreeSet::new();
@@ -1073,6 +1112,9 @@ pub fn import_template(
             return Err(invalid(
                 "Provide a safe bounded extension route for every portable workspace template page.",
             ));
+        }
+        if core_forbidden(route) {
+            return Err(core_ref());
         }
         used_pages.insert(page.id.clone());
         used_routes.insert(page.route.clone());
@@ -1794,6 +1836,119 @@ mod tests {
                 .code,
             "WORKSPACE_DOCUMENT_INVALID"
         );
+    }
+
+    #[test]
+    fn validate_rejects_core_routes_ids_components_fields_and_props() {
+        for route in [
+            "core/shift-record",
+            "core_shift-record",
+            "ext/core-record",
+            "ext/core_shift",
+        ] {
+            let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+            template.pages[0].route = route.to_owned();
+            assert_eq!(
+                template.validate().unwrap_err().code,
+                "WORKSPACE_DOCUMENT_CORE_REFERENCE",
+                "{route}"
+            );
+        }
+        let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        template.pages[0].id = "core_main".to_owned();
+        assert_eq!(
+            template.validate().unwrap_err().code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        template.pages[0].children[0].id = "core_main".to_owned();
+        assert_eq!(
+            template.validate().unwrap_err().code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        template.pages[0].children[0].component = "core_section".to_owned();
+        assert_eq!(
+            template.validate().unwrap_err().code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        template.pages[0].children[0].children[0].field = Some("core_note".to_owned());
+        assert_eq!(
+            template.validate().unwrap_err().code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        template.pages[0].children[0]
+            .props
+            .insert("core_flag".to_owned(), NodePropValue::Boolean(true));
+        assert_eq!(
+            template.validate().unwrap_err().code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        template.pages[0].children[0].children[0]
+            .props
+            .insert("field".to_owned(), NodePropValue::Text("core_note".to_owned()));
+        assert_eq!(
+            template.validate().unwrap_err().code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+    }
+
+    #[test]
+    fn import_rejects_core_binding_target_ids_and_source_route() {
+        let template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        for target in ["core_doc", "%63ore_doc"] {
+            let mut binding = identity_binding();
+            binding.document_id = target.to_owned();
+            assert_eq!(
+                import_template(&template, &binding, &source_menu(), &source_approved())
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_DOCUMENT_CORE_REFERENCE",
+                "{target}"
+            );
+        }
+        let mut binding = identity_binding();
+        binding.page_ids
+            .insert("page-main".to_owned(), "core_page".to_owned());
+        assert_eq!(
+            import_template(&template, &binding, &source_menu(), &source_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let mut binding = identity_binding();
+        binding.node_ids
+            .insert("node-main".to_owned(), "core_main".to_owned());
+        assert_eq!(
+            import_template(&template, &binding, &source_menu(), &source_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let mut template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        template.pages[0].route = "core/shift-record".to_owned();
+        let mut binding = identity_binding();
+        binding.routes = BTreeMap::from([(
+            "core/shift-record".to_owned(),
+            "ext/shift-record".to_owned(),
+        )]);
+        assert_eq!(
+            import_template(&template, &binding, &source_menu(), &source_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let template = WorkspaceTemplate::parse(&template_value()).unwrap();
+        let mut binding = identity_binding();
+        binding
+            .page_ids
+            .insert("page-main".to_owned(), "page-core-main".to_owned());
+        let imported =
+            import_template(&template, &binding, &source_menu(), &source_approved()).unwrap();
+        assert_eq!(imported.pages[0].id, "page-core-main");
     }
 
     #[test]

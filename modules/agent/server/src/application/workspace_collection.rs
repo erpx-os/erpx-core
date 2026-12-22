@@ -280,10 +280,16 @@ pub fn migrate_collection_record(
     input: &CollectionMigrationInput,
 ) -> Result<CollectionRecord, BusinessError> {
     let approved = pair_scope(from, to, input)?;
-    require_collection_forward(from, to, input)?;
-    if record.company_id != input.company_id {
+    if record.company_id != input.company_id
+        || record.menu_id != from.id
+        || record.collection != from.storage.collection
+    {
         return Err(scope_mismatch());
     }
+    if record.version != from.version {
+        return Err(version_mismatch());
+    }
+    require_collection_forward(from, to, input)?;
     preserved_ok(record)?;
     preserved_keys_ok(&record.preserved)?;
     disjoint_ok(&record.values, &record.preserved)?;
@@ -301,10 +307,16 @@ pub fn rollback_collection_record(
     input: &CollectionMigrationInput,
 ) -> Result<CollectionRecord, BusinessError> {
     let approved = pair_scope(current, target, input)?;
-    require_collection_rollback(current, target, input)?;
-    if record.company_id != input.company_id {
+    if record.company_id != input.company_id
+        || record.menu_id != current.id
+        || record.collection != current.storage.collection
+    {
         return Err(scope_mismatch());
     }
+    if record.version != current.version {
+        return Err(version_mismatch());
+    }
+    require_collection_rollback(current, target, input)?;
     preserved_ok(record)?;
     preserved_keys_ok(&record.preserved)?;
     disjoint_ok(&record.values, &record.preserved)?;
@@ -419,7 +431,7 @@ pub fn migrate_collection_jsons(
     values: &Value,
     preserved: Option<&Value>,
 ) -> Result<(Value, Value), BusinessError> {
-    if preserved.is_none() {
+    if matches!(preserved, None | Some(Value::Null)) {
         return Err(invalid(
             "Provide supplementary collection preserved values for a collection migration.",
         ));
@@ -439,7 +451,7 @@ pub fn rollback_collection_jsons(
     values: &Value,
     preserved: Option<&Value>,
 ) -> Result<(Value, Value), BusinessError> {
-    if preserved.is_none() {
+    if matches!(preserved, None | Some(Value::Null)) {
         return Err(invalid(
             "Provide supplementary collection preserved values for a collection migration.",
         ));
@@ -1347,6 +1359,99 @@ mod tests {
         .unwrap();
         assert_eq!(next_values.get("note"), Some(&json!("hello")));
         assert_eq!(next_preserved, json!({"legacy": 7}));
+    }
+
+    #[test]
+    fn record_identity_is_checked_before_the_pair_gate() {
+        let stored = base();
+        let candidate = rev(2);
+        let mut foreign_menu = record_of(&stored);
+        foreign_menu.menu_id = "menu-other".to_owned();
+        assert_eq!(
+            migrate_collection_record(&foreign_menu, &stored, &candidate, &input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_SCOPE_MISMATCH"
+        );
+        let mut foreign_collection = record_of(&stored);
+        foreign_collection.collection = "ext_other_records".to_owned();
+        assert_eq!(
+            migrate_collection_record(&foreign_collection, &stored, &candidate, &input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_SCOPE_MISMATCH"
+        );
+        let mut kind = rev(2);
+        named(&mut kind, "hours").kind = MenuFieldKind::Money;
+        let mut stale = record_of(&stored);
+        stale.version = 99;
+        assert_eq!(
+            migrate_collection_record(&stale, &stored, &kind, &input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_VERSION_MISMATCH"
+        );
+        assert_eq!(
+            migrate_collection_record(&record_of(&stored), &stored, &kind, &input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+        let current = rev(2);
+        let mut foreign_current = record_of(&current);
+        foreign_current.menu_id = "menu-other".to_owned();
+        assert_eq!(
+            rollback_collection_record(&foreign_current, &current, &stored, &input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_SCOPE_MISMATCH"
+        );
+        let mut destructive = base();
+        named(&mut destructive, "hours").kind = MenuFieldKind::Money;
+        let mut stale_current = record_of(&current);
+        stale_current.version = 99;
+        assert_eq!(
+            rollback_collection_record(&stale_current, &current, &destructive, &input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_VERSION_MISMATCH"
+        );
+        assert_eq!(
+            rollback_collection_record(&record_of(&current), &current, &destructive, &input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+    }
+
+    #[test]
+    fn migration_jsons_reject_null_preserved_like_missing_preserved() {
+        let stored = base();
+        let values = collection_values_json(&record_of(&stored));
+        assert_eq!(
+            migrate_collection_jsons(&stored, &rev(2), &input(), &values, Some(&Value::Null))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let current_values = collection_values_json(&record_of(&rev(2)));
+        assert_eq!(
+            rollback_collection_jsons(
+                &rev(2),
+                &stored,
+                &input(),
+                &current_values,
+                Some(&Value::Null),
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let (next_values, next_preserved) =
+            migrate_collection_jsons(&stored, &rev(2), &input(), &values, Some(&json!({})))
+                .unwrap();
+        assert_eq!(next_values.get("note"), Some(&json!("hello")));
+        assert_eq!(next_preserved, json!({}));
     }
 
     struct Ports {
