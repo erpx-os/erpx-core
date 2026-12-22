@@ -63,7 +63,8 @@ use erpx_apps_product_ui::screens::{
     PostActionIntent, PostActionKind, UNCERTAIN_LINE, action_locked, action_notice,
     browse_cleared, build_values, bump_notice_revision, comment_draft, comment_locked, count_after,
     default_notice_audience, error_line, field_errors, follow_label, held_uncertain,
-    join_notifications, latch_after, notice_audience_label, notice_draft, notice_locked,
+    join_notifications, latch_after, list_cleared, menu_stamp, notice_audience_label,
+    notice_compose_ready, notice_draft, notice_locked,
     notice_revision_of, notice_rows, notification_rows, notification_state_line,
     notifications_cursor, parse_field, post_rows, reaction_label, reply_escape_clears, retryable,
     same_action_intent, same_comment_intent, same_menu_intent, same_notice_intent,
@@ -113,6 +114,19 @@ impl Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             reply: Arc::new(Err("get is not used by writes".to_owned())),
             post_reply: Arc::new(Some(Ok((status, body.to_owned())))),
+        }
+    }
+
+    fn postable_with_readback(
+        post_status: u16,
+        post_body: &str,
+        get_status: u16,
+        get_body: &str,
+    ) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((get_status, get_body.to_owned()))),
+            post_reply: Arc::new(Some(Ok((post_status, post_body.to_owned())))),
         }
     }
 
@@ -2239,9 +2253,11 @@ fn http_context_user_stamp_reaches_list_get_and_publish_post_once() {
     assert_eq!(calls[0].0, "GET");
     assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
-    let rec = Rec::postable(
+    let rec = Rec::postable_with_readback(
         200,
         r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        200,
+        r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"Hello holding","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
     );
     let port = HttpAppsPort::new(
         "http://127.0.0.1:4100",
@@ -2257,10 +2273,16 @@ fn http_context_user_stamp_reaches_list_get_and_publish_post_once() {
     run(port.publish_post("Hello holding", PostAudience::Holding, "key-00000001"))
         .expect("posted post");
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
     assert!(calls[0].0.starts_with("POST "));
     assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post-1"
+    );
+    assert_eq!(user_headers(&calls[1].2), vec!["u-1"]);
     let rec = Rec::new(
         200,
         r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
@@ -2319,9 +2341,11 @@ fn http_mixed_case_stale_user_dropped_without_valid_replacement() {
         }
     }
     for replacement in ["", "bad\u{000a}user"] {
-        let rec = Rec::postable(
+        let rec = Rec::postable_with_readback(
             200,
             r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+            200,
+            r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"Hello holding","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
         );
         let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", preload(), rec.clone())
             .with_context(ctx())
@@ -2329,8 +2353,9 @@ fn http_mixed_case_stale_user_dropped_without_valid_replacement() {
         run(port.publish_post("Hello holding", PostAudience::Holding, "key-00000001"))
             .expect("posted post");
         let calls = rec.calls();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 2);
         assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+        assert_eq!(user_headers(&calls[1].2), Vec::<&str>::new());
     }
     let rec = Rec::new(200, page);
     let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", preload(), rec.clone())
@@ -2339,9 +2364,11 @@ fn http_mixed_case_stale_user_dropped_without_valid_replacement() {
     run(port.list_posts(None)).expect("page");
     let calls = rec.calls();
     assert_eq!(user_headers(&calls[0].2), vec!["u-fresh"]);
-    let rec = Rec::postable(
+    let rec = Rec::postable_with_readback(
         200,
         r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        200,
+        r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"Hello holding","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
     );
     let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", preload(), rec.clone())
         .with_context(ctx())
@@ -3199,9 +3226,11 @@ fn sent_body(calls: &[(String, String, Vec<(String, String)>)]) -> Value {
 
 #[test]
 fn http_publish_post_with_context_headers_and_receipt() {
-    let rec = Rec::postable(
+    let rec = Rec::postable_with_readback(
         200,
         r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        200,
+        r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"Hello holding","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
     );
     let port = http(rec.clone());
     let done = run(port.publish_post(
@@ -3214,7 +3243,12 @@ fn http_publish_post_with_context_headers_and_receipt() {
     assert_eq!(done.version, 1);
     assert_eq!(done.status, "published");
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post-1"
+    );
     assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/v1/holdings/acme/feed");
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-00000001"));
     assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
@@ -4591,6 +4625,18 @@ fn write_notification_state_http_archive_validation_forbidden_and_unavailable() 
             "malformed notification receipt".to_owned()
         ))
     );
+    for body in [
+        r#"{"data":{"id":"n1","readAt":null,"archivedAt":null}}"#,
+        r#"{"data":{"id":"n1","archivedAt":null}}"#,
+    ] {
+        let port = http(Rec::postable(200, body));
+        assert_eq!(
+            run(port.set_notification_state("n1", Some(true), None, "key-00000001")),
+            Err(AppsError::Unavailable(
+                "malformed notification receipt".to_owned()
+            ))
+        );
+    }
     let failing = failing_mock(AppsError::Unavailable("down".to_owned()));
     assert_eq!(
         run(failing.set_notification_state("n1", Some(true), None, "key-00000001")),
@@ -6785,4 +6831,307 @@ fn mock_executive_failures_map_without_success() {
 #[test]
 fn executive_max_version_matches_shared_bound() {
     assert_eq!(EXECUTIVE_MAX_VERSION, 9_007_199_254_740_991);
+}
+
+#[test]
+fn notice_scope_change_and_denied_reload_clear_actionable_page() {
+    let old_stamp = menu_stamp("acme", "actor-old\u{1f}company-old");
+    let new_stamp = menu_stamp("acme", "actor-new\u{1f}company-new");
+    let mut mock = Mock::sample();
+    let shown = (
+        old_stamp.clone(),
+        run(mock.list_notices()).expect("notice page"),
+    );
+    let visible = |stamp: &str, error: Option<&AppsError>| -> Option<NoticePage> {
+        if list_cleared(error) || shown.0 != stamp {
+            None
+        } else {
+            Some(shown.1.clone())
+        }
+    };
+    let page = visible(&old_stamp, None).expect("current scope page");
+    assert_eq!(notice_rows(&page).len(), 1);
+    assert_eq!(notice_rows(&page)[0].id, "notice1");
+    assert!(notice_compose_ready(true, None));
+    assert_eq!(visible(&new_stamp, None), None);
+    for error in [
+        AppsError::Forbidden("notice-denied".to_owned()),
+        AppsError::Unauthorized,
+        AppsError::BroadcastScope("wrong scope".to_owned()),
+    ] {
+        mock.fail = Some(error.clone());
+        let reload = run(mock.list_notices()).expect_err("denied reload");
+        assert_eq!(reload, error);
+        assert!(list_cleared(Some(&reload)));
+        assert_eq!(visible(&old_stamp, Some(&reload)), None);
+        assert!(!notice_compose_ready(true, Some(&reload)));
+    }
+    mock.fail = Some(AppsError::Unavailable("down".to_owned()));
+    let reload = run(mock.list_notices()).expect_err("unavailable reload");
+    assert!(!list_cleared(Some(&reload)));
+    assert!(visible(&old_stamp, Some(&reload)).is_some());
+    assert!(notice_compose_ready(true, Some(&reload)));
+}
+
+#[test]
+fn http_list_appointments_accepts_only_redacted_zero_version_rows() {
+    fn body(item: &str) -> String {
+        format!(
+            r#"{{"data":{{"query":{{}},"from":"2026-12-01","to":"2026-12-08","items":[{item}],"nextCursor":null,"sources":[{{"source":"appointments","status":"ready"}}],"coverage":{{"shifts":0,"assigned":0,"open":0,"warnings":0,"partial":false}},"selfPersonId":"person-1","canManageRoster":false,"canSchedule":true,"canAnnounce":false,"teamDefault":false}}}}"#
+        )
+    }
+    let item = r#"{"id":"appt-busy","source":"appointments","sourceId":"appt-busy","kind":"appointment","title":"Busy","allDay":false,"startDate":null,"endDate":null,"startsAt":1790000000000,"endsAt":1790003600000,"timezone":"Asia/Bangkok","departmentId":null,"branchId":"branch-1","participants":[],"owner":null,"status":"scheduled","version":0,"permittedActions":[],"warnings":[],"history":[],"myResponse":null,"occurrenceId":null,"seriesId":null,"redacted":true}"#;
+    let rec = Rec::new(200, &body(item));
+    let port = http(rec.clone());
+    let page = run(port.list_appointments(&CalQuery::default())).expect("redacted page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "appt-busy");
+    assert_eq!(page.items[0].version, 0);
+    assert!(page.items[0].redacted);
+    assert!(page.items[0].permitted_actions.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/calendar/appointments?view=week&timezone=Asia%2FBangkok&limit=100"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    for (_, value) in &calls[0].2 {
+        assert_ne!(value, "stale");
+    }
+    let denied = [
+        item.replace(",\"redacted\":true", ""),
+        item.replace("\"redacted\":true", "\"redacted\":false"),
+        item.replace(
+            "\"permittedActions\":[]",
+            "\"permittedActions\":[\"appointment.save\"]",
+        ),
+    ];
+    for row in &denied {
+        let rec = Rec::new(200, &body(row));
+        let port = http(rec.clone());
+        assert!(
+            matches!(
+                run(port.list_appointments(&CalQuery::default())),
+                Err(AppsError::Unavailable(_))
+            ),
+            "row: {row}"
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+}
+
+#[test]
+fn notice_retry_reuses_key_and_keeps_selection_until_denied_reload() {
+    let mut mock = Mock::sample();
+    let page = run(mock.list_notices()).expect("notice page");
+    let picked = "notice1".to_owned();
+    let (title, body) =
+        notice_draft(" Road closure ", " Gate B closed ").expect("notice draft");
+    let held = NoticeIntent {
+        title,
+        body,
+        audience: NoticeAudience::Branch,
+        audience_id: "bkk".to_owned(),
+    };
+    let rec = Rec::post_unavailable("connection refused");
+    let port = http(rec.clone());
+    let first = run(port.publish_notice(
+        &held.title,
+        &held.body,
+        held.audience,
+        &held.audience_id,
+        "key-00000001",
+    ))
+    .expect_err("transport down");
+    assert_eq!(
+        first,
+        AppsError::Unavailable("connection refused".to_owned())
+    );
+    assert!(notice_locked(
+        Some(&held),
+        "key-00000001",
+        Some(&first),
+        false
+    ));
+    assert!(!browse_cleared(Some(&first)));
+    assert!(same_notice_intent(
+        &held,
+        "Road closure",
+        "Gate B closed",
+        NoticeAudience::Branch,
+        "bkk"
+    ));
+    let second = run(port.publish_notice(
+        &held.title,
+        &held.body,
+        held.audience,
+        &held.audience_id,
+        "key-00000001",
+    ))
+    .expect_err("transport still down");
+    assert_eq!(second, first);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("key-00000001")
+    );
+    assert_eq!(sent_body(&calls)["title"], "Road closure");
+    mock.fail = Some(AppsError::Unavailable("down".to_owned()));
+    let reload = run(mock.list_notices()).expect_err("unavailable reload");
+    assert!(!list_cleared(Some(&reload)));
+    let want = if list_cleared(Some(&reload)) {
+        None
+    } else {
+        Some(picked.clone())
+    };
+    assert_eq!(want.as_deref(), Some("notice1"));
+    assert_eq!(notice_rows(&page)[0].id, "notice1");
+    assert!(notice_compose_ready(true, Some(&reload)));
+    mock.fail = None;
+    assert_eq!(
+        run(mock.get_notice(&picked))
+            .expect("notice record")
+            .expect("picked notice")
+            .id,
+        "notice1"
+    );
+    mock.fail = Some(AppsError::Forbidden("notice-denied".to_owned()));
+    let reload = run(mock.list_notices()).expect_err("denied reload");
+    assert!(list_cleared(Some(&reload)));
+    let want = if list_cleared(Some(&reload)) {
+        None
+    } else {
+        Some(picked.clone())
+    };
+    assert_eq!(want, None);
+    assert!(!notice_compose_ready(true, Some(&reload)));
+    let rec = Rec::postable(
+        403,
+        r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot send branch notices."}}"#,
+    );
+    let port = http(rec.clone());
+    let denied = run(port.publish_notice(
+        &held.title,
+        &held.body,
+        held.audience,
+        &held.audience_id,
+        "key-00000001",
+    ))
+    .expect_err("forbidden publish");
+    assert_eq!(
+        denied,
+        AppsError::Forbidden("Your role cannot send branch notices.".to_owned())
+    );
+    assert!(!notice_locked(
+        Some(&held),
+        "key-00000001",
+        Some(&denied),
+        false
+    ));
+    assert!(browse_cleared(Some(&denied)));
+    assert_eq!(
+        notice_draft("", ""),
+        Err("Write a notice title first.".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_publish_post_feff_readback_matches_server_js_trim() {
+    let rec = Rec::postable_with_readback(
+        200,
+        r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        200,
+        r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"Hello holding","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
+    );
+    let port = http(rec.clone());
+    let done = run(port.publish_post(
+        "\u{feff}  Hello holding  \u{feff}",
+        PostAudience::Holding,
+        "key-00000001",
+    ))
+    .expect("posted post verifies against js-trimmed readback");
+    assert_eq!(done.id, "post-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post-1"
+    );
+    assert_eq!(sent_body(&calls)["body"], "Hello holding");
+    let rec = Rec::postable_with_readback(
+        200,
+        r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        200,
+        "{\"data\":{\"id\":\"post-1\",\"kind\":\"post\",\"author_name\":\"Ada\",\"body\":\"Hello\\uFEFFholding\",\"audienceLabel\":\"Everyone in the company\",\"commentCount\":0,\"appreciationCount\":0,\"appreciated\":false,\"followed\":false,\"created_at\":10}}",
+    );
+    let port = http(rec.clone());
+    run(port.publish_post(
+        "Hello\u{feff}holding",
+        PostAudience::Holding,
+        "key-00000001",
+    ))
+    .expect("interior feff is preserved by server and readback");
+    assert_eq!(sent_body(&rec.calls())["body"], "Hello\u{feff}holding");
+}
+
+#[test]
+fn http_publish_post_feff_only_body_rejected_without_call() {
+    let rec = Rec::postable_with_readback(
+        200,
+        r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        200,
+        r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"\ufeff","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.publish_post(
+            "\u{feff} \u{feff}",
+            PostAudience::Holding,
+            "key-00000001"
+        )),
+        Err(AppsError::Invalid("post text is required".to_owned()))
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn social_drafts_strip_feff_edges_like_server_js_trim() {
+    assert_eq!(
+        post_draft("\u{feff}  Hello holding  \u{feff}"),
+        Ok("Hello holding".to_owned())
+    );
+    assert_eq!(
+        post_draft("\u{feff} \u{feff}"),
+        Err("Write a post first.".to_owned())
+    );
+    assert_eq!(
+        comment_draft("\u{feff}Thanks\u{feff}"),
+        Ok("Thanks".to_owned())
+    );
+    assert_eq!(
+        comment_draft("\u{feff}"),
+        Err("Write a comment first.".to_owned())
+    );
+    assert_eq!(
+        story_draft("\u{feff}Launch\u{feff}", "\u{feff}We shipped\u{feff}"),
+        Ok(("Launch".to_owned(), "We shipped".to_owned()))
+    );
+    assert_eq!(
+        story_draft("\u{feff}", "Body"),
+        Err("Give the story a title first.".to_owned())
+    );
+    assert_eq!(
+        notice_draft("\u{feff}Road closure\u{feff}", "\u{feff}Gate B closed\u{feff}"),
+        Ok(("Road closure".to_owned(), "Gate B closed".to_owned()))
+    );
+    assert_eq!(
+        notice_draft("\u{feff}", "Body"),
+        Err("Write a notice title first.".to_owned())
+    );
 }

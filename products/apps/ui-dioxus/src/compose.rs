@@ -6,6 +6,33 @@ use dioxus::prelude::*;
 use crate::port::{AppsError, AppsPort, PostAudience};
 use crate::screens::{browse_cleared, fail_block, latch_after, menu_stamp};
 
+#[derive(Clone, Copy)]
+pub struct DraftCount(pub Signal<usize>);
+
+pub(crate) fn track_draft(mut dirty: impl FnMut() -> bool + 'static) {
+    let counter = try_consume_context::<DraftCount>();
+    let mut previous = use_signal(|| false);
+    use_effect(move || {
+        let Some(DraftCount(mut count)) = counter else { return };
+        let next = dirty();
+        if next != *previous.peek() {
+            previous.set(next);
+            if next {
+                count += 1;
+            } else {
+                count -= 1;
+            }
+        }
+    });
+    use_drop(move || {
+        if let Some(DraftCount(mut count)) = counter {
+            if *previous.peek() {
+                count -= 1;
+            }
+        }
+    });
+}
+
 pub const POST_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this post may already have been shared. Try again resends exactly this text and audience under the same reference, so it cannot share a duplicate. Posting is locked until this resolves; changing workspace scope discards the held reference.";
 
 pub type FeedKey = String;
@@ -42,6 +69,13 @@ pub fn same_post_intent(held: &PostIntent, body: &str, audience: PostAudience) -
     held.body == body && held.audience == audience
 }
 
+pub fn post_with_audience(held: &PostIntent, audience: PostAudience) -> PostIntent {
+    PostIntent {
+        body: held.body.clone(),
+        audience,
+    }
+}
+
 pub fn post_locked(
     held: Option<&PostIntent>,
     key: &str,
@@ -53,8 +87,27 @@ pub fn post_locked(
         && (latched || matches!(error, Some(AppsError::Unavailable(_))))
 }
 
+pub(crate) fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\u{0009}'..='\u{000d}'
+                | '\u{0020}'
+                | '\u{00a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    })
+}
+
 pub fn post_draft(body: &str) -> Result<String, String> {
-    let text = body.trim();
+    let text = js_trim(body);
     if text.is_empty() {
         return Err("Write a post first.".to_owned());
     }
@@ -102,6 +155,19 @@ pub fn same_draft_intent(
         && held.publish == publish
 }
 
+pub fn draft_with_audience(held: &DraftIntent, audience: PostAudience) -> DraftIntent {
+    DraftIntent {
+        body: held.body.clone(),
+        audience,
+        saved: held.saved.clone(),
+        publish: held.publish && audience == held.audience,
+    }
+}
+
+pub fn draft_publish_ready(saved_audience: Option<PostAudience>, audience: PostAudience) -> bool {
+    saved_audience == Some(audience)
+}
+
 pub fn draft_op_locked(
     held: Option<&DraftIntent>,
     key: &str,
@@ -128,6 +194,7 @@ pub fn PostCompose(
     surface: &'static str,
 ) -> Element {
     let mut draft = use_signal(String::new);
+    track_draft(move || !draft.read().is_empty());
     let mut intent = use_signal(|| None::<PostIntent>);
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(String::new);
@@ -148,10 +215,11 @@ pub fn PostCompose(
         key_stamp.set(current_stamp.clone());
     }
     let publish = use_resource(move || async move {
-        let p = live_port.read().clone();
-        match intent.read().clone() {
+        let p = live_port.peek().clone();
+        let request = intent.peek().clone();
+        match request {
             Some(want) => {
-                let held = held_key.read().clone();
+                let held = held_key.peek().clone();
                 p.publish_post(&want.body, want.audience, &held)
                     .await
                     .map(Some)
@@ -211,19 +279,22 @@ pub fn PostCompose(
             _ => None,
         };
         if browse_cleared(error.as_ref()) {
-            if !draft.read().is_empty() {
+            if intent.peek().is_some() {
+                intent.set(None);
+            }
+            if !draft.peek().is_empty() {
                 draft.set(String::new());
             }
-            if !held_key.read().is_empty() {
+            if !held_key.peek().is_empty() {
                 held_key.set(String::new());
             }
-            if !validation.read().is_empty() {
+            if !validation.peek().is_empty() {
                 validation.set(String::new());
             }
-            if !notice.read().is_empty() {
+            if !notice.peek().is_empty() {
                 notice.set(String::new());
             }
-            if *latched.read() {
+            if *latched.peek() {
                 latched.set(false);
             }
         }
@@ -231,7 +302,7 @@ pub fn PostCompose(
     let got_publish = publish.read();
     let intent_now = intent.read().clone();
     let publish_error = match ((*got_publish).as_ref(), &intent_now) {
-        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        (Some(Err(error)), _) => Some(error.clone()),
         _ => None,
     };
     let denied = browse_cleared(publish_error.as_ref());
@@ -298,28 +369,9 @@ pub fn PostCompose(
     let retry_publish = {
         let do_publish = do_publish.clone();
         let locked_now = locked;
-        let has_intent = intent_now.is_some();
         Callback::new(move |_: ()| {
             if locked_now {
                 validation.set(String::new());
-                let mut next = publish;
-                next.restart();
-                return;
-            }
-            if has_intent && draft.read().trim().is_empty() {
-                if held_key.read().is_empty() {
-                    match erpx_client::new_intent_nonce() {
-                        Some(key) => held_key.set(key),
-                        None => {
-                            validation.set(
-                                "A secure posting key could not be created. Try again.".to_owned(),
-                            );
-                            return;
-                        }
-                    }
-                }
-                validation.set(String::new());
-                notice.set(String::new());
                 let mut next = publish;
                 next.restart();
                 return;
@@ -414,12 +466,14 @@ pub fn PostDraftCompose(
     surface: &'static str,
 ) -> Element {
     let mut text = use_signal(String::new);
+    track_draft(move || !text.read().is_empty());
     let mut intent = use_signal(|| None::<DraftIntent>);
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(String::new);
     let mut notice = use_signal(String::new);
     let mut latched = use_signal(|| false);
     let mut saved = use_signal(|| None::<(String, i64)>);
+    let mut saved_audience = use_signal(|| None::<PostAudience>);
     let branch_first = port.branch_scoped();
     let mut audience = use_signal(move || default_audience(branch_first));
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
@@ -434,10 +488,11 @@ pub fn PostDraftCompose(
         key_stamp.set(current_stamp.clone());
     }
     let run = use_resource(move || async move {
-        let p = live_port.read().clone();
-        match intent.read().clone() {
+        let p = live_port.peek().clone();
+        let request = intent.peek().clone();
+        match request {
             Some(want) => {
-                let held = held_key.read().clone();
+                let held = held_key.peek().clone();
                 let done = if want.publish {
                     match &want.saved {
                         Some((id, version)) => {
@@ -477,6 +532,7 @@ pub fn PostDraftCompose(
         notice.set(String::new());
         latched.set(false);
         saved.set(None);
+        saved_audience.set(None);
         audience.set(default_audience(port_reset.branch_scoped()));
         let mut again = run;
         again.restart();
@@ -489,12 +545,15 @@ pub fn PostDraftCompose(
         match (*got).as_ref() {
             Some(Ok(Some(receipt))) => {
                 if want.publish {
+                    let shown = (*saved_audience.read()).unwrap_or(want.audience);
                     saved.set(None);
+                    saved_audience.set(None);
                     text.set(String::new());
-                    notice.set(draft_published_line(want.audience));
+                    notice.set(draft_published_line(shown));
                     bump_shared_feed_revision(&key_stamp.read().clone());
                 } else {
                     saved.set(Some((receipt.id.clone(), receipt.version)));
+                    saved_audience.set(Some(want.audience));
                     notice.set(draft_saved_line(receipt.version));
                 }
                 intent.set(None);
@@ -512,6 +571,7 @@ pub fn PostDraftCompose(
                     && matches!(error, AppsError::Conflict(_) | AppsError::NotFound)
                 {
                     saved.set(None);
+                    saved_audience.set(None);
                     validation.set(
                         "This draft changed or is no longer available. Save it again as a new draft."
                             .to_owned(),
@@ -528,22 +588,28 @@ pub fn PostDraftCompose(
             _ => None,
         };
         if browse_cleared(error.as_ref()) {
-            if !text.read().is_empty() {
+            if intent.peek().is_some() {
+                intent.set(None);
+            }
+            if !text.peek().is_empty() {
                 text.set(String::new());
             }
-            if saved.read().is_some() {
+            if saved.peek().is_some() {
                 saved.set(None);
             }
-            if !held_key.read().is_empty() {
+            if saved_audience.peek().is_some() {
+                saved_audience.set(None);
+            }
+            if !held_key.peek().is_empty() {
                 held_key.set(String::new());
             }
-            if !validation.read().is_empty() {
+            if !validation.peek().is_empty() {
                 validation.set(String::new());
             }
-            if !notice.read().is_empty() {
+            if !notice.peek().is_empty() {
                 notice.set(String::new());
             }
-            if *latched.read() {
+            if *latched.peek() {
                 latched.set(false);
             }
         }
@@ -551,7 +617,7 @@ pub fn PostDraftCompose(
     let got_run = run.read();
     let intent_now = intent.read().clone();
     let run_error = match ((*got_run).as_ref(), &intent_now) {
-        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        (Some(Err(error)), _) => Some(error.clone()),
         _ => None,
     };
     let denied = browse_cleared(run_error.as_ref());
@@ -566,6 +632,7 @@ pub fn PostDraftCompose(
     let audience_now = *audience.read();
     let text_now = text.read().clone();
     let saved_now = saved.read().clone();
+    let saved_audience_now = *saved_audience.read();
     let validation_now = validation.read().clone();
     let notice_now = notice.read().clone();
     let do_save = {
@@ -622,28 +689,9 @@ pub fn PostDraftCompose(
     let retry_run = {
         let do_save = do_save.clone();
         let locked_now = locked;
-        let has_intent = intent_now.is_some();
         Callback::new(move |_: ()| {
             if locked_now {
                 validation.set(String::new());
-                let mut next = run;
-                next.restart();
-                return;
-            }
-            if has_intent && text.read().trim().is_empty() {
-                if held_key.read().is_empty() {
-                    match erpx_client::new_intent_nonce() {
-                        Some(key) => held_key.set(key),
-                        None => {
-                            validation.set(
-                                "A secure posting key could not be created. Try again.".to_owned(),
-                            );
-                            return;
-                        }
-                    }
-                }
-                validation.set(String::new());
-                notice.set(String::new());
                 let mut next = run;
                 next.restart();
                 return;
@@ -654,6 +702,7 @@ pub fn PostDraftCompose(
     let do_publish = {
         let locked_now = locked;
         let busy_now = submitting;
+        let branch_ok = branch_now;
         Callback::new(move |_: ()| {
             if busy_now {
                 return;
@@ -668,8 +717,24 @@ pub fn PostDraftCompose(
                 validation.set("Save a draft first.".to_owned());
                 return;
             };
-            let audience_pick = *audience.read();
-            let body_pick = text.read().trim().to_owned();
+            let saved_aud = match *saved_audience.read() {
+                Some(saved) => saved,
+                None => {
+                    validation.set("Save a draft first.".to_owned());
+                    return;
+                }
+            };
+            if !draft_publish_ready(Some(saved_aud), *audience.read()) {
+                validation.set("Save changes with the selected audience first.".to_owned());
+                return;
+            }
+            let audience_pick = saved_aud;
+            if audience_pick == PostAudience::Branch && !branch_ok {
+                validation
+                    .set("Branch sharing needs a branch in your work context.".to_owned());
+                return;
+            }
+            let body_pick = js_trim(text.read().as_str()).to_owned();
             let same = matches!(intent.read().as_ref(), Some(want) if same_draft_intent(want, &body_pick, audience_pick, Some(&saved_pick), true));
             if !same || held_key.read().is_empty() {
                 match erpx_client::new_intent_nonce() {
@@ -698,6 +763,7 @@ pub fn PostDraftCompose(
     let is_invalid = matches!(&run_error, Some(AppsError::Invalid(_)));
     let is_forbidden = matches!(&run_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let has_saved = saved_now.is_some();
+    let publish_ready = has_saved && draft_publish_ready(saved_audience_now, audience_now);
     rsx! {
         section { class: "app-card app-compose", aria_label: "Draft an update",
             h2 { class: "app-h2", "Draft an update" }
@@ -747,6 +813,9 @@ pub fn PostDraftCompose(
             if has_saved {
                 p { class: "app-muted", "Publishing shares the last saved draft. Save changes first to include new edits." }
             }
+            if has_saved && !publish_ready {
+                p { class: "app-muted", "Save changes first to share with the selected audience." }
+            }
             if !validation_now.is_empty() {
                 p { class: "app-error", role: "alert", "{validation_now}" }
             }
@@ -779,7 +848,7 @@ pub fn PostDraftCompose(
                 }
                 button {
                     class: "app-btn",
-                    disabled: submitting || !has_saved,
+                    disabled: submitting || !publish_ready,
                     onclick: move |_| do_publish.call(()),
                     if submitting { "Publishing\u{2026}" }
                     if !submitting { "Publish draft" }
@@ -809,6 +878,26 @@ mod compose_tests {
             post_draft(&"\u{390}".repeat(3000)).map(|text| text.chars().count()),
             Ok(3000)
         );
+    }
+
+    #[test]
+    fn draft_trims_js_edges_and_preserves_nel() {
+        assert_eq!(
+            post_draft("\u{feff}  Hello holding  \u{feff}"),
+            Ok("Hello holding".to_owned())
+        );
+        assert_eq!(
+            post_draft("\u{feff} \u{feff}"),
+            Err("Write a post first.".to_owned())
+        );
+        assert_eq!(post_draft("\u{85}hi\u{85}"), Ok("\u{85}hi\u{85}".to_owned()));
+        assert_eq!(post_draft("\u{85}"), Ok("\u{85}".to_owned()));
+        assert_eq!(
+            post_draft("\u{feff}a\u{feff}b\u{feff}"),
+            Ok("a\u{feff}b".to_owned())
+        );
+        let padded = format!("\u{feff}{}{}\u{feff}", "x".repeat(2999), "y");
+        assert_eq!(post_draft(&padded).map(|text| text.chars().count()), Ok(3000));
     }
 
     #[test]
@@ -958,5 +1047,73 @@ mod compose_tests {
             "Draft shared with your branch."
         );
         assert!(DRAFT_UNCERTAIN_LINE.contains("cannot duplicate"));
+    }
+
+    #[test]
+    fn retry_audience_replaces_only_the_audience() {
+        let held = PostIntent {
+            body: "hello".to_owned(),
+            audience: PostAudience::Holding,
+        };
+        assert_eq!(
+            post_with_audience(&held, PostAudience::Branch),
+            PostIntent {
+                body: "hello".to_owned(),
+                audience: PostAudience::Branch,
+            }
+        );
+        assert_eq!(post_with_audience(&held, PostAudience::Holding), held);
+        let saved = ("draft-1".to_owned(), 2);
+        let held = DraftIntent {
+            body: "hello".to_owned(),
+            audience: PostAudience::Holding,
+            saved: Some(saved.clone()),
+            publish: false,
+        };
+        assert_eq!(
+            draft_with_audience(&held, PostAudience::Branch),
+            DraftIntent {
+                body: "hello".to_owned(),
+                audience: PostAudience::Branch,
+                saved: Some(saved.clone()),
+                publish: false,
+            }
+        );
+        let held = DraftIntent {
+            publish: true,
+            ..held
+        };
+        assert_eq!(draft_with_audience(&held, PostAudience::Holding), held);
+        assert_eq!(
+            draft_with_audience(&held, PostAudience::Branch),
+            DraftIntent {
+                body: "hello".to_owned(),
+                audience: PostAudience::Branch,
+                saved: Some(saved),
+                publish: false,
+            }
+        );
+    }
+
+    #[test]
+    fn draft_publish_requires_saved_audience_match() {
+        assert!(draft_publish_ready(
+            Some(PostAudience::Holding),
+            PostAudience::Holding
+        ));
+        assert!(draft_publish_ready(
+            Some(PostAudience::Branch),
+            PostAudience::Branch
+        ));
+        assert!(!draft_publish_ready(
+            Some(PostAudience::Holding),
+            PostAudience::Branch
+        ));
+        assert!(!draft_publish_ready(
+            Some(PostAudience::Branch),
+            PostAudience::Holding
+        ));
+        assert!(!draft_publish_ready(None, PostAudience::Holding));
+        assert!(!draft_publish_ready(None, PostAudience::Branch));
     }
 }

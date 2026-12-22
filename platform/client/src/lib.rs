@@ -890,6 +890,8 @@ pub struct Inbox<P = MemoryInbox> {
     inner: P,
     server: Option<String>,
     reconnect: bool,
+    work_authority: Option<String>,
+    context_authority: Option<String>,
 }
 
 impl Inbox {
@@ -900,11 +902,59 @@ impl Inbox {
 
 impl<P: InboxPort> Inbox<P> {
     pub fn new(inner: P) -> Self {
+        let work_authority = inner.work_context().map(Self::work_stamp);
+        let context_authority = inner
+            .context()
+            .map(|context| ContextIdentity::of(context).stamp());
         Self {
             inner,
             server: None,
             reconnect: false,
+            work_authority,
+            context_authority,
         }
+    }
+
+    fn work_stamp(work: &WorkContext) -> String {
+        fn push(out: &mut String, value: &Option<String>) {
+            match value {
+                Some(value) => {
+                    out.push_str(&value.len().to_string());
+                    out.push(':');
+                    out.push_str(value);
+                    out.push(';');
+                }
+                None => out.push_str("-;"),
+            }
+        }
+        let mut out = String::new();
+        push(&mut out, &work.user_id);
+        push(&mut out, &work.company_id);
+        push(&mut out, &work.company_slug);
+        push(&mut out, &work.role);
+        push(&mut out, &work.branch_slug);
+        push(&mut out, &work.department_slug);
+        out
+    }
+
+    fn adopt_authority(&mut self) {
+        self.work_authority = self.inner.work_context().map(Self::work_stamp);
+        self.context_authority = self
+            .inner
+            .context()
+            .map(|context| ContextIdentity::of(context).stamp());
+    }
+
+    fn authority_stale(&self) -> bool {
+        let work_moved = match (&self.work_authority, self.inner.work_context()) {
+            (Some(held), Some(work)) => held != &Self::work_stamp(work),
+            _ => false,
+        };
+        let context_moved = match (&self.context_authority, self.inner.context()) {
+            (Some(held), Some(context)) => held != &ContextIdentity::of(context).stamp(),
+            _ => false,
+        };
+        work_moved || context_moved
     }
 
     pub fn change_server(&mut self, server: impl Into<String>) {
@@ -967,12 +1017,13 @@ impl<P: InboxPort> Inbox<P> {
                 );
             }
         }
+        self.adopt_authority();
         self.reconnect = false;
         Ok(())
     }
 
     pub fn context_conflict(&self) -> bool {
-        self.reconnect || self.inner.context_conflict()
+        self.reconnect || self.authority_stale() || self.inner.context_conflict()
     }
 
     pub fn items(&self) -> &[Item] {
@@ -986,7 +1037,11 @@ impl<P: InboxPort> Inbox<P> {
 
     pub fn refresh(&mut self) -> Result<(), String> {
         self.gate_stale()?;
-        self.inner.refresh()
+        let result = self.inner.refresh();
+        if result.is_ok() {
+            self.adopt_authority();
+        }
+        result
     }
 
     pub fn flush_pending(&mut self) -> Result<(), String> {
@@ -1020,7 +1075,7 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn writes_allowed(&self) -> bool {
-        if self.reconnect || self.inner.context_conflict() || self.lease_expired() {
+        if self.context_conflict() || self.session_expired() {
             return false;
         }
         match self.inner.probe() {
@@ -1051,11 +1106,20 @@ impl<P: InboxPort> Inbox<P> {
                     .to_owned(),
             );
         }
+        if self.authority_stale() {
+            return Err(
+                "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                    .to_owned(),
+            );
+        }
         Ok(())
     }
 
     fn gate_write(&self) -> Result<(), String> {
         self.gate_stale()?;
+        if self.inner.session_expired() {
+            return Err("writes blocked: session expired: reload before writing".to_owned());
+        }
         if self.lease_expired() {
             return Err(
                 "writes blocked: work context expired: reload before writing".to_owned(),
@@ -1077,7 +1141,11 @@ impl<P: InboxPort> Inbox<P> {
 
     pub fn load_more(&mut self) -> Result<usize, String> {
         self.gate_stale()?;
-        self.inner.load_more()
+        let result = self.inner.load_more();
+        if result.is_ok() {
+            self.adopt_authority();
+        }
+        result
     }
 
     pub fn wire_id(&self, id: u64) -> Option<&str> {
@@ -1140,6 +1208,7 @@ impl<P: InboxPort> Inbox<P> {
             );
         }
         let fetched = self.inner.fetch_work_context()?;
+        self.adopt_authority();
         Ok(fetched.map(|work| work.with_trusted_last_checked(self.inner.last_checked())))
     }
 
@@ -2680,6 +2749,114 @@ mod tests {
             inbox.complete(1),
             Err("writes blocked: stale work context after server change: reconnect required"
                 .to_string())
+        );
+        assert!(!inbox.items()[0].done);
+    }
+
+    struct SwitchStub {
+        work: WorkContext,
+        checked: Option<i64>,
+        inner: MemoryInbox,
+    }
+
+    impl InboxPort for SwitchStub {
+        fn items(&self) -> &[Item] {
+            self.inner.items()
+        }
+
+        fn complete(&mut self, id: u64) -> Result<(), String> {
+            self.inner.complete(id)
+        }
+
+        fn work_context(&self) -> Option<&WorkContext> {
+            Some(&self.work)
+        }
+
+        fn last_checked(&self) -> Option<i64> {
+            self.checked
+        }
+
+        fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+            Ok(Some(self.work.clone()))
+        }
+    }
+
+    fn switch_work(company: &str, branch: &str, role: &str, expires: Option<i64>) -> WorkContext {
+        WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            Some(role.to_owned()),
+            Some(branch.to_owned()),
+            None,
+            expires,
+        )
+        .with_user_id(Some("us-1".to_owned()))
+        .with_company(
+            Some(company.to_owned()),
+            Some(company.to_owned()),
+            None,
+        )
+    }
+
+    #[test]
+    fn authority_switch_blocks_writes_and_retries_until_refetch() {
+        let Some(now) = now_ms() else { return };
+        let expires = now + 60_000;
+        let base = switch_work("co-a", "hq", "employee", Some(expires));
+        let switched = [
+            switch_work("co-b", "hq", "employee", Some(expires)),
+            switch_work("co-a", "north", "employee", Some(expires)),
+            switch_work("co-a", "hq", "reviewer", Some(expires)),
+        ];
+        let blocked = Err(
+            "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                .to_string(),
+        );
+        for next in switched {
+            let mut inbox = Inbox::new(SwitchStub {
+                work: base.clone(),
+                checked: None,
+                inner: MemoryInbox::sample(),
+            });
+
+            assert!(inbox.writes_allowed());
+            inbox.inner.work = next;
+            assert!(inbox.context_conflict());
+            assert!(!inbox.writes_allowed());
+            assert_eq!(inbox.work_context(), None);
+            assert_eq!(inbox.complete(1), blocked.clone());
+            assert_eq!(inbox.retry_pending(1), blocked.clone());
+            assert_eq!(inbox.flush_pending(), blocked.clone());
+            assert!(!inbox.items()[0].done);
+
+            let fetched = inbox.fetch_work_context().unwrap().unwrap();
+            assert_eq!(fetched.company_id(), inbox.inner.work.company_id());
+            assert!(!inbox.context_conflict());
+            assert_eq!(inbox.complete(1), Ok(()));
+        }
+    }
+
+    #[test]
+    fn refetched_switch_keeps_trusted_watermark_expiry() {
+        let mut inbox = Inbox::new(SwitchStub {
+            work: switch_work("co-a", "hq", "employee", Some(100)),
+            checked: Some(150),
+            inner: MemoryInbox::sample(),
+        });
+        inbox.inner.work = switch_work("co-b", "north", "reviewer", Some(100));
+
+        assert!(inbox.context_conflict());
+        let fetched = inbox.fetch_work_context().unwrap().unwrap();
+
+        assert_eq!(fetched.company_id(), Some("co-b"));
+        assert_eq!(fetched.last_checked(), Some(150));
+        assert!(fetched.lease_expired(Some(50)));
+        assert!(!inbox.context_conflict());
+        assert!(inbox.session_expired());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: work context expired: reload before writing".to_string())
         );
         assert!(!inbox.items()[0].done);
     }

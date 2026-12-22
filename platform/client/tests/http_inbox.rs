@@ -1079,6 +1079,7 @@ fn expired_refresh_is_typed_and_keeps_rows_and_last_checked() {
         vec![
             ok(OPEN_PAGE),
             status(401, "SESSION_EXPIRED", "sign in again"),
+            ok(&VALID_CONTEXT.replace("1893456000", "1893456000000")),
             ok(READ_PAGE),
         ],
         vec![],
@@ -1101,6 +1102,10 @@ fn expired_refresh_is_typed_and_keeps_rows_and_last_checked() {
     assert_eq!(inbox.items().len(), 2);
     assert_eq!(inbox.items()[0].title, "One");
 
+    assert!(matches!(inbox.refresh(), Err(HttpError::Blocked(_))));
+    assert!(inbox.session_expired());
+    assert_eq!(inbox.last_checked(), checked);
+    assert!(inbox.fetch_work_context().unwrap().valid());
     inbox.refresh().unwrap();
 
     assert!(!inbox.session_expired());

@@ -250,6 +250,16 @@ fn origin_of(value: &str) -> Option<String> {
     })
 }
 
+fn loopback_origin(origin: &str) -> bool {
+    let authority = origin.split("://").nth(1).unwrap_or_default();
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
 fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<String>) {
     let Some(selector) = selector.filter(|value| valid_company_selector(value)) else {
         return;
@@ -402,8 +412,23 @@ impl<T: Transport> HttpInbox<T> {
             .as_ref()
             .map(|held| (held.company().to_owned(), held.assignment().to_owned()));
         let before = self.held_stamp();
-        let moved =
-            self.loaded_once && ((work.valid() && stamp != self.items_stamp) || !work.valid());
+        let switched = match (
+            self.work_context
+                .as_ref()
+                .and_then(WorkContext::user_id)
+                .map(str::to_owned),
+            work.user_id().map(str::to_owned),
+        ) {
+            (Some(held), Some(fetched)) => held != fetched,
+            _ => false,
+        };
+        let replay = switched && stamp.is_some() && stamp == before;
+        let moved = replay
+            || (self.loaded_once
+                && ((work.valid() && stamp != self.items_stamp) || !work.valid()));
+        if replay {
+            self.pending.clear();
+        }
         self.work_error = None;
         self.work_context = Some(work.clone());
         if work.valid() {
@@ -458,7 +483,9 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn bootstrap(&mut self) -> Result<Option<WorkContext>, HttpError> {
-        if self.work_context.as_ref().is_some_and(WorkContext::valid) {
+        if self.work_context.as_ref().is_some_and(|work| {
+            work.valid() && !self.expired && !self.lease_expired()
+        }) {
             return Ok(self.work_context.clone());
         }
         if !self.run_probe().allows_writes() {
@@ -482,6 +509,11 @@ impl<T: Transport> HttpInbox<T> {
     pub fn fetch_preference(&mut self) -> Result<Option<Preference>, HttpError> {
         if self.conflict {
             return Err(Self::blocked());
+        }
+        if self.expired {
+            return Err(HttpError::Blocked(
+                "session expired: reload before reading or writing".into(),
+            ));
         }
         match self.fetch_preference_once() {
             Err(error) if error.is_context_conflict() => {
@@ -598,7 +630,10 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn probe(&self) -> Option<&ClientProbe> {
-        self.probe.as_ref()
+        match self.probe_outcome {
+            Some(ProbeOutcome::Unavailable) => None,
+            _ => self.probe.as_ref(),
+        }
     }
 
     pub fn writes_allowed(&self) -> bool {
@@ -609,6 +644,15 @@ impl<T: Transport> HttpInbox<T> {
     fn origin_gate(&self) -> Result<(), HttpError> {
         if self.origin_blocked {
             return Err(HttpError::Blocked("invalid configured origin".into()));
+        }
+        if let Some(configured) = &self.origin {
+            if let Some(base_origin) = origin_of(&self.base) {
+                if configured != &base_origin && !loopback_origin(&base_origin) {
+                    return Err(HttpError::Blocked(
+                        "configured origin does not match server origin".into(),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -678,7 +722,12 @@ impl<T: Transport> HttpInbox<T> {
     fn run_probe(&mut self) -> ClientProbe {
         let url = format!("{}/api/health", self.base);
         let (probe, outcome) = match self.transport.get(&url, &self.send_headers(&[])) {
-            Ok(response) => evaluate_probe_typed(&response),
+            Ok(response) => {
+                if expired_response(&response) {
+                    self.expired = true;
+                }
+                evaluate_probe_typed(&response)
+            }
             Err(message) => (
                 ClientProbe::blocked(format!("server unavailable: {message}")),
                 ProbeOutcome::Unavailable,
@@ -688,9 +737,16 @@ impl<T: Transport> HttpInbox<T> {
         probe
     }
 
-    fn probe_fresh(&self) -> (ClientProbe, ProbeOutcome) {
+    fn probe_fresh(&mut self) -> (ClientProbe, ProbeOutcome) {
         let url = format!("{}/api/health", self.base);
         match self.transport.get(&url, &self.send_headers(&[])) {
+            Ok(response) if expired_response(&response) => {
+                self.expired = true;
+                (
+                    ClientProbe::blocked("session expired: reload before writing".to_owned()),
+                    ProbeOutcome::Denied,
+                )
+            }
             Ok(response) if response.status == 200 || response.status == 503 => {
                 evaluate_probe_typed(&response)
             }
@@ -1103,6 +1159,11 @@ impl<T: Transport> HttpInbox<T> {
         if self.conflict {
             return Err(Self::blocked());
         }
+        if self.expired {
+            return Err(HttpError::Blocked(
+                "session expired: reload before reading or writing".into(),
+            ));
+        }
         let probe = self.run_probe();
         if !probe.allows_writes() {
             return Err(HttpError::Blocked(probe.reason));
@@ -1136,6 +1197,11 @@ impl<T: Transport> HttpInbox<T> {
                 return Err(HttpError::Blocked(probe.reason.clone()));
             }
             return Ok(0);
+        }
+        if self.expired {
+            return Err(HttpError::Blocked(
+                "session expired: reload before reading or writing".into(),
+            ));
         }
         let probe = self.run_probe();
         if !probe.allows_writes() {
@@ -1220,7 +1286,7 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
     }
 
     fn probe_required(&self) -> bool {
-        true
+        self.probe_outcome != Some(ProbeOutcome::Unavailable)
     }
 
     fn work_context(&self) -> Option<&WorkContext> {
@@ -1423,7 +1489,7 @@ fn ensure_ok(response: &TransportResponse) -> Result<(), HttpError> {
         return Ok(());
     }
     let (code, message) = parse_error(&response.body);
-    if response.status == 401 || code == "SESSION_EXPIRED" {
+    if response.status == 401 || code == "SESSION_EXPIRED" || code == "SESSION_REVOKED" {
         return Err(HttpError::SessionExpired {
             status: response.status,
             code,
@@ -1528,7 +1594,18 @@ fn evaluate_probe(response: &TransportResponse) -> ClientProbe {
     }
 }
 
+fn expired_response(response: &TransportResponse) -> bool {
+    let (code, _) = parse_error(&response.body);
+    response.status == 401 || code == "SESSION_EXPIRED" || code == "SESSION_REVOKED"
+}
+
 fn evaluate_probe_typed(response: &TransportResponse) -> (ClientProbe, ProbeOutcome) {
+    if expired_response(response) {
+        return (
+            ClientProbe::blocked("session expired: reload before writing".to_owned()),
+            ProbeOutcome::Denied,
+        );
+    }
     let probe = evaluate_probe(response);
     let outcome = if response.status != 200 && response.status != 503 {
         ProbeOutcome::Unavailable
@@ -3222,6 +3299,14 @@ mod tests {
             ensure_ok(&coded),
             Err(HttpError::SessionExpired { .. })
         ));
+        let revoked = TransportResponse {
+            status: 403,
+            body: r#"{"error":{"code":"SESSION_REVOKED"}}"#.to_owned(),
+        };
+        assert!(matches!(
+            ensure_ok(&revoked),
+            Err(HttpError::SessionExpired { .. })
+        ));
         let conflict = TransportResponse {
             status: 409,
             body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
@@ -3636,6 +3721,64 @@ mod tests {
         );
         assert!(seen.borrow().is_empty());
         assert_eq!(inbox.pending.len(), 1);
+    }
+
+    #[test]
+    fn changed_origin_on_remote_base_rejects_writes_without_http_requests() {
+        for changed in ["https://north.example.test", "http://acme.example.test"] {
+            let (spy, seen) = Spy::new(Vec::new());
+            let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+                .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap())
+                .with_origin(changed);
+            assert_eq!(
+                inbox.save_preference(Some("finance"), 1).unwrap_err(),
+                HttpError::Blocked("configured origin does not match server origin".into()),
+                "{changed:?}"
+            );
+            assert_eq!(
+                inbox.post_state("n-1", "erpx-client-n-1").unwrap_err(),
+                HttpError::Blocked("configured origin does not match server origin".into()),
+                "{changed:?}"
+            );
+            assert!(seen.borrow().is_empty(), "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn matching_configured_origin_on_remote_base_posts() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap())
+            .with_origin("https://ACME.example.test:443/");
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+    }
+
+    #[test]
+    fn relative_base_with_configured_origin_posts() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("", "local", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap())
+            .with_origin("https://local.erpx.local/");
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].0.starts_with("/api/v1/holdings/local/workspace-preference"));
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://local.erpx.local"]
+        );
     }
 
     #[test]
@@ -4718,6 +4861,49 @@ mod tests {
     }
 
     #[test]
+    fn expired_session_refresh_load_more_and_preference_send_no_follow_up() {
+        for denied in [
+            TransportResponse {
+                status: 401,
+                body: r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#.to_owned(),
+            },
+            TransportResponse {
+                status: 403,
+                body: r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#.to_owned(),
+            },
+        ] {
+            let (seq, calls) = Seq::new(vec![
+                ok(HEALTH),
+                ok(CTX_A),
+                ok(HEALTH),
+                ok(PAGE_A),
+                ok(HEALTH),
+                denied,
+            ]);
+            let mut inbox = HttpInbox::new(
+                "https://acme.example.test",
+                "acme",
+                vec![("authorization".to_owned(), "Bearer stale".to_owned())],
+                seq,
+            );
+            inbox.bootstrap().unwrap().unwrap();
+            inbox.refresh().unwrap();
+            assert!(inbox.complete(1).is_err());
+            assert!(inbox.session_expired());
+            assert_eq!(calls.borrow().len(), 6);
+
+            let error = inbox.refresh().unwrap_err();
+            assert!(error.to_string().contains("session expired"), "{error}");
+            let error = inbox.load_more().unwrap_err();
+            assert!(error.to_string().contains("session expired"), "{error}");
+            let error = inbox.fetch_preference().unwrap_err();
+            assert!(error.to_string().contains("session expired"), "{error}");
+            assert_eq!(calls.borrow().len(), 6);
+            assert_eq!(*inbox.transport.posts.borrow(), 1);
+        }
+    }
+
+    #[test]
     fn invalid_or_timed_out_work_context_blocks_completion_without_posting() {
         let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
@@ -4936,6 +5122,77 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_expired_health_never_replays_and_new_intent_never_queues() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+            TransportResponse {
+                status: 401,
+                body: r#"{"error":{"code":"SESSION_REVOKED","message":"revoked"}}"#.to_owned(),
+            },
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("session expired"),
+            "{error}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert!(!inbox.items()[0].done);
+        assert!(inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+
+        let error = inbox.retry_pending(1).unwrap_err();
+        assert!(
+            error.to_string().contains("session expired"),
+            "{error}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert!(!inbox.items()[0].done);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            TransportResponse {
+                status: 403,
+                body: r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#.to_owned(),
+            },
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("session expired"), "{error}");
+        assert!(inbox.pending.is_empty());
+        assert!(!inbox.items()[0].done);
+        assert!(inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(calls.borrow().len(), 5);
+    }
+
+    #[test]
     fn valid_work_without_parseable_stamp_drops_held_context_and_rows() {
         let (seq, _calls) = Seq::new(vec![ok(HEALTH), ok(PAGE_A)]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
@@ -4990,6 +5247,76 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_after_session_expiry_reprobes_instead_of_returning_cached_work() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 401,
+                body: r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#.to_owned(),
+            },
+            ok(HEALTH),
+            ok(CTX_A),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert!(inbox.session_expired());
+        assert!(inbox.work_context().is_some_and(WorkContext::valid));
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let work = inbox.bootstrap().unwrap().unwrap();
+        assert!(work.valid());
+        assert_eq!(calls.borrow().len(), 8);
+        assert!(!inbox.session_expired());
+        assert_eq!(inbox.pending.len(), 1);
+    }
+
+    #[test]
+    fn principal_switch_same_stamp_drops_rows_and_pending_without_replay() {
+        const CTX_U1: &str = r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","userId":"us-1","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#;
+        const CTX_U2: &str = r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","userId":"us-2","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#;
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_U1),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        inbox
+            .transport
+            .queue
+            .borrow_mut()
+            .push_back(ok(CTX_U2));
+        let work = inbox.fetch_work_context().unwrap();
+        assert!(work.valid());
+        assert_eq!(work.user_id(), Some("us-2"));
+        assert!(inbox.items().is_empty());
+        assert!(inbox.pending.is_empty());
+        assert_eq!(calls.borrow().len(), 7);
+
+        assert_eq!(inbox.flush_pending(), Ok(()));
+        assert_eq!(calls.borrow().len(), 7);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+    }
+
+    #[test]
     fn offline_probe_failure_after_failed_refresh_still_captures_then_replays() {
         let rec = Rec::many(vec![
             Ok(ok(HEALTH)),
@@ -5030,6 +5357,48 @@ mod tests {
         assert!(calls[4].0.ends_with("/api/health"));
         assert!(calls[5].0.ends_with("/api/health"));
         assert!(calls[6].0.ends_with("/api/health"));
+        assert!(calls[7].0.ends_with("/inbox/notifications/n-a/state"));
+    }
+
+    #[test]
+    fn wrapped_offline_probe_failure_after_failed_refresh_still_captures_then_replays() {
+        let rec = Rec::many(vec![
+            Ok(ok(HEALTH)),
+            Ok(ok(CTX_A)),
+            Ok(ok(HEALTH)),
+            Ok(ok(PAGE_A)),
+            Err("connection refused".to_owned()),
+            Err("connection refused".to_owned()),
+            Ok(ok(HEALTH)),
+            Ok(ok(r#"{"data":{"id":"n-a","readAt":1710000200,"archivedAt":null}}"#)),
+        ]);
+        let calls = rec.calls.clone();
+        let mut http = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), rec);
+        http.bootstrap().unwrap().unwrap();
+        http.refresh().unwrap();
+        let mut inbox = Inbox::new(http);
+
+        let error = inbox.refresh().unwrap_err();
+        assert!(
+            error.contains("server unavailable: connection refused"),
+            "{error}"
+        );
+        assert_eq!(inbox.probe(), None);
+        assert!(inbox.pending_completions().is_empty());
+
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: server unavailable: connection refused".to_string())
+        );
+        assert_eq!(inbox.pending_completions(), vec![1]);
+        assert!(!inbox.items()[0].done);
+        assert_eq!(calls.borrow().len(), 6);
+
+        assert_eq!(inbox.flush_pending(), Ok(()));
+        assert!(inbox.pending_completions().is_empty());
+        assert!(inbox.items()[0].done);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 8);
         assert!(calls[7].0.ends_with("/inbox/notifications/n-a/state"));
     }
 

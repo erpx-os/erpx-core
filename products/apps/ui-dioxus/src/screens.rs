@@ -454,7 +454,7 @@ pub fn reply_escape_clears(reply_set: bool, submitting: bool, locked: bool) -> b
 }
 
 pub fn comment_draft(body: &str) -> Result<String, String> {
-    let text = body.trim();
+    let text = crate::compose::js_trim(body);
     if text.is_empty() {
         return Err("Write a comment first.".to_owned());
     }
@@ -1951,6 +1951,7 @@ pub fn PostComments(
     let mut want_pages = use_signal(|| 1usize);
     let mut shown = use_signal(|| None::<((String, String), CommentPage)>);
     let mut draft = use_signal(String::new);
+    crate::compose::track_draft(move || !draft.read().is_empty());
     let mut intent = use_signal(|| None::<CommentIntent>);
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(String::new);
@@ -2538,14 +2539,14 @@ pub fn notice_locked(
 }
 
 pub fn notice_draft(title: &str, body: &str) -> Result<(String, String), String> {
-    let title = title.trim();
+    let title = crate::compose::js_trim(title);
     if title.is_empty() {
         return Err("Write a notice title first.".to_owned());
     }
     if title.encode_utf16().count() > 160 {
         return Err("Keep notice titles under 160 characters.".to_owned());
     }
-    let body = body.trim();
+    let body = crate::compose::js_trim(body);
     if body.is_empty() {
         return Err("Write a notice body first.".to_owned());
     }
@@ -2628,6 +2629,7 @@ pub fn NoticeCompose(
 ) -> Element {
     let mut title = use_signal(String::new);
     let mut body = use_signal(String::new);
+    crate::compose::track_draft(move || !title.read().is_empty() || !body.read().is_empty());
     let mut intent = use_signal(|| None::<NoticeIntent>);
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(String::new);
@@ -2656,10 +2658,11 @@ pub fn NoticeCompose(
         key_stamp.set(current_stamp.clone());
     }
     let publish = use_resource(move || async move {
-        let p = live_port.read().clone();
-        match intent.read().clone() {
+        let p = live_port.peek().clone();
+        let request = intent.peek().clone();
+        match request {
             Some(want) => {
-                let held = held_key.read().clone();
+                let held = held_key.peek().clone();
                 p.publish_notice(
                     &want.title,
                     &want.body,
@@ -2731,22 +2734,25 @@ pub fn NoticeCompose(
             _ => None,
         };
         if browse_cleared(error.as_ref()) {
-            if !title.read().is_empty() {
+            if intent.peek().is_some() {
+                intent.set(None);
+            }
+            if !title.peek().is_empty() {
                 title.set(String::new());
             }
-            if !body.read().is_empty() {
+            if !body.peek().is_empty() {
                 body.set(String::new());
             }
-            if !held_key.read().is_empty() {
+            if !held_key.peek().is_empty() {
                 held_key.set(String::new());
             }
-            if !validation.read().is_empty() {
+            if !validation.peek().is_empty() {
                 validation.set(String::new());
             }
-            if !sent_notice.read().is_empty() {
+            if !sent_notice.peek().is_empty() {
                 sent_notice.set(String::new());
             }
-            if *latched.read() {
+            if *latched.peek() {
                 latched.set(false);
             }
         }
@@ -2754,7 +2760,7 @@ pub fn NoticeCompose(
     let got_publish = publish.read();
     let intent_now = intent.read().clone();
     let publish_error = match ((*got_publish).as_ref(), &intent_now) {
-        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        (Some(Err(error)), _) => Some(error.clone()),
         _ => None,
     };
     let denied = browse_cleared(publish_error.as_ref());
@@ -2841,28 +2847,9 @@ pub fn NoticeCompose(
     let retry_publish = {
         let do_publish = do_publish.clone();
         let locked_now = locked;
-        let has_intent = intent_now.is_some();
         Callback::new(move |_: ()| {
             if locked_now {
                 validation.set(String::new());
-                let mut next = publish;
-                next.restart();
-                return;
-            }
-            if has_intent && title.read().trim().is_empty() && body.read().trim().is_empty() {
-                if held_key.read().is_empty() {
-                    match erpx_client::new_intent_nonce() {
-                        Some(key) => held_key.set(key),
-                        None => {
-                            validation.set(
-                                "A secure sending key could not be created. Try again.".to_owned(),
-                            );
-                            return;
-                        }
-                    }
-                }
-                validation.set(String::new());
-                sent_notice.set(String::new());
                 let mut next = publish;
                 next.restart();
                 return;
@@ -3020,6 +3007,15 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let result = p.list_notices().await;
         (stamp, result)
     });
+    let mut shown_notices = use_signal(|| None::<(String, NoticePage)>);
+    use_effect(move || {
+        let got = list.read().clone();
+        if let Some((stamp, Ok(page))) = got {
+            if stamp == *key_stamp.read() {
+                shown_notices.set(Some((stamp, page)));
+            }
+        }
+    });
     let notice_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     let notice_stamp_key = notice_stamp.clone();
     let mut seen_notice_rev = use_signal(move || shared_notice_revision(&notice_stamp));
@@ -3049,6 +3045,7 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             return;
         }
         applied_stamp.set(current);
+        shown_notices.set(None);
         picked.set(None);
         query.set(String::new());
         let mut next = list;
@@ -3064,6 +3061,9 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             _ => None,
         };
         if list_cleared(error.as_ref()) {
+            if shown_notices.read().is_some() {
+                shown_notices.set(None);
+            }
             if picked.read().is_some() {
                 picked.set(None);
             }
@@ -3077,18 +3077,33 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         Some((stamp, result)) if *stamp == current_stamp => Some(result.clone()),
         _ => None,
     };
-    let (rows, list_error) = match view(list_fresh.as_ref()) {
-        View::Ready(page) => (notice_rows(page), None),
-        View::Fail(error) => (Vec::new(), Some(error.clone())),
-        View::Wait => (Vec::new(), None),
+    let list_error_now = match &list_fresh {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
     };
-    let waiting = list_fresh.is_none();
+    let shown_now = if list_cleared(list_error_now.as_ref()) {
+        None
+    } else {
+        shown_notices
+            .read()
+            .clone()
+            .and_then(|(stamp, page)| if stamp == current_stamp { Some(page) } else { None })
+    };
+    let (rows, list_error) = match &shown_now {
+        Some(page) => (notice_rows(page), list_error_now.clone()),
+        None => match view(list_fresh.as_ref()) {
+            View::Ready(page) => (notice_rows(page), None),
+            View::Fail(error) => (Vec::new(), Some(error.clone())),
+            View::Wait => (Vec::new(), None),
+        },
+    };
+    let waiting = shown_now.is_none() && list_fresh.is_none();
     let want = if list_cleared(list_error.as_ref()) {
         None
     } else {
         picked.read().clone()
     };
-    let ready = matches!(&list_fresh, Some(Ok(_)));
+    let ready = shown_now.is_some();
     let loaded_notices = rows.len();
     let query_text = query.read().clone();
     let hits = filter_rows(rows.clone(), &query_text);
@@ -3138,7 +3153,9 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             },
             style { "{CSS}" }
             {head("Notices", &holding_slug)}
-            { NoticeCompose(port.clone(), holding_slug.clone(), "list") }
+            if notice_compose_ready(shown_now.is_some(), list_error.as_ref()) {
+                { NoticeCompose(port.clone(), holding_slug.clone(), "list") }
+            }
             section { class: "app-card", aria_label: "Notices",
                 h2 { class: "app-h2", "Notices" }
                 if ready {
@@ -3933,6 +3950,10 @@ pub fn list_cleared(error: Option<&AppsError>) -> bool {
             AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::BroadcastScope(_)
         )
     )
+}
+
+pub fn notice_compose_ready(shown: bool, error: Option<&AppsError>) -> bool {
+    shown && !list_cleared(error)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4800,7 +4821,8 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
             match collect_values(&menu, &texts.read(), &flags.read()) {
                 Ok(values) => {
-                    if held_key.read().is_empty() {
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_menu_intent(want, &menu.id, menu.version, &values));
+                    if !same || held_key.read().is_empty() {
                         match erpx_client::new_intent_nonce() {
                             Some(key) => held_key.set(key),
                             None => {
@@ -5294,6 +5316,27 @@ mod menu_form_tests {
     }
 
     #[test]
+    fn notice_compose_waits_for_load_and_hides_when_denied() {
+        assert!(!notice_compose_ready(false, None));
+        assert!(!notice_compose_ready(false, Some(&AppsError::Unavailable("x".to_owned()))));
+        assert!(!notice_compose_ready(
+            true,
+            Some(&AppsError::Forbidden("x".to_owned()))
+        ));
+        assert!(!notice_compose_ready(
+            true,
+            Some(&AppsError::BroadcastScope("x".to_owned()))
+        ));
+        assert!(!notice_compose_ready(true, Some(&AppsError::Unauthorized)));
+        assert!(notice_compose_ready(true, None));
+        assert!(notice_compose_ready(
+            true,
+            Some(&AppsError::Unavailable("x".to_owned()))
+        ));
+        assert!(notice_compose_ready(true, Some(&AppsError::NotFound)));
+    }
+
+    #[test]
     fn stale_schema_completion_rejected_for_data_and_error() {
         let form = menu();
         let stamp = menu_stamp("acme", "actor-1\u{1f}company-1");
@@ -5462,6 +5505,38 @@ mod menu_form_tests {
         let mut changed = BTreeMap::new();
         changed.insert("note".to_owned(), Value::String("day".to_owned()));
         assert!(!same_menu_intent(&held, "shift-record", 2, &changed));
+    }
+
+    #[test]
+    fn denied_clear_changes_values_so_held_key_is_not_reused() {
+        let mut form = menu();
+        form.fields[0].required = false;
+        form.fields[4].required = false;
+        let mut texts: BTreeMap<String, String> = BTreeMap::new();
+        texts.insert("note".to_owned(), "night".to_owned());
+        texts.insert("starts_on".to_owned(), "2028-03-01".to_owned());
+        let held_values = build_values(&form, &texts, &BTreeMap::new()).expect("held values");
+        let held = MenuIntent {
+            menu_id: form.id.clone(),
+            version: form.version,
+            values: held_values.clone(),
+        };
+        let cleared = build_values(&form, &BTreeMap::new(), &BTreeMap::new())
+            .expect("cleared values");
+        assert!(!same_menu_intent(
+            &held,
+            &form.id,
+            form.version,
+            &cleared
+        ));
+        let rebuilt = build_values(&form, &texts, &BTreeMap::new()).expect("rebuilt values");
+        assert!(same_menu_intent(&held, &form.id, form.version, &rebuilt));
+        assert!(!held_uncertain(
+            Some(&held),
+            "key-00000001",
+            Some(&AppsError::Forbidden("denied".to_owned())),
+            latch_after(true, Some(&AppsError::Forbidden("denied".to_owned())), false)
+        ));
     }
 
     #[test]
@@ -5984,6 +6059,29 @@ mod comment_tests {
         assert_eq!(
             notice_error_field(&notice_draft("title", "").unwrap_err()),
             NoticeErrorField::Body
+        );
+    }
+
+    #[test]
+    fn notice_retry_on_cleared_fields_fails_draft_validation() {
+        assert_eq!(
+            notice_draft("", "").unwrap_err(),
+            "Write a notice title first."
+        );
+        assert_eq!(
+            notice_draft("  ", " \t").unwrap_err(),
+            "Write a notice title first."
+        );
+        assert_eq!(
+            notice_draft("Road closure", "").unwrap_err(),
+            "Write a notice body first."
+        );
+        assert_eq!(
+            notice_draft("Road closure", "Bridge closed.").unwrap(),
+            (
+                "Road closure".to_owned(),
+                "Bridge closed.".to_owned()
+            )
         );
     }
 }

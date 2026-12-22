@@ -313,6 +313,12 @@ struct Fake {
     hold_next_post: Arc<AtomicBool>,
     post_held: Arc<AtomicBool>,
     post_wake: Arc<Mutex<Option<Waker>>>,
+    alt_notices: Vec<Notice>,
+    notice_calls: Arc<Mutex<Vec<String>>>,
+    notice_publish_keys: Arc<Mutex<Vec<String>>>,
+    hold_next_notice: Arc<AtomicBool>,
+    notice_held: Arc<AtomicBool>,
+    notice_wake: Arc<Mutex<Option<Waker>>>,
 }
 
 impl Fake {
@@ -422,6 +428,12 @@ impl Fake {
             hold_next_post: Arc::new(AtomicBool::new(false)),
             post_held: Arc::new(AtomicBool::new(true)),
             post_wake: Arc::new(Mutex::new(None)),
+            alt_notices: Vec::new(),
+            notice_calls: Arc::new(Mutex::new(Vec::new())),
+            notice_publish_keys: Arc::new(Mutex::new(Vec::new())),
+            hold_next_notice: Arc::new(AtomicBool::new(false)),
+            notice_held: Arc::new(AtomicBool::new(true)),
+            notice_wake: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -848,10 +860,36 @@ impl AppsPort for Fake {
     }
 
     fn list_notices<'a>(&'a self) -> Fut<'a, NoticePage> {
-        let page = NoticePage {
-            items: self.notices.clone(),
+        let stamp = self.post_stamp.lock().unwrap().clone();
+        self.notice_calls.lock().unwrap().push(stamp.clone());
+        let is_new = stamp == "actor-new-511";
+        let items = if is_new && !self.alt_notices.is_empty() {
+            self.alt_notices.clone()
+        } else {
+            self.notices.clone()
         };
-        let fail = self.fail.clone();
+        let fail = if is_new { None } else { self.fail.clone() };
+        if self.hold_next_notice.swap(false, Ordering::SeqCst) {
+            let page = NoticePage { items };
+            let held = Arc::clone(&self.notice_held);
+            let wake = Arc::clone(&self.notice_wake);
+            return Box::pin(async move {
+                std::future::poll_fn(move |cx| {
+                    if held.load(Ordering::SeqCst) {
+                        *wake.lock().unwrap() = Some(cx.waker().clone());
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                })
+                .await;
+                match fail {
+                    Some(error) => Err(error),
+                    None => Ok(page),
+                }
+            });
+        }
+        let page = NoticePage { items };
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -1223,8 +1261,12 @@ impl AppsPort for Fake {
         _body: &'a str,
         _audience: NoticeAudience,
         _audience_id: &'a str,
-        _key: &'a str,
+        key: &'a str,
     ) -> Fut<'a, PostedNotice> {
+        self.notice_publish_keys
+            .lock()
+            .unwrap()
+            .push(key.to_owned());
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -2342,6 +2384,22 @@ fn notice_list_renders_rows() {
 }
 
 #[test]
+fn notice_list_denied_hides_rows_and_compose() {
+    let rendered = render(
+        notice_list_root,
+        props(
+            Fake::failing(AppsError::Forbidden("notice-denied-511".to_owned())),
+            "",
+        ),
+    );
+    assert_has(&rendered, "notice-denied-511");
+    assert_has(&rendered, "Try again");
+    assert_lacks(&rendered, "Road closure");
+    assert_lacks(&rendered, "Send a notice");
+    assert_lacks(&rendered, "Search notices");
+}
+
+#[test]
 fn notice_record_renders_detail() {
     let rendered = render(notice_record_root, props(Fake::sample(), "notice1"));
     assert_has(&rendered, "Apps · acme");
@@ -2484,6 +2542,26 @@ fn post_record_unavailable_shows_error_message() {
     );
     assert_has(&rendered, "down");
     assert_lacks(&rendered, "Hello holding");
+}
+
+#[test]
+fn post_record_forbidden_shows_denied_without_record_or_actions() {
+    let rendered = render(
+        post_record_root,
+        props(
+            Fake::failing(AppsError::Forbidden("post-denied-511".to_owned())),
+            "post1",
+        ),
+    );
+    assert_has(&rendered, "post-denied-511");
+    assert_has(&rendered, "Try again");
+    assert_lacks(&rendered, "Post not found");
+    assert_lacks(&rendered, "Hello holding");
+    assert_lacks(&rendered, "Shipped");
+    assert_lacks(&rendered, "Appreciated");
+    assert_lacks(&rendered, "Follow");
+    assert_lacks(&rendered, "First comment");
+    assert_lacks(&rendered, "Post comment");
 }
 
 #[test]
@@ -3251,6 +3329,30 @@ impl Live {
         live
     }
 
+    fn start_notice_list(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(notice_list_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_notice_compose(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(notice_compose_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
     fn settle(&mut self) {
         let mut empty = 0;
         for _ in 0..128 {
@@ -3454,4 +3556,83 @@ fn post_list_old_actor_inflight_error_never_presented_after_switch() {
     );
     switch_actor_and_release(&mut live, &stamp, &held, &wake, "old-session-failure-511");
     assert_new_actor_scope(&mut live, &calls);
+}
+
+#[test]
+fn notice_list_loading_and_stale_actor_switch_hide_compose_and_rows() {
+    let mut fake = Fake::sample();
+    fake.alt_notices = vec![Notice {
+        id: "notice-new-511".to_owned(),
+        title: "New scope notice".to_owned(),
+        body: "New scope body".to_owned(),
+        accepted: 1,
+        delivered: 1,
+        created_at: 40,
+    }];
+    *fake.post_stamp.lock().unwrap() = "actor-old-511".to_owned();
+    fake.hold_next_notice.store(true, Ordering::SeqCst);
+    let stamp = Arc::clone(&fake.post_stamp);
+    let calls = Arc::clone(&fake.notice_calls);
+    let held = Arc::clone(&fake.notice_held);
+    let wake = Arc::clone(&fake.notice_wake);
+    let mut live = Live::start_notice_list(fake);
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("Send a notice"));
+    assert!(!live.showing("Road closure"));
+    assert!(!live.showing("New scope notice"));
+    let before = calls.lock().unwrap().clone();
+    assert!(
+        !before.is_empty() && before.iter().all(|call| call == "actor-old-511"),
+        "{before:?}"
+    );
+    switch_actor_and_release(&mut live, &stamp, &held, &wake, "Road closure");
+    assert!(live.showing("New scope notice"));
+    assert!(!live.showing("Road closure"));
+    assert!(live.showing("Send a notice"));
+    assert!(live.showing("Showing 1 notice"));
+    let recorded = calls.lock().unwrap().clone();
+    assert!(recorded.len() >= 2, "{recorded:?}");
+    assert_eq!(recorded[0], "actor-old-511");
+    assert!(
+        recorded[1..].iter().all(|call| call == "actor-new-511"),
+        "{recorded:?}"
+    );
+}
+
+#[test]
+fn notice_retry_after_unknown_result_reuses_the_original_key() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let mut fake = Fake::failing(AppsError::Unavailable("connection lost".to_owned()));
+    fake.notice_publish_keys = Arc::clone(&keys);
+    let mut live = Live::start_notice_compose(fake);
+    live.type_in("app-notice-list-title", "Road closure");
+    live.type_in("app-notice-list-body", "Gate B closed");
+    live.click_button("Send notice");
+    assert!(live.showing("Result unknown"));
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    live.click_button("Try again");
+    let recorded = keys.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert!(!recorded[0].is_empty());
+    assert_eq!(recorded[0], recorded[1]);
+}
+
+#[test]
+fn notice_retry_after_denial_clear_revalidates_empty_fields() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let mut fake = Fake::failing(AppsError::Forbidden("notice-denied-511".to_owned()));
+    fake.notice_publish_keys = Arc::clone(&keys);
+    let mut live = Live::start_notice_compose(fake);
+    live.type_in("app-notice-list-title", "Road closure");
+    live.type_in("app-notice-list-body", "Gate B closed");
+    live.click_button("Send notice");
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(live.showing("notice-denied-511"));
+    assert!(!live.showing("Result unknown"));
+    assert_eq!(live.field_value("app-notice-list-title").as_deref(), Some(""));
+    assert_eq!(live.field_value("app-notice-list-body").as_deref(), Some(""));
+    live.click_button("Try again");
+    assert!(live.showing("Write a notice title first."));
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(!live.showing("Notice sent"));
 }

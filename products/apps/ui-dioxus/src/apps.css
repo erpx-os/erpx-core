@@ -57,5 +57,6 @@
 .app-compose-actions>p,.app-compose-actions .app-form-field,.app-compose-actions .app-signin,.app-compose-actions .app-load-error{flex:1 1 100%;min-width:0}
 .app-row-card{min-width:0;overflow-wrap:anywhere}
 .app-h3{margin:0 0 8px;overflow-wrap:anywhere}
+.app-row,.app-btn,.app-tag{box-sizing:border-box}
 @media (max-width:480px){.app-root{padding:16px 12px 40px}.app-card{padding:12px}.app-row{gap:12px}.app-field{gap:8px}.app-comment-row .app-reply-btn{flex:1 1 140px}}
 @media (prefers-reduced-motion:reduce){.app-root,.app-root *,.app-card,.app-card *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

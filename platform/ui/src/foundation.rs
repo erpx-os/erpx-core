@@ -20531,7 +20531,17 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
             }
             match now {
                 AppsScreen::Home => rsx! {
-                    ApsAppsHomeView { port: AppsPort(live.clone()), slug: slug.clone() }
+                    div { class: "fx-apps-overview", style: "display:grid;grid-template-columns:minmax(0,1fr);gap:1rem",
+                        section { aria_label: "Apps overview",
+                            ApsAppsHomeView { port: AppsPort(live.clone()), slug: slug.clone() }
+                        }
+                        section { aria_label: "Latest posts",
+                            ApsPostListView { port: AppsPort(live.clone()), slug: slug.clone() }
+                        }
+                        section { aria_label: "Latest notices",
+                            ApsNoticeListView { port: AppsPort(live.clone()), slug: slug.clone() }
+                        }
+                    }
                 },
                 AppsScreen::Posts => rsx! {
                     ApsPostListView { port: AppsPort(live.clone()), slug: slug.clone() }
@@ -22363,6 +22373,24 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     screen_with(state, url_search())
 }
 
+type PendingSwitch = Signal<Option<(String, Box<dyn FnMut()>)>>;
+
+fn guarded_switch(
+    dirty: Signal<usize>,
+    mut pending: PendingSwitch,
+    scope: String,
+    mut switch: impl FnMut() + Clone + 'static,
+) -> impl FnMut(MouseEvent) {
+    move |_| {
+        if *dirty.peek() == 0 {
+            switch();
+        } else {
+            pending.set(Some((scope.clone(), Box::new(switch.clone()))));
+            focus_id("fx-keep-editing");
+        }
+    }
+}
+
 fn screen_with<P: erpx_client::InboxPort + 'static>(
     state: Signal<(
         erpx_client::Inbox<P>,
@@ -22413,6 +22441,13 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .map(|saved| saved.revision())
         .unwrap_or(0);
     let mut area = use_signal(|| initial_area.clone().or_else(|| land.clone()));
+    let dirty = use_signal(|| 0usize);
+    use_context_provider(move || erpx_apps_product_ui::compose::DraftCount(dirty));
+    let mut pending_switch: PendingSwitch = use_signal(|| None);
+    let mut discard_version = use_signal(|| 0usize);
+    let version = *discard_version.read();
+
+
     let mut draft = use_signal(|| land.clone());
     let mut draft_origin = use_signal(|| land.clone());
     let mut draft_base = use_signal(|| land_rev);
@@ -23072,6 +23107,13 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let service_on = service_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let service = service_port.read().clone();
     let apps_on = apps_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
+    let switch_scope = format!("{ports_now}|{mount_stamp}");
+    let confirming = apps_on && !expired && *dirty.read() != 0
+        && pending_switch.read().as_ref().is_some_and(|(scope, _)| scope == &switch_scope);
+    if !confirming && pending_switch.peek().is_some() {
+        pending_switch.set(None);
+    }
+
     let apps = apps_port.read().clone();
     let role = role_port.read().clone();
     let choice = choice_port.read().clone();
@@ -23204,10 +23246,35 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             class: "fx-root",
             onkeydown: move |evt| {
                 if evt.key() == Key::Named(NamedKey::Escape) {
-                    close_drawer(drawer_open);
+                    if pending_switch.peek().is_some() {
+                        pending_switch.set(None);
+                    } else {
+                        close_drawer(drawer_open);
+                    }
                 }
             },
             style { "{CSS}" }
+            if confirming {
+                div { class: "fx-signin", role: "alertdialog", aria_label: "Discard changes?",
+                    style: "position:fixed;inset:0;margin:auto;z-index:9999;width:min(92vw,26rem);height:fit-content;padding:1.5rem;background:Canvas;color:CanvasText;box-shadow:0 0 0 100vmax #0007",
+                    p { class: "fx-h2", "Discard changes?" }
+                    p { "Switching products will clear all unsaved Apps drafts in this window." }
+                    div { class: "fx-actions",
+                        button { id: "fx-keep-editing", class: "fx-btn", autofocus: true,
+                            onclick: move |_| pending_switch.set(None), "Keep editing"
+                        }
+                        button { class: "fx-btn fx-btn-ghost",
+                            onclick: move |_| {
+                                let action = pending_switch.write().take();
+                                if let Some((_, mut switch)) = action {
+                                    discard_version += 1;
+                                    switch();
+                                }
+                            }, "Discard draft"
+                        }
+                    }
+                }
+            }
             header { class: "fx-hero",
                 Aurora {}
                 div { class: "fx-hero-inner",
@@ -23247,11 +23314,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         aria_pressed: if area_now.is_none() { "true" } else { "false" },
                         aria_label: "Open area: All tasks",
                         onfocus: move |_| ctx_focus.set(0),
-                        onclick: move |_| {
+                        onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                             cancel_link(want, link_pages, link_stamp);
                             area.set(None);
                             focus_id(TASKS_ID);
-                        },
+                        }),
                         span { class: "fx-tile-label", "All tasks" }
                         if let Some(label) = &workspace {
                             span { class: "fx-tile-caption", "{label}" }
@@ -23266,7 +23333,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             aria_pressed: if area_now.as_deref() == Some(item.term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {item.label}",
                             onfocus: move |_| ctx_focus.set(i + 1),
-                            onclick: move |_| {
+                            onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                 cancel_link(want, link_pages, link_stamp);
                                 refresh_context_task(state, selected, error, notice, gone, rows_stamp);
                                 projects_port.set(live_projects_port(
@@ -23284,7 +23351,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(item.term.clone()));
                                 focus_id(TASKS_ID);
-                            },
+                            }),
                             span { class: "fx-tile-label", "{item.label}" }
                             span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                         }
@@ -23336,11 +23403,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     class: if *filter.read() == Filter::All { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::All { "true" } else { "false" },
                     onfocus: move |_| sum_focus.set(2),
-                    onclick: move |_| {
+                    onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                         cancel_link(want, link_pages, link_stamp);
                         filter.set(Filter::All);
                         area.set(None);
-                    },
+                    }),
                     span { class: "fx-tile-label", "All tasks" }
                     span { class: "fx-tile-value", "{total}" }
                     span { class: "fx-tile-caption", "{all_caption}" }
@@ -23366,11 +23433,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     div { class: "fx-actions",
                         button {
                             class: "fx-btn fx-btn-ghost",
-                            onclick: move |_| {
+                            onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                 area.set(None);
                                 gone.set(None);
                                 focus_id(TASKS_ID);
-                            },
+                            }),
                             "View all tasks"
                         }
                         if let Some(start) = start_term.clone() {
@@ -23378,11 +23445,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 button {
                                     class: "fx-btn fx-btn-ghost",
                                     aria_label: "Open start page: {label}",
-                                    onclick: move |_| {
+                                    onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                         area.set(Some(start.clone()));
                                         gone.set(None);
                                         focus_id(TASKS_ID);
-                                    },
+                                    }),
                                     "Go to {label}"
                                 }
                             }
@@ -23409,7 +23476,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
                             onfocus: move |_| area_focus.set(i),
-                            onclick: move |_| {
+                            onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                 cancel_link(want, link_pages, link_stamp);
                                 refresh_context_task(state, selected, error, notice, gone, rows_stamp);
                                 projects_port.set(live_projects_port(
@@ -23427,7 +23494,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_id(TASKS_ID);
-                            },
+                            }),
                             span { class: "fx-tile-label", "{label}" }
                             span { class: "fx-tile-value", "{count}" }
                             span { class: "fx-tile-caption", "{caption}" }
@@ -23456,7 +23523,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
                             onfocus: move |_| sec_focus.set(i),
-                            onclick: move |_| {
+                            onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                 cancel_link(want, link_pages, link_stamp);
                                 refresh_context_task(state, selected, error, notice, gone, rows_stamp);
                                 projects_port.set(live_projects_port(
@@ -23474,7 +23541,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_id(TASKS_ID);
-                            },
+                            }),
                             span { class: "fx-tile-label", "{label}" }
                             span { class: "fx-tile-caption", "{caption}" }
                             span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
@@ -23636,7 +23703,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 if apps_on {
-                    div { key: "apps-{mount_stamp}",
+                    div { key: "apps-{mount_stamp}-{version}",
                         AppsPanel { port: apps.clone(), slug: panel_slug.clone(), role: role.clone(), choice: choice.clone() }
                     }
                 }
@@ -23707,13 +23774,13 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             p { class: "fx-muted", "{TASK_GONE_TEXT}" }
                             button {
                                 class: "fx-btn fx-btn-ghost",
-                                onclick: move |_| {
+                                onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                     filter.set(Filter::All);
                                     query.set(String::new());
                                     pending.set(None);
                                     area.set(None);
                                     gone.set(None);
-                                },
+                                }),
                                 "View all tasks"
                             }
                         }
@@ -29410,6 +29477,7 @@ mod tests {
                     status: 401,
                     body: r#"{"error":{"code":"SESSION_EXPIRED","message":"sign in"}}"#.to_owned(),
                 }),
+                ok(CONTEXT_OK),
                 ok(PAGE),
             ],
             vec![],
@@ -29422,14 +29490,20 @@ mod tests {
 
         let stale = wire_rows(&inbox, &[]);
         assert_eq!(ids(&stale), vec![1, 2]);
-        assert_eq!(link(&stale, Some("n-2"), true, false, false), Link::Wait);
+        assert_eq!(link(&stale, Some("n-2"), inbox.session_expired(), false, false), Link::Wait);
         assert_eq!(
             task_param(&stale, None, Some("n-2")),
             Some("n-2".to_owned())
         );
 
+        assert!(inbox.refresh().is_err());
+        assert!(inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+        assert!(inbox.complete(1).unwrap_err().contains("session expired"));
+        assert!(inbox.fetch_work_context().unwrap().unwrap().valid());
         assert_eq!(inbox.refresh(), Ok(()));
         assert!(!inbox.session_expired());
+        assert!(inbox.writes_allowed());
 
         let restored = wire_rows(&inbox, &[]);
         assert_eq!(
@@ -30383,8 +30457,19 @@ mod tests {
 
     #[test]
     fn two_windows_bootstrap_with_their_own_selector_and_stamps() {
+        check_window_pair("acme", "ho-1", "payroll_approver");
+    }
+
+    #[test]
+    fn apps_separate_holding_and_role_despite_crossed_company_cookies() {
+        check_window_pair("northstar", "ho-2", "finance_manager");
+    }
+
+    fn check_window_pair(holding: &str, holding_id: &str, role: &str) {
         let context_a = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
         let context_b = context_a
+            .replace("ho-1", holding_id)
+            .replace("payroll_approver", role)
             .replace("co-acme", "co-beacon")
             .replace("\"acme\"", "\"beacon\"")
             .replace("as-7", "as-9")
@@ -30403,8 +30488,8 @@ mod tests {
         let mock_b = Mock::new(vec![ok(&context_b), ok(PAGE)], vec![]);
         let headers_b = mock_b.headers.clone();
         let mut window_b = erpx_client::HttpInbox::new(
-            "https://acme.example.test",
-            "acme",
+            &format!("https://{holding}.example.test"),
+            holding,
             vec![("cookie".to_owned(), "erpx_company_h001=co-acme".to_owned())],
             mock_b,
         )
@@ -30417,6 +30502,8 @@ mod tests {
         window_a.refresh().unwrap();
 
         assert_eq!(stamp_of(window_b.work_context()), stamp_b);
+        assert_eq!(window_a.work_context().unwrap().role(), Some("payroll_approver"));
+        assert_eq!(window_b.work_context().unwrap().role(), Some(role));
         let sent_a = headers_a.lock().expect("headers");
         assert_eq!(
             sent_a[0]

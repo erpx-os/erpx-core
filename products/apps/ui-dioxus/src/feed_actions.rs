@@ -61,14 +61,14 @@ pub fn revision_row(revision: &PostRevision) -> Row {
 }
 
 pub fn story_draft(title: &str, body: &str) -> Result<(String, String), String> {
-    let title = title.trim();
+    let title = crate::compose::js_trim(title);
     if title.is_empty() {
         return Err("Give the story a title first.".to_owned());
     }
     if title.chars().count() > 80 {
         return Err("Keep story titles under 80 characters.".to_owned());
     }
-    let body = body.trim();
+    let body = crate::compose::js_trim(body);
     if body.is_empty() {
         return Err("Write the story first.".to_owned());
     }
@@ -79,7 +79,7 @@ pub fn story_draft(title: &str, body: &str) -> Result<(String, String), String> 
 }
 
 pub fn report_draft(reason: &str) -> Result<String, String> {
-    let reason = reason.trim();
+    let reason = crate::compose::js_trim(reason);
     if reason.is_empty() {
         return Err("Say why you are reporting this post.".to_owned());
     }
@@ -90,7 +90,7 @@ pub fn report_draft(reason: &str) -> Result<String, String> {
 }
 
 pub fn post_record_draft(body: &str) -> Result<String, String> {
-    let text = body.trim();
+    let text = crate::compose::js_trim(body);
     if text.is_empty() {
         return Err("Write the edited post first.".to_owned());
     }
@@ -101,7 +101,7 @@ pub fn post_record_draft(body: &str) -> Result<String, String> {
 }
 
 pub fn comment_record_draft(body: &str) -> Result<String, String> {
-    let text = body.trim();
+    let text = crate::compose::js_trim(body);
     if text.is_empty() {
         return Err("Write the edited comment first.".to_owned());
     }
@@ -112,7 +112,7 @@ pub fn comment_record_draft(body: &str) -> Result<String, String> {
 }
 
 pub fn tag_draft(tag: &str) -> Result<String, String> {
-    let value = tag.trim().to_ascii_lowercase();
+    let value = crate::compose::js_trim(tag).to_ascii_lowercase();
     let bytes = value.as_bytes();
     let valid = !bytes.is_empty()
         && bytes.len() <= 40

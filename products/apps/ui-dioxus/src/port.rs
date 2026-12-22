@@ -2287,10 +2287,10 @@ fn story_of(row: &Value) -> Option<Story> {
         || author_name.trim().is_empty()
         || author_name.chars().count() > 180
         || author_name.chars().any(char::is_control)
-        || title.trim().is_empty()
+        || js_trim(&title).is_empty()
         || title.chars().count() > 80
         || title.chars().any(char::is_control)
-        || body.trim().is_empty()
+        || js_trim(&body).is_empty()
         || body.chars().count() > 500
         || !matches!(theme.as_str(), "sage" | "sunset" | "sky" | "plum")
         || !matches!(audience.as_str(), "Branch" | "Holding")
@@ -2394,8 +2394,27 @@ fn feed_version_of(expected_version: i64) -> Result<i64, AppsError> {
     Ok(expected_version)
 }
 
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\u{0009}'..='\u{000d}'
+                | '\u{0020}'
+                | '\u{00a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    })
+}
+
 fn feed_tag_of(tag: &str) -> Result<String, AppsError> {
-    let value = tag.trim().to_ascii_lowercase();
+    let value = js_trim(tag).to_ascii_lowercase();
     let bytes = value.as_bytes();
     let valid = !bytes.is_empty()
         && bytes.len() <= 40
@@ -2995,15 +3014,37 @@ fn notification_cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
     Ok(next_cursor)
 }
 
-fn notification_state_of(row: &Value, id: &str) -> Option<NotificationStateReceipt> {
+fn notification_state_of(
+    row: &Value,
+    id: &str,
+    read: Option<bool>,
+    archived: Option<bool>,
+) -> Option<NotificationStateReceipt> {
     let got = row.get("id")?.as_str()?;
     if got != id || !bounded_text(got, 180) {
         return None;
     }
+    if row.get("readAt").is_none() || row.get("archivedAt").is_none() {
+        return None;
+    }
+    let read_at = opt_ts_of(row, "readAt")?;
+    let archived_at = opt_ts_of(row, "archivedAt")?;
+    if read == Some(true) && read_at.is_none() {
+        return None;
+    }
+    if read == Some(false) && read_at.is_some() {
+        return None;
+    }
+    if archived == Some(true) && archived_at.is_none() {
+        return None;
+    }
+    if archived == Some(false) && archived_at.is_some() {
+        return None;
+    }
     Some(NotificationStateReceipt {
         id: got.to_owned(),
-        read_at: opt_ts_of(row, "readAt")?,
-        archived_at: opt_ts_of(row, "archivedAt")?,
+        read_at,
+        archived_at,
     })
 }
 
@@ -4455,7 +4496,12 @@ fn cal_event_of(row: &Value, want_kind: &str, want_source: &str) -> Option<CalEv
     }
     let title = cal_text_of(row, "title", 500)?;
     let version = req_int(row, "version")?;
-    if version < 1 || version > CAL_MAX_VERSION {
+    let redacted = cal_opt_bool(row, "redacted")?.unwrap_or(false);
+    let permitted_actions = cal_strings_of(row, "permittedActions", 20, 80)?;
+    if version < 0
+        || version > CAL_MAX_VERSION
+        || (version == 0 && (!redacted || !permitted_actions.is_empty()))
+    {
         return None;
     }
     let status = cal_text_of(row, "status", 80)?;
@@ -4541,11 +4587,11 @@ fn cal_event_of(row: &Value, want_kind: &str, want_source: &str) -> Option<CalEv
         owner: cal_opt_text(row, "owner", 180)?,
         status,
         version,
-        permitted_actions: cal_strings_of(row, "permittedActions", 20, 80)?,
+        permitted_actions,
         href: cal_opt_text(row, "href", 500)?,
         warnings,
         history,
-        redacted: cal_opt_bool(row, "redacted")?.unwrap_or(false),
+        redacted,
         occurrence_id: cal_opt_text(row, "occurrenceId", 180)?,
         series_id: cal_opt_text(row, "seriesId", 180)?,
         my_response,
@@ -5341,7 +5387,7 @@ impl<T: Transport + Send + Sync> HttpAppsPort<T> {
     ) -> Fut<'a, PostedComment> {
         Box::pin(async move {
             self.check_record(post_id, "post id is required")?;
-            let text = body.trim();
+            let text = js_trim(body);
             if text.is_empty() {
                 return Err(AppsError::Invalid("comment text is required".into()));
             }
@@ -5570,7 +5616,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if self.slug.is_empty() {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
-            let text = body.trim();
+            let text = js_trim(body);
             if text.is_empty() {
                 return Err(AppsError::Invalid("post text is required".into()));
             }
@@ -5584,8 +5630,25 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 serde_json::json!({ "body": text, "audience": audience.as_str() }).to_string();
             let reply = self.post_inner("/feed", &sent, idempotency_key, true)?;
             let data = data_of(&reply.body)?;
-            posted_post_of(&data)
-                .ok_or_else(|| AppsError::Unavailable("malformed post receipt".into()))
+            let receipt = posted_post_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed post receipt".into()))?;
+            let suffix = format!("/posts/{}", escape(&receipt.id));
+            let saved = match self.get_opt(&suffix, &["POST_NOT_FOUND"]) {
+                Err(_) => false,
+                Ok(None) => false,
+                Ok(Some(reply)) => data_of(&reply.body)
+                    .ok()
+                    .and_then(|data| post_detail_of(&data))
+                    .is_some_and(|post| post.id == receipt.id && post.body == text),
+            };
+            if saved {
+                Ok(receipt)
+            } else {
+                Err(AppsError::Unavailable(
+                    "saved post could not be verified; try again with the same reference"
+                        .into(),
+                ))
+            }
         })
     }
 
@@ -5599,7 +5662,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if self.slug.is_empty() {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
-            let text = body.trim();
+            let text = js_trim(body);
             if text.is_empty() {
                 return Err(AppsError::Invalid("post text is required".into()));
             }
@@ -5632,7 +5695,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
             let expected_version = feed_version_of(expected_version)?;
-            let text = body.trim();
+            let text = js_trim(body);
             if text.is_empty() {
                 return Err(AppsError::Invalid("post text is required".into()));
             }
@@ -5741,14 +5804,14 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if self.slug.is_empty() {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
-            let title = title.trim();
+            let title = js_trim(title);
             if title.is_empty() {
                 return Err(AppsError::Invalid("story title is required".into()));
             }
             if title.chars().count() > 80 {
                 return Err(AppsError::Invalid("story title is too long".into()));
             }
-            let body = body.trim();
+            let body = js_trim(body);
             if body.is_empty() {
                 return Err(AppsError::Invalid("story text is required".into()));
             }
@@ -5829,7 +5892,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
             let expected_version = feed_version_of(expected_version)?;
-            let text = body.trim();
+            let text = js_trim(body);
             if text.is_empty() {
                 return Err(AppsError::Invalid("post text is required".into()));
             }
@@ -5908,7 +5971,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if self.slug.is_empty() {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
-            let text = body.trim();
+            let text = js_trim(body);
             if text.is_empty() {
                 return Err(AppsError::Invalid("comment text is required".into()));
             }
@@ -5978,7 +6041,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if self.slug.is_empty() {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
-            let reason = reason.trim();
+            let reason = js_trim(reason);
             if reason.is_empty() {
                 return Err(AppsError::Invalid("report reason is required".into()));
             }
@@ -6208,7 +6271,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             let suffix = format!("/inbox/notifications/{}/state", escape(id));
             let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
             let data = data_of(&reply.body)?;
-            notification_state_of(&data, id)
+            notification_state_of(&data, id, read, archived)
                 .ok_or_else(|| AppsError::Unavailable("malformed notification receipt".into()))
         })
     }
@@ -8604,10 +8667,16 @@ mod menu_tests {
 
     #[test]
     fn publish_post_posts_feed_body_audience_key_origin_and_checks_receipt() {
-        let stub = Stub::new(vec![reply(
-            200,
-            r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
-        )]);
+        let stub = Stub::new(vec![
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+            ),
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"Hello holding","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
+            ),
+        ]);
         let calls = stub.calls.clone();
         let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
         let done =
@@ -8617,7 +8686,12 @@ mod menu_tests {
         assert_eq!(done.version, 1);
         assert_eq!(done.status, "published");
         let logged = calls.lock().expect("calls lock");
-        assert_eq!(logged.len(), 1);
+        assert_eq!(logged.len(), 2);
+        assert_eq!(logged[1].0, "GET");
+        assert_eq!(
+            logged[1].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post-1"
+        );
         assert_eq!(logged[0].0, "POST");
         assert_eq!(
             logged[0].1,
@@ -8662,6 +8736,62 @@ mod menu_tests {
     }
 
     #[test]
+    fn p05_exit_next_map_publish_post_js_trim_matches_server() {
+        assert_eq!(js_trim("\u{feff} a\u{feff}b \u{feff}"), "a\u{feff}b");
+        assert_eq!(js_trim("\u{85}hi\u{85}"), "\u{85}hi\u{85}");
+        assert_eq!(js_trim("\u{feff}\u{2003}"), "");
+        let saved = "a\u{feff}b";
+        let detail = format!(
+            r#"{{"data":{{"id":"post-1","kind":"post","author_name":"Ada","body":"{saved}","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}}}"#
+        );
+        let stub = Stub::new(vec![
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+            ),
+            reply(200, &detail),
+        ]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert!(
+            run(port.publish_post(
+                "\u{feff} a\u{feff}b \u{feff}",
+                PostAudience::Holding,
+                "key-00000001",
+            ))
+            .is_ok()
+        );
+        let logged = calls.lock().expect("calls lock");
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["body"], saved);
+        drop(logged);
+        let blank_stub = Stub::new(vec![]);
+        let blank_calls = blank_stub.calls.clone();
+        let blank_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], blank_stub);
+        assert_eq!(
+            run(blank_port.publish_post(
+                "\u{feff}\u{2003}",
+                PostAudience::Holding,
+                "key-00000001",
+            )),
+            Err(AppsError::Invalid("post text is required".into()))
+        );
+        assert_eq!(blank_calls.lock().expect("calls lock").len(), 0);
+        let nel_stub = Stub::new(vec![reply(
+            201,
+            r#"{"data":{"id":"comment-key-00000001","version":1,"status":"published"}}"#,
+        )]);
+        let nel_calls = nel_stub.calls.clone();
+        let nel_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], nel_stub);
+        assert!(
+            run(nel_port.publish_comment("post-1", "\u{85}hi\u{85}", "key-00000001")).is_ok()
+        );
+        let nel_logged = nel_calls.lock().expect("calls lock");
+        let nel_body: Value = serde_json::from_str(&nel_logged[0].3).expect("json body");
+        assert_eq!(nel_body["body"], "\u{85}hi\u{85}");
+    }
+
+    #[test]
     fn text_and_key_bounds_count_unicode_scalars() {
         assert!(bounded_text(&"\u{390}".repeat(120), 120));
         assert!(!bounded_text(&"\u{390}".repeat(121), 120));
@@ -8677,20 +8807,26 @@ mod menu_tests {
 
     #[test]
     fn publish_post_counts_unicode_scalars() {
-        let stub = Stub::new(vec![reply(
-            201,
-            r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
-        )]);
+        let thai = "\u{390}".repeat(3000);
+        let detail = format!(
+            r#"{{"data":{{"id":"post-1","kind":"post","author_name":"Ada","body":"{thai}","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}}}"#
+        );
+        let stub = Stub::new(vec![
+            reply(
+                201,
+                r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+            ),
+            reply(200, &detail),
+        ]);
         let calls = stub.calls.clone();
         let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
-        let thai = "\u{390}".repeat(3000);
         assert!(run(port.publish_post(&thai, PostAudience::Holding, "key-00000001")).is_ok());
         let emoji = "\u{1f600}".repeat(3001);
         assert_eq!(
             run(port.publish_post(&emoji, PostAudience::Holding, "key-00000001")),
             Err(AppsError::Invalid("post text is too long".into()))
         );
-        assert_eq!(calls.lock().expect("calls lock").len(), 1);
+        assert_eq!(calls.lock().expect("calls lock").len(), 2);
     }
 
     #[test]
@@ -8809,6 +8945,50 @@ mod menu_tests {
             run(port.publish_post("Hello", PostAudience::Branch, "key-00000001")),
             Err(AppsError::Unavailable("malformed post receipt".into()))
         );
+    }
+
+    #[test]
+    fn p05_exit_next_map_publish_post_failed_readback_is_unknown_outcome() {
+        let ack = || {
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+            )
+        };
+        for second in [
+            reply(500, r#"{"error":{"code":"INTERNAL","message":"down"}}"#),
+            reply(
+                404,
+                r#"{"error":{"code":"POST_NOT_FOUND","message":"gone"}}"#,
+            ),
+            reply(
+                403,
+                r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"denied"}}"#,
+            ),
+            reply(
+                200,
+                r#"{"data":{"id":"post-1","kind":"post","author_name":"Ada","body":"Other post","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
+            ),
+            reply(
+                200,
+                r#"{"data":{"id":"post-2","kind":"post","author_name":"Ada","body":"Hello","audienceLabel":"Everyone in the company","commentCount":0,"appreciationCount":0,"appreciated":false,"followed":false,"created_at":10}}"#,
+            ),
+        ] {
+            let stub = Stub::new(vec![ack(), second]);
+            let calls = stub.calls.clone();
+            let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+            assert_eq!(
+                run(port.publish_post("Hello", PostAudience::Holding, "key-00000001")),
+                Err(AppsError::Unavailable(
+                    "saved post could not be verified; try again with the same reference"
+                        .into()
+                ))
+            );
+            let logged = calls.lock().expect("calls lock");
+            assert_eq!(logged.len(), 2);
+            assert_eq!(logged[0].0, "POST");
+            assert_eq!(logged[1].0, "GET");
+        }
     }
 
     #[test]
@@ -10085,6 +10265,38 @@ mod menu_tests {
             ))
         );
 
+        for (read, archived, body) in [
+            (
+                Some(true),
+                None,
+                r#"{"data":{"id":"n1","readAt":null,"archivedAt":null}}"#,
+            ),
+            (
+                Some(true),
+                None,
+                r#"{"data":{"id":"n1","archivedAt":null}}"#,
+            ),
+            (
+                Some(false),
+                None,
+                r#"{"data":{"id":"n1","readAt":111,"archivedAt":null}}"#,
+            ),
+            (
+                None,
+                Some(true),
+                r#"{"data":{"id":"n1","readAt":111,"archivedAt":null}}"#,
+            ),
+        ] {
+            let stub = Stub::new(vec![reply(200, body)]);
+            let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+            assert_eq!(
+                run(port.set_notification_state("n1", read, archived, "key-00000001")),
+                Err(AppsError::Unavailable(
+                    "malformed notification receipt".into()
+                ))
+            );
+        }
+
         let forbidden = Stub::new(vec![reply(
             403,
             r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your role cannot change this notification."}}"#,
@@ -10803,6 +11015,36 @@ mod handbook_tests {
                 "body: {body}"
             );
         }
+    }
+
+    #[test]
+    fn list_appointments_accepts_redacted_zero_version_busy_rows() {
+        let mut redacted = APPT_ITEM
+            .replace("\"version\":3", "\"version\":0")
+            .replace(
+                "\"permittedActions\":[\"appointment.reschedule\",\"appointment.status\",\"appointment.respond\",\"appointment.reminder.set\"]",
+                "\"permittedActions\":[]",
+            );
+        redacted.pop();
+        redacted.push_str(",\"redacted\":true}");
+        let stub = Stub::new(vec![reply(200, &cal_page_body(&redacted))]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let page = run(port.list_appointments(&CalQuery::default())).expect("redacted page");
+        assert_eq!(page.items.len(), 1);
+        assert!(page.items[0].redacted);
+        assert_eq!(page.items[0].version, 0);
+        assert!(page.items[0].permitted_actions.is_empty());
+
+        let acted = redacted.replace(
+            "\"permittedActions\":[]",
+            "\"permittedActions\":[\"appointment.save\"]",
+        );
+        let stub = Stub::new(vec![reply(200, &cal_page_body(&acted))]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert!(matches!(
+            run(port.list_appointments(&CalQuery::default())),
+            Err(AppsError::Unavailable(_))
+        ));
     }
 
     #[test]
