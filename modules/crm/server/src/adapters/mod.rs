@@ -52,5 +52,6 @@ pub mod sales_projection_http;
 pub mod sales_projection_postgres;
 pub mod sales_report;
 pub mod sales_report_http;
+pub(crate) mod vip_reward;
 pub mod workspace_detail;
 pub mod workspace_detail_http;

@@ -13,4 +13,5 @@ pub mod leads_native;
 pub mod native_command;
 pub mod pipeline;
 pub mod sales_projection;
+pub(crate) mod vip_reward;
 pub mod workspace_detail;

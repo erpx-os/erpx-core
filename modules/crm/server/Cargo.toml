@@ -89,6 +89,10 @@ path = "../../../tests/unit/crm/rust-crm-pipeline-entitlement.test.rs"
 name = "crm_pipeline_postgres"
 path = "../../../tests/integration/crm/rust-crm-pipeline-postgres.test.rs"
 
+[[test]]
+name = "vip_reward_postgres"
+path = "../../../tests/integration/crm/rust-vip-reward-postgres.test.rs"
+
 [lints]
 workspace = true
 

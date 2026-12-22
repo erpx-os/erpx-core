@@ -37,4 +37,8 @@ pub mod record_source_scope;
 pub mod sales_projection;
 pub mod sales_report;
 pub mod sales_report_http;
+pub mod vip_reward {
+    pub use crate::domain::vip_reward::{RewardGrant, RewardError};
+    pub use crate::application::vip_reward::*;
+}
 pub mod workspace_detail;

@@ -16,4 +16,5 @@ pub mod native_command;
 pub mod pipeline;
 pub mod sales_projection;
 pub mod sales_report;
+pub(crate) mod vip_reward;
 pub mod workspace_detail;
