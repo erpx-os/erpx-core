@@ -94,6 +94,47 @@ fn preserved_collision() -> BusinessError {
     )
 }
 
+fn preserved_tagged(extension: &str, value: &Value) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "extension_field".to_owned(),
+        Value::String(extension.to_owned()),
+    );
+    object.insert("value".to_owned(), value.clone());
+    Value::Object(object)
+}
+
+fn preserved_binding(value: &Value) -> Option<(&str, &Value)> {
+    let object = value.as_object()?;
+    if object.len() != 2 {
+        return None;
+    }
+    Some((
+        object.get("extension_field")?.as_str()?,
+        object.get("value")?,
+    ))
+}
+
+fn reserved_identity(name: &str) -> bool {
+    matches!(
+        name,
+        "id" | "company_id" | "menu_id" | "collection" | "version"
+    )
+}
+
+fn reserved_targets_ok(definition: &MenuDefinition) -> Result<(), BusinessError> {
+    if definition
+        .fields
+        .iter()
+        .any(|field| reserved_identity(&field.name))
+    {
+        return Err(invalid(
+            "Provide supplementary collection fields without reserved identity names or duplicates.",
+        ));
+    }
+    Ok(())
+}
+
 fn bounded(value: &str) -> bool {
     !value.trim().is_empty() && value.chars().count() <= 180 && !value.chars().any(char::is_control)
 }
@@ -209,34 +250,35 @@ fn tightened(before: &MenuField, after: &MenuField) -> bool {
     let empty = MenuFieldRule::default();
     let before_rule = before.validation.as_ref().unwrap_or(&empty);
     let after_rule = after.validation.as_ref().unwrap_or(&empty);
-    bound_tightened(before_rule.min_length, after_rule.min_length, true)
-        || bound_tightened(before_rule.max_length, after_rule.max_length, false)
-        || bound_tightened(before_rule.min_value, after_rule.min_value, true)
-        || bound_tightened(before_rule.max_value, after_rule.max_value, false)
+    match after.kind {
+        MenuFieldKind::Text | MenuFieldKind::Date => {
+            bound_tightened(before_rule.min_length, after_rule.min_length, true)
+                || bound_tightened(before_rule.max_length, after_rule.max_length, false)
+        }
+        MenuFieldKind::Number | MenuFieldKind::Money => {
+            bound_tightened(before_rule.min_value, after_rule.min_value, true)
+                || bound_tightened(before_rule.max_value, after_rule.max_value, false)
+        }
+        MenuFieldKind::Boolean => false,
+    }
 }
 
-fn audience_set(tags: &[String]) -> BTreeSet<String> {
-    if tags.is_empty() {
-        return BTreeSet::from(["*".to_owned()]);
+fn audience_narrowed(before: &[String], after: &[String]) -> bool {
+    if after.is_empty() {
+        return false;
     }
-    tags.iter().cloned().collect()
+    if before.is_empty() {
+        return true;
+    }
+    let before_set: BTreeSet<&str> = before.iter().map(String::as_str).collect();
+    let after_set: BTreeSet<&str> = after.iter().map(String::as_str).collect();
+    !after_set.is_superset(&before_set)
 }
 
 fn narrowed_field(before: &MenuField, after: &MenuField) -> bool {
-    let before_sets = [
-        audience_set(&before.audience),
-        audience_set(&before.read_audience),
-        audience_set(&before.export_audience),
-    ];
-    let after_sets = [
-        audience_set(&after.audience),
-        audience_set(&after.read_audience),
-        audience_set(&after.export_audience),
-    ];
-    before_sets
-        .iter()
-        .zip(after_sets.iter())
-        .any(|(before_set, after_set)| !after_set.is_superset(before_set))
+    audience_narrowed(&before.audience, &after.audience)
+        || audience_narrowed(&before.read_audience, &after.read_audience)
+        || audience_narrowed(&before.export_audience, &after.export_audience)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,12 +351,13 @@ impl CollectionRecord {
     }
 }
 
-pub fn check_record(
+fn check_structure(
     record: &CollectionRecord,
     definition: &MenuDefinition,
     approved: &ApprovedFields,
 ) -> Result<(), BusinessError> {
     definition.validate_approved(approved)?;
+    reserved_targets_ok(definition)?;
     if !bounded(&record.company_id) || !bounded(&record.menu_id) || !bounded(&record.collection) {
         return Err(invalid(
             "Provide a Company scoped supplementary collection record identity.",
@@ -353,15 +396,71 @@ pub fn check_record(
         }
         check_value(field, value)?;
     }
-    for name in record.preserved.keys() {
+    let mut tags: BTreeSet<&str> = BTreeSet::new();
+    for (name, value) in &record.preserved {
         if !identifier(name) {
             return Err(invalid(
                 "Provide snake_case supplementary collection preserved field names.",
             ));
         }
+        if reserved_identity(name) {
+            return Err(invalid(
+                "Provide supplementary collection preserved values without reserved identity names.",
+            ));
+        }
         if by_name.contains_key(name.as_str()) {
             return Err(preserved_collision());
         }
+        if value.is_null() {
+            return Err(invalid(
+                "Provide supplementary collection preserved values without nulls.",
+            ));
+        }
+        match preserved_binding(value) {
+            Some((extension, inner)) => {
+                if inner.is_null() {
+                    return Err(invalid(
+                        "Provide supplementary collection preserved values without nulls.",
+                    ));
+                }
+                if !bounded(extension) {
+                    return Err(invalid(
+                        "Provide valid supplementary collection preserved extension fields.",
+                    ));
+                }
+                if !tags.insert(extension) {
+                    return Err(invalid(
+                        "Provide supplementary collection preserved values with distinct extension fields.",
+                    ));
+                }
+            }
+            None => {
+                if value
+                    .as_object()
+                    .is_some_and(|object| object.contains_key("extension_field"))
+                {
+                    return Err(invalid(
+                        "Provide valid supplementary collection preserved extension fields.",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn check_record(
+    record: &CollectionRecord,
+    definition: &MenuDefinition,
+    approved: &ApprovedFields,
+) -> Result<(), BusinessError> {
+    check_structure(record, definition, approved)?;
+    if definition
+        .fields
+        .iter()
+        .any(|field| field.required && !record.values.contains_key(&field.name))
+    {
+        return Err(required_missing());
     }
     Ok(())
 }
@@ -387,6 +486,8 @@ fn pair_check(
 ) -> Result<RevisionCheck, BusinessError> {
     from.validate_approved(approved)?;
     to.validate_approved(approved)?;
+    reserved_targets_ok(from)?;
+    reserved_targets_ok(to)?;
     if from.id != to.id || from.company_id != to.company_id {
         return Err(scope_mismatch());
     }
@@ -395,14 +496,14 @@ fn pair_check(
     let mut after = to.clone();
     after.materialize_audiences();
     let mut blocks: Vec<CollectionBlock> = Vec::new();
-    if normalized(&before) != normalized(&after) {
-        if rollback {
-            if after.version >= before.version {
-                push_block(&mut blocks, CollectionBlock::VersionNotAdvancing);
-            }
-        } else if after.version <= before.version {
-            push_block(&mut blocks, CollectionBlock::VersionNotAdvancing);
-        }
+    let changed = normalized(&before) != normalized(&after);
+    let version_blocked = if rollback {
+        after.version > before.version || (changed && after.version == before.version)
+    } else {
+        after.version < before.version || (changed && after.version == before.version)
+    };
+    if version_blocked {
+        push_block(&mut blocks, CollectionBlock::VersionNotAdvancing);
     }
     if before.storage.collection != after.storage.collection {
         push_block(&mut blocks, CollectionBlock::StorageChanged);
@@ -412,43 +513,65 @@ fn pair_check(
         .iter()
         .map(|field| (field.name.as_str(), field))
         .collect();
+    let before_by_extension: BTreeMap<&str, &MenuField> = before
+        .fields
+        .iter()
+        .map(|field| (field.extension_field.as_str(), field))
+        .collect();
     let after_by_name: BTreeMap<&str, &MenuField> = after
         .fields
         .iter()
         .map(|field| (field.name.as_str(), field))
         .collect();
+    let after_extensions: BTreeSet<&str> = after
+        .fields
+        .iter()
+        .map(|field| field.extension_field.as_str())
+        .collect();
     let mut orphans: Vec<String> = Vec::new();
     let mut additions: Vec<String> = Vec::new();
     let mut narrowed: Vec<String> = Vec::new();
     for (name, after_field) in &after_by_name {
-        match before_by_name.get(name) {
-            None => {
-                additions.push(name.to_string());
-                if after_field.required && !default_ok(after_field) {
-                    push_block(&mut blocks, CollectionBlock::RequiredWithoutDefault);
-                }
+        let by_name = before_by_name.get(name).copied();
+        let rebound = by_name
+            .is_some_and(|old| old.extension_field != after_field.extension_field);
+        if rebound {
+            push_block(&mut blocks, CollectionBlock::BindingChanged);
+            if before_by_extension
+                .get(after_field.extension_field.as_str())
+                .is_some_and(|old| old.kind != after_field.kind)
+            {
+                push_block(&mut blocks, CollectionBlock::UnsafeConversion);
             }
-            Some(before_field) => {
-                if before_field.kind != after_field.kind {
-                    push_block(&mut blocks, CollectionBlock::UnsafeConversion);
-                }
-                if before_field.extension_field != after_field.extension_field {
-                    push_block(&mut blocks, CollectionBlock::BindingChanged);
-                }
-                if after_field.required && !before_field.required && !default_ok(after_field) {
-                    push_block(&mut blocks, CollectionBlock::RequiredWithoutDefault);
-                }
-                if tightened(before_field, after_field) {
-                    push_block(&mut blocks, CollectionBlock::ValidationTightened);
-                }
-                if narrowed_field(before_field, after_field) {
-                    narrowed.push(name.to_string());
-                }
+            if after_field.required && !default_ok(after_field) {
+                push_block(&mut blocks, CollectionBlock::RequiredWithoutDefault);
+            }
+        } else if let Some(before_field) =
+            before_by_extension.get(after_field.extension_field.as_str()).copied()
+        {
+            if before_field.kind != after_field.kind {
+                push_block(&mut blocks, CollectionBlock::UnsafeConversion);
+            }
+            if after_field.required && !before_field.required && !default_ok(after_field) {
+                push_block(&mut blocks, CollectionBlock::RequiredWithoutDefault);
+            }
+            if tightened(before_field, after_field) {
+                push_block(&mut blocks, CollectionBlock::ValidationTightened);
+            }
+            if narrowed_field(before_field, after_field) {
+                narrowed.push(name.to_string());
+            }
+        } else {
+            additions.push(name.to_string());
+            if after_field.required && !default_ok(after_field) {
+                push_block(&mut blocks, CollectionBlock::RequiredWithoutDefault);
             }
         }
     }
-    for name in before_by_name.keys() {
-        if !after_by_name.contains_key(name) {
+    for (name, before_field) in &before_by_name {
+        if !after_extensions.contains(before_field.extension_field.as_str())
+            && !after_by_name.contains_key(name)
+        {
             orphans.push(name.to_string());
         }
     }
@@ -482,8 +605,9 @@ pub fn migrate_record(
     to: &MenuDefinition,
     approved: &ApprovedFields,
 ) -> Result<CollectionRecord, BusinessError> {
-    check_record(record, from, approved)?;
+    check_structure(record, from, approved)?;
     to.validate_approved(approved)?;
+    reserved_targets_ok(to)?;
     if from.id != to.id || from.company_id != to.company_id {
         return Err(scope_mismatch());
     }
@@ -504,59 +628,155 @@ pub fn migrate_record(
         .iter()
         .map(|field| (field.name.as_str(), field))
         .collect();
+    let from_by_extension: BTreeMap<&str, &MenuField> = from
+        .fields
+        .iter()
+        .map(|field| (field.extension_field.as_str(), field))
+        .collect();
     for field in &to.fields {
-        let Some(old) = from_by_name.get(field.name.as_str()).copied() else {
-            continue;
-        };
-        if old.kind != field.kind {
-            return Err(unsafe_conversion());
-        }
-        if old.extension_field != field.extension_field {
+        if from_by_name
+            .get(field.name.as_str())
+            .is_some_and(|old| old.extension_field != field.extension_field)
+        {
             return Err(binding_changed());
+        }
+        if let Some(old) = from_by_extension.get(field.extension_field.as_str()).copied() {
+            if old.kind != field.kind {
+                return Err(unsafe_conversion());
+            }
         }
     }
     let mut values: BTreeMap<String, Value> = BTreeMap::new();
     let mut preserved: BTreeMap<String, Value> = record.preserved.clone();
     for field in &to.fields {
-        if let Some(_old) = from_by_name.get(field.name.as_str()).copied() {
-            match record.values.get(&field.name) {
+        if let Some(old) =
+            from_by_extension.get(field.extension_field.as_str()).copied()
+        {
+            let shadow = preserved.remove(&field.name);
+            match record.values.get(&old.name) {
                 Some(value) => {
                     check_value(field, value)?;
                     values.insert(field.name.clone(), value.clone());
                 }
                 None => {
-                    if field.required {
-                        match &field.default {
+                    if field.required
+                        && shadow
+                            .as_ref()
+                            .and_then(preserved_binding)
+                            .is_some_and(|(extension, inner)| {
+                                extension != field.extension_field.as_str()
+                                    && (!type_ok(field, inner) || !value_ok(field, inner))
+                            })
+                    {
+                        return Err(unsafe_conversion());
+                    }
+                    let mut rescued = match shadow.as_ref().and_then(preserved_binding) {
+                        Some((extension, value))
+                            if extension == field.extension_field.as_str() =>
+                        {
+                            Some(value.clone())
+                        }
+                        Some(_) => None,
+                        None => shadow.clone(),
+                    };
+                    if rescued.is_none() {
+                        let found = preserved.iter().find_map(|(name, value)| {
+                            preserved_binding(value).and_then(|(extension, inner)| {
+                                if extension == field.extension_field.as_str() {
+                                    Some((name.clone(), inner.clone()))
+                                } else {
+                                    None
+                                }
+                            })
+                        });
+                        if let Some((name, value)) = found {
+                            preserved.remove(&name);
+                            rescued = Some(value);
+                        }
+                    }
+                    match rescued {
+                        Some(value) => {
+                            if !type_ok(field, &value) || !value_ok(field, &value) {
+                                return Err(unsafe_conversion());
+                            }
+                            values.insert(field.name.clone(), value);
+                        }
+                        None if field.required => match &field.default {
                             Some(default) => {
                                 check_value(field, default)?;
                                 values.insert(field.name.clone(), default.clone());
                             }
                             None => return Err(required_missing()),
-                        }
+                        },
+                        None => {}
                     }
                 }
             }
-        } else if let Some(value) = preserved.get(&field.name).cloned() {
-            if !type_ok(field, &value) || !value_ok(field, &value) {
+        } else {
+            let same_name = preserved.remove(&field.name);
+            if field.required
+                && same_name
+                    .as_ref()
+                    .and_then(preserved_binding)
+                    .is_some_and(|(extension, inner)| {
+                        extension != field.extension_field.as_str()
+                            && (!type_ok(field, inner) || !value_ok(field, inner))
+                    })
+            {
                 return Err(unsafe_conversion());
             }
-            preserved.remove(&field.name);
-            values.insert(field.name.clone(), value);
-        } else if field.required {
-            match &field.default {
-                Some(default) => {
-                    check_value(field, default)?;
-                    values.insert(field.name.clone(), default.clone());
+            let mut restored = match same_name.as_ref().and_then(preserved_binding) {
+                Some((extension, value)) if extension == field.extension_field.as_str() => {
+                    Some(value.clone())
                 }
-                None => return Err(required_missing()),
+                Some(_) => None,
+                None => same_name.clone(),
+            };
+            if restored.is_none() {
+                let renamed = preserved.iter().find_map(|(name, value)| {
+                    preserved_binding(value).and_then(|(extension, inner)| {
+                        if extension == field.extension_field.as_str() {
+                            Some((name.clone(), inner.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some((name, value)) = renamed {
+                    preserved.remove(&name);
+                    restored = Some(value);
+                }
+            }
+            match restored {
+                Some(value) => {
+                    if !type_ok(field, &value) || !value_ok(field, &value) {
+                        return Err(unsafe_conversion());
+                    }
+                    values.insert(field.name.clone(), value);
+                }
+                None if field.required => match &field.default {
+                    Some(default) => {
+                        check_value(field, default)?;
+                        values.insert(field.name.clone(), default.clone());
+                    }
+                    None => return Err(required_missing()),
+                },
+                None => {}
             }
         }
     }
     let to_names: BTreeSet<&str> = to.fields.iter().map(|field| field.name.as_str()).collect();
+    let to_extensions: BTreeSet<&str> =
+        to.fields.iter().map(|field| field.extension_field.as_str()).collect();
     for old in &from.fields {
-        if !to_names.contains(old.name.as_str()) {
+        if !to_extensions.contains(old.extension_field.as_str())
+            && !to_names.contains(old.name.as_str())
+        {
             if let Some(value) = record.values.get(&old.name) {
-                preserved.insert(old.name.clone(), value.clone());
+                preserved.insert(
+                    old.name.clone(),
+                    preserved_tagged(&old.extension_field, value),
+                );
             }
         }
     }
@@ -810,6 +1030,43 @@ mod tests {
     }
 
     #[test]
+    fn text_to_date_narrowing_blocks_forward_and_migration() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut narrowed = rev(2);
+        named(&mut narrowed, "note").kind = MenuFieldKind::Date;
+        let check = check_forward(&stored, &narrowed, &approved()).unwrap();
+        assert!(!check.compatible());
+        assert!(check.blocks.contains(&CollectionBlock::UnsafeConversion));
+        assert_eq!(
+            migrate_record(&record, &stored, &narrowed, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+        let mut renamed = rev(2);
+        let note = named(&mut renamed, "note");
+        note.name = "shift_note".to_owned();
+        note.kind = MenuFieldKind::Date;
+        let check = check_forward(&stored, &renamed, &approved()).unwrap();
+        assert!(!check.compatible());
+        assert!(check.blocks.contains(&CollectionBlock::UnsafeConversion));
+        assert_eq!(
+            migrate_record(&record, &stored, &renamed, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+        let mut added = rev(2);
+        added
+            .fields
+            .push(field("memo", MenuFieldKind::Date, "shift.memo"));
+        let check = check_forward(&stored, &added, &approved()).unwrap();
+        assert!(check.compatible());
+        assert_eq!(check.additions, vec!["memo".to_owned()]);
+    }
+
+    #[test]
     fn forward_version_must_advance_when_content_changes() {
         let mut same_version = base();
         same_version.title = "Other".to_owned();
@@ -817,6 +1074,34 @@ mod tests {
         assert!(check.blocks.contains(&CollectionBlock::VersionNotAdvancing));
         let check = check_forward(&base(), &base(), &approved()).unwrap();
         assert!(check.compatible());
+    }
+
+    #[test]
+    fn identical_content_version_regression_blocks_both_directions() {
+        let forward = check_forward(&rev(2), &base(), &approved()).unwrap();
+        assert!(!forward.compatible());
+        assert!(
+            forward
+                .blocks
+                .contains(&CollectionBlock::VersionNotAdvancing)
+        );
+        let rollback = check_rollback(&base(), &rev(2), &approved()).unwrap();
+        assert!(!rollback.compatible());
+        assert!(
+            rollback
+                .blocks
+                .contains(&CollectionBlock::VersionNotAdvancing)
+        );
+        assert!(
+            check_forward(&base(), &base(), &approved())
+                .unwrap()
+                .compatible()
+        );
+        assert!(
+            check_rollback(&rev(2), &rev(2), &approved())
+                .unwrap()
+                .compatible()
+        );
     }
 
     #[test]
@@ -931,11 +1216,68 @@ mod tests {
     }
 
     #[test]
+    fn forward_ignores_bounds_that_kind_never_enforces() {
+        let mut number_length = rev(2);
+        named(&mut number_length, "hours").validation = Some(MenuFieldRule {
+            min_length: Some(3),
+            max_length: None,
+            min_value: None,
+            max_value: None,
+        });
+        let check = check_forward(&base(), &number_length, &approved()).unwrap();
+        assert!(check.compatible());
+        let mut boolean_bound = rev(2);
+        named(&mut boolean_bound, "reviewed").validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(1),
+            max_value: None,
+        });
+        let check = check_forward(&base(), &boolean_bound, &approved()).unwrap();
+        assert!(check.compatible());
+        let mut text_value = rev(2);
+        named(&mut text_value, "note").validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(5),
+            max_value: None,
+        });
+        let check = check_forward(&base(), &text_value, &approved()).unwrap();
+        assert!(check.compatible());
+        let mut number_value = rev(2);
+        named(&mut number_value, "hours").validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(10),
+            max_value: None,
+        });
+        let check = check_forward(&base(), &number_value, &approved()).unwrap();
+        assert!(check.blocks.contains(&CollectionBlock::ValidationTightened));
+    }
+
+    #[test]
     fn forward_audience_narrowing_is_reported_not_blocking() {
         let mut candidate = rev(2);
         named(&mut candidate, "hours").audience = vec!["managers".to_owned()];
         named(&mut candidate, "note").audience = vec!["managers".to_owned(), "auditors".to_owned()];
         let check = check_forward(&base(), &candidate, &approved()).unwrap();
+        assert!(check.compatible());
+        assert_eq!(check.narrowed, vec!["hours".to_owned()]);
+    }
+
+    #[test]
+    fn audience_widening_to_universal_is_not_narrowed_but_literal_star_is() {
+        let mut stored = base();
+        named(&mut stored, "hours").audience = vec!["managers".to_owned()];
+        named(&mut stored, "hours").read_audience = vec!["managers".to_owned()];
+        named(&mut stored, "hours").export_audience = vec!["managers".to_owned()];
+        let widened = rev(2);
+        let check = check_forward(&stored, &widened, &approved()).unwrap();
+        assert!(check.compatible());
+        assert!(check.narrowed.is_empty());
+        let mut star = rev(2);
+        named(&mut star, "hours").audience = vec!["*".to_owned()];
+        let check = check_forward(&base(), &star, &approved()).unwrap();
         assert!(check.compatible());
         assert_eq!(check.narrowed, vec!["hours".to_owned()]);
     }
@@ -1060,7 +1402,10 @@ mod tests {
         assert_eq!(migrated.values.get("hours"), Some(&json!(8)));
         assert_eq!(migrated.values.get("amount"), Some(&json!(1250)));
         assert!(!migrated.values.contains_key("reviewed"));
-        assert_eq!(migrated.preserved.get("reviewed"), Some(&json!(true)));
+        assert_eq!(
+            migrated.preserved.get("reviewed"),
+            Some(&json!({"extension_field": "shift.reviewed", "value": true}))
+        );
         assert!(!migrated.values.contains_key("extra"));
         check_record(&migrated, &candidate, &approved()).unwrap();
     }
@@ -1188,7 +1533,10 @@ mod tests {
         record.values.insert("secret".to_owned(), json!("s3cr3t"));
         let removed = rev(2);
         let step = migrate_record(&record, &stored, &removed, &approved()).unwrap();
-        assert_eq!(step.preserved.get("secret"), Some(&json!("s3cr3t")));
+        assert_eq!(
+            step.preserved.get("secret"),
+            Some(&json!({"extension_field": "shift.secret", "value": "s3cr3t"}))
+        );
         assert!(!step.values.contains_key("secret"));
         let mut restored_def = rev(3);
         restored_def
@@ -1207,6 +1555,332 @@ mod tests {
                 .code,
             "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
         );
+    }
+
+    #[test]
+    fn migrate_never_resurrects_preserved_value_under_different_binding() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut removed = rev(2);
+        removed.fields.retain(|item| item.name != "note");
+        let step = migrate_record(&record, &stored, &removed, &approved()).unwrap();
+        assert_eq!(
+            step.preserved.get("note"),
+            Some(&json!({"extension_field": "shift.note", "value": "hello"}))
+        );
+        let mut rebound = removed.clone();
+        rebound.version = 3;
+        rebound
+            .fields
+            .push(field("note", MenuFieldKind::Text, "shift.extra"));
+        let migrated = migrate_record(&step, &removed, &rebound, &approved()).unwrap();
+        assert!(!migrated.values.contains_key("note"));
+        assert!(!migrated.preserved.contains_key("note"));
+        check_record(&migrated, &rebound, &approved()).unwrap();
+        named(&mut rebound, "note").required = true;
+        named(&mut rebound, "note").default = Some(json!("fresh"));
+        let migrated = migrate_record(&step, &removed, &rebound, &approved()).unwrap();
+        assert_eq!(migrated.values.get("note"), Some(&json!("fresh")));
+        let mut mistyped = removed.clone();
+        mistyped.version = 3;
+        mistyped
+            .fields
+            .push(field("note", MenuFieldKind::Number, "shift.extra"));
+        let migrated = migrate_record(&step, &removed, &mistyped, &approved()).unwrap();
+        assert!(!migrated.values.contains_key("note"));
+        let mut legacy = step.clone();
+        legacy.preserved.insert("note".to_owned(), json!("hello"));
+        let mut same = removed.clone();
+        same.version = 3;
+        same.fields
+            .push(field("note", MenuFieldKind::Text, "shift.note"));
+        let migrated = migrate_record(&legacy, &removed, &same, &approved()).unwrap();
+        assert_eq!(migrated.values.get("note"), Some(&json!("hello")));
+        assert!(!migrated.preserved.contains_key("note"));
+    }
+
+    #[test]
+    fn migrate_required_narrowed_preserved_mismatch_is_not_silently_defaulted() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut removed = rev(2);
+        removed.fields.retain(|item| item.name != "note");
+        let step = migrate_record(&record, &stored, &removed, &approved()).unwrap();
+        assert_eq!(
+            step.preserved.get("note"),
+            Some(&json!({"extension_field": "shift.note", "value": "hello"}))
+        );
+        let mut rebound = removed.clone();
+        rebound.version = 3;
+        let mut note = field("note", MenuFieldKind::Date, "shift.extra");
+        note.required = true;
+        note.default = Some(json!("2024-01-01"));
+        rebound.fields.push(note);
+        assert_eq!(
+            migrate_record(&step, &removed, &rebound, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+    }
+
+    #[test]
+    fn migrate_restores_legacy_plain_preserved_or_rejects_ill_fitting() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut removed = rev(2);
+        removed.fields.retain(|item| item.name != "reviewed");
+        let step = migrate_record(&record, &stored, &removed, &approved()).unwrap();
+        let mut plain = step.clone();
+        plain.preserved.insert("reviewed".to_owned(), json!(true));
+        let rolled = rollback_record(&plain, &removed, &stored, &approved()).unwrap();
+        assert_eq!(rolled.version, 1);
+        assert_eq!(rolled.values.get("reviewed"), Some(&json!(true)));
+        assert!(!rolled.preserved.contains_key("reviewed"));
+        check_record(&rolled, &stored, &approved()).unwrap();
+        let mut poisoned = step;
+        poisoned.preserved.insert("reviewed".to_owned(), json!("yes"));
+        assert_eq!(
+            rollback_record(&poisoned, &removed, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+    }
+
+    #[test]
+    fn migrate_restores_tagged_preserved_under_renamed_field() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record.values.insert("secret".to_owned(), json!("s3cr3t"));
+        let removed = rev(2);
+        let step = migrate_record(&record, &stored, &removed, &approved()).unwrap();
+        assert_eq!(
+            step.preserved.get("secret"),
+            Some(&json!({"extension_field": "shift.secret", "value": "s3cr3t"}))
+        );
+        let mut readded = rev(3);
+        readded
+            .fields
+            .push(field("hidden_secret", MenuFieldKind::Text, "shift.secret"));
+        let migrated = migrate_record(&step, &removed, &readded, &approved()).unwrap();
+        assert_eq!(migrated.values.get("hidden_secret"), Some(&json!("s3cr3t")));
+        assert!(!migrated.preserved.contains_key("secret"));
+        assert!(!migrated.preserved.contains_key("hidden_secret"));
+        check_record(&migrated, &readded, &approved()).unwrap();
+        let mut required = rev(3);
+        let mut hidden = field("hidden_secret", MenuFieldKind::Text, "shift.secret");
+        hidden.required = true;
+        required.fields.push(hidden);
+        let migrated = migrate_record(&step, &removed, &required, &approved()).unwrap();
+        assert_eq!(migrated.values.get("hidden_secret"), Some(&json!("s3cr3t")));
+        let mut ill_fitting = rev(3);
+        ill_fitting
+            .fields
+            .push(field("hidden_secret", MenuFieldKind::Number, "shift.secret"));
+        assert_eq!(
+            migrate_record(&step, &removed, &ill_fitting, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+        let mut plain_old_name = step.clone();
+        plain_old_name
+            .preserved
+            .insert("secret".to_owned(), json!("s3cr3t"));
+        let migrated = migrate_record(&plain_old_name, &removed, &readded, &approved()).unwrap();
+        assert!(!migrated.values.contains_key("hidden_secret"));
+        assert_eq!(migrated.preserved.get("secret"), Some(&json!("s3cr3t")));
+        assert_eq!(
+            migrate_record(&plain_old_name, &removed, &required, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_REQUIRED_MISSING"
+        );
+    }
+
+    #[test]
+    fn check_record_rejects_malformed_tagged_preserved_values() {
+        let stored = base();
+        let mut inner_null = record_of(&stored);
+        inner_null.preserved.insert(
+            "legacy".to_owned(),
+            json!({"extension_field": "shift.secret", "value": null}),
+        );
+        assert_eq!(
+            check_record(&inner_null, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let mut plain_null = record_of(&stored);
+        plain_null.preserved.insert("legacy".to_owned(), Value::Null);
+        assert_eq!(
+            check_record(&plain_null, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let mut unbounded = record_of(&stored);
+        unbounded.preserved.insert(
+            "legacy".to_owned(),
+            json!({"extension_field": "x".repeat(181), "value": 1}),
+        );
+        assert_eq!(
+            check_record(&unbounded, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let mut control = record_of(&stored);
+        control.preserved.insert(
+            "legacy".to_owned(),
+            json!({"extension_field": "shift.\nsecret", "value": 1}),
+        );
+        assert_eq!(
+            check_record(&control, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let mut malformed = record_of(&stored);
+        malformed.preserved.insert(
+            "legacy".to_owned(),
+            json!({"extension_field": 42, "value": true}),
+        );
+        assert_eq!(
+            check_record(&malformed, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        assert_eq!(
+            migrate_record(&inner_null, &stored, &rev(2), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let mut tagged = record_of(&stored);
+        tagged.preserved.insert(
+            "legacy".to_owned(),
+            json!({"extension_field": "shift.secret", "value": "held"}),
+        );
+        check_record(&tagged, &stored, &approved()).unwrap();
+    }
+
+    #[test]
+    fn rename_preserves_stable_identity_and_rejects_conflicts() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut renamed = rev(2);
+        for item in &mut renamed.fields {
+            if item.name == "hours" {
+                item.name = "worked_hours".to_owned();
+            }
+            if item.name == "note" {
+                item.name = "shift_note".to_owned();
+            }
+        }
+        let check = check_forward(&stored, &renamed, &approved()).unwrap();
+        assert!(check.compatible());
+        assert!(check.orphans.is_empty());
+        assert!(check.additions.is_empty());
+        let migrated = migrate_record(&record, &stored, &renamed, &approved()).unwrap();
+        assert_eq!(migrated.values.get("worked_hours"), Some(&json!(8)));
+        assert_eq!(migrated.values.get("shift_note"), Some(&json!("hello")));
+        assert!(!migrated.values.contains_key("hours"));
+        assert!(!migrated.preserved.contains_key("hours"));
+        assert!(!migrated.preserved.contains_key("note"));
+        check_record(&migrated, &renamed, &approved()).unwrap();
+        let mut conflict = rev(2);
+        for item in &mut conflict.fields {
+            if item.name == "hours" {
+                item.name = "worked_hours".to_owned();
+                item.kind = MenuFieldKind::Money;
+            }
+        }
+        let check = check_forward(&stored, &conflict, &approved()).unwrap();
+        assert!(check.blocks.contains(&CollectionBlock::UnsafeConversion));
+        assert_eq!(
+            migrate_record(&record, &stored, &conflict, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+        let mut swapped = rev(2);
+        swapped.fields[0].extension_field = "shift.hours".to_owned();
+        swapped.fields[1].extension_field = "shift.note".to_owned();
+        let check = check_forward(&stored, &swapped, &approved()).unwrap();
+        assert!(check.blocks.contains(&CollectionBlock::BindingChanged));
+        assert_eq!(
+            migrate_record(&record, &stored, &swapped, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_BINDING_CHANGED"
+        );
+        let mut duplicate = rev(2);
+        duplicate.fields[1].extension_field = "shift.note".to_owned();
+        assert_eq!(
+            check_forward(&stored, &duplicate, &approved())
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_INVALID"
+        );
+    }
+
+    #[test]
+    fn rename_required_reusing_old_name_blocks_forward_and_migration() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut candidate = rev(2);
+        named(&mut candidate, "note").name = "shift_note".to_owned();
+        let mut reuse = field("note", MenuFieldKind::Text, "shift.extra");
+        reuse.required = true;
+        candidate.fields.push(reuse);
+        let check = check_forward(&stored, &candidate, &approved()).unwrap();
+        assert!(!check.compatible());
+        assert!(check.blocks.contains(&CollectionBlock::BindingChanged));
+        assert!(
+            check
+                .blocks
+                .contains(&CollectionBlock::RequiredWithoutDefault)
+        );
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_BINDING_CHANGED"
+        );
+        let rollback = check_rollback(&candidate, &stored, &approved()).unwrap();
+        assert!(!rollback.compatible());
+        assert!(rollback.blocks.contains(&CollectionBlock::BindingChanged));
+        assert!(
+            rollback
+                .blocks
+                .contains(&CollectionBlock::RequiredWithoutDefault)
+        );
+        named(&mut candidate, "note").required = false;
+        let check = check_forward(&stored, &candidate, &approved()).unwrap();
+        assert!(check.blocks.contains(&CollectionBlock::BindingChanged));
+    }
+
+    #[test]
+    fn migrate_rename_drops_shadowed_preserved_entry() {
+        let stored = rev(2);
+        let mut record = record_of(&stored);
+        record.preserved.insert("worked_hours".to_owned(), json!(99));
+        check_record(&record, &stored, &approved()).unwrap();
+        let mut renamed = rev(3);
+        named(&mut renamed, "hours").name = "worked_hours".to_owned();
+        let check = check_forward(&stored, &renamed, &approved()).unwrap();
+        assert!(check.compatible());
+        let migrated = migrate_record(&record, &stored, &renamed, &approved()).unwrap();
+        assert_eq!(migrated.values.get("worked_hours"), Some(&json!(8)));
+        assert!(!migrated.preserved.contains_key("worked_hours"));
+        check_record(&migrated, &renamed, &approved()).unwrap();
     }
 
     #[test]
@@ -1309,6 +1983,42 @@ mod tests {
             "WORKSPACE_COLLECTION_PRESERVED_COLLISION"
         );
         check_record(&record_of(&stored), &stored, &approved()).unwrap();
+    }
+
+    #[test]
+    fn existing_row_missing_required_addition_rejects_without_migration() {
+        let stored = base();
+        let mut candidate = rev(2);
+        let mut extra = field("extra", MenuFieldKind::Text, "shift.extra");
+        extra.required = true;
+        candidate.fields.push(extra);
+        let row = record_of(&candidate);
+        assert_eq!(
+            check_record(&row, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_REQUIRED_MISSING"
+        );
+        assert_eq!(
+            apply_edit(
+                &row,
+                &candidate,
+                &approved(),
+                &roles(&["staff"]),
+                &["note".to_owned()].into_iter().collect(),
+                false,
+                &BTreeMap::from([("note".to_owned(), json!("edited"))]),
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_COLLECTION_REQUIRED_MISSING"
+        );
+        let mut filled = row.clone();
+        filled.values.insert("extra".to_owned(), json!("x"));
+        check_record(&filled, &candidate, &approved()).unwrap();
+        let mut optional_missing = record_of(&stored);
+        optional_missing.values.remove("reviewed");
+        check_record(&optional_missing, &stored, &approved()).unwrap();
     }
 
     fn edit_definition() -> MenuDefinition {
@@ -1529,7 +2239,10 @@ mod tests {
         assert_eq!(rolled.version, 1);
         assert_eq!(rolled.values.get("note"), Some(&json!("hello")));
         assert_eq!(rolled.values.get("hours"), Some(&json!(8)));
-        assert_eq!(rolled.preserved.get("extra"), Some(&json!("newer-value")));
+        assert_eq!(
+            rolled.preserved.get("extra"),
+            Some(&json!({"extension_field": "shift.extra", "value": "newer-value"}))
+        );
         assert!(!rolled.values.contains_key("extra"));
         check_record(&rolled, &base(), &approved()).unwrap();
     }
@@ -1566,6 +2279,249 @@ mod tests {
                 .unwrap_err()
                 .code,
             "WORKSPACE_COLLECTION_VERSION_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn migrate_rescues_retained_value_when_required_tightens_on_renamed_field() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record.preserved.insert(
+            "legacy_secret".to_owned(),
+            json!({"extension_field": "shift.secret", "value": "held"}),
+        );
+        check_record(&record, &stored, &approved()).unwrap();
+        let mut candidate = rev(2);
+        let mut hidden = field("hidden_secret", MenuFieldKind::Text, "shift.secret");
+        hidden.required = true;
+        candidate.fields.push(hidden);
+        let migrated = migrate_record(&record, &stored, &candidate, &approved()).unwrap();
+        assert_eq!(migrated.values.get("hidden_secret"), Some(&json!("held")));
+        assert!(!migrated.preserved.contains_key("legacy_secret"));
+        check_record(&migrated, &candidate, &approved()).unwrap();
+    }
+
+    #[test]
+    fn migrate_rescues_same_name_retained_value_on_renamed_field() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record.preserved.insert(
+            "hidden_secret".to_owned(),
+            json!({"extension_field": "shift.secret", "value": "held"}),
+        );
+        let mut candidate = rev(2);
+        let mut hidden = field("hidden_secret", MenuFieldKind::Text, "shift.secret");
+        hidden.required = true;
+        candidate.fields.push(hidden);
+        let migrated = migrate_record(&record, &stored, &candidate, &approved()).unwrap();
+        assert_eq!(migrated.values.get("hidden_secret"), Some(&json!("held")));
+        assert!(!migrated.preserved.contains_key("hidden_secret"));
+    }
+
+    #[test]
+    fn migrate_restores_plain_same_name_shadow_on_renamed_field() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record
+            .preserved
+            .insert("hidden_secret".to_owned(), json!("held"));
+        check_record(&record, &stored, &approved()).unwrap();
+        let mut candidate = rev(2);
+        let mut hidden = field("hidden_secret", MenuFieldKind::Text, "shift.secret");
+        hidden.required = true;
+        candidate.fields.push(hidden);
+        let migrated = migrate_record(&record, &stored, &candidate, &approved()).unwrap();
+        assert_eq!(migrated.values.get("hidden_secret"), Some(&json!("held")));
+        assert!(!migrated.preserved.contains_key("hidden_secret"));
+        check_record(&migrated, &candidate, &approved()).unwrap();
+    }
+
+    #[test]
+    fn migrate_rejects_plain_same_name_shadow_violating_tightened_rule() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record
+            .preserved
+            .insert("hidden_secret".to_owned(), json!("held-too-long"));
+        let mut candidate = rev(2);
+        let mut hidden = field("hidden_secret", MenuFieldKind::Text, "shift.secret");
+        hidden.required = true;
+        hidden.validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: Some(3),
+            min_value: None,
+            max_value: None,
+        });
+        candidate.fields.push(hidden);
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+    }
+
+    #[test]
+    fn migrate_rejects_mismatched_shadow_violating_tightened_rule() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record.preserved.insert(
+            "hidden_secret".to_owned(),
+            json!({"extension_field": "shift.memo", "value": "held-too-long"}),
+        );
+        let mut candidate = rev(2);
+        let mut hidden = field("hidden_secret", MenuFieldKind::Text, "shift.secret");
+        hidden.required = true;
+        hidden.default = Some(json!("x"));
+        hidden.validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: Some(3),
+            min_value: None,
+            max_value: None,
+        });
+        candidate.fields.push(hidden);
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+    }
+
+    #[test]
+    fn migrate_defaults_when_mismatched_shadow_fits_tightened_rule() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record.preserved.insert(
+            "hidden_secret".to_owned(),
+            json!({"extension_field": "shift.memo", "value": "hi"}),
+        );
+        let mut candidate = rev(2);
+        let mut hidden = field("hidden_secret", MenuFieldKind::Text, "shift.secret");
+        hidden.required = true;
+        hidden.default = Some(json!("x"));
+        hidden.validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: Some(3),
+            min_value: None,
+            max_value: None,
+        });
+        candidate.fields.push(hidden);
+        let migrated = migrate_record(&record, &stored, &candidate, &approved()).unwrap();
+        assert_eq!(migrated.values.get("hidden_secret"), Some(&json!("x")));
+    }
+
+    #[test]
+    fn migrate_rejects_retained_value_violating_tightened_rule() {
+        let mut stored = base();
+        stored
+            .fields
+            .push(field("secret", MenuFieldKind::Text, "shift.secret"));
+        let mut record = record_of(&stored);
+        record.preserved.insert(
+            "legacy_secret".to_owned(),
+            json!({"extension_field": "shift.secret", "value": "held-too-long"}),
+        );
+        let mut candidate = rev(2);
+        let mut secret = field("secret", MenuFieldKind::Text, "shift.secret");
+        secret.required = true;
+        secret.validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: Some(3),
+            min_value: None,
+            max_value: None,
+        });
+        candidate.fields.push(secret);
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_UNSAFE_CONVERSION"
+        );
+    }
+
+    #[test]
+    fn check_record_rejects_duplicate_preserved_extension_tags() {
+        let stored = base();
+        let mut record = record_of(&stored);
+        record.preserved.insert(
+            "legacy_a".to_owned(),
+            json!({"extension_field": "shift.secret", "value": "one"}),
+        );
+        record.preserved.insert(
+            "legacy_b".to_owned(),
+            json!({"extension_field": "shift.secret", "value": "two"}),
+        );
+        assert_eq!(
+            check_record(&record, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+    }
+
+    #[test]
+    fn check_record_rejects_reserved_identity_names() {
+        let stored = base();
+        let mut reserved_preserved = record_of(&stored);
+        reserved_preserved.preserved.insert("version".to_owned(), json!(1));
+        assert_eq!(
+            check_record(&reserved_preserved, &stored, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        let mut reserved_field = rev(2);
+        reserved_field
+            .fields
+            .push(field("id", MenuFieldKind::Text, "shift.memo"));
+        assert_eq!(
+            check_forward(&stored, &reserved_field, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+        assert_eq!(
+            migrate_record(&record_of(&stored), &stored, &reserved_field, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_INVALID"
+        );
+    }
+
+    #[test]
+    fn forward_rebound_with_kind_change_reports_unsafe_conversion() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut candidate = rev(2);
+        candidate.fields.retain(|item| item.name != "note");
+        named(&mut candidate, "hours").extension_field = "shift.note".to_owned();
+        let check = check_forward(&stored, &candidate, &approved()).unwrap();
+        assert!(check.blocks.contains(&CollectionBlock::BindingChanged));
+        assert!(check.blocks.contains(&CollectionBlock::UnsafeConversion));
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_BINDING_CHANGED"
         );
     }
 }

@@ -165,8 +165,126 @@ fn valid_route(route: &str) -> bool {
         })
 }
 
+fn pct_once(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or_default();
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn ent_char(body: &str) -> Option<char> {
+    if let Some(hex) = body
+        .strip_prefix("#x")
+        .or_else(|| body.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    if let Some(decimal) = body.strip_prefix('#') {
+        return decimal.parse::<u32>().ok().and_then(char::from_u32);
+    }
+    match body.to_ascii_lowercase().as_str() {
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "nbsp" => Some('\u{00a0}'),
+        "colon" => Some(':'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "sol" => Some('/'),
+        "bsol" => Some('\\'),
+        "semi" => Some(';'),
+        "period" => Some('.'),
+        "dash" => Some('-'),
+        "quest" => Some('?'),
+        "num" => Some('#'),
+        "commat" => Some('@'),
+        "percnt" => Some('%'),
+        _ => None,
+    }
+}
+
+fn ent_decode(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '&' {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && end - index <= 10 && chars[end] != ';' {
+            end += 1;
+        }
+        if end >= chars.len() || chars[end] != ';' || end == index + 1 {
+            out.push('&');
+            index += 1;
+            continue;
+        }
+        let body: String = chars[index + 1..end].iter().collect();
+        match ent_char(&body) {
+            Some(character) => {
+                out.push(character);
+                index = end + 1;
+            }
+            None => {
+                out.push('&');
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn squash(value: &str) -> String {
+    let mut text = value.to_owned();
+    loop {
+        let next = ent_decode(&pct_once(&text));
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    text.chars()
+        .filter(|character| {
+            !character.is_whitespace()
+                && !character.is_control()
+                && *character != '+'
+                && !matches!(
+                    *character,
+                    '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{00ad}' | '\u{feff}'
+                )
+        })
+        .collect()
+}
+
 fn route_core(route: &str) -> bool {
-    route.split('/').any(core_segment) || core_reference(&route.replace('/', "."))
+    route.split('/').any(core_segment)
+        || core_reference(&route.replace('/', "."))
+        || core_reference(&squash(route).replace('/', "."))
+}
+
+fn id_key(value: &str) -> String {
+    squash(value)
+        .to_lowercase()
+        .chars()
+        .map(|character| if character == '/' || character == '\\' { '.' } else { character })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -431,7 +549,7 @@ impl Walk<'_> {
     }
 
     fn node(&mut self, node: &DocumentNode, depth: usize) -> Result<(), BusinessError> {
-        if !bounded(&node.id, MAX_ID_LEN) || !self.ids.insert(node.id.clone()) {
+        if !bounded(&node.id, MAX_ID_LEN) || !self.ids.insert(id_key(&node.id)) {
             return Err(invalid(
                 "Provide a unique bounded id for every workspace document node.",
             ));
@@ -663,16 +781,21 @@ fn prescan_document(document: &WorkspaceDocument) -> Result<(), PrescanFailure> 
             "Provide at most 20 pages in a supplementary workspace document.",
         ));
     }
-    let mut ids: BTreeSet<&str> = BTreeSet::new();
-    let mut routes: BTreeSet<&str> = BTreeSet::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    if !ids.insert(id_key(&document.id)) || !ids.insert(id_key(&document.menu_id)) {
+        return Err(PrescanFailure::Invalid(
+            "Provide a unique bounded id for every supplementary workspace page and node.",
+        ));
+    }
+    let mut routes: BTreeSet<String> = BTreeSet::new();
     let mut total: usize = 0;
     for page in &document.pages {
-        if !ids.insert(page.id.as_str()) {
+        if !ids.insert(id_key(&page.id)) {
             return Err(PrescanFailure::Invalid(
                 "Provide a unique bounded id for every supplementary workspace page and node.",
             ));
         }
-        if !routes.insert(page.route.as_str()) {
+        if !routes.insert(id_key(&page.route)) {
             return Err(PrescanFailure::Invalid(
                 "Provide a unique bounded extension route for every supplementary workspace page.",
             ));
@@ -682,9 +805,9 @@ fn prescan_document(document: &WorkspaceDocument) -> Result<(), PrescanFailure> 
     Ok(())
 }
 
-fn prescan_nodes<'a>(
-    roots: &'a [DocumentNode],
-    ids: &mut BTreeSet<&'a str>,
+fn prescan_nodes(
+    roots: &[DocumentNode],
+    ids: &mut BTreeSet<String>,
     total: &mut usize,
 ) -> Result<(), PrescanFailure> {
     if roots.len() > MAX_CHILDREN {
@@ -692,7 +815,7 @@ fn prescan_nodes<'a>(
             "Provide at most 20 child nodes per workspace document node.",
         ));
     }
-    let mut stack: Vec<(&'a DocumentNode, usize)> = roots.iter().map(|node| (node, 1)).collect();
+    let mut stack: Vec<(&DocumentNode, usize)> = roots.iter().map(|node| (node, 1)).collect();
     while let Some((node, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
             return Err(PrescanFailure::Deep);
@@ -703,7 +826,7 @@ fn prescan_nodes<'a>(
                 "Provide at most 200 nodes in a workspace document.",
             ));
         }
-        if !ids.insert(node.id.as_str()) {
+        if !ids.insert(id_key(&node.id)) {
             return Err(PrescanFailure::Invalid(
                 "Provide a unique bounded id for every supplementary workspace page and node.",
             ));
@@ -900,6 +1023,11 @@ impl WorkspaceDocument {
                 "Bind a supplementary workspace document only to its own Company menu.",
             ));
         }
+        if id_key(&self.id) == id_key(&self.menu_id) {
+            return Err(invalid(
+                "Provide distinct ids for a supplementary workspace document, its menu, pages, and nodes.",
+            ));
+        }
         if self.state == MenuDefinitionState::Published
             && menu.state != MenuDefinitionState::Published
         {
@@ -919,15 +1047,18 @@ impl WorkspaceDocument {
         let mut walk = Walk {
             menu,
             menu_fields: &menu_fields,
-            ids: BTreeSet::new(),
+            ids: BTreeSet::from([id_key(&self.id), id_key(&self.menu_id)]),
             nodes: 0,
         };
-        let mut routes: BTreeSet<&str> = BTreeSet::new();
+        let mut routes: BTreeSet<String> = BTreeSet::new();
         for page in &self.pages {
-            if !bounded(&page.id, MAX_ID_LEN) || !walk.ids.insert(page.id.clone()) {
+            if !bounded(&page.id, MAX_ID_LEN) || !walk.ids.insert(id_key(&page.id)) {
                 return Err(invalid(
                     "Provide a unique bounded id for every supplementary workspace page.",
                 ));
+            }
+            if route_core(&page.id) {
+                return Err(core_reference_error());
             }
             if !bounded(&page.title, MAX_TITLE_LEN) {
                 return Err(invalid(
@@ -937,7 +1068,7 @@ impl WorkspaceDocument {
             if route_core(&page.route) {
                 return Err(core_reference_error());
             }
-            if !valid_route(&page.route) || !routes.insert(page.route.as_str()) {
+            if !valid_route(&page.route) || !routes.insert(id_key(&page.route)) {
                 return Err(invalid(
                     "Provide a unique bounded extension route for every supplementary workspace page.",
                 ));
@@ -1285,6 +1416,24 @@ mod tests {
                 "{route}"
             );
         }
+        for id in [
+            "core-shift-record",
+            "core_shift-record",
+            "ext/core-record",
+            "CORE-shift-record",
+            "%63ore-shift-record",
+        ] {
+            let mut document = valid();
+            document.pages[0].id = id.to_owned();
+            assert_eq!(
+                document.validate(&menu(), &approved()).unwrap_err().code,
+                "WORKSPACE_DOCUMENT_CORE_REFERENCE",
+                "{id}"
+            );
+        }
+        let mut document = valid();
+        document.pages[0].id = "score-shift-record".to_owned();
+        document.validate(&menu(), &approved()).unwrap();
         for route in [
             "/ext/shift-record",
             "ext//shift-record",
@@ -1321,6 +1470,38 @@ mod tests {
             document.validate(&menu(), &approved()).unwrap_err().code,
             "WORKSPACE_DOCUMENT_CORE_REFERENCE"
         );
+    }
+
+    #[test]
+    fn rejects_core_page_id_whitespace_variants() {
+        for id in [
+            "co re-shift-record",
+            "co\tre-shift-record",
+            "co\nre-shift-record",
+            "co\u{00a0}re-shift-record",
+            "co\u{3000}re-shift-record",
+            "CO RE-shift-record",
+            "c o r e-shift-record",
+            "co%20re-shift-record",
+            "co%09re-shift-record",
+            "co%2520re-shift-record",
+            "co&#32;re-shift-record",
+            "co&#9;re-shift-record",
+            "ext/co re-record",
+            " core-shift-record ",
+            "%20core-shift-record",
+        ] {
+            let mut document = valid();
+            document.pages[0].id = id.to_owned();
+            assert_eq!(
+                document.validate(&menu(), &approved()).unwrap_err().code,
+                "WORKSPACE_DOCUMENT_CORE_REFERENCE",
+                "{id:?}"
+            );
+        }
+        let mut document = valid();
+        document.pages[0].id = "co operative-shift-record".to_owned();
+        document.validate(&menu(), &approved()).unwrap();
     }
 
     #[test]
@@ -1937,5 +2118,292 @@ mod tests {
             "WORKSPACE_DOCUMENT_TOO_DEEP"
         );
         assert_eq!(document.content_hash().len(), 64);
+    }
+
+    #[test]
+    fn rejects_duplicate_ids_across_sibling_containers_on_import() {
+        let mut first = node("node-first", "section");
+        first.children = vec![node("node-shared", "text")];
+        let mut second = node("node-second", "section");
+        second.children = vec![node("node-shared", "text")];
+        let mut document = valid();
+        document.pages[0].children = vec![first, second];
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let value = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                          "children": [
+                              {"id": "node-first", "component": "section",
+                               "children": [{"id": "node-shared", "component": "text"}]},
+                              {"id": "node-second", "component": "section",
+                               "children": [{"id": "node-shared", "component": "text"}]}
+                          ]}]});
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+        let mut form = node("node-form", "menu_form");
+        form.children = vec![form_leaf("node-shared", "note")];
+        let mut section = node("node-section", "section");
+        section.children = vec![node("node-shared", "text")];
+        let mut document = valid();
+        document.pages[0].children = vec![form, section];
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut distinct = valid();
+        let mut other = node("node-second", "section");
+        other.children = vec![node("node-other", "text")];
+        distinct.pages[0].children.push(other);
+        distinct.validate(&menu(), &approved()).unwrap();
+    }
+
+    #[test]
+    fn rejects_page_and_node_ids_matching_the_document_id() {
+        let mut document = valid();
+        document.pages[0].id = document.id.clone();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.pages[0].children[0].children[0].id = document.id.clone();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let value = json!({"id": "workspace-shift", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                          "children": [{"id": "workspace-shift", "component": "text"}]}]});
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+        valid().validate(&menu(), &approved()).unwrap();
+    }
+
+    #[test]
+    fn versioned_import_rejects_duplicate_ids_across_nested_pages() {
+        let mut mid = node("node-p1-mid", "section");
+        mid.children = vec![node("node-shared", "text")];
+        let mut root = node("node-p1-root", "section");
+        root.children = vec![mid];
+        let mut document = valid();
+        document.pages[0].children = vec![root];
+        document.pages.push(PageDocument {
+            id: "page-second".to_owned(),
+            title: "Second".to_owned(),
+            route: "ext/second".to_owned(),
+            children: vec![node("node-shared", "text")],
+        });
+        assert_eq!(
+            document
+                .validate_for_version(&menu(), &approved(), 1)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert_eq!(
+            document
+                .validate_for_version(&menu(), &approved(), 2)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_VERSION_MISMATCH"
+        );
+        let value = json!({"id": "workspace-shift", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [
+                   {"id": "page-main", "title": "P", "route": "ext/x",
+                    "children": [{"id": "node-p1-root", "component": "section",
+                                  "children": [{"id": "node-p1-mid", "component": "section",
+                                                "children": [{"id": "node-shared", "component": "text"}]}]}]},
+                   {"id": "page-second", "title": "Q", "route": "ext/y",
+                    "children": [{"id": "node-shared", "component": "text"}]}
+               ]});
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+        let mut document = valid();
+        let mut root = node("node-p1-root", "section");
+        root.children = vec![node("node-shared", "text")];
+        document.pages[0].children = vec![root];
+        document.pages.push(PageDocument {
+            id: "page-second".to_owned(),
+            title: "Second".to_owned(),
+            route: "ext/second".to_owned(),
+            children: vec![node("node-shared-2", "text")],
+        });
+        document
+            .validate_for_version(&menu(), &approved(), 1)
+            .unwrap();
+    }
+
+    #[test]
+    fn rejects_nested_page_schema_versions_on_import() {
+        let control = json!({"id": "workspace-shift", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [
+                   {"id": "page-main", "title": "P", "route": "ext/x",
+                    "children": [{"id": "node-1", "component": "text"}]},
+                   {"id": "page-second", "title": "Q", "route": "ext/y",
+                    "children": [{"id": "node-2", "component": "text"}]}
+               ]});
+        assert!(WorkspaceDocument::parse(&control).is_ok());
+        assert!(serde_json::from_str::<WorkspaceDocument>(&control.to_string()).is_ok());
+        let mut value = control;
+        value["pages"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert("version".to_owned(), json!(999));
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+        value["pages"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("version");
+        value["pages"][1]
+            .as_object_mut()
+            .unwrap()
+            .insert("schemaVersion".to_owned(), json!(2));
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+        value["pages"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("schemaVersion");
+        value["pages"][1]["children"][0]
+            .as_object_mut()
+            .unwrap()
+            .insert("componentVersion".to_owned(), json!(999));
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn rejects_page_node_and_document_ids_matching_the_menu_id() {
+        let mut document = valid();
+        document.pages[0].id = "menu-shift-record".to_owned();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.pages[0].children[0].children[0].id = "menu-shift-record".to_owned();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.id = "menu-shift-record".to_owned();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        for value in [
+            json!({"id": "workspace-shift", "companyId": "company", "title": "T", "version": 1,
+                   "menuId": "menu-shift-record",
+                   "pages": [{"id": "menu-shift-record", "title": "P", "route": "ext/x",
+                              "children": [{"id": "node-1", "component": "text"}]}]}),
+            json!({"id": "workspace-shift", "companyId": "company", "title": "T", "version": 1,
+                   "menuId": "menu-shift-record",
+                   "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                              "children": [{"id": "menu-shift-record", "component": "text"}]}]}),
+            json!({"id": "menu-shift-record", "companyId": "company", "title": "T", "version": 1,
+                   "menuId": "menu-shift-record",
+                   "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                              "children": [{"id": "node-1", "component": "text"}]}]}),
+        ] {
+            assert_eq!(
+                WorkspaceDocument::parse(&value).unwrap_err().code,
+                "WORKSPACE_DOCUMENT_INVALID",
+                "{value}"
+            );
+            assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+        }
+        valid().validate(&menu(), &approved()).unwrap();
+    }
+
+    #[test]
+    fn rejects_ids_and_routes_colliding_only_after_normalization() {
+        let mut document = valid();
+        document.pages[0].id = "menu%2dshift-record".to_owned();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.pages[0].children[0].children[0].id = "MENU-SHIFT-RECORD".to_owned();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        let mut second = document.pages[0].clone();
+        second.id = "PAGE-MAIN".to_owned();
+        second.route = "ext/other".to_owned();
+        second.children[0].id = "node-other".to_owned();
+        second.children[0].children[0].id = "node-note-2".to_owned();
+        document.pages.push(second);
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.pages[0].children[0].children[0].id = "Page-Main".to_owned();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let value = json!({"id": "workspace-shift", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [
+                   {"id": "page-main", "title": "P", "route": "ext/x",
+                    "children": [{"id": "node-1", "component": "text"}]},
+                   {"id": "PAGE-MAIN", "title": "Q", "route": "ext/y",
+                    "children": [{"id": "node-2", "component": "text"}]}
+               ]});
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err());
+        let value = json!({"id": "workspace-shift", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [
+                   {"id": "page-main", "title": "P", "route": "ext/x",
+                    "children": [{"id": "node-1", "component": "text"}]},
+                   {"id": "page-second", "title": "Q", "route": "ext%2fx",
+                    "children": [{"id": "node-2", "component": "text"}]}
+               ]});
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        let mut second = document.pages[0].clone();
+        second.id = "page_second".to_owned();
+        second.route = "ext/other".to_owned();
+        second.children[0].id = "node-other".to_owned();
+        second.children[0].children[0].id = "node-note-2".to_owned();
+        document.pages.push(second);
+        document.validate(&menu(), &approved()).unwrap();
     }
 }

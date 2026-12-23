@@ -85,31 +85,102 @@ fn pct(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn norm(value: &str) -> String {
-    let mut text = value.to_owned();
-    for _ in 0..3 {
-        let decoded = pct(&text);
-        if decoded == text {
-            break;
-        }
-        text = decoded;
+fn ent_char(body: &str) -> Option<char> {
+    if let Some(hex) = body
+        .strip_prefix("#x")
+        .or_else(|| body.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
     }
-    text.to_lowercase()
+    if let Some(decimal) = body.strip_prefix('#') {
+        return decimal.parse::<u32>().ok().and_then(char::from_u32);
+    }
+    match body.to_ascii_lowercase().as_str() {
+        "colon" => Some(':'),
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "sol" => Some('/'),
+        "bsol" => Some('\\'),
+        "lbrace" => Some('{'),
+        "rbrace" => Some('}'),
+        "percnt" => Some('%'),
+        "semi" => Some(';'),
+        "period" => Some('.'),
+        "dash" => Some('-'),
+        "quest" => Some('?'),
+        "num" => Some('#'),
+        "commat" => Some('@'),
+        _ => None,
+    }
+}
+
+fn ent(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '&' {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && end - index <= 10 && chars[end] != ';' {
+            end += 1;
+        }
+        if end >= chars.len() || chars[end] != ';' || end == index + 1 {
+            out.push('&');
+            index += 1;
+            continue;
+        }
+        let body: String = chars[index + 1..end].iter().collect();
+        match ent_char(&body) {
+            Some(character) => {
+                out.push(character);
+                index = end + 1;
+            }
+            None => {
+                out.push('&');
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn folded(value: &str) -> String {
+    value
+        .to_lowercase()
         .chars()
         .map(|c| {
-            let c = if ('\u{ff01}'..='\u{ff5e}').contains(&c) {
+            if ('\u{ff01}'..='\u{ff5e}').contains(&c) {
                 char::from_u32(c as u32 - 0xfee0).unwrap_or(c)
             } else if c == '\u{3000}' {
                 ' '
             } else {
                 c
-            };
-            if c == '\\' || c == '/' {
-                '.'
-            } else {
-                c
             }
         })
+        .collect()
+}
+
+fn norm(value: &str) -> String {
+    let mut text = folded(value);
+    loop {
+        let decoded = ent(&pct(&text));
+        if decoded == text {
+            break;
+        }
+        text = decoded;
+    }
+    folded(&text)
+        .chars()
+        .map(|c| if c == '\\' || c == '/' { '.' } else { c })
         .collect()
 }
 
@@ -1889,6 +1960,45 @@ mod tests {
             definition.id = id.to_owned();
             definition.validate(&approved()).unwrap();
         }
+    }
+
+    #[test]
+    fn rejects_deeply_and_entity_encoded_core_ids_through_normalization() {
+        for id in [
+            "%25252563ore",
+            "%25252563%6f%72%65",
+            "&#99;ore",
+            "&#x63;ore",
+            "&#X43;ore",
+            "&Tab;core",
+            "&sol;core",
+            "%26%2399%3bore",
+            "&#37;63ore",
+            "&amp;#99;ore",
+            "％63ore",
+        ] {
+            let mut definition = valid();
+            definition.id = id.to_owned();
+            assert_eq!(
+                definition.validate(&approved()).unwrap_err().code,
+                "MENU_DEFINITION_CORE_BINDING",
+                "{id}"
+            );
+        }
+        let mut definition = valid();
+        definition.storage.collection = "records.&#99;ore_shift".to_owned();
+        assert_eq!(
+            definition.validate(&approved()).unwrap_err().code,
+            "MENU_DEFINITION_CORE_BINDING"
+        );
+        let mut definition = valid();
+        definition.fields[0].extension_field = "shift.%26%2399%3bore".to_owned();
+        let mut approved = approved();
+        approved.insert(definition.fields[0].extension_field.clone());
+        assert_eq!(
+            definition.validate(&approved).unwrap_err().code,
+            "MENU_DEFINITION_CORE_BINDING"
+        );
     }
 
     #[test]

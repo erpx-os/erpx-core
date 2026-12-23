@@ -365,9 +365,86 @@ fn presentation_prop(name: &str) -> bool {
     ) || name.contains("label")
 }
 
+fn sale_trigger_text(text: &str) -> bool {
+    let normalized: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect();
+    normalized.contains("approvedsale")
+        || normalized.contains("saleapproved")
+        || normalized.contains("approvesale")
+        || normalized.contains("saleapproval")
+        || normalized.contains("saletrigger")
+        || normalized.contains("triggersale")
+}
+
+fn vip_reward_text(text: &str) -> bool {
+    let normalized: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect();
+    normalized.contains("vipreward")
+        || normalized.contains("rewardgrant")
+        || normalized.contains("grantreward")
+        || normalized.contains("applyreward")
+        || normalized.contains("rewardaction")
+        || normalized.contains("vipgrant")
+        || normalized.contains("grantvip")
+        || normalized.contains("rewardpayout")
+}
+
+fn workflow_action_text(text: &str) -> bool {
+    let normalized: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect();
+    normalized.contains("workflow")
+        || normalized.contains("execute")
+        || normalized.contains("invoke")
+        || normalized.contains("transition")
+        || normalized.contains("authority")
+        || normalized.contains("authorize")
+}
+
+fn reduced_approval_text(text: &str) -> bool {
+    let normalized: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect();
+    normalized.contains("autoapprove")
+        || normalized.contains("autoapproval")
+        || normalized.contains("skipapproval")
+        || normalized.contains("approvalrequired")
+        || normalized.contains("requiresapproval")
+        || normalized.contains("requireapproval")
+        || normalized.contains("managerapproval")
+        || normalized.contains("noapproval")
+        || normalized.contains("withoutapproval")
+        || normalized.contains("approvalwaived")
+        || normalized.contains("waiveapproval")
+        || normalized.contains("approvalnone")
+        || normalized.contains("approvalfalse")
+        || normalized.contains("approalthreshold")
+        || normalized.contains("approvalthreshold")
+        || normalized.contains("minapproval")
+        || normalized.contains("approvalamount")
+        || normalized.contains("approvallimit")
+}
+
 fn prop_kind(name: &str) -> Option<WorkspaceChangeKind> {
     let name = name.to_ascii_lowercase();
     if name.contains("action")
+        || name.contains("workflow")
+        || name.contains("authority")
+        || name.contains("authoriz")
+        || name.contains("execute")
+        || name.contains("invoke")
+        || name.contains("transition")
+        || name.contains("param")
         || name.contains("command")
         || name.contains("operation")
         || name.contains("endpoint")
@@ -376,10 +453,14 @@ fn prop_kind(name: &str) -> Option<WorkspaceChangeKind> {
         || name.contains("submit")
         || name.contains("click")
         || name.contains("event")
+        || sale_trigger_text(&name)
+        || vip_reward_text(&name)
+        || reduced_approval_text(&name)
         || name == "method"
     {
         Some(WorkspaceChangeKind::NodeActionChanged)
-    } else if name.contains("role")
+    } else if name.contains("manager")
+        || name.contains("role")
         || name.contains("visib")
         || name.contains("audien")
         || name.contains("viewer")
@@ -391,8 +472,28 @@ fn prop_kind(name: &str) -> Option<WorkspaceChangeKind> {
         || name.contains("can_see")
         || name.contains("viewable")
         || name.contains("readable")
+        || name.contains("can_read")
+        || name.contains("read_by")
+        || name.contains("readers")
         || name.contains("only_for")
         || name.contains("restricted")
+        || name.contains("edit")
+        || name.contains("write")
+        || name.contains("readonly")
+        || name.contains("read_only")
+        || name.contains("disabled")
+        || name.contains("hidden")
+        || name.contains("selector")
+        || name.contains("approver")
+        || name.contains("auditor")
+        || name.contains("cashier")
+        || name.contains("supervisor")
+        || name.contains("admin")
+        || name.contains("operator")
+        || name.contains("everyone")
+        || name.contains("shared")
+        || name.contains("shown")
+        || name.contains("escalat")
     {
         Some(WorkspaceChangeKind::NodeVisibilityChanged)
     } else if name.contains("relation")
@@ -417,6 +518,28 @@ fn prop_kind(name: &str) -> Option<WorkspaceChangeKind> {
         || name.contains("route")
         || name.contains("link")
         || name.contains("collection")
+        || name.contains("recipient")
+        || name.contains("notif")
+        || name.contains("send_to")
+        || name.contains("sendto")
+        || name.contains("deliver_to")
+        || name.contains("addressee")
+        || name.contains("party")
+        || name.contains("beneficiar")
+        || name.contains("payee")
+        || name.contains("routing")
+        || name.contains("assign")
+        || name.contains("graph")
+        || name.contains("reference")
+        || name.contains("xref")
+        || name.contains("foreign_key")
+        || name.contains("foreignkey")
+        || name.contains("record_id")
+        || name.contains("recordid")
+        || name == "ref"
+        || name.starts_with("ref_")
+        || name.ends_with("_ref")
+        || name.contains("_ref_")
     {
         Some(WorkspaceChangeKind::NodeRelationChanged)
     } else {
@@ -443,6 +566,122 @@ fn audience_marked(value: Option<&NodePropValue>) -> bool {
                 || text.contains("viewable")
                 || text.contains("readable")
                 || text.contains("only_for")
+                || text.contains("can_edit")
+                || text.contains("editable")
+                || text.contains("editors=")
+                || text.contains("editors:")
+                || text.contains("edit=")
+                || text.contains("edit:")
+                || text.contains("can_write")
+                || text.contains("writable")
+                || text.contains("readonly=")
+                || text.contains("readonly:")
+                || text.contains("read_only=")
+                || text.contains("read_only:")
+                || text.contains("selector=")
+                || text.contains("selector:")
+                || text.contains("selector#")
+                || text.contains("can_see")
+                || text.contains("can_read")
+                || text.contains("readers=")
+                || text.contains("readers:")
+                || text.contains("read_by=")
+                || text.contains("read_by:")
+                || text.contains("restricted")
+                || text.contains("disabled")
+                || text.contains("hidden")
+                || text.contains("editor")
+                || text.contains("writer")
+                || text.contains("readonly")
+                || text.contains("read_only")
+                || text.contains("selector")
+                || text.contains("auditor")
+                || text.contains("cashier")
+                || text.contains("supervisor")
+                || text.contains("admin")
+                || text.contains("operator")
+                || text.contains("everyone")
+                || text.contains("manager")
+                || text.contains("approver")
+                || text.contains("escalat")
+                || text.contains("sharedwith")
+                || text.contains("shared_with")
+                || text.contains("sharedto")
+                || text.contains("shared_to")
+                || text.contains("shownto")
+                || text.contains("shown_to")
+                || text.contains("route_to")
+                || text.contains("routing")
+                || text.contains("assigned_to")
+                || text.contains("role ")
+        }
+        _ => false,
+    }
+}
+
+fn action_marked(value: Option<&NodePropValue>) -> bool {
+    match value {
+        Some(NodePropValue::Text(text)) => {
+            let text = text.to_ascii_lowercase();
+            text.contains("action=")
+                || text.contains("action:")
+                || text.contains("action#")
+                || text.contains("command=")
+                || text.contains("command:")
+                || text.contains("command#")
+                || text.contains("on_submit")
+                || text.contains("onsubmit")
+                || text.contains("on_click")
+                || text.contains("onclick")
+                || text.contains("submit=")
+                || text.contains("submit:")
+                || text.contains("handler=")
+                || text.contains("handler:")
+                || text.contains("endpoint=")
+                || text.contains("endpoint:")
+                || text.contains("trigger=")
+                || text.contains("trigger:")
+                || text.contains("operation=")
+                || text.contains("operation:")
+                || text.contains("method=")
+                || text.contains("method:")
+                || text.contains("callback=")
+                || text.contains("callback:")
+                || text.contains("event=")
+                || text.contains("event:")
+                || text.contains("click=")
+                || text.contains("click:")
+                || text.contains("workflow=")
+                || text.contains("workflow:")
+                || text.contains("workflow#")
+                || text.contains("workflow ")
+                || text.contains("workflow_")
+                || text.contains("authority=")
+                || text.contains("authority:")
+                || text.contains("authority#")
+                || text.contains("execute=")
+                || text.contains("execute:")
+                || text.contains("invoke=")
+                || text.contains("invoke:")
+                || text.contains("transition=")
+                || text.contains("transition:")
+                || text.contains("transition#")
+                || text.contains("can_execute")
+                || text.contains("can_approve")
+                || text.contains("recipient")
+                || text.contains("notif")
+                || text.contains("send_to")
+                || text.contains("sendto")
+                || text.contains("deliver_to")
+                || text.contains("addressee")
+                || text.contains("party_id")
+                || text.contains("partyid")
+                || text.contains("beneficiar")
+                || text.contains("payee")
+                || sale_trigger_text(&text)
+                || vip_reward_text(&text)
+                || reduced_approval_text(&text)
+                || workflow_action_text(&text)
         }
         _ => false,
     }
@@ -465,23 +704,110 @@ fn relation_marked(value: Option<&NodePropValue>) -> bool {
                 || text.contains("href")
                 || text.contains("url=")
                 || text.contains("url:")
+                || text.contains("menu=")
+                || text.contains("menu:")
+                || text.contains("menu#")
+                || text.contains("menu ")
+                || text.contains("source=")
+                || text.contains("source:")
+                || text.contains("source#")
+                || text.contains("source ")
+                || text.contains("related")
+                || text.contains("sourcemenu")
+                || text.contains("targetmenu")
+                || text.contains("sourceid")
+                || text.contains("targetid")
+                || text.contains("source_id")
+                || text.contains("target_id")
+                || text.contains("relationid")
+                || text.contains("relation_id")
+                || text.contains("graph=")
+                || text.contains("graph:")
+                || text.contains("graph#")
+                || text.contains("graphid")
+                || text.contains("graph_id")
+                || text.contains("graphref")
+                || text.contains("graph_ref")
+                || text.contains("graphnode")
+                || text.contains("graph_node")
+                || text.contains("/graph")
+                || text.contains("graph/")
+                || text.contains("graph-")
+                || text.contains("dest=")
+                || text.contains("dest:")
+                || text.contains("dest#")
+                || text.contains("via=")
+                || text.contains("via:")
+                || text.contains("via#")
+                || text.contains("lookup")
+                || text.contains("link=")
+                || text.contains("link:")
+                || text.contains("link#")
+                || text.contains("route=")
+                || text.contains("route:")
+                || text.contains("route#")
+                || text.contains("target ")
+                || text.contains("collection ")
+                || text.contains("destination ")
+                || text.contains("relation ")
+                || text.contains("url ")
+                || text.contains("sources=")
+                || text.contains("targets=")
+                || text.contains("collections=")
+                || text.contains("relations=")
+                || text.contains("destinations=")
+                || text.contains("routes=")
+                || text.contains("recipient")
+                || text.contains("notif")
+                || text.contains("send_to")
+                || text.contains("sendto")
+                || text.contains("deliver_to")
+                || text.contains("addressee")
+                || text.contains("party_id")
+                || text.contains("partyid")
+                || text.contains("party=")
+                || text.contains("party:")
+                || text.contains("beneficiar")
+                || text.contains("payee")
+                || text.contains("route_to")
+                || text.contains("routing")
+                || text.contains("approver")
+                || text.contains("escalat")
+                || text.contains("assigned_to")
+                || text.contains("links=")
         }
         _ => false,
     }
 }
 
-fn binding_like(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.contains("bind")
-        || name.contains("config")
-        || name.contains("option")
-        || name.contains("setting")
-        || name.contains('.')
-        || name.contains('[')
+fn bare_roles(value: Option<&NodePropValue>) -> Option<BTreeSet<String>> {
+    let NodePropValue::Text(text) = value? else {
+        return None;
+    };
+    let mut roles = BTreeSet::new();
+    for token in text.split(',') {
+        let token = token.trim();
+        let valid = !token.is_empty()
+            && token
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_lowercase())
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        if !valid {
+            return None;
+        }
+        roles.insert(token.to_owned());
+    }
+    Some(roles)
 }
 
-fn value_scan(name: &str) -> bool {
-    binding_like(name) || !presentation_prop(name)
+fn slot_bare_roles(value: &Option<String>) -> bool {
+    value.as_ref().is_some_and(|text| {
+        bare_roles(Some(&NodePropValue::Text(text.clone())))
+            .is_some_and(|roles| roles.len() > 1)
+    })
 }
 
 fn binding_audience(
@@ -489,15 +815,87 @@ fn binding_audience(
     before: Option<&NodePropValue>,
     after: Option<&NodePropValue>,
 ) -> bool {
-    audience_marked(before) || audience_marked(after)
+    if audience_marked(before) || audience_marked(after) {
+        return true;
+    }
+    match (bare_roles(before), bare_roles(after)) {
+        (Some(before), Some(after)) => before != after,
+        _ => false,
+    }
 }
 
-fn binding_relation(
-    name: &str,
+fn binding_action(
     before: Option<&NodePropValue>,
     after: Option<&NodePropValue>,
 ) -> bool {
-    value_scan(name) && (relation_marked(before) || relation_marked(after))
+    action_marked(before) || action_marked(after)
+}
+
+fn binding_relation(
+    _name: &str,
+    before: Option<&NodePropValue>,
+    after: Option<&NodePropValue>,
+) -> bool {
+    relation_marked(before) || relation_marked(after)
+}
+
+fn field_marked(value: Option<&NodePropValue>) -> bool {
+    match value {
+        Some(NodePropValue::Text(text)) => {
+            let text = text.to_ascii_lowercase();
+            text.contains("field=")
+                || text.contains("field:")
+                || text.contains("field#")
+                || text.contains("fields=")
+                || text.contains("fields:")
+                || text.contains("fields#")
+                || text.contains("field_name")
+                || text.contains("fieldname")
+                || text.contains("sourcefield")
+                || text.contains("targetfield")
+                || text.contains("source_field")
+                || text.contains("target_field")
+                || text.contains("field ")
+        }
+        _ => false,
+    }
+}
+
+fn binding_field(
+    before: Option<&NodePropValue>,
+    after: Option<&NodePropValue>,
+) -> bool {
+    field_marked(before) || field_marked(after)
+}
+
+fn param_marked(value: Option<&NodePropValue>) -> bool {
+    match value {
+        Some(NodePropValue::Text(text)) => {
+            let text = text.to_ascii_lowercase();
+            text.contains("param=")
+                || text.contains("param:")
+                || text.contains("param#")
+                || text.contains("params=")
+                || text.contains("params:")
+                || text.contains("parameter=")
+                || text.contains("parameter:")
+                || text.contains("parameter#")
+                || text.contains("mapping=")
+                || text.contains("mapping:")
+                || text.contains("map_to=")
+                || text.contains("map_to:")
+                || text.contains("mapped=")
+                || text.contains("mapped:")
+        }
+        _ => false,
+    }
+}
+
+fn binding_param(
+    before: Option<&NodePropValue>,
+    after: Option<&NodePropValue>,
+) -> bool {
+    param_marked(before) || param_marked(after)
 }
 
 fn diff_revisions(
@@ -601,6 +999,118 @@ fn diff_revisions(
     (changes, reapproval)
 }
 
+fn field_exposed(info: &NodeInfo) -> bool {
+    info.field.is_some()
+        || info.component.to_ascii_lowercase().contains("field")
+        || info
+            .props
+            .keys()
+            .any(|name| name.to_ascii_lowercase().contains("field"))
+        || field_marked(
+            info.field
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || field_marked(
+            info.label
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || field_marked(
+            info.text
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+}
+
+fn action_exposed(info: &NodeInfo) -> bool {
+    action_marked(Some(&NodePropValue::Text(info.component.clone())))
+        || action_marked(
+            info.field
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || action_marked(
+            info.label
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || action_marked(
+            info.text
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || info.props.iter().any(|(name, value)| {
+            prop_kind(name) == Some(WorkspaceChangeKind::NodeActionChanged)
+                || action_marked(Some(value))
+                || param_marked(Some(value))
+        })
+}
+
+fn visibility_exposed(info: &NodeInfo) -> bool {
+    audience_marked(Some(&NodePropValue::Text(info.component.clone())))
+        || audience_marked(
+            info.field
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || audience_marked(
+            info.label
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || audience_marked(
+            info.text
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || slot_bare_roles(&info.field)
+        || slot_bare_roles(&info.label)
+        || slot_bare_roles(&info.text)
+        || info.props.iter().any(|(name, value)| {
+            prop_kind(name) == Some(WorkspaceChangeKind::NodeVisibilityChanged)
+                || audience_marked(Some(value))
+                || bare_roles(Some(value)).is_some_and(|roles| roles.len() > 1)
+        })
+}
+
+fn relation_exposed(info: &NodeInfo) -> bool {
+    relation_marked(Some(&NodePropValue::Text(info.component.clone())))
+        || info.component.to_ascii_lowercase().contains("graph")
+        || info.component.to_ascii_lowercase().contains("menu_link")
+        || relation_marked(
+            info.field
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || relation_marked(
+            info.label
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || relation_marked(
+            info.text
+                .as_ref()
+                .map(|value| NodePropValue::Text(value.clone()))
+                .as_ref(),
+        )
+        || info.props.iter().any(|(name, value)| {
+            prop_kind(name) == Some(WorkspaceChangeKind::NodeRelationChanged)
+                || relation_marked(Some(value))
+        })
+}
+
 fn push_node_changes(
     changes: &mut Vec<WorkspaceChange>,
     node_id: &str,
@@ -608,7 +1118,9 @@ fn push_node_changes(
     after: &NodeInfo,
 ) -> bool {
     let page_id = after.page_id.as_str();
+    let mut reordered = false;
     if before.page_id != after.page_id || before.parent_id != after.parent_id {
+        reordered = true;
         changes.push(WorkspaceChange::redo(
             WorkspaceChangeKind::NodeMoved,
             page_id,
@@ -617,6 +1129,7 @@ fn push_node_changes(
             &after.page_id,
         ));
     } else if before.index != after.index {
+        reordered = true;
         changes.push(WorkspaceChange::node(
             WorkspaceChangeKind::NodeOrderChanged,
             page_id,
@@ -624,6 +1137,11 @@ fn push_node_changes(
         ));
     }
     let mut reapproval = false;
+    let mut action = false;
+    let mut visibility = false;
+    let mut relation = false;
+    let mut field = false;
+    let mut field_pushed = false;
     if before.component != after.component {
         changes.push(WorkspaceChange::redo(
             WorkspaceChangeKind::NodeComponentChanged,
@@ -632,6 +1150,57 @@ fn push_node_changes(
             &before.component,
             &after.component,
         ));
+    }
+    if before.component != after.component {
+        if sale_trigger_text(&before.component)
+            || sale_trigger_text(&after.component)
+            || vip_reward_text(&before.component)
+            || vip_reward_text(&after.component)
+            || reduced_approval_text(&before.component)
+            || reduced_approval_text(&after.component)
+            || workflow_action_text(&before.component)
+            || workflow_action_text(&after.component)
+        {
+            action = true;
+        }
+        let before_component = before.component.to_ascii_lowercase();
+        let after_component = after.component.to_ascii_lowercase();
+        if audience_marked(Some(&NodePropValue::Text(before.component.clone())))
+            || audience_marked(Some(&NodePropValue::Text(after.component.clone())))
+        {
+            visibility = true;
+        }
+        if before_component.contains("recipient")
+            || before_component.contains("notif")
+            || before_component.contains("send_to")
+            || before_component.contains("addressee")
+            || before_component.contains("party")
+            || before_component.contains("beneficiar")
+            || before_component.contains("payee")
+            || after_component.contains("recipient")
+            || after_component.contains("notif")
+            || after_component.contains("send_to")
+            || after_component.contains("addressee")
+            || after_component.contains("party")
+            || after_component.contains("beneficiar")
+            || after_component.contains("payee")
+        {
+            relation = true;
+            action = true;
+        }
+        if relation_marked(Some(&NodePropValue::Text(before_component.clone())))
+            || relation_marked(Some(&NodePropValue::Text(after_component.clone())))
+            || before_component.contains("graph")
+            || after_component.contains("graph")
+            || before_component.contains("menu_link")
+            || after_component.contains("menu_link")
+        {
+            relation = true;
+        }
+        if before_component.contains("field") || after_component.contains("field") {
+            field = true;
+            reapproval = true;
+        }
     }
     if before.field != after.field {
         reapproval = true;
@@ -642,6 +1211,43 @@ fn push_node_changes(
             &opt(&before.field),
             &opt(&after.field),
         ));
+        field_pushed = true;
+        let before_field_value = before
+            .field
+            .as_ref()
+            .map(|value| NodePropValue::Text(value.clone()));
+        let after_field_value = after
+            .field
+            .as_ref()
+            .map(|value| NodePropValue::Text(value.clone()));
+        if binding_audience(
+            "field",
+            before_field_value.as_ref(),
+            after_field_value.as_ref(),
+        ) {
+            visibility = true;
+            reapproval = true;
+        }
+        if binding_action(before_field_value.as_ref(), after_field_value.as_ref()) {
+            action = true;
+            reapproval = true;
+        }
+        if binding_relation(
+            "field",
+            before_field_value.as_ref(),
+            after_field_value.as_ref(),
+        ) {
+            relation = true;
+            reapproval = true;
+        }
+        if binding_field(before_field_value.as_ref(), after_field_value.as_ref()) {
+            field = true;
+            reapproval = true;
+        }
+        if binding_param(before_field_value.as_ref(), after_field_value.as_ref()) {
+            action = true;
+            reapproval = true;
+        }
     }
     if before.label != after.label {
         changes.push(WorkspaceChange::redo(
@@ -651,6 +1257,34 @@ fn push_node_changes(
             &opt(&before.label),
             &opt(&after.label),
         ));
+        let before_label = before
+            .label
+            .as_ref()
+            .map(|value| NodePropValue::Text(value.clone()));
+        let after_label = after
+            .label
+            .as_ref()
+            .map(|value| NodePropValue::Text(value.clone()));
+        if binding_audience("label", before_label.as_ref(), after_label.as_ref()) {
+            visibility = true;
+            reapproval = true;
+        }
+        if binding_action(before_label.as_ref(), after_label.as_ref()) {
+            action = true;
+            reapproval = true;
+        }
+        if binding_relation("label", before_label.as_ref(), after_label.as_ref()) {
+            relation = true;
+            reapproval = true;
+        }
+        if binding_field(before_label.as_ref(), after_label.as_ref()) {
+            field = true;
+            reapproval = true;
+        }
+        if binding_param(before_label.as_ref(), after_label.as_ref()) {
+            action = true;
+            reapproval = true;
+        }
     }
     if before.text != after.text {
         changes.push(WorkspaceChange::redo(
@@ -660,6 +1294,34 @@ fn push_node_changes(
             &opt(&before.text),
             &opt(&after.text),
         ));
+        let before_text = before
+            .text
+            .as_ref()
+            .map(|value| NodePropValue::Text(value.clone()));
+        let after_text = after
+            .text
+            .as_ref()
+            .map(|value| NodePropValue::Text(value.clone()));
+        if binding_audience("text", before_text.as_ref(), after_text.as_ref()) {
+            visibility = true;
+            reapproval = true;
+        }
+        if binding_action(before_text.as_ref(), after_text.as_ref()) {
+            action = true;
+            reapproval = true;
+        }
+        if binding_relation("text", before_text.as_ref(), after_text.as_ref()) {
+            relation = true;
+            reapproval = true;
+        }
+        if binding_field(before_text.as_ref(), after_text.as_ref()) {
+            field = true;
+            reapproval = true;
+        }
+        if binding_param(before_text.as_ref(), after_text.as_ref()) {
+            action = true;
+            reapproval = true;
+        }
     }
     if before.props != after.props {
         changes.push(WorkspaceChange::node(
@@ -667,9 +1329,6 @@ fn push_node_changes(
             page_id,
             node_id,
         ));
-        let mut action = false;
-        let mut visibility = false;
-        let mut relation = false;
         let names: BTreeSet<&String> = before
             .props
             .keys()
@@ -686,8 +1345,24 @@ fn push_node_changes(
                 visibility = true;
                 reapproval = true;
             }
+            if binding_action(before.props.get(name), after.props.get(name)) {
+                action = true;
+                reapproval = true;
+            }
             if binding_relation(name, before.props.get(name), after.props.get(name)) {
                 relation = true;
+                reapproval = true;
+            }
+            if binding_field(before.props.get(name), after.props.get(name)) {
+                field = true;
+                reapproval = true;
+            }
+            if binding_param(before.props.get(name), after.props.get(name)) {
+                action = true;
+                reapproval = true;
+            }
+            if name.to_ascii_lowercase().contains("field") {
+                field = true;
                 reapproval = true;
             }
             match prop_kind(name) {
@@ -697,53 +1372,29 @@ fn push_node_changes(
                 _ => {}
             }
         }
-        if action {
-            changes.push(WorkspaceChange::node(
-                WorkspaceChangeKind::NodeActionChanged,
-                page_id,
-                node_id,
-            ));
-        }
-        if visibility {
-            changes.push(WorkspaceChange::node(
-                WorkspaceChangeKind::NodeVisibilityChanged,
-                page_id,
-                node_id,
-            ));
-        }
-        if relation {
-            changes.push(WorkspaceChange::node(
-                WorkspaceChangeKind::NodeRelationChanged,
-                page_id,
-                node_id,
-            ));
-        }
     }
-    reapproval
-}
-
-fn added_privilege(
-    changes: &mut Vec<WorkspaceChange>,
-    node_id: &str,
-    after: &NodeInfo,
-) -> bool {
-    let page_id = after.page_id.as_str();
-    let mut action = false;
-    let mut visibility = false;
-    let mut relation = false;
-    for (name, value) in &after.props {
-        match prop_kind(name) {
-            Some(WorkspaceChangeKind::NodeActionChanged) => action = true,
-            Some(WorkspaceChangeKind::NodeVisibilityChanged) => visibility = true,
-            Some(WorkspaceChangeKind::NodeRelationChanged) => relation = true,
-            _ => {}
-        }
-        if audience_marked(Some(value)) {
-            visibility = true;
-        }
-        if value_scan(name) && relation_marked(Some(value)) {
-            relation = true;
-        }
+    if reordered && (field_exposed(before) || field_exposed(after)) {
+        field = true;
+        reapproval = true;
+    }
+    if reordered && (action_exposed(before) || action_exposed(after)) {
+        action = true;
+        reapproval = true;
+    }
+    if reordered && (visibility_exposed(before) || visibility_exposed(after)) {
+        visibility = true;
+        reapproval = true;
+    }
+    if reordered && (relation_exposed(before) || relation_exposed(after)) {
+        relation = true;
+        reapproval = true;
+    }
+    if field && !field_pushed {
+        changes.push(WorkspaceChange::node(
+            WorkspaceChangeKind::NodeFieldChanged,
+            page_id,
+            node_id,
+        ));
     }
     if action {
         changes.push(WorkspaceChange::node(
@@ -766,7 +1417,174 @@ fn added_privilege(
             node_id,
         ));
     }
-    after.field.is_some() || action || visibility || relation
+    reapproval
+}
+
+fn added_privilege(
+    changes: &mut Vec<WorkspaceChange>,
+    node_id: &str,
+    after: &NodeInfo,
+) -> bool {
+    let page_id = after.page_id.as_str();
+    let mut action = false;
+    let mut visibility = false;
+    let mut relation = false;
+    let mut field = false;
+    let component = after.component.to_ascii_lowercase();
+    if sale_trigger_text(&component)
+        || vip_reward_text(&component)
+        || reduced_approval_text(&component)
+        || workflow_action_text(&component)
+    {
+        action = true;
+    }
+    if audience_marked(Some(&NodePropValue::Text(component.clone()))) {
+        visibility = true;
+    }
+    if component.contains("recipient")
+        || component.contains("notif")
+        || component.contains("send_to")
+        || component.contains("addressee")
+        || component.contains("party")
+        || component.contains("beneficiar")
+        || component.contains("payee")
+    {
+        relation = true;
+        action = true;
+    }
+    if relation_marked(Some(&NodePropValue::Text(component.clone())))
+        || component.contains("graph")
+        || component.contains("menu_link")
+    {
+        relation = true;
+    }
+    for (name, value) in &after.props {
+        match prop_kind(name) {
+            Some(WorkspaceChangeKind::NodeActionChanged) => action = true,
+            Some(WorkspaceChangeKind::NodeVisibilityChanged) => visibility = true,
+            Some(WorkspaceChangeKind::NodeRelationChanged) => relation = true,
+            _ => {}
+        }
+        if name.to_ascii_lowercase().contains("field") {
+            field = true;
+        }
+        if audience_marked(Some(value)) {
+            visibility = true;
+        }
+        if bare_roles(Some(value)).is_some_and(|roles| roles.len() > 1) {
+            visibility = true;
+        }
+        if action_marked(Some(value)) {
+            action = true;
+        }
+        if relation_marked(Some(value)) {
+            relation = true;
+        }
+        if field_marked(Some(value)) {
+            field = true;
+        }
+        if param_marked(Some(value)) {
+            action = true;
+        }
+    }
+    let label_value = after
+        .label
+        .as_ref()
+        .map(|value| NodePropValue::Text(value.clone()));
+    if audience_marked(label_value.as_ref()) {
+        visibility = true;
+    }
+    if bare_roles(label_value.as_ref()).is_some_and(|roles| roles.len() > 1) {
+        visibility = true;
+    }
+    if action_marked(label_value.as_ref()) {
+        action = true;
+    }
+    if relation_marked(label_value.as_ref()) {
+        relation = true;
+    }
+    if field_marked(label_value.as_ref()) {
+        field = true;
+    }
+    if param_marked(label_value.as_ref()) {
+        action = true;
+    }
+    let text_value = after
+        .text
+        .as_ref()
+        .map(|value| NodePropValue::Text(value.clone()));
+    if audience_marked(text_value.as_ref()) {
+        visibility = true;
+    }
+    if bare_roles(text_value.as_ref()).is_some_and(|roles| roles.len() > 1) {
+        visibility = true;
+    }
+    if action_marked(text_value.as_ref()) {
+        action = true;
+    }
+    if relation_marked(text_value.as_ref()) {
+        relation = true;
+    }
+    if field_marked(text_value.as_ref()) {
+        field = true;
+    }
+    if param_marked(text_value.as_ref()) {
+        action = true;
+    }
+    let field_value = after
+        .field
+        .as_ref()
+        .map(|value| NodePropValue::Text(value.clone()));
+    if audience_marked(field_value.as_ref()) {
+        visibility = true;
+    }
+    if bare_roles(field_value.as_ref()).is_some_and(|roles| roles.len() > 1) {
+        visibility = true;
+    }
+    if action_marked(field_value.as_ref()) {
+        action = true;
+    }
+    if relation_marked(field_value.as_ref()) {
+        relation = true;
+    }
+    if field_marked(field_value.as_ref()) {
+        field = true;
+    }
+    if param_marked(field_value.as_ref()) {
+        action = true;
+    }
+    if field_exposed(after) {
+        field = true;
+    }
+    if field {
+        changes.push(WorkspaceChange::node(
+            WorkspaceChangeKind::NodeFieldChanged,
+            page_id,
+            node_id,
+        ));
+    }
+    if action {
+        changes.push(WorkspaceChange::node(
+            WorkspaceChangeKind::NodeActionChanged,
+            page_id,
+            node_id,
+        ));
+    }
+    if visibility {
+        changes.push(WorkspaceChange::node(
+            WorkspaceChangeKind::NodeVisibilityChanged,
+            page_id,
+            node_id,
+        ));
+    }
+    if relation {
+        changes.push(WorkspaceChange::node(
+            WorkspaceChangeKind::NodeRelationChanged,
+            page_id,
+            node_id,
+        ));
+    }
+    after.field.is_some() || field || action || visibility || relation
 }
 
 fn content_same(baseline: &WorkspaceDocument, candidate: &WorkspaceDocument) -> bool {
@@ -1429,6 +2247,44 @@ mod tests {
     }
 
     #[test]
+    fn field_visibility_expansion_to_another_role_requires_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0]
+            .props
+            .insert("hint".to_owned(), NodePropValue::Text("managers".to_owned()));
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0]
+            .props
+            .insert(
+                "hint".to_owned(),
+                NodePropValue::Text("managers,auditors".to_owned()),
+            );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(!kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].label = Some("managers".to_owned());
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("managers,auditors".to_owned());
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(!kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
     fn relation_destination_change_requires_reapproval() {
         let mut baseline = document(1);
         baseline.pages[0].children[0].children[0]
@@ -1755,6 +2611,922 @@ mod tests {
         candidate.pages[0].children[0].children.push(related);
         let assessment = assess(&document(1), &candidate);
         assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn nested_form_action_switch_and_edit_widening_require_reapproval() {
+        let mut baseline = document(1);
+        let mut form = node("node-form", "menu_form");
+        let mut leaf = field_node("node-form-note", "note");
+        leaf.props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("action=approve".to_owned()),
+        );
+        form.children = vec![leaf];
+        baseline.pages[0].children[0].children.push(form);
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[2].children[0]
+            .props
+            .insert(
+                "hint".to_owned(),
+                NodePropValue::Text("action=delete".to_owned()),
+            );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut baseline = document(1);
+        let mut form = node("node-form", "menu_form");
+        let mut leaf = field_node("node-form-note", "note");
+        leaf.props.insert(
+            "binding".to_owned(),
+            NodePropValue::Text("editors=managers".to_owned()),
+        );
+        form.children = vec![leaf];
+        baseline.pages[0].children[0].children.push(form);
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[2].children[0]
+            .props
+            .insert(
+                "binding".to_owned(),
+                NodePropValue::Text("editors=managers,auditors".to_owned()),
+            );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+
+        let mut baseline = document(1);
+        let mut form = node("node-form", "menu_form");
+        let mut leaf = field_node("node-form-note", "note");
+        leaf.props
+            .insert("readonly".to_owned(), NodePropValue::Boolean(true));
+        form.children = vec![leaf];
+        baseline.pages[0].children[0].children.push(form);
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[2].children[0]
+            .props
+            .insert("readonly".to_owned(), NodePropValue::Boolean(false));
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn graph_target_in_presentation_prop_requires_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("target=ext_shift_records".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("target=ext_other_records".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    #[test]
+    fn permission_selector_in_label_and_text_slots_requires_reapproval() {
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("roles=managers,auditors".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("selector=managers,auditors".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].text =
+            Some("target=ext_other_records".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn hidden_field_binding_and_added_targets_require_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "label_binding".to_owned(),
+            NodePropValue::Text("field=note".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "label_binding".to_owned(),
+            NodePropValue::Text("field=hours".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-target", "text");
+        added.props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("target=ext_other_records".to_owned()),
+        );
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-hidden", "menu_field_value");
+        added.props.insert(
+            "hidden_field".to_owned(),
+            NodePropValue::Text("amount".to_owned()),
+        );
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-selector", "text");
+        added.label = Some("selector=managers,auditors".to_owned());
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn graph_action_param_to_sensitive_field_requires_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("graph_action_param=note".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("graph_action_param=amount".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-graph-action", "text");
+        added.props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("parameter mapping=amount".to_owned()),
+        );
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("param=amount".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn nested_relation_field_and_audience_encodings_require_reapproval() {
+        let mut baseline = document(1);
+        let mut form = node("node-form", "menu_form");
+        let mut leaf = field_node("node-form-note", "note");
+        leaf.props
+            .insert("hint".to_owned(), NodePropValue::Text("Overview".to_owned()));
+        form.children = vec![leaf];
+        baseline.pages[0].children[0].children.push(form);
+
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[2].children[0].label =
+            Some("can_see=managers,auditors".to_owned());
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[2].children[0].text =
+            Some("target ext_other_records".to_owned());
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[2].children[0].text =
+            Some("/ext/record?menu=menu-other-record".to_owned());
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[2].children[0]
+            .props
+            .insert(
+                "hint".to_owned(),
+                NodePropValue::Text("field_name=amount".to_owned()),
+            );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    #[test]
+    fn new_sensitive_field_visibility_through_nested_bindings_requires_reapproval() {
+        let mut candidate = document(2);
+        let mut added = node("node-added-amount", "menu_field_value");
+        added.field = Some("amount".to_owned());
+        added.props.insert(
+            "binding".to_owned(),
+            NodePropValue::Text("field=amount;can_read=managers,auditors".to_owned()),
+        );
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-amount-binding", "menu_field_value");
+        added.field = Some("amount;roles=managers,auditors".to_owned());
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].field =
+            Some("amount;can_read=managers,auditors".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    #[test]
+    fn recipient_binding_in_presentation_slots_requires_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("recipient=user-a".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("recipient=user-b".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].label =
+            Some("recipient=user-a".to_owned());
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("recipient=user-b".to_owned());
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "recipient_binding".to_owned(),
+            NodePropValue::Text("user-a".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "recipient_binding".to_owned(),
+            NodePropValue::Text("user-b".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-recipient", "text");
+        added.props.insert(
+            "recipient".to_owned(),
+            NodePropValue::Text("user-b".to_owned()),
+        );
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+    }
+
+    #[test]
+    fn approved_sale_trigger_in_presentation_slots_requires_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("Pending review".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("Approved sale trigger".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].text =
+            Some("Approved sale trigger".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "approved_sale_trigger".to_owned(),
+            NodePropValue::Boolean(false),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "approved_sale_trigger".to_owned(),
+            NodePropValue::Boolean(true),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+    }
+
+    #[test]
+    fn manager_role_change_in_presentation_slots_requires_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("Welcome".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("Managers only".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("Manager role".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "manager".to_owned(),
+            NodePropValue::Text("viewer".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "manager".to_owned(),
+            NodePropValue::Text("editor".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].field = Some("manager".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+    }
+
+    #[test]
+    fn vip_reward_recipient_routing_and_reduced_approval_require_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("Welcome".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("apply_vip_reward".to_owned()),
+        );
+        candidate.pages[0].children[0].children[0].label = Some("Shift note".to_owned());
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0]
+            .children
+            .push(node("node-added-vip-reward", "vip_reward_action"));
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("party_id=party-1".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("party_id=party-2".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("approver=cashier-1".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("approver=manager-1".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("approval_required=true".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("approval_required=false".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-auto-approve", "text");
+        added.props.insert(
+            "auto_approve".to_owned(),
+            NodePropValue::Boolean(true),
+        );
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+    }
+
+    #[test]
+    fn workflow_authority_change_on_stable_component_requires_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("workflow=none".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("workflow=approve".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "workflow_authority".to_owned(),
+            NodePropValue::Text("cashier".to_owned()),
+        );
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "workflow_authority".to_owned(),
+            NodePropValue::Text("manager".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].component = "workflow_action".to_owned();
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("can_authorize=true".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].text =
+            Some("workflow;approve".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+    }
+
+    #[test]
+    fn new_field_visibility_on_stable_component_requires_reapproval() {
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].label =
+            Some("auditors,cashiers".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("auditors,supervisors".to_owned()),
+        );
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].field = Some("auditors".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].component = "cashier_panel".to_owned();
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeComponentChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0]
+            .children
+            .push(node("node-added-cashier", "cashier_panel"));
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeAdded));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        assert!(!assessment.contains(WorkspaceImpactReason::PresentationOnly));
+    }
+
+    #[test]
+    fn reordered_action_and_field_exposure_requires_reapproval() {
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children.swap(0, 1);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeOrderChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children.swap(0, 1);
+        candidate.pages[0].children[0].children[1].field = Some("hours".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeOrderChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children.swap(0, 1);
+        candidate.pages[0].children[0].children[0]
+            .props
+            .insert("action".to_owned(), NodePropValue::Text("approve".to_owned()));
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeOrderChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeActionChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    #[test]
+    fn reordered_visibility_relation_and_graph_targets_require_reapproval() {
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[0].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("roles=managers".to_owned()),
+        );
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children.swap(0, 1);
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeOrderChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[1].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("target=ext_shift_records".to_owned()),
+        );
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children.swap(0, 1);
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeOrderChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[1].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("next=/menus".to_owned()),
+        );
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[1].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("next=/graph/graph-foreign".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[1].props.insert(
+            "ref_id".to_owned(),
+            NodePropValue::Text("record-a".to_owned()),
+        );
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[1].props.insert(
+            "ref_id".to_owned(),
+            NodePropValue::Text("record-b".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[1].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("shown_to=staff".to_owned()),
+        );
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children[1].props.insert(
+            "hint".to_owned(),
+            NodePropValue::Text("shown_to=staff,contractors".to_owned()),
+        );
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].component = "graph_browser".to_owned();
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeComponentChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].component = "menu_field_value".to_owned();
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeComponentChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0]
+            .children
+            .push(node("node-graph", "graph_browser"));
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeAdded));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+    }
+
+    #[test]
+    fn cross_product_link_and_bare_audience_visibility_require_reapproval() {
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[1].component = "menu_link".to_owned();
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeComponentChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.contains(WorkspaceImpactReason::ReapprovalRequired));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0]
+            .children
+            .push(node("node-added-link", "menu_link"));
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeAdded));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeRelationChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut baseline = document(1);
+        baseline.pages[0].children[0].children[1].label = Some("contractors,staff".to_owned());
+        let mut candidate = baseline.clone();
+        candidate.version = 2;
+        candidate.pages[0].children[0].children.swap(0, 1);
+        let assessment = assess(&baseline, &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeOrderChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.requires_reapproval);
+        let mut forged = assessment.decide(MenuHumanDecision::PublishApproved, None);
+        forged.widened_permissions = false;
+        assert_eq!(
+            apply_decision(&assessment, &forged).unwrap_err().code,
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+
+        let mut candidate = document(2);
+        candidate.pages[0].children[0].children[0].field = Some("contractors,staff".to_owned());
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeFieldChanged));
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
+        assert!(assessment.requires_reapproval);
+
+        let mut candidate = document(2);
+        let mut added = node("node-added-bare", "menu_field_value");
+        added.field = Some("contractors,staff".to_owned());
+        candidate.pages[0].children[0].children.push(added);
+        let assessment = assess(&document(1), &candidate);
+        assert!(kinds(&assessment).contains(&WorkspaceChangeKind::NodeVisibilityChanged));
         assert!(assessment.requires_reapproval);
     }
 }
