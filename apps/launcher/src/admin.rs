@@ -10,6 +10,8 @@ use erpx_admin_product_ui::{
 
 use crate::select::{Gate, gate};
 
+mod workflow;
+
 fn id_ok(text: &str) -> bool {
     let text = text.trim();
     !text.is_empty()
@@ -29,11 +31,16 @@ fn clean_id(text: &str) -> Option<String> {
     id_ok(text).then(|| text.to_owned())
 }
 
+fn workflow_key(slug: &str, product: &str, workflow: &str) -> String {
+    format!("{slug}\u{1f}workflow\u{1f}{product}\u{1f}{workflow}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
     Nav,
     Link(String, String),
     Assignment(String, String),
+    Workflow(String, String),
     Position(String, String),
     ProviderPackages,
     PlatformOperations,
@@ -505,6 +512,27 @@ fn entry_for_holding(path: &str, slug: &str) -> Entry {
         }
         return Entry::Accounts;
     }
+    if parts.len() >= 5
+        && parts[1] == "holdings"
+        && parts[3] == "admin"
+        && parts[4] == "workflows"
+    {
+        if slug.is_empty() || parts[2] != slug || parts.len() != 8 || parts[7] != "graph" {
+            return Entry::Unavailable;
+        }
+        let product = parts[5];
+        let workflow = parts[6];
+        if product.trim() != product
+            || workflow.trim() != workflow
+            || !id_ok(product)
+            || !id_ok(workflow)
+            || matches!(product, "." | "..")
+            || matches!(workflow, "." | "..")
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Workflow(product.to_owned(), workflow.to_owned());
+    }
     if parts.len() < 7
         || parts[1] != "holdings"
         || parts[3] != "administration"
@@ -740,6 +768,24 @@ pub fn AdminStandalone() -> Element {
             { OrganizationWorkspaceScreen(port, slug) }
         };
     }
+    if let Entry::Workflow(product, workflow) = &entry {
+        let Some(stamped) = key_context.clone() else {
+            return rsx! {
+                div { class: "admin-root",
+                    section { class: "admin-card", aria_label: "Admin record link unavailable",
+                        h2 { class: "admin-h2", "Record link unavailable" }
+                        p { class: "admin-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                    }
+                }
+            };
+        };
+        let scope = workflow_key(&slug, product, workflow);
+        return rsx! {
+            div { key: "{scope}",
+                { workflow::editor(stand.base.clone(), slug.clone(), stand.headers.clone(), product.clone(), workflow.clone(), stamped) }
+            }
+        };
+    }
     if let Entry::Assignment(id, section) = &entry {
         return rsx! {
             { AssignmentRecordSection(port, slug, id.clone(), section.clone()) }
@@ -774,7 +820,8 @@ pub fn AdminStandalone() -> Element {
         | Entry::IamGroups
         | Entry::Unavailable
         | Entry::Assignment(..)
-        | Entry::Position(..) => {
+        | Entry::Position(..)
+        | Entry::Workflow(..) => {
             (None, None)
         }
     };
@@ -2684,5 +2731,115 @@ mod tests {
         assert!(source.contains("standalone_section_route(crate::select::Product::Admin)"));
         let production = &source[..source.find("#[cfg(test)]").expect("tests")];
         assert!(!production.contains("let commercial_section = false"));
+    }
+
+    #[test]
+    fn holding_workflow_graph_link_opens_editor_in_matching_holding() {
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some("/holdings/acme/admin/workflows/finance/invoice-approval/graph".to_owned())
+            ),
+            super::Entry::Workflow("finance".to_owned(), "invoice-approval".to_owned())
+        );
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/admin/workflows/finance/invoice-approval/graph?tab=events"
+                        .to_owned()
+                )
+            ),
+            super::Entry::Workflow("finance".to_owned(), "invoice-approval".to_owned())
+        );
+    }
+
+    #[test]
+    fn holding_workflow_graph_link_fails_closed_on_wrong_holding_or_shape() {
+        for raw in [
+            "/holdings/other/admin/workflows/finance/invoice-approval/graph",
+            "/holdings/ACME/admin/workflows/finance/invoice-approval/graph",
+            "/holdings/acme/admin/workflows/finance/invoice-approval",
+            "/holdings/acme/admin/workflows/finance/invoice-approval/",
+            "/holdings/acme/admin/workflows/finance/invoice-approval/Graph",
+            "/holdings/acme/admin/workflows/finance/invoice-approval/graph/",
+            "/holdings/acme/admin/workflows/finance/invoice-approval/graph/extra",
+            "/holdings/acme/admin/workflows//invoice-approval/graph",
+            "/holdings/acme/admin/workflows/finance//graph",
+            "/holdings/acme/admin/workflows/finance/has space/graph",
+            "/holdings/acme/admin/workflows/finance/%2e%2e/graph",
+            "/holdings/acme/admin/workflows/finance/../graph",
+            "/holdings/acme/admin/workflows/./invoice-approval/graph",
+            "/holdings//admin/workflows/finance/invoice-approval/graph",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for(
+                "",
+                Some("/holdings/acme/admin/workflows/finance/invoice-approval/graph".to_owned())
+            ),
+            super::Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn standalone_mount_dispatches_workflow_to_editor_after_live_gate() {
+        let source = include_str!("admin.rs");
+        let start = source.find("pub fn AdminStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let workflow_at = mount.find("Entry::Workflow").expect("workflow branch");
+        let editor_at = mount.find("workflow::editor(").expect("editor");
+        let view = mount
+            .find("AdminEntry(port, slug, detail_kind, detail_id)")
+            .expect("view");
+        assert!(
+            gate_at < entry_at && entry_at < workflow_at && workflow_at < editor_at
+                && editor_at < view
+        );
+        assert!(mount.contains(
+            "stand.headers.clone(), product.clone(), workflow.clone(), stamped"
+        ));
+        let branch = &mount[workflow_at..editor_at];
+        assert!(branch.contains("workflow_key(&slug, product, workflow)"));
+    }
+
+    #[test]
+    fn workflow_key_binds_slug_product_and_workflow() {
+        let key = super::workflow_key("acme", "finance", "invoice-approval");
+        assert_eq!(
+            key,
+            super::workflow_key("acme", "finance", "invoice-approval")
+        );
+        assert_ne!(
+            key,
+            super::workflow_key("north", "finance", "invoice-approval")
+        );
+        assert_ne!(
+            key,
+            super::workflow_key("acme", "payroll", "invoice-approval")
+        );
+        assert_ne!(
+            key,
+            super::workflow_key("acme", "finance", "payroll-approval")
+        );
+        assert_ne!(
+            super::workflow_key("ab", "c", "d"),
+            super::workflow_key("a", "bc", "d")
+        );
+        assert_ne!(
+            super::workflow_key("a", "bc", "d"),
+            super::workflow_key("ab", "c", "d")
+        );
     }
 }
