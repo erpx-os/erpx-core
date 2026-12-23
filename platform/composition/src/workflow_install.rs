@@ -1,6 +1,6 @@
 use crate::catalog_verify::{Fail, load_trust_snapshot};
 use erpx_catalog::{Ed25519Trust, Manifest, TrustPort};
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use erpx_workflow_server::public::default_workflow::{
     Catalogue, Origin, Outcome, PgDefaultWorkflowSelectionStore, Selection, SelectionStore,
@@ -263,6 +263,45 @@ impl MandatoryWorkflowAdmission {
         let mut store = PgDefaultWorkflowSelectionStore::new();
         self.admit_with_store(connection, &mut store, tenant).await
     }
+
+    #[cfg(test)]
+    fn run_authorized_with_store<'c, C, S, T, F>(
+        &'c self,
+        connection: &'c mut C,
+        store: &'c mut S,
+        tenant: &'c CompanyId,
+        authorized: F,
+    ) -> PgWorkFuture<'c, T, BusinessError>
+    where
+        S: SelectionStore<C>,
+        C: Send,
+        T: Send,
+        F: FnOnce(&'c mut C, Selection) -> PgWorkFuture<'c, T, BusinessError> + Send + 'c,
+    {
+        Box::pin(async move {
+            let selection = self.admit_with_store(connection, store, tenant).await?;
+            authorized(connection, selection).await
+        })
+    }
+
+    pub fn run_authorized<'c, T, F>(
+        &'c self,
+        connection: &'c mut PgConnection,
+        tenant: &'c CompanyId,
+        authorized: F,
+    ) -> PgWorkFuture<'c, T, BusinessError>
+    where
+        T: Send,
+        F: FnOnce(&'c mut PgConnection, Selection) -> PgWorkFuture<'c, T, BusinessError>
+            + Send
+            + 'c,
+    {
+        Box::pin(async move {
+            let mut store = PgDefaultWorkflowSelectionStore::new();
+            let selection = self.admit_with_store(connection, &mut store, tenant).await?;
+            authorized(connection, selection).await
+        })
+    }
 }
 
 #[cfg(test)]
@@ -274,6 +313,8 @@ mod tests {
     use std::collections::hash_map::Entry;
     use std::future::Future;
     use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct OkTrust;
@@ -1316,5 +1357,171 @@ mod tests {
         ));
         assert_eq!(store.installs, 1);
         assert_eq!(store.value, Some(stored("approve", 3, Origin::Default)));
+    }
+
+    #[tokio::test]
+    async fn run_authorized_rejects_missing_without_invoking_callback() {
+        let guard = admission();
+        let mut connection = ();
+        let mut store = admit_store();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let error = business(
+            guard
+                .run_authorized_with_store(
+                    &mut connection,
+                    &mut store,
+                    &company(),
+                    move |_connection, _selection| {
+                        let counter = Arc::clone(&counter);
+                        Box::pin(async move {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            Ok::<_, PgTransactionError<BusinessError>>(())
+                        })
+                    },
+                )
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 0);
+    }
+
+    #[tokio::test]
+    async fn run_authorized_rejects_stale_without_invoking_callback() {
+        let guard = admission();
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 2, Origin::Default),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let error = business(
+            guard
+                .run_authorized_with_store(
+                    &mut connection,
+                    &mut store,
+                    &company(),
+                    move |_connection, _selection| {
+                        let counter = Arc::clone(&counter);
+                        Box::pin(async move {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            Ok::<_, PgTransactionError<BusinessError>>(())
+                        })
+                    },
+                )
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 0);
+    }
+
+    #[tokio::test]
+    async fn run_authorized_rejects_wrong_tenant_without_invoking_callback() {
+        let guard = admission();
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        store.values.insert(
+            ("company-2".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        let other = CompanyId::new("company-2").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let error = business(
+            guard
+                .run_authorized_with_store(
+                    &mut connection,
+                    &mut store,
+                    &other,
+                    move |_connection, _selection| {
+                        let counter = Arc::clone(&counter);
+                        Box::pin(async move {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            Ok::<_, PgTransactionError<BusinessError>>(())
+                        })
+                    },
+                )
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "WORKFLOW_INSTALL_COMPANY_NOT_ALLOWED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store.reads, 0);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 0);
+    }
+
+    #[tokio::test]
+    async fn run_authorized_invokes_callback_exactly_once_with_verified_selection() {
+        let guard = admission();
+        let mut connection = ();
+        let mut store = admit_store();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            stored("approve", 3, Origin::Default),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let selection = guard
+            .run_authorized_with_store(
+                &mut connection,
+                &mut store,
+                &company(),
+                move |_connection, selection| {
+                    let counter = Arc::clone(&counter);
+                    Box::pin(async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, PgTransactionError<BusinessError>>(selection)
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(selection, stored("approve", 3, Origin::Default));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.installs, 0);
+        assert_eq!(store.replaces, 0);
+        let counter = Arc::clone(&calls);
+        let error = business(
+            guard
+                .run_authorized_with_store(
+                    &mut connection,
+                    &mut store,
+                    &company(),
+                    move |_connection, _selection| {
+                        let counter = Arc::clone(&counter);
+                        Box::pin(async move {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            Err::<(), PgTransactionError<BusinessError>>(
+                                PgTransactionError::Business(BusinessError::new(
+                                    FailureKind::Unavailable,
+                                    "TEST_CALLBACK_FAILED",
+                                    "test callback failed",
+                                )),
+                            )
+                        })
+                    },
+                )
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "TEST_CALLBACK_FAILED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }
