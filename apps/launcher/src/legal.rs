@@ -383,8 +383,27 @@ fn canonical_entry(path: &str, slug: &str, raw: &str) -> Entry {
         return Entry::Unavailable;
     }
     let kind_at = services_at + 2;
-    if parts.len() <= kind_at + 1 {
-        return Entry::Nav;
+    if parts.len() == kind_at {
+        return query_entry(raw);
+    }
+    if parts.len() == kind_at + 1 {
+        let Some(tail) = pct_part(parts[kind_at]) else {
+            return Entry::Unavailable;
+        };
+        if let Some(kind) = KINDS.iter().copied().find(|known| *known == tail) {
+            return Entry::KindList(kind);
+        }
+        return match tail.as_str() {
+            "deadlines" => Entry::Screen(Screen::Deadlines),
+            "mine" => Entry::Screen(Screen::Mine),
+            "citations" => Entry::Screen(Screen::Citations),
+            "knowledge" => Entry::Screen(Screen::Knowledge),
+            "laws" => Entry::Screen(Screen::Laws),
+            "thailand" => Entry::Screen(Screen::Thailand),
+            "reports" => Entry::Screen(Screen::Reports),
+            "release" => Entry::Screen(Screen::Releases),
+            _ => Entry::Unavailable,
+        };
     }
     let id_at = kind_at + 1;
     if parts.len() > id_at + 2 {
@@ -1284,6 +1303,64 @@ mod tests {
             entry_for("acme", Some("/legal/acme/obligation/".to_owned())),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn canonical_entry_opens_authorized_tab_routes_in_the_matching_workspace() {
+        for (raw, screen) in [
+            ("/holdings/acme/services/legal/deadlines", Screen::Deadlines),
+            ("/holdings/acme/services/legal/mine", Screen::Mine),
+            ("/holdings/acme/services/legal/citations", Screen::Citations),
+            ("/holdings/acme/services/legal/knowledge", Screen::Knowledge),
+            ("/holdings/acme/services/legal/laws", Screen::Laws),
+            ("/holdings/acme/services/legal/thailand", Screen::Thailand),
+            ("/holdings/acme/services/legal/reports", Screen::Reports),
+            ("/holdings/acme/services/legal/release", Screen::Releases),
+            (
+                "/holdings/acme/@record/services/legal/mine",
+                Screen::Mine,
+            ),
+            (
+                "/holdings/acme/branches/main/services/legal/reports",
+                Screen::Reports,
+            ),
+            (
+                "/holdings/acme/departments/ops/services/legal/release",
+                Screen::Releases,
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Screen(screen),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/compliance".to_owned())
+            ),
+            Entry::KindList("compliance")
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal".to_owned())
+            ),
+            Entry::Nav
+        );
+        for raw in [
+            "/holdings/acme/services/legal/bogus",
+            "/holdings/acme/services/legal/releases",
+            "/holdings/other/services/legal/mine",
+            "/holdings/acme/services/legal/mine/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
     }
 
     #[test]
@@ -2693,8 +2770,6 @@ mod tests {
             "/holdings/acme/services/other/compliance/k1",
             "/holdings/acme/@record/other/compliance/k1",
             "/holdings/acme/services/legal",
-            "/holdings/acme/services/legal/compliance",
-            "/holdings/acme/@record/services/legal/compliance",
             "/holdings/other/other",
         ] {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
