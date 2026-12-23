@@ -1,16 +1,8 @@
-//! DRAFT (r19-finance-f3a, lead run r19) — NOT merged code.
-//!
 //! Composition backend for `FinanceRefundWorkspaceHttpBackend`
 //! (`finance_refund_workspace_http`, refunds list + workspace GETs):
 //! session + Holding audience, Company header, `finance.read`,
 //! actor facts (user/branch/department/person aliases, pay/approve
 //! permissions). List uses the `finance.banking` purchase gate;
-//! workspace uses the injected `FinanceRefundWorkspaceFactsPort`
-//! LEAD WIRING SEAM (document-history + bank-evidence scope; no
-//! Rust port exists yet — see REPORT). Owner lock + read on the
-//! Holding unit. Lead integrates into
-//! `platform/composition/src/finance_workspace_reads.rs` (helpers
-//! dedup there); PDA binds in `pda_snippets.rs`.
 
 use crate::finance_refund_command::{holding_scope, refund_actor};
 use crate::http_scope::BusinessScopeSlugs;
@@ -129,10 +121,6 @@ pub struct FinanceRefundWorkspacePurchase {
     pub facts: FinanceRefundWorkspaceFacts,
 }
 
-/// LEAD WIRING SEAM: no Rust composition port exists yet for the TS
-/// `withRefundBankEvidenceWorkspace` + `refundSourcePurchase` +
-/// `requireFinanceDocumentHistory("refund", id)` chain. Implement on
-/// the caller's connection over
 /// `document_history::require_finance_document_history` (Refund kind,
 /// History purpose) and the bank-evidence read scope (per-instruction
 /// importable flags, functional currencies, marked-row candidate

@@ -1107,7 +1107,7 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts"
       ],
       "blockers": [
-        "WAIVER W-REFUND-SEAM: refund workspace + export-recovery facts ports fail closed (503 FINANCE_REFUND_WORKSPACE_UNAVAILABLE / FINANCE_REFUND_EXPORT_HISTORY_UNAVAILABLE) until the document-history + bank-evidence scope bind lands; refund command router (create/decide/post) is mounted real. No TS execution path remains.",
+        "WAIVER W-REFUND-SEAM (export-recovery only): refund export-recovery facts port remains fail closed (503 FINANCE_REFUND_EXPORT_HISTORY_UNAVAILABLE) until its document-history bind lands; refund workspace port is bound live (LiveRefundWorkspaceFacts: document-history + bank-evidence scope) and refund command router (create/decide/post) is mounted real; HTTP lease-leg proof still owed before Done. No TS execution path remains.",
         "WAIVER W-STARTER-ORG: starter organization port fail-closed (FINANCE_STARTER_ORGANIZATION_UNAVAILABLE) until the Organization lock/statement-registry bind lands; no TS execution path remains.",
         "WAIVER W-TAX-SIGNATURE: tax-identity Files signature port unset (None); decisions carrying a signature link fail closed until the Files signature bind lands.",
         "WAIVER W-UNPINNED: unported families stay unpinned with no native claim \u2014 first-segments ai, project-cost-allocations, thai-document-changes, withholding-remittances; classifier-only subpaths journals/{id}/{edit,create,reversal}-workspace and bare GET invoices/{id}, payments/{id} (served workspace variants pinned). Several DG command routers are mounted plan-only behind their pre-existing pins.",
