@@ -1003,7 +1003,7 @@ impl Simulator {
         let context = (join_id, activation);
         let state = self.joins.get(&context).cloned().ok_or_else(invalid)?;
         let scope = state.scope().clone();
-        let key = format!("tok-{}", token.id);
+        let key = state.token(&branch);
         let received = state
             .receive(state.revision(), &scope, &branch, &key)
             .map_err(|error| join_failed(&error))?;
