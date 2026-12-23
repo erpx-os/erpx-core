@@ -310,6 +310,44 @@ fn canonical(text: &str) -> String {
         .collect()
 }
 
+fn unescaped(text: &str, passes: usize) -> (String, bool) {
+    let mut cur = text.to_owned();
+    for _ in 0..passes {
+        let next = unescape_once(&cur);
+        if next == cur {
+            return (cur, true);
+        }
+        cur = next;
+    }
+    let complete = unescape_once(&cur) == cur;
+    (cur, complete)
+}
+
+fn incomplete_normalization(text: &str) -> bool {
+    !unescaped(text, 4).1
+}
+
+fn has_hidden_format(text: &str) -> bool {
+    let chars: Vec<char> = unescaped(text, 4).0.chars().collect();
+    chars.iter().enumerate().any(|(at, &c)| match c {
+        '\u{200c}' | '\u{200d}' => {
+            let joined = at > 0
+                && at + 1 < chars.len()
+                && (chars[at - 1].is_alphanumeric() || !chars[at - 1].is_ascii())
+                && (chars[at + 1].is_alphanumeric() || !chars[at + 1].is_ascii());
+            !joined
+        }
+        '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}'
+        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' => true,
+        _ => false,
+    })
+}
+
+fn normalization_blocked(text: &str) -> bool {
+    incomplete_normalization(text) || has_hidden_format(text)
+}
+
 fn token_span(hay: &str, needle: &str) -> Option<(usize, usize)> {
     let h: Vec<char> = hay.chars().collect();
     let n: Vec<char> = needle.chars().collect();
@@ -355,6 +393,22 @@ fn token_span(hay: &str, needle: &str) -> Option<(usize, usize)> {
 
 fn token_hit(hay: &str, needle: &str) -> bool {
     token_span(hay, needle).is_some()
+}
+
+fn hard_hit(hay: &str, needle: &str) -> bool {
+    token_hit(hay, needle)
+        || ((needle.chars().count() >= 8
+            || needle
+                .chars()
+                .any(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | ' ')))
+            && hay.contains(needle))
+}
+
+fn hard_decimal_hit(hay: &str, target: &str) -> bool {
+    decimal_span(hay, target).is_some()
+        || scan_decimals(hay, true)
+            .iter()
+            .any(|(dec, _, _)| dec == target)
 }
 
 fn distinctive(text: &str) -> bool {
@@ -1097,7 +1151,391 @@ fn cost_attribution(
     }
 }
 
+fn instruction_leaks(
+    input: &WorkspaceGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+    api_key: Option<&str>,
+) -> bool {
+    if incomplete_normalization(&input.instruction) {
+        return true;
+    }
+    let projected_names: BTreeSet<&str> = projected
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    let mut trusted: BTreeSet<String> = BTreeSet::new();
+    for field in &projected.fields {
+        trusted.insert(canonical(&field.name));
+        trusted.insert(canonical(&field.extension_field));
+    }
+    for row in rows {
+        trusted.insert(canonical(&row.id));
+        for value in row.values.values() {
+            if let Some(text) = value.as_str() {
+                trusted.insert(canonical(text));
+            }
+        }
+    }
+    trusted.insert(canonical(&input.source_document.id));
+    trusted.insert(canonical(&input.company_id));
+    trusted.insert(canonical(&input.source_menu.id));
+    let mut trusted_nums: BTreeSet<String> = BTreeSet::new();
+    numeric_tokens(
+        &serde_json::to_string(projected).unwrap_or_default(),
+        &mut trusted_nums,
+    );
+    numeric_tokens(
+        &serde_json::to_string(rows).unwrap_or_default(),
+        &mut trusted_nums,
+    );
+    numeric_tokens(
+        &input.source_document.version.to_string(),
+        &mut trusted_nums,
+    );
+    numeric_tokens(&input.source_menu.version.to_string(), &mut trusted_nums);
+    let hay = canonical(&input.instruction);
+    if credential_shaped(&hay) {
+        return true;
+    }
+    if let Some(key) = api_key {
+        if normalization_blocked(key) {
+            return true;
+        }
+        if token_hit(&hay, &canonical(key)) {
+            return true;
+        }
+        let trimmed = key.trim();
+        if trimmed.chars().count() >= 8 {
+            let needle = canonical(trimmed);
+            if !needle.is_empty() && hay.contains(&needle) {
+                return true;
+            }
+        }
+    }
+    fn collect(
+        value: &Value,
+        force_hard: bool,
+        ctx: &[String],
+        texts: &mut Vec<String>,
+        hard_nums: &mut Vec<String>,
+        soft_texts: &mut Vec<(String, Vec<String>)>,
+        soft_nums: &mut Vec<(String, Vec<String>)>,
+        blocked: &mut bool,
+    ) {
+        match value {
+            Value::String(s) => {
+                if normalization_blocked(s) {
+                    *blocked = true;
+                }
+                let c = canonical(s);
+                for (dec, _, _) in scan_decimals(&c, true) {
+                    if force_hard || significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    } else {
+                        soft_nums.push((dec, ctx.to_vec()));
+                    }
+                }
+                if !c.is_empty() {
+                    if force_hard || distinctive(s) {
+                        texts.push(c);
+                    } else if c.chars().count() >= 2 {
+                        soft_texts.push((c, ctx.to_vec()));
+                    }
+                }
+                if let Some(dec) = parse_decimal_str(s) {
+                    if force_hard || significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    } else {
+                        soft_nums.push((dec, ctx.to_vec()));
+                    }
+                }
+            }
+            Value::Number(n) => {
+                if let Some(dec) = decimal_of_number(n) {
+                    if force_hard || significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    } else {
+                        soft_nums.push((dec, ctx.to_vec()));
+                    }
+                }
+            }
+            Value::Bool(b) => {
+                let t = if *b { "true" } else { "false" }.to_owned();
+                if force_hard {
+                    texts.push(t);
+                } else {
+                    soft_texts.push((t, ctx.to_vec()));
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect(
+                        item,
+                        force_hard,
+                        ctx,
+                        texts,
+                        hard_nums,
+                        soft_texts,
+                        soft_nums,
+                        blocked,
+                    );
+                }
+            }
+            Value::Object(entries) => {
+                for (key, entry) in entries {
+                    if normalization_blocked(key) {
+                        *blocked = true;
+                    }
+                    let alias = sensitive_alias(key);
+                    let kc = canonical(key);
+                    if !alias && distinctive(key) && kc.chars().count() >= 4 {
+                        texts.push(kc.clone());
+                    }
+                    let mut child_ctx = ctx.to_vec();
+                    child_ctx.push(kc);
+                    collect(
+                        entry,
+                        force_hard || alias,
+                        &child_ctx,
+                        texts,
+                        hard_nums,
+                        soft_texts,
+                        soft_nums,
+                        blocked,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut blocked = false;
+    let mut hard: Vec<String> = Vec::new();
+    for field in &projected.fields {
+        if normalization_blocked(&field.label) {
+            blocked = true;
+        }
+        let label = canonical(&field.label);
+        if !label.is_empty()
+            && label != canonical(&field.name)
+            && label != canonical(&field.extension_field)
+        {
+            hard.push(label);
+        }
+        for source in input
+            .source_menu
+            .fields
+            .iter()
+            .filter(|source| source.name == field.name)
+        {
+            if normalization_blocked(&source.label) {
+                blocked = true;
+            }
+            let label = canonical(&source.label);
+            if !label.is_empty()
+                && label != canonical(&field.name)
+                && label != canonical(&field.extension_field)
+                && label != canonical(&source.name)
+                && label != canonical(&source.extension_field)
+            {
+                hard.push(label);
+            }
+        }
+    }
+    let mut defaults: Vec<String> = Vec::new();
+    let mut hard_nums: Vec<String> = Vec::new();
+    let mut soft_texts: Vec<(String, Vec<String>)> = Vec::new();
+    let mut soft_nums: Vec<(String, Vec<String>)> = Vec::new();
+    for field in &input.source_menu.fields {
+        for tag in field
+            .audience
+            .iter()
+            .chain(field.read_audience.iter())
+            .chain(field.export_audience.iter())
+        {
+            if normalization_blocked(tag) {
+                blocked = true;
+            }
+            let t = canonical(tag);
+            if t.chars().count() >= 4 {
+                hard.push(t);
+            }
+        }
+        if let Some(default) = field.default.as_ref() {
+            let mut ctx: Vec<String> = Vec::new();
+            let sensitive_field = !projected_names.contains(field.name.as_str())
+                || field.kind == MenuFieldKind::Money
+                || sensitive_alias(&field.name)
+                || sensitive_alias(&field.label)
+                || sensitive_alias(&field.extension_field);
+            if sensitive_field {
+                for part in [&field.name, &field.label, &field.extension_field] {
+                    ctx.extend(
+                        words_with_spans(&canonical(part))
+                            .into_iter()
+                            .map(|(w, _, _)| w),
+                    );
+                }
+                ctx.extend(
+                    [
+                        "amount",
+                        "money",
+                        "salary",
+                        "wage",
+                        "pay",
+                        "payroll",
+                        "charge",
+                        "price",
+                        "cost",
+                        "secret",
+                        "token",
+                        "password",
+                        "credential",
+                        "bank",
+                        "account",
+                        "private",
+                        "key",
+                    ]
+                    .iter()
+                    .map(|w| w.to_string()),
+                );
+            }
+            collect(
+                default,
+                false,
+                &ctx,
+                &mut defaults,
+                &mut hard_nums,
+                &mut soft_texts,
+                &mut soft_nums,
+                &mut blocked,
+            );
+        }
+        if !projected_names.contains(field.name.as_str()) {
+            for cand in [field.label.as_str(), field.extension_field.as_str()] {
+                if normalization_blocked(cand) {
+                    blocked = true;
+                }
+                let t = canonical(cand);
+                if t.chars().count() >= 4
+                    || (t.chars().count() >= 2 && sensitive_alias(cand))
+                {
+                    hard.push(t);
+                }
+            }
+            if normalization_blocked(&field.name) {
+                blocked = true;
+            }
+            let t = canonical(&field.name);
+            if t.chars().count() >= 2 {
+                hard.push(t);
+            }
+            if let Some(rule) = &field.validation {
+                for bound in [
+                    rule.min_length,
+                    rule.max_length,
+                    rule.min_value,
+                    rule.max_value,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let dec = normalize_decimal(&bound.to_string());
+                    if significant_digits(&dec) >= 4 {
+                        hard_nums.push(dec);
+                    }
+                }
+            }
+        }
+    }
+    let mut doc_texts_all: Vec<String> = vec![
+        input.source_document.title.clone(),
+        input.source_menu.title.clone(),
+        input.source_menu.storage.collection.clone(),
+    ];
+    for page in &input.source_document.pages {
+        doc_texts_all.push(page.title.clone());
+        document_texts(&page.children, &mut doc_texts_all);
+    }
+    let mut doc_nums: BTreeSet<String> = BTreeSet::new();
+    for text in &doc_texts_all {
+        let t = canonical(text);
+        numeric_tokens(&t, &mut doc_nums);
+        if t.chars().count() >= 8 && distinctive(text) && !trusted.contains(&t) {
+            hard.push(t);
+        }
+    }
+    if blocked {
+        return true;
+    }
+    if hard
+        .iter()
+        .chain(defaults.iter())
+        .any(|n| !trusted.contains(n) && hard_hit(&hay, n))
+    {
+        return true;
+    }
+    if hard_nums
+        .iter()
+        .any(|d| !trusted_nums.contains(d) && hard_decimal_hit(&hay, d))
+    {
+        return true;
+    }
+    if doc_nums
+        .iter()
+        .any(|d| {
+            !trusted_nums.contains(d)
+                && significant_digits(d) >= 4
+                && hard_decimal_hit(&hay, d)
+        })
+    {
+        return true;
+    }
+    let words = words_with_spans(&hay);
+    for (text, ctx) in &soft_texts {
+        if trusted.contains(text) {
+            continue;
+        }
+        if let Some(span) = token_span(&hay, text) {
+            if copy_context(&words, span) || near_context(&words, span, ctx) {
+                return true;
+            }
+        }
+    }
+    for (dec, ctx) in &soft_nums {
+        if trusted_nums.contains(dec) {
+            continue;
+        }
+        if let Some(span) = decimal_span(&hay, dec) {
+            if copy_context(&words, span) || near_context(&words, span, ctx) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn descriptive(label: &str, name: &str) -> bool {
+    let label = label.trim();
+    !label.is_empty() && label != name
+}
+
+fn rows_suppressed(input: &WorkspaceGenerationInput, projected: &ProjectedSchema) -> bool {
+    projected.fields.iter().any(|field| {
+        field.default.is_some()
+            || descriptive(&field.label, &field.name)
+            || input.source_menu.fields.iter().any(|source| {
+                source.name == field.name
+                    && (source.default.is_some() || descriptive(&source.label, &source.name))
+            })
+    })
+}
+
 const WORKSPACE_GENERATION_SYSTEM_PROMPT: &str = "You are ERPX's supplementary-workspace designer. Return only a valid JSON object, without Markdown fences, describing one declarative supplementary workspace document with id, companyId, title, version, state, menuId, and pages[].id, pages[].title, pages[].route, and pages[].children nodes using only approved section, text, menu_field_value, menu_field_list, menu_link, menu_status, and menu_form version 1 components bound only to fields present in the projected schema. A menu_form may carry only an optional label, must not bind a field directly, and must contain between 1 and 32 direct menu_field_value leaf children, each bound to a distinct field present in the projected schema and with no nested children. A menu_form must never carry URLs, actions, scripts, executable content, live records, or field names outside the projected schema. Use only extension routes and field bindings present in the projected schema. Never reference a Core screen, command, route, or table, and never include executable content. Base the draft only on the supplied projected schema and synthetic example rows, which contain no production data.";
+
+const WORKSPACE_FALLBACK_INSTRUCTION: &str =
+    "Design a workspace from the projected schema and synthetic rows only.";
 
 pub fn workspace_generation_request(
     input: &WorkspaceGenerationInput,
@@ -1161,6 +1599,94 @@ pub fn workspace_generation_messages(
     vec![
         AiMessage::system(WORKSPACE_GENERATION_SYSTEM_PROMPT),
         AiMessage::user(workspace_generation_request(input, projected, rows).to_string()),
+    ]
+}
+
+pub fn workspace_generation_request_with_key(
+    input: &WorkspaceGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+    api_key: Option<&str>,
+) -> Value {
+    let keep: BTreeSet<&str> = projected.fields.iter().map(|field| field.name.as_str()).collect();
+    let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
+    let mut projected = match project_schema(
+        &input.source_menu,
+        &approved,
+        &input.field_access,
+        input.money_read,
+    ) {
+        Ok(expected) => {
+            let fields = expected
+                .fields
+                .into_iter()
+                .filter(|field| keep.contains(field.name.as_str()))
+                .collect();
+            ProjectedSchema {
+                fields,
+                field_types: expected.field_types,
+            }
+        }
+        Err(_) => ProjectedSchema {
+            fields: Vec::new(),
+            field_types: Vec::new(),
+        },
+    };
+    for field in &mut projected.fields {
+        field.default = None;
+        field.audience.clear();
+        field.read_audience.clear();
+        field.export_audience.clear();
+    }
+    projected
+        .field_types
+        .retain(|descriptor| projected.fields.iter().any(|field| field.kind == descriptor.kind));
+    let rows: Vec<SyntheticRow> = if rows_suppressed(input, &projected) {
+        Vec::new()
+    } else {
+        match synthetic_rows(&projected.fields, rows.len()) {
+            Ok(expected) if expected.as_slice() == rows => expected,
+            _ => Vec::new(),
+        }
+    };
+    let instruction = if input.instruction.trim().is_empty()
+        || instruction_leaks(
+            input,
+            &projected,
+            &rows,
+            api_key.filter(|key| !key.is_empty()),
+        )
+    {
+        WORKSPACE_FALLBACK_INSTRUCTION.to_owned()
+    } else {
+        input.instruction.clone()
+    };
+    for field in &mut projected.fields {
+        field.label = field.name.clone();
+    }
+    json!({
+        "instruction": instruction,
+        "workspaceId": input.source_document.id,
+        "companyId": input.company_id,
+        "menuId": input.source_menu.id,
+        "sourceVersion": input.source_document.version,
+        "menuVersion": input.source_menu.version,
+        "projectedSchema": projected,
+        "syntheticRows": rows,
+    })
+}
+
+pub fn workspace_generation_messages_with_key(
+    input: &WorkspaceGenerationInput,
+    projected: &ProjectedSchema,
+    rows: &[SyntheticRow],
+    api_key: Option<&str>,
+) -> Vec<AiMessage> {
+    vec![
+        AiMessage::system(WORKSPACE_GENERATION_SYSTEM_PROMPT),
+        AiMessage::user(
+            workspace_generation_request_with_key(input, projected, rows, api_key).to_string(),
+        ),
     ]
 }
 
